@@ -1,18 +1,25 @@
 """Classify points into three overlapping clusters, from raw samples to per-class scores."""
+
+from __future__ import annotations
+
 import argparse
 from math import cos, pi, sin
 from random import Random
+from typing import TYPE_CHECKING
 
 from elisa_learn import (DenseGLE, MultilayerGLE, accuracy, available_devices, class_scores,
                                       confusion_matrix, cosine_decay, final_rates, one_hot, present, split,
                                       standardize)
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
 
 
 CLASSES = 3
 BATCH_SIZE = 16
 # Each batch of samples is held for this many steps, so the network settles on it.
 HOLD_STEPS = 10
-DYNAMICS = {"dt": .2, "tau_m": .5, "tau_r": .5}
+DYNAMICS: Dynamics = {"dt": .2, "tau_m": .5, "tau_r": .5}
 
 
 def clusters(count: int, seed: int) -> tuple[list[list[float]], list[int]]:

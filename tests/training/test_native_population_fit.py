@@ -1,21 +1,26 @@
 """`GLEPopulation.fit` in the library against the same fit in Python, which takes what the library refuses."""
 
+from __future__ import annotations
+
 import unittest
 from array import array
 from collections.abc import Callable
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 from elisa_learn.networks import _native_fit
 from elisa_learn.networks._native_fit import NativeFit
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
 NETWORKS, BATCH, WIDTHS, FRAMES = 5, 2, (3, 6, 2), 12
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
 
 
-def frames(seed: int, width: int) -> memoryview:
+def frames(seed: int, width: int) -> memoryview[float]:
     draw = Random(seed)
     values = array("f", (draw.uniform(-1, 1) for _ in range(NETWORKS * FRAMES * BATCH * width)))
     return memoryview(values).cast("B").cast("f", (NETWORKS, FRAMES, BATCH, width))
@@ -53,7 +58,7 @@ class NativePopulationFitTest(unittest.TestCase):
 
     def test_both_loops_agree(self) -> None:
         adam = {"optimizer": "adam", "eta": 0.01}
-        taught = {"backward_initialization": "glorot"}
+        taught: dict[str, Any] = {"backward_initialization": "glorot"}
         cases: tuple[tuple[Callable[[], GLEPopulation], dict[str, Any]], ...] = (
             (population, {}), (population, {"momentum": 0.9, "nesterov": True, "chunk_steps": 5, "threads": 1}),
             (population, {**adam, "shuffle": True, "hold": 3, "seed": 8, "chunk_steps": 5}),
@@ -66,6 +71,7 @@ class NativePopulationFitTest(unittest.TestCase):
         )
         for build, first in cases:
             ours, theirs = build(), build()
+            settings: dict[str, Any]
             for settings in (first, {"momentum": 0.5}, {}):
                 with self.subTest(first=first, settings=settings):
                     native, calls = self.fits(ours, self.inputs, self.targets, **settings)
@@ -98,6 +104,7 @@ class NativePopulationFitTest(unittest.TestCase):
             history, calls = self.fits(model, self.inputs, self.targets)
             self.assertEqual(calls, 0)
             self.assertTrue(history)
+        wrong: dict[str, Any]
         for wrong, error in (({"threads": 0}, ValueError), ({"eta_tau": 0.1}, TypeError), ({"momentum": 2.0}, ValueError),
                              ({"vectorized": True}, TypeError)):
             with self.subTest(wrong), self.assertRaises(error):

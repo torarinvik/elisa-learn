@@ -1,18 +1,28 @@
 """Pack dense expert parameters into owned, disjoint optimizer columns."""
 
+from __future__ import annotations
+
 from array import array
 from itertools import chain
+from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
-def pack_route_parameters(layers, records, router_records, router_models, moments):
+    from .._layers import DenseGLE
+    from .._types import LayerModel, LayerRecord, LentRecord
+
+
+def pack_route_parameters(layers: Sequence[DenseGLE], records: list[LayerRecord], router_records: list[LayerRecord],
+                          router_models: list[LayerModel], moments: tuple[str, ...]) -> LentRecord:
     # Moving an aliased parameter into a private slab would silently break the
     # alias. Check the same state and model buffers the native call will see.
     moving = [record[name] for record in records for name in ("weights", "bias", *moments)]
     owners = {id(value.obj if type(value) is memoryview else value) for value in moving}
     expert_views = {id(value) for record in records for value in record.values() if type(value) is memoryview}
-    seen = set()
+    seen: set[int] = set()
     for record in chain(records, router_records, router_models):
         for value in record.values():
             if type(value) in (array, memoryview) and value:

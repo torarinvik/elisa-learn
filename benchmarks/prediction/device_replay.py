@@ -1,18 +1,29 @@
 """Compare host-supplied and GPU-resident action-conditioned history replay."""
 
+from __future__ import annotations
+
 import argparse
 import json
 from math import isclose
 from random import Random
 from time import perf_counter
+from typing import TYPE_CHECKING, Any, Union
 
 from elisa_learn import SuccessorPredictor
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from elisa_learn._types import Device, Dynamics
+
+    # The frames, the executed actions and the outcomes of each example, step by step.
+    Histories = tuple[list[list[tuple[float, ...]]], list[list[Union[int, None]]], list[list[tuple[float, ...]]]]
+
 WIDTH, FEATURES, BATCH = 12, 8, 16
-TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.75, "tau_r": 0.125}
 
 
-def histories(generator, count, steps, actions):
+def histories(generator: Random, count: int, steps: int, actions: int) -> Histories:
     frames, executed, targets = [], [], []
     for _ in range(count):
         cue = generator.choice((-1.0, 1.0))
@@ -26,15 +37,17 @@ def histories(generator, count, steps, actions):
     return frames, executed, targets
 
 
-def sampled(values, batch, steps):
+def sampled(values: Sequence[Sequence[Any]], batch: list[int] | range,
+            steps: int) -> list[list[int | tuple[float, ...] | None]]:
     return [[values[number][step] for number in batch] for step in range(steps)]
 
 
-def create(device, actions, seed):
+def create(device: Device, actions: int, seed: int) -> SuccessorPredictor:
     return SuccessorPredictor(BATCH, WIDTH, (24, 16), actions, FEATURES, device=device, seed=seed, **TIMING)
 
 
-def audit(device, seed, examples, steps, actions, updates, max_batches):
+def audit(device: Device, seed: int, examples: int, steps: int, actions: int, updates: int,
+          max_batches: int) -> dict[str, Any]:
     random = Random(seed)
     data = histories(random, examples, steps, actions)
     evaluation = histories(random, BATCH, steps, actions)
@@ -44,6 +57,7 @@ def audit(device, seed, examples, steps, actions, updates, max_batches):
                       block=steps, start=True, eta=0.008)
     del warm
 
+    results: dict[str, Any]
     results, weights = {}, []
     for arm in ("host_batches", "device_replay"):
         model = create(device, actions, seed)
@@ -82,7 +96,7 @@ def audit(device, seed, examples, steps, actions, updates, max_batches):
                 max_batch_loss_difference=paired_error, max_parameter_difference=parameter_error, **results)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("metal", "cuda", "rocm"), default="metal")
     parser.add_argument("--seed", type=int, default=73)

@@ -1,4 +1,7 @@
 """CPU budgets for batched filters, trust updates, plan scores and bandit policies."""
+
+from __future__ import annotations
+
 import argparse
 import os
 from array import array
@@ -8,6 +11,7 @@ from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 from elisa_learn import _cpu
@@ -15,22 +19,25 @@ from elisa_learn.estimation import CategoricalFilter, KalmanFilter, MixtureEstim
 from elisa_learn.exploration import LinearBandit, ThompsonSampling, UCB
 from elisa_learn.models import BeliefPlanner, Imagined
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
-def kalman(width, steps=2048):
+
+def kalman(width: int, steps: int = 2048) -> tuple[Callable[[], object], Callable[[], object]]:
     transition = [[0.9 if i == j else 0.01 for i in range(width)] for j in range(width)]
     model = KalmanFilter(transition, [[1.0] + [0.0] * (width - 1)], mean=[0.5] * width,
                          covariance=[2.0] * width, noise=[0.01] * width, observation_noise=[0.25])
     observations = array("d", (float(i % 9) if i % 4 else float("nan") for i in range(steps)))
     scores = array("d", [0.0]) * steps
 
-    def run():
+    def run() -> None:
         model.reset()
         model.filter_into(observations, scores)
 
     return run, lambda: (scores.tolist(), model.belief())
 
 
-def particles(renew, count=1024, steps=512):
+def particles(renew: float, count: int = 1024, steps: int = 512) -> tuple[Callable[[], object], Callable[[], object]]:
     model = ParticleWalk([(i % 4) * 0.01 for i in range(count)], variance=1.0, renew=renew)
     increments = array("d", [0.001]) * (count * steps)
     readings = array("d", [0.25]) * steps
@@ -41,23 +48,23 @@ def particles(renew, count=1024, steps=512):
             lambda: (scores.tolist(), model.guesses))
 
 
-def _transition(states):
+def _transition(states: int) -> list[list[float]]:
     return [[0.75 if row == column else 0.25 / (states - 1) for column in range(states)] for row in range(states)]
 
 
-def categorical(states, steps=16384):
+def categorical(states: int, steps: int = 16384) -> tuple[Callable[[], object], Callable[[], object]]:
     model = CategoricalFilter(_transition(states), [[1.0]] * states, prior=array("d", [1.0] + [0.0] * (states - 1)))
     return (lambda: model.predict(dt=steps)), (lambda: model.belief().probabilities)
 
 
-def categorical_smoothing(states, steps=16384):
+def categorical_smoothing(states: int, steps: int = 16384) -> tuple[Callable[[], object], Callable[[], object]]:
     model = CategoricalFilter(_transition(states), [[0.2, 0.8] if i % 2 else [0.8, 0.2] for i in range(states)])
     codes = array("I", ([0, 1, 2, 1] * ((steps + 3) // 4))[:steps])
     rows = array("d", [0.0]) * (states * steps)
     return (lambda: model.smooth_into(codes, rows)), rows.tolist
 
 
-def mixture(count=4, steps=8192):
+def mixture(count: int = 4, steps: int = 8192) -> tuple[Callable[[], object], Callable[[], object]]:
     random = Random(17)
     likelihoods = array("d", (-random.random() for _ in range(count * steps)))
     scores = array("d", [0.0]) * steps
@@ -65,14 +72,15 @@ def mixture(count=4, steps=8192):
     return model.prepare_combination(likelihoods, scores), lambda: (scores.tolist(), model.trust)
 
 
-def plan_scores(members=4, steps=16, count=128, features=8):
+def plan_scores(members: int = 4, steps: int = 16, count: int = 128,
+                features: int = 8) -> tuple[Callable[[], object], Callable[[], object]]:
     random = Random(7)
 
-    def frame(*shape):
+    def frame(*shape: object) -> memoryview[float]:
         values = array("f", (random.random() for _ in range(prod(shape))))
         return memoryview(values).cast("B").cast("f", shape)
 
-    def predictor():
+    def predictor() -> SimpleNamespace:
         forecast = Imagined(frame(steps, count, features), frame(steps, count, features),
                             frame(steps, count), frame(steps, count))
         return SimpleNamespace(imagine=lambda plans: forecast)
@@ -82,13 +90,15 @@ def plan_scores(members=4, steps=16, count=128, features=8):
     return (lambda: planner.scores_into(plans, scores)), scores.tolist
 
 
-def bandit(kind, steps=16384, arms=16, features=4):
+def bandit(kind: type[LinearBandit] | type[ThompsonSampling] | type[UCB], steps: int = 16384, arms: int = 16,
+           features: int = 4) -> tuple[Callable[[], object], Callable[[], object]]:
     random = Random(3)
     rewards = array("d", (random.random() for _ in range(steps * arms)))
     draws = array("d", (random.random() for _ in range(steps)))
+    settings: dict[str, Any]
     settings, extra = dict(discount=0.98), {}
     if kind is ThompsonSampling:
-        extra = dict(samples=array("d", (random.gauss(0, 1) for _ in rewards)))
+        extra: dict[str, Any] = dict(samples=array("d", (random.gauss(0, 1) for _ in rewards)))
     if kind is LinearBandit:
         settings.update(features=features, drift=0.01)
         extra = dict(contexts=array("d", (random.uniform(-1, 1) for _ in range(steps * features))))
@@ -120,13 +130,13 @@ CONTROLS = (
 WARM_RUNS = 32
 
 
-def first_state(build):
+def first_state(build: Callable[[], tuple[Callable[[], object], Callable[[], Any]]]) -> Sequence[Any]:
     run, state = build()
     run()
     return state()
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=9)
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), default=5)

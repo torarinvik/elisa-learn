@@ -1,10 +1,13 @@
 """Compare world-model output decoding on identical, already computed rates."""
 
+from __future__ import annotations
+
 from array import array
 from random import Random
 from statistics import median
 import sys
 from time import perf_counter_ns, process_time_ns
+from typing import TYPE_CHECKING, Any
 import tracemalloc
 
 from elisa_learn import _cpu
@@ -13,11 +16,17 @@ from elisa_learn.models import WorldModel
 from elisa_learn.models._buffers import columns
 from elisa_learn.objectives import variances
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import FrameType
 
-def profile(operation):
+    from elisa_learn._types import Floats
+
+
+def profile(operation: Callable[[], object]) -> tuple[int, int]:
     calls = 0
 
-    def count(frame, event, function):
+    def count(frame: FrameType | None, event: str, function: Any) -> None:  # noqa: ANN401 - what the interpreter passes
         nonlocal calls
         if event == "c_call" and function.__module__ == _cpu.__name__:
             calls += 1
@@ -37,13 +46,13 @@ def profile(operation):
     return calls, peak
 
 
-def measure(futures, rows=1024, features=8, repeats=9):
+def measure(futures: int, rows: int = 1024, features: int = 8, repeats: int = 9) -> None:
     model = WorldModel(features, actions=2, futures=futures)
     random = Random(22)
     width = model._outputs
     rates = memoryview(array("f", (random.uniform(-4, 4) for _ in range(width * rows))))
 
-    def reference():
+    def reference() -> tuple[Floats, Floats, Floats, Floats]:
         if futures == 1:
             means = columns(rates, width, model.state, features)
             spreads = variances(columns(rates, width, model.state + features, features), model.floor)
@@ -58,7 +67,7 @@ def measure(futures, rows=1024, features=8, repeats=9):
         _cpu.yes_chances(array("f", ended), ended)
         return means, spreads, rewards, ended
 
-    def packed():
+    def packed() -> tuple[Floats, Floats, Floats, Floats]:
         outputs = zeros(rows * features), zeros(rows * features), zeros(rows), zeros(rows)
         if not _cpu.forecast(rates, model._spread_at, model.floor, model._shares, *outputs):
             raise RuntimeError("forecast rejected valid rates")

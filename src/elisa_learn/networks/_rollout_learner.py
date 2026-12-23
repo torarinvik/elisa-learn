@@ -26,9 +26,12 @@ from .._library_calls import in_pieces, lend, quick
 from ._dense_network import _CANCELLED, NetworkError
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Iterable
+    from collections.abc import Callable, Iterable
+
+    from typing_extensions import Buffer, Unpack
 
     from .._reward._environment import NativeEnvironment
+    from .._types import Borrowed, LessonRule
     from ._dense_network import DenseNetwork
 
 _COUNTS: Final = (POINTER(c_uint64), c_size_t)
@@ -75,7 +78,7 @@ SIGNATURES: Final = {
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("rollout_", SIGNATURES, c_int32)
 
 
@@ -85,11 +88,11 @@ def _call(name: str, *arguments: object) -> None:
         raise NetworkError(status, _library_binding.explained(status))
 
 
-def _held(values: array[Any]) -> tuple[Any, int]:
+def _held(values: array[Any]) -> tuple[Borrowed, int]:
     return (_KINDS[values.typecode] * len(values)).from_buffer(values), len(values)
 
 
-def _frames(values: Buffer) -> tuple[Any, int]:
+def _frames(values: Buffer) -> tuple[Borrowed, int]:
     """Lend float32 values for one call. Arrays, the common case, need no view of them first."""
     if type(values) is array and values.typecode == "f":
         return _held(values)
@@ -227,7 +230,7 @@ class RolloutLearner:
         return Rule(*self._timing, eta, weight_decay, carried, second_decay, epsilon, nesterov, moments == 2, self._threads)
 
     def practise(self, environment: NativeEnvironment, rollouts: int, *, steps: int, eta: float, passes: int = 1,
-                 **settings: Any) -> tuple[RolloutReport, ...]:
+                 **settings: Unpack[LessonRule]) -> tuple[RolloutReport, ...]:
         """Act for so many steps and learn from them, again and again, in the library. Returns every rollout's report.
 
         `environment` answers the actions, as in `PolicyTrainer.practise`, and the settings are those of `learn`. There

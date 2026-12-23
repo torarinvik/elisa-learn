@@ -1,10 +1,11 @@
 """Chains of dense latent-equilibrium layers."""
 
+from __future__ import annotations
+
 from array import array
 from dataclasses import dataclass
 from operator import index
-from types import SimpleNamespace
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Literal, SupportsIndex, Union, overload
 from weakref import ref
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
@@ -14,12 +15,29 @@ from ._descent import (_ADAM_STEP_LIMIT, _MOMENTS, _VELOCITY, _check_moments, _d
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
-from ._layers import (DenseGLE, _ACTIVATIONS, _MODEL_FIELDS, _STATE_FIELDS, _borrowed, _cpu_backend,
-                      _host_parts, _latest_change, _layer_checkpoint, _record, _sequence_buffer)
+from ._layers import (DenseGLE, _ACTIVATIONS, _STATE_FIELDS, _borrowed, _cpu_backend, _host_parts, _latest_change,
+                      _layer_checkpoint, _model_options, _record, _sequence_buffer, _templates)
 from ._workflow import NetworkWorkflow
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+    from weakref import ReferenceType
 
-def _recheck_buffers(layer, position):
+    from typing_extensions import Self, Unpack
+
+    from ._descent import AdamClockColumn
+    from ._types import (AdamCount, AlignmentChoice, AlignmentRule, Checkpoint, DescentChoice, DescentRule, Device,
+                         DeviceMetrics, Floats, Integration, LayerModel, LayerRecord, NetworkFrames, Optimizer,
+                         RunResult, RunSettings, StateBuffers, TrainingSettings)
+    from .experts._route_schedule import _ExpertBindingRevision
+
+    # The record of every layer, and what sets the layers apart from plain ones once that has been asked for.
+    Bindings = tuple[list[LayerRecord], list[LayerModel]]
+    # The models are None where the caller left them for later.
+    PendingBindings = tuple[list[LayerRecord], Union[list[LayerModel], None]]
+
+
+def _recheck_buffers(layer: DenseGLE, position: int) -> StateBuffers:
     """Check for resized state or moments on a previously validated dense layer."""
     inputs, outputs, batch = layer.inputs, layer.outputs, layer.batch
     weights, bias = layer.weights, layer.bias
@@ -50,9 +68,9 @@ class _CpuBinding:
     change: int
     dt: float
     layers: tuple[DenseGLE, ...]
-    arguments: tuple[list[dict], Optional[list[dict]]]
+    arguments: PendingBindings
 
-    def prepare_moments(self, adam):
+    def prepare_moments(self, adam: bool) -> list[LayerRecord]:
         """Lend fresh buffers only to this call until native shape validation succeeds."""
         records = prepared = self.arguments[0]
         for position, record in enumerate(records):
@@ -67,7 +85,7 @@ class _CpuBinding:
                     size, velocity, second)
         return prepared
 
-    def install_moments(self, prepared):
+    def install_moments(self, prepared: list[LayerRecord]) -> None:
         """Publish only the records that gained optimizer storage."""
         records = self.arguments[0]
         for position, entry in enumerate(prepared):
@@ -85,11 +103,12 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     __slots__ = ("_expert_binding_watchers",)
 
-    _bound: Optional[_CpuBinding] = None
-    _initial_layout = None
-    _adam_clock = None
+    _bound: _CpuBinding | None = None
+    _initial_layout: tuple[tuple[DenseGLE, ...], int] | None = None
+    _adam_clock: tuple[AdamClockColumn, int] | None = None
+    _expert_binding_watchers: tuple[ReferenceType[_ExpertBindingRevision], ...]
 
-    def __init__(self, layers, *, device="cpu"):
+    def __init__(self, layers: Iterable[DenseGLE], *, device: Device = "cpu") -> None:
         self._layers = tuple(layers)
         if not self._layers:
             raise ValueError("layers must contain at least one DenseGLE")
@@ -112,13 +131,10 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                                     [device_state(layer, state) for layer, state in zip(self._layers, states)],
                                     [_ACTIVATIONS.index(layer.activation) for layer in self._layers])
             # Only these private templates remain on the host: shapes and what never changes.
-            self._layers = tuple(SimpleNamespace(batch=layer.batch, inputs=layer.inputs,
-                                                 outputs=layer.outputs, activation=layer.activation,
-                                                 tau_m=layer.tau_m, tau_r=layer.tau_r, eta_scale=layer.eta_scale)
-                                 for layer in self._layers)
+            self._layers = _templates(self._layers)
 
     @property
-    def _adam_steps(self):
+    def _adam_steps(self) -> int:
         binding = self._adam_clock
         if binding is None:
             return self.__dict__["_adam_steps"]
@@ -126,7 +142,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         return column.values[position]
 
     @_adam_steps.setter
-    def _adam_steps(self, value):
+    def _adam_steps(self, value: int) -> None:
         binding = self._adam_clock
         if binding is not None:
             column, position = binding
@@ -137,17 +153,17 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             self._adam_clock = None
         self.__dict__["_adam_steps"] = value
 
-    def _bind_adam_clock(self, column, position):
+    def _bind_adam_clock(self, column: AdamClockColumn, position: int) -> None:
         if self._adam_clock is not None:
             self._adam_clock[0].valid = False
         self._adam_clock = column, position
 
     @property
-    def device(self):
+    def device(self) -> Device:
         return self._device
 
     @property
-    def device_metrics(self):
+    def device_metrics(self) -> DeviceMetrics | None:
         """GPU execution time and phase times for the last chunk, and the device memory the network's buffers hold
         now, block learning's and Gauss-Newton's included."""
         if self._gpu is None:
@@ -156,13 +172,13 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                 "phase_seconds": self._gpu.phase_seconds}
 
     @property
-    def layers(self):
+    def layers(self) -> tuple[DenseGLE, ...]:
         """Live CPU layers or detached snapshots of the GPU layers."""
         if self._gpu is None:
             return self._layers
         return self.from_state_dict(self.state_dict()).layers
 
-    def reset_state(self):
+    def reset_state(self) -> None:
         """Start a new trajectory with the current weights and biases."""
         self._block_learner.continues = False
         if self._gpu is not None:
@@ -171,7 +187,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             for layer in self._layers:
                 layer.reset_state()
 
-    def _cpu_records(self, moments=()):
+    def _cpu_records(self, moments: tuple[str, ...] = ()) -> tuple[list[LayerRecord], int]:
         # Return the records and the last revision covered by their validation.
         # Unchanged layers still have the constructor's dimensions, independent
         # storage and FP32 moment types. In-place resizing needs a fresh check.
@@ -200,9 +216,9 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         change = _latest_change[0]
         return [_record(layer, state) for layer, state in zip(self._layers, self._validated_state())], change
 
-    def _validated_state(self):
-        states = []
-        seen = set()
+    def _validated_state(self) -> list[StateBuffers]:
+        states: list[StateBuffers] = []
+        seen: set[int] = set()
         batch = self._layers[0].batch
         width = self._layers[0].inputs
         for position, layer in enumerate(self._layers):
@@ -214,9 +230,18 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             width = layer.outputs
         return states
 
-    def run(self, inputs, signals, *, dt, tau_m, tau_r, eta, eta_backward=0.0, weight_decay=0.0, momentum=0.0,
-            nesterov=False, optimizer="sgd", betas=None, epsilon=None, pal_noise=0.0, pal_rate=0.0, pal_decay=None,
-            pal_seed=0, eta_tau=0.0, record_layer=None, threads=None):
+    @overload
+    def run(self, inputs: NetworkFrames, signals: NetworkFrames, *, record_layer: None = None,
+            **settings: Unpack[RunSettings]) -> None: ...
+    @overload
+    def run(self, inputs: NetworkFrames, signals: NetworkFrames, *, record_layer: SupportsIndex,
+            **settings: Unpack[RunSettings]) -> memoryview[float]: ...
+    def run(self, inputs: NetworkFrames, signals: NetworkFrames, *, dt: float, tau_m: float, tau_r: float, eta: float,
+            eta_backward: float = 0.0, weight_decay: float = 0.0, momentum: float = 0.0, nesterov: bool = False,
+            optimizer: Optimizer = "sgd", betas: tuple[float, float] | None = None, epsilon: float | None = None,
+            pal_noise: float = 0.0, pal_rate: float = 0.0, pal_decay: float | None = None, pal_seed: SupportsIndex = 0,
+            eta_tau: float = 0.0, record_layer: SupportsIndex | None = None,
+            threads: SupportsIndex | None = None) -> RunResult:
         """Train on paired sequences of batch matrices, taking one step per pair.
 
         With record_layer set, return a read-only FP32 snapshot with shape
@@ -268,9 +293,18 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                          descent=(optimizer, momentum, nesterov, betas, epsilon),
                          alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
 
-    def train(self, inputs, targets, *, dt, tau_m, tau_r, eta, eta_backward=0.0, weight_decay=0.0, momentum=0.0,
-              nesterov=False, optimizer="sgd", betas=None, epsilon=None, pal_noise=0.0, pal_rate=0.0,
-              pal_decay=None, pal_seed=0, eta_tau=0.0, record_layer=None, vectorized=False, threads=None):
+    @overload
+    def train(self, inputs: NetworkFrames, targets: NetworkFrames, *, record_layer: None = None,
+              **settings: Unpack[TrainingSettings]) -> float: ...
+    @overload
+    def train(self, inputs: NetworkFrames, targets: NetworkFrames, *, record_layer: SupportsIndex,
+              **settings: Unpack[TrainingSettings]) -> tuple[float, memoryview[float]]: ...
+    def train(self, inputs: NetworkFrames, targets: NetworkFrames, *, dt: float, tau_m: float, tau_r: float, eta: float,
+              eta_backward: float = 0.0, weight_decay: float = 0.0, momentum: float = 0.0, nesterov: bool = False,
+              optimizer: Optimizer = "sgd", betas: tuple[float, float] | None = None, epsilon: float | None = None,
+              pal_noise: float = 0.0, pal_rate: float = 0.0, pal_decay: float | None = None,
+              pal_seed: SupportsIndex = 0, eta_tau: float = 0.0, record_layer: SupportsIndex | None = None,
+              vectorized: bool = False, threads: SupportsIndex | None = None) -> RunResult:
         """Train on targets and return pre-update mean squared error.
 
         With record_layer set, return (mean_loss, trajectory). An empty
@@ -290,12 +324,19 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                          weight_decay=weight_decay, descent=(optimizer, momentum, nesterov, betas, epsilon),
                          alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
 
-    def _models(self, dt, eta_tau=0.0):
+    def _models(self, dt: float, eta_tau: float = 0.0) -> list[LayerModel]:
         """One model per layer for the CPU backend, or none when every layer is plain."""
         return ([] if all(layer.is_plain for layer in self._layers)
                 else [layer._model(dt, eta_tau) for layer in self._layers])
 
-    def _cpu_bindings(self, dt, *, defer_models=False, recheck=False, moments=()):
+    @overload
+    def _cpu_bindings(self, dt: float, *, defer_models: Literal[False] = False, recheck: bool = False,
+                      moments: tuple[str, ...] = ()) -> Bindings: ...
+    @overload
+    def _cpu_bindings(self, dt: float, *, defer_models: bool, recheck: bool = False,
+                      moments: tuple[str, ...] = ()) -> PendingBindings: ...
+    def _cpu_bindings(self, dt: float, *, defer_models: bool = False, recheck: bool = False,
+                      moments: tuple[str, ...] = ()) -> PendingBindings:
         """The layer records and models a native call borrows, refreshed on buffer or setting changes.
 
         A change elsewhere only requires checking each layer's revision.
@@ -323,7 +364,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         self._bound = _CpuBinding(change, dt, layers, bound)
         return bound
 
-    def _retime_bindings(self, cached, change, dt, defer_models):
+    def _retime_bindings(self, cached: _CpuBinding, change: int, dt: float, defer_models: bool) -> PendingBindings:
         # Dense records contain no step duration. Recheck resizable buffers
         # and time constants before publishing a new validated duration.
         records, models = cached.arguments
@@ -346,25 +387,29 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         self._bound = _CpuBinding(change, dt, self._layers, bound)
         return bound
 
-    def _settled(self, dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment, eta_tau):
+    def _settled(self, dt: float, tau_m: float, tau_r: float, eta: float, eta_backward: float, weight_decay: float,
+                 descent: DescentChoice, alignment: AlignmentChoice,
+                 eta_tau: float) -> tuple[Integration, AlignmentRule, DescentRule, float]:
         """What a call's settings come to, once they are known to be sound: the numbers that every step takes, the
         settings of alignment and of descent, and the rate of the time constants."""
-        _, *integration = _step_parameters(1, dt, tau_m, tau_r, eta)
+        _, dt, tau_m, tau_r, eta = _step_parameters(1, dt, tau_m, tau_r, eta)
         eta_tau = _eta_scale(eta_tau, "eta_tau")
-        integration.append(_finite_fp32(eta_backward, "eta_backward"))
-        integration.append(_weight_keep(integration[3], weight_decay))
-        descent = _descent(*descent, self._adam_steps)
-        alignment = _alignment(*alignment, self._steps)
+        eta_backward = _finite_fp32(eta_backward, "eta_backward")
+        integration = dt, tau_m, tau_r, eta, eta_backward, _weight_keep(eta, weight_decay)
+        rule = _descent(*descent, self._adam_steps)
+        noise = _alignment(*alignment, self._steps)
         if self._gpu is not None:
             for layer in self._layers:
-                _check_time_constants(layer, integration[0])
-        return integration, alignment, descent, eta_tau
+                _check_time_constants(layer, dt)
+        return integration, noise, rule, eta_tau
 
-    def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
-             threads=None, eta_backward=0.0, weight_decay=0.0, descent=("sgd", 0.0, False, None, None),
-             alignment=(0.0, 0.0, None, 0), eta_tau=0.0):
+    def _run(self, inputs: NetworkFrames, values: NetworkFrames, values_name: str, dt: float, tau_m: float,
+             tau_r: float, eta: float, record_layer: SupportsIndex | None, *, vectorized: bool = False,
+             threads: SupportsIndex | None = None, eta_backward: float = 0.0, weight_decay: float = 0.0,
+             descent: DescentChoice = ("sgd", 0.0, False, None, None), alignment: AlignmentChoice = (0.0, 0.0, None, 0),
+             eta_tau: float = 0.0) -> RunResult:
         supervised = values_name == "targets"
-        integration, alignment, (momentum, nesterov, adam), eta_tau = self._settled(
+        integration, noise, (momentum, nesterov, adam), eta_tau = self._settled(
             dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment, eta_tau)
         layer_count = len(self._layers)
         recorded_index = layer_count
@@ -388,7 +433,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                 self._validated_state()
             if supervised:
                 raise ValueError("targets must contain at least one frame")
-            return None if record_layer is None else memoryview(array("f")).toreadonly()
+            nothing = memoryview(array("f")).toreadonly()
+            return None if record_layer is None else nothing  # type: ignore[return-value]  # FP32, as its array
 
         recorded_width = 0 if record_layer is None else self._layers[recorded_index].outputs
         stride = batch * recorded_width
@@ -398,19 +444,20 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         if self._gpu is not None:
             self._start_moments(moments)
             loss = self._gpu.run(frames, incoming, trajectory, recorded_index, batch, steps,
-                                 supervised, integration, alignment, (momentum, nesterov, adam), eta_tau)
+                                 supervised, integration, noise, (momentum, nesterov, adam), eta_tau)
         else:
             _cpu = _cpu_backend()
             workers = _thread_count(threads)
             # Binding follows input iteration, which can edit layer buffers.
             # Learned time rates belong to a call, never to the shared binding.
             records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)
-            if eta_tau:
+            if eta_tau or models is None:
                 models = self._models(integration[0], eta_tau)
             binding = self._bound
+            assert binding is not None  # _cpu_bindings has made one
             prepared = binding.prepare_moments(adam["stepping"]) if moments else records
             arguments = (prepared, models, frames, incoming, trajectory, recorded_index,
-                         batch, steps, *integration, momentum, nesterov, adam, alignment)
+                         batch, steps, *integration, momentum, nesterov, adam, noise)
             if supervised:
                 loss = _cpu.train_sequence(*arguments, vectorized, workers)
                 valid = loss != -1.0
@@ -425,12 +472,12 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         self._adam_steps += steps if adam["stepping"] else 0
         self._block_learner.continues = False
         if record_layer is None:
-            return loss
+            return loss  # type: ignore[return-value]  # one network has one loss
         captured = memoryview(trajectory).toreadonly().cast("B").cast(
             "f", (steps, batch, recorded_width))
-        return (loss, captured) if supervised else captured
+        return (loss, captured) if supervised else captured  # type: ignore[return-value]  # one network has one loss
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401 - what the attribute takes
         if name == "_layers" and getattr(self, "_expert_binding_watchers", None) is not None:
             for layer in self._layers:
                 layer._unwatch_network_bindings(self)
@@ -442,7 +489,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         else:
             object.__setattr__(self, name, value)
 
-    def _watch_expert_bindings(self, revision):
+    def _watch_expert_bindings(self, revision: _ExpertBindingRevision) -> None:
         watchers = getattr(self, "_expert_binding_watchers", None)
         target = ref(revision)
         if watchers is None:
@@ -453,13 +500,13 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         watchers = tuple(live for live in watchers if live() is not None)
         self._expert_binding_watchers = watchers if target in watchers else (*watchers, target)
 
-    def _publish_expert_binding_change(self, change):
+    def _publish_expert_binding_change(self, change: int) -> None:
         for watcher in self._expert_binding_watchers:
             revision = watcher()
             if revision is not None:
                 revision.mark = change
 
-    def _replace_cpu_layers(self, other):
+    def _replace_cpu_layers(self, other: MultilayerGLE) -> None:
         # Both caches own the previous layers. Only the incoming constructor
         # checks can be reused, subject to the usual revision and size checks.
         watched = getattr(self, "_expert_binding_watchers", None) is not None
@@ -469,13 +516,13 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         if not watched:
             self._layers[0]._bindings_changed()
 
-    def _take_over(self, other):
+    def _take_over(self, other: MultilayerGLE) -> None:
         """Become the CPU network `other`, whose layers may have other widths."""
         self._replace_cpu_layers(other)
         self._steps, self._adam_steps = other._steps, other._adam_steps
         self._block_learner = BlockLearner(self)
 
-    def _start_moments(self, names):
+    def _start_moments(self, names: tuple[str, ...]) -> None:
         """Give every layer zero moments `names` where the network keeps none yet."""
         if not names:
             return
@@ -491,11 +538,11 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         restored = type(self).from_state_dict(checkpoint, device=self._device)
         self._layers, self._gpu = restored._layers, restored._gpu
 
-    def state_dict(self):
+    def state_dict(self) -> Checkpoint:
         """Return detached Python data containing parameters and all dynamic state."""
         return self._checkpoint(list)
 
-    def _checkpoint(self, detach):
+    def _checkpoint(self, detach: Callable[[Floats], object]) -> Checkpoint:
         """The parameters and state, each buffer detached by `detach` as `_layer_checkpoint` describes."""
         if self._gpu is not None:
             parts = self._gpu.snapshot()
@@ -505,15 +552,14 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                 "layers": [_layer_checkpoint(layer, state, detach) for layer, state in zip(self._layers, parts)]}
 
     @classmethod
-    def from_state_dict(cls, checkpoint, *, device="cpu"):
+    def from_state_dict(cls, checkpoint: Checkpoint, *, device: Device = "cpu") -> Self:
         """Create an independent network from a checkpoint produced by state_dict."""
         if checkpoint["version"] != 1:
             raise ValueError("unsupported checkpoint version")
         layers = []
         for position, state in enumerate(checkpoint["layers"]):
             layer = DenseGLE(state["batch"], state["inputs"], state["outputs"],
-                             state["weights"], bias=state["bias"],
-                             **{name: state[name] for name in _MODEL_FIELDS if name in state})
+                             state["weights"], bias=state["bias"], **_model_options(state))
             for name in (*_STATE_FIELDS[2:], *(("error_slope",) if "error_slope" in state else ()),
                          *(("time_state",) if "time_state" in state else ())):
                 buffer = getattr(layer, name)
@@ -526,6 +572,6 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         return network
 
 
-def _adam_count(adam_steps):
+def _adam_count(adam_steps: int) -> AdamCount:
     """A checkpoint's count of Adam steps, which it lists only once the network has taken some."""
     return {"adam_steps": adam_steps} if adam_steps else {}

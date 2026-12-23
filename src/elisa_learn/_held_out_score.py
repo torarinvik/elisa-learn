@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from ctypes import c_double, c_int64
 from operator import index
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, SupportsIndex, Union
 
 from ._data._datasets import final_rates
 from ._metrics import balanced_accuracy, cross_entropy, roc_auc, top_k_accuracy
@@ -15,6 +15,15 @@ from ._scored_values import integers, packed
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
     from ctypes import Array
+
+    from typing_extensions import Unpack
+
+    from ._population_fit import PopulationFitting
+    from ._types import HeldTiming, Labels, Measurable, NetworkFrames, PopulationFrames
+    from ._workflow import NetworkWorkflow
+
+    # One answer for each row: a label, or a row of targets.
+    Answers = Union[Labels, Measurable]
 
 # The library's number for each measure, and whether it compares rows with labels.
 _MEASURES: Final = {"accuracy": (1, True), "top_k_accuracy": (1, True), "balanced_accuracy": (2, True),
@@ -40,14 +49,21 @@ class HeldOutScore:
     the last batch. For a population, `inputs` and `answers` hold one entry
     per network.
     """
+    measure: str
+    hold: int
+    k: int
+    floor: float
 
-    def __init__(self, measure: str, inputs: Any, answers: Any, *, hold: int = 1, k: int = 1, floor: float = 1e-12) -> None:
+    def __init__(self, measure: str, inputs: NetworkFrames | PopulationFrames, answers: Answers | Iterable[Answers], *,
+                 hold: SupportsIndex = 1, k: SupportsIndex = 1, floor: float = 1e-12) -> None:
         if measure not in _MEASURES:
             raise ValueError(f"unknown measure {measure!r}; choose one of {', '.join(_MEASURES)}")
         self.measure, self.hold, self.k, self.floor = measure, index(hold), index(k), float(floor)
         if self.hold < 1 or self.k < 1:
             raise ValueError("hold and k must be at least 1")
-        self._inputs, self._answers = inputs, answers
+        # One network's, or one entry for each network of a population: `prepare` hears which.
+        self._inputs: Any = inputs
+        self._answers: Any = answers
         self._packed: tuple[array[float], Array[c_int64], Array[c_double]] | None = None
 
     def __repr__(self) -> str:
@@ -91,7 +107,7 @@ class HeldOutScore:
             raise RuntimeError("the score was not prepared for a network")
         return self._packed
 
-    def _rate(self, rates: Any, answers: Any, steps: int) -> float:
+    def _rate(self, rates: memoryview[float], answers: Sequence[Any], steps: int) -> float:
         rows = final_rates(rates, steps, len(answers))
         if self.measure in ("accuracy", "top_k_accuracy"):
             return top_k_accuracy(rows, answers, self.k)
@@ -103,31 +119,33 @@ class HeldOutScore:
         measure, sign = measures[self.measure]
         return sign * measure(rows, answers)
 
-    def of_network(self, network: Any, *, repeat: int = 1, **timing: Any) -> float:
+    def of_network(self, network: NetworkWorkflow, *, repeat: int = 1, **timing: Unpack[HeldTiming]) -> float:
         """The score of one network, for a fit whose passes the library does not take."""
         rates = network.predict(self._inputs, from_rest=True, repeat=repeat, **timing)
         return self._rate(rates, self._answers, self.hold * repeat)
 
-    def of_population(self, population: Any, *, repeat: int = 1, **timing: Any) -> Sequence[float]:
+    def of_population(self, population: PopulationFitting, *, repeat: int = 1,
+                      **timing: Unpack[HeldTiming]) -> Sequence[float]:
         """The score of each network of a population, for a fit whose passes the library does not take."""
         rates = population.predict(self._inputs, from_rest=True, repeat=repeat, **timing)
         return [self._rate(own, wanted, self.hold * repeat) for own, wanted in zip(rates, self._answers)]
 
 
-def _separate(inputs: Any) -> list[Any]:
+def _separate(inputs: PopulationFrames) -> list[Any]:
     """Each network's frames, from one buffer for all of them or from one for each."""
     try:
-        view = memoryview(inputs)
+        view = memoryview(inputs)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
-        return list(inputs)
-    if view.ndim != 4 or not view.nbytes:
+        return list(inputs)  # type: ignore[arg-type]  # what is no buffer is iterable
+    if view.ndim != 4 or not view.nbytes or view.shape is None:
         return view.tolist()
     flat = memoryview(view.tobytes())
     size = len(flat) // view.shape[0]
-    return [flat[first:first + size].cast(view.format, view.shape[1:]) for first in range(0, len(flat), size)]
+    return [flat[first:first + size].cast(view.format, view.shape[1:])  # type: ignore[call-overload]  # its own format
+            for first in range(0, len(flat), size)]
 
 
-def _extend_labels(labels: list[int], given: Iterable[int], classes: int) -> int:
+def _extend_labels(labels: list[int], given: Labels, classes: int) -> int:
     own = list(integers(given))
     for position, label in enumerate(own):
         if not 0 <= label < classes:
@@ -136,7 +154,7 @@ def _extend_labels(labels: list[int], given: Iterable[int], classes: int) -> int
     return len(own)
 
 
-def _extend_targets(targets: array[float], given: Any, width: int) -> int:
+def _extend_targets(targets: array[float], given: Measurable, width: int) -> int:
     own = packed(given, "answers")
     if own.width != width:
         raise ValueError(f"every row of answers must hold {width} values")

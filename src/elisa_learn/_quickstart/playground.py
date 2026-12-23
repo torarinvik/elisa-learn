@@ -1,37 +1,45 @@
 """Run the quickstart on loopback, or export a self-contained recorded preview."""
 
+from __future__ import annotations
+
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
+from typing import TYPE_CHECKING
 import json
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from .delayed_reward import MAX_EPISODES, MAX_WAIT, Settings, compare
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-def _json(value):
+    from .delayed_reward import Report
+
+
+def _json(value: object) -> str:
     return json.dumps(value, allow_nan=False, separators=(",", ":"))
 
 
-def _page(recorded=None):
-    assets = files(__package__).joinpath("assets")
+def _page(recorded: list[Report] | None = None) -> str:
+    assets = files(__package__).joinpath("assets")  # type: ignore[arg-type]  # as this module is one of a package
     return (assets.joinpath("index.html").read_text(encoding="utf-8")
             .replace("/* STYLES */", assets.joinpath("playground.css").read_text(encoding="utf-8"))
             .replace("/* SCRIPT */", assets.joinpath("playground.js").read_text(encoding="utf-8"))
             .replace("/* RECORDINGS */", _json(recorded)))
 
 
-def export(path):
+def export(path: Path) -> None:
     """Embed real CPU runs for every delay, with curves that can be inspected offline."""
     runs = [compare(Settings(delay=delay, episodes=MAX_EPISODES)) for delay in range(MAX_WAIT + 1)]
     for report in runs:
-        del report["training_seconds"]
+        del report["training_seconds"]  # type: ignore[misc]  # how long a recorded run took tells nothing
     with path.open("x", encoding="utf-8") as output:
         output.write(_page(runs))
 
 
-def _settings(query):
+def _settings(query: str) -> Settings:
     fields = {"delay": int, "episodes": int, "trace_decay": float, "seed": int}
     raw = parse_qs(query, strict_parsing=True, max_num_fields=len(fields), keep_blank_values=True)
     if set(raw) != fields.keys() or any(len(values) != 1 for values in raw.values()):
@@ -39,11 +47,19 @@ def _settings(query):
     return Settings(**{field: convert(raw[field][0]) for field, convert in fields.items()})
 
 
-def serve(*, open_browser):
+class _Server(ThreadingHTTPServer):
+    """The playground's server, with the address it is reached by."""
+
+    address: str
+
+
+def serve(*, open_browser: bool) -> None:
     page = _page().encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
+        server: _Server
+
+        def do_GET(self) -> None:
             if self.headers.get("Host") != self.server.address:
                 self._reply(HTTPStatus.FORBIDDEN, b"Use the local address printed by Elisa Learn.", "text/plain")
                 return
@@ -55,7 +71,7 @@ def serve(*, open_browser):
             else:
                 self._reply(HTTPStatus.NOT_FOUND, b"Page not found.", "text/plain")
 
-        def _run(self, query):
+        def _run(self, query: str) -> None:
             try:
                 result = compare(_settings(query))
             except ValueError as error:
@@ -65,7 +81,7 @@ def serve(*, open_browser):
             else:
                 self._reply(HTTPStatus.OK, _json(result).encode(), "application/json")
 
-        def _reply(self, status, content, mime_type):
+        def _reply(self, status: HTTPStatus, content: bytes, mime_type: str) -> None:
             self.send_response(status)
             self.send_header("Content-Type", f"{mime_type}; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
@@ -76,10 +92,10 @@ def serve(*, open_browser):
             self.end_headers()
             self.wfile.write(content)
 
-        def log_message(self, format, *args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with _Server(("127.0.0.1", 0), Handler) as server:
         server.address = f"127.0.0.1:{server.server_port}"
         url = f"http://{server.address}/"
         print(f"Elisa Learn playground at {url} · Ctrl+C to stop", flush=True)

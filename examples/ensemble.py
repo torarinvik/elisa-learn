@@ -1,8 +1,15 @@
 """Train an ensemble of differently seeded networks together and average their votes."""
+
+from __future__ import annotations
+
 import argparse
+from typing import TYPE_CHECKING
 
 from elisa_learn import (GLEPopulation, accuracy, available_devices, final_rates, one_hot, present,
                                       split, standardize, two_moons)
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
 
 
 MEMBERS = 8
@@ -10,7 +17,7 @@ CLASSES = 2
 BATCH_SIZE = 16
 # Each batch of samples is held for this many steps, so the networks settle on it.
 HOLD_STEPS = 10
-DYNAMICS = {"dt": .2, "tau_m": .5, "tau_r": .5}
+DYNAMICS: Dynamics = {"dt": .2, "tau_m": .5, "tau_r": .5}
 
 
 def averaged(rows_per_member: list[list[list[float]]]) -> list[list[float]]:

@@ -20,6 +20,8 @@ from .._layers import _cpu_backend
 from ._successor import _action_coefficients
 
 if TYPE_CHECKING:
+    from typing_extensions import Buffer
+
     from ._successor import SuccessorPredictor
 
 _EMPTY: Final = array("d")
@@ -100,8 +102,8 @@ class _Correction:
         if status:
             _checked(status)
 
-    def forecast_one(self, hidden: array[float], rates: array[float], action: int, means: array[float],
-                     variance: array[float]) -> None:
+    def forecast_one(self, hidden: array[float], rates: array[float], action: int, means: Buffer,
+                     variance: Buffer) -> None:
         if hidden.typecode == "f":
             hidden, rates = array("d", hidden), array("d", rates)
         status = _cpu_backend().correction_predict_one(self.counts, self.values, hidden, rates, action, means, variance)
@@ -260,7 +262,7 @@ class SuccessorAdapter:
         if actions is None:
             return self._all_actions
         try:
-            return array("Q", actions)
+            return array("Q", actions)  # type: ignore[arg-type]  # an array takes what has an index
         except OverflowError as error:
             raise ValueError("action index is outside the adapter's catalog") from error
 
@@ -292,12 +294,13 @@ class SuccessorAdapter:
 
     def predict_packed(self, snapshot: SuccessorSnapshot | None = None, *,
                        actions: Iterable[SupportsIndex] | None = None,
-                       uncertainty: bool = True) -> tuple[memoryview, memoryview | None]:
+                       uncertainty: bool = True) -> tuple[memoryview[float], memoryview[float] | None]:
         """Return read-only FP64 features and optional variances, capturing current rates by default."""
         # Freeze the activity before consuming a potentially stateful action iterator.
         activity = self._live() if snapshot is None else self._packed(snapshot)
         means, variances = self._forecast(activity, self._menu(actions), True, uncertainty)
-        return memoryview(means).toreadonly(), memoryview(variances).toreadonly() if uncertainty else None
+        return (memoryview(means).toreadonly(),  # type: ignore[return-value]  # both hold FP64
+                memoryview(variances).toreadonly() if uncertainty else None)
 
     def predict_into(self, means: array[float] | None, variances: array[float] | None = None, *,
                      snapshot: SuccessorSnapshot | None = None,

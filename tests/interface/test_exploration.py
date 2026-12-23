@@ -1,5 +1,7 @@
 """The exploration classes against the C library, from the same seeds. Run it with `make test-library`."""
 
+from __future__ import annotations
+
 import tempfile
 import unittest
 from array import array
@@ -29,7 +31,7 @@ from elisa_learn.exploration import (
 
 LIBRARY = next(Path(elisa_learn.__file__).parent.glob("_library.*"), None)
 ARMS, FEATURES, STEPS = 5, 3, 300
-WEIGHTS = dict(zip(IntrinsicReward.SOURCES, (1.0, 2.0, 0.5, 0.25, 0.125, 1.5)))
+WEIGHTS: dict[str, Any] = dict(zip(IntrinsicReward.SOURCES, (1.0, 2.0, 0.5, 0.25, 0.125, 1.5)))
 
 
 class Rule(Structure):
@@ -37,7 +39,7 @@ class Rule(Structure):
         "discount", "cost_limit", "confidence", "variance", "prior", "drift")), ("kind", c_uint32), ("reserved", c_uint32)]
 
 
-def lent(values: array) -> tuple[Any, c_size_t]:
+def lent(values: array[float]) -> tuple[Any, c_size_t]:
     """An array as the library takes it: a pointer and a length."""
     return byref(c_char.from_buffer(values)), c_size_t(len(values))
 
@@ -52,21 +54,21 @@ class ExplorationTest(unittest.TestCase):
     def call(self, name: str, *values: Any) -> None:
         self.assertEqual(getattr(self.library, f"elisa_learn_{name}")(*values), 0, name)
 
-    def begin(self, kind: int, features: int, **settings: float) -> array:
+    def begin(self, kind: int, features: int, **settings: float) -> array[float]:
         size = self.library.elisa_learn_bandit_cells(c_uint64(ARMS), c_uint64(features))
         cells = array("d", bytes(8 * size))
         self.call("bandit_begin", *lent(cells), c_uint64(ARMS), c_uint64(features),
                   byref(Rule(kind=kind, **settings)), c_uint64(5))
         return cells
 
-    def chosen(self, cells: array, context: Sequence[float]) -> int:
+    def chosen(self, cells: array[float], context: Sequence[float]) -> int:
         arm = c_uint32()
         self.call("bandit_choose", *lent(cells), *(lent(array("d", context)) if context else (None, c_size_t(0))),
                   None, c_size_t(0), byref(arm), c_size_t(1))
         return arm.value
 
     def test_bandits_choose_and_learn_as_the_library_does(self) -> None:
-        common = {"discount": 0.99, "cost_limit": 0.6}
+        common: dict[str, Any] = {"discount": 0.99, "cost_limit": 0.6}
         for policy, cells in (
                 (UCB(ARMS, confidence=1.5, seed=5, **common), self.begin(1, 0, confidence=1.5, **common)),
                 (ThompsonSampling(ARMS, seed=5, **common), self.begin(2, 0, **common)),

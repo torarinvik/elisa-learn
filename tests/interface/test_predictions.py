@@ -18,16 +18,20 @@ from ctypes import (
 )
 from pathlib import Path
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import SuccessorPredictor
 from elisa_learn._library_binding import lent, library
 from elisa_learn._prediction import _successor_adaptation
 from elisa_learn.networks._native_fit import dense_network_of
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+    from elisa_learn.networks import DenseNetwork
+
 HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_predictions.h"
 KINDS = {"uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "double *": "LP_c_double", "const char *": "c_char_p"}
-TIMING = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
 BATCH, STEPS, INPUTS, ACTIONS, FEATURES = 3, 7, 2, 3, 2
 LETTERS = {"Q": c_uint64, "I": c_uint32, "f": c_float, "d": c_double}
 
@@ -51,7 +55,7 @@ def borrowed(values: array[Any]) -> tuple[Any, c_size_t]:
     return pointer, c_size_t(count)
 
 
-def learn(network: Any, rule: Rule, plan: Plan, arrays: Iterable[array[Any]]) -> float:
+def learn(network: DenseNetwork, rule: Rule, plan: Plan, arrays: Iterable[array[Any]]) -> float:
     """One call of `elisa_learn_successor_learn`, whose last arrays are the observations and what follows them."""
     call = library().elisa_learn_successor_learn
     call.restype = c_int32
@@ -90,7 +94,7 @@ class LearningTest(unittest.TestCase):
                 with self.subTest(descriptors=descriptors, options=options):
                     predictor = SuccessorPredictor(BATCH, INPUTS, (5,), ACTIONS, FEATURES, seed=6,
                                                    action_descriptors=descriptors, **TIMING)
-                    train = {"eta": 0.01, "encoded_actions": True, **options}
+                    train: dict[str, Any] = {"eta": 0.01, "encoded_actions": True, **options}
                     predictor.train_blocks(frames, codes, wanted, **train)
                     native = dense_network_of(predictor.network)
                     rule = Rule(**TIMING, eta=0.01, momentum=0.9, second_decay=0.999, epsilon=1e-8, adam=1)

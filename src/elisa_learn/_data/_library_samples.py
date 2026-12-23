@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING, Any, Final
 from .. import _library_binding
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
+
+    from .._types import Seed
 
 _REALS: Final = (POINTER(c_double), c_size_t)
 _FRAMES: Final = (POINTER(c_float), c_size_t)
@@ -45,7 +47,7 @@ _KINDS: Final = {"d": c_double, "f": c_float, "I": c_uint32, "Q": c_uint64}
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("", SIGNATURES, c_int32)
 
 
@@ -67,7 +69,7 @@ def zeros(kind: str, count: int) -> array[Any]:
     return array(kind, [0]) * count
 
 
-def generator_state(seed: Any) -> array[int]:
+def generator_state(seed: Seed) -> array[int]:
     """Where `random.Random(seed)` starts, for any seed it takes."""
     return array("I", Random(seed).getstate()[1])
 

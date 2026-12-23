@@ -1,38 +1,61 @@
 """Saving, copying, inference and epoch loops for a network, on any device."""
+
+from __future__ import annotations
+
 from array import array
 from functools import partial
 from io import BytesIO
 import json
-from math import inf, isfinite
+from math import isfinite
 from operator import index
 import os
 from pathlib import Path
 from time import perf_counter
+from typing import TYPE_CHECKING, Any, SupportsIndex, Union, cast
 
 from ._arguments import _eta_scale, _plasticity, _thread_count
 from ._held_out_score import HeldOutScore
-from ._layers import _cpu_backend, _shuffle_words
+from ._history import FitHistory, _fit_history, _min_delta, _progress, _sets_best, _waited
+from ._layers import _cpu_backend, _model_options, _shuffle_words
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+
+    from typing_extensions import Self, Unpack
+
+    from ._gpu_training._gpu import GPUTraining
+    from ._layers import DenseGLE
+    from ._network import MultilayerGLE
+    from ._types import (Activation, Checkpoint, Device, Dynamics, FilePath, FitPlan, Initialization, LayerOptions,
+                         NetworkFrames, NetworkStep, Floats, PopulationStep, RunSettings, Schedule, Timing,
+                         TrainingSettings)
+    from .networks._between_passes import BetweenPasses
+
+    # What a fit has between its passes: the passes, the schedule, the callback, the score, the paths of the checkpoint and
+    # of the whole fit, and whether it prints a line for each pass.
+    Between = tuple[int, Union[Schedule, None], Union[Callable[[int, Any], object], None],
+                    Union[Callable[[Any], Any], HeldOutScore, None], Union[FilePath, None], Union[FilePath, None], bool]
 
 # The methods of a network or a population that a fit goes by.
 _FITTED_BY = frozenset({"train", "evaluate", "reset_state", "save", "state_dict", "state_dicts", "load_state_dict",
                         "load_state_dicts"})
 
 
-def _frames(values, batch, width, name):
+def _frames(values: NetworkFrames, batch: int, width: int, name: str) -> tuple[Floats, int]:
     """A sequence of frames as one flat FP32 buffer and its step count."""
     from . import _sequence_buffer
     packed = _sequence_buffer(values, batch, width, name)
     return packed, len(packed) // (batch * width)
 
 
-def _frame_storage(count):
+def _frame_storage(count: int) -> BytesIO:
     storage = BytesIO()
     storage.seek(count * array("f").itemsize - 1)
     storage.write(b"\0")
     return storage
 
 
-def _chunk(packed, first, last, batch, width, repeat=1):
+def _chunk(packed: Floats, first: int, last: int, batch: int, width: int, repeat: int = 1) -> memoryview[float]:
     """Frames first to last of a flat sequence whose frames each count `repeat` times, shaped as `train` takes them.
 
     Without repetition the chunk is a view of the sequence; with it, a
@@ -50,7 +73,7 @@ def _chunk(packed, first, last, batch, width, repeat=1):
     return memoryview(expanded.getvalue()).cast("f", (last - first, batch, width))
 
 
-def _repeat(repeat):
+def _repeat(repeat: SupportsIndex) -> int:
     """How many steps each given frame lasts, at least one."""
     repeat = index(repeat)
     if repeat < 1:
@@ -58,7 +81,7 @@ def _repeat(repeat):
     return repeat
 
 
-def _shuffle_order(blocks, seed):
+def _shuffle_order(blocks: int, seed: int) -> array[int]:
     """One native permutation shared by all inputs and targets in this pass."""
     order = array("Q", [0]) * blocks
     backend, magnitude = _cpu_backend(), abs(seed)
@@ -71,7 +94,8 @@ def _shuffle_order(blocks, seed):
     return order
 
 
-def _shuffled_chunk(inputs, targets, order, first, last, batch, widths, hold, repeat):
+def _shuffled_chunk(inputs: Floats, targets: Floats, order: array[int], first: int, last: int, batch: int,
+                    widths: tuple[int, int], hold: int, repeat: int) -> tuple[memoryview[float], memoryview[float]]:
     input_width, output_width = widths
     count = last - first
     frames = _frame_storage(count * batch * input_width)
@@ -84,7 +108,9 @@ def _shuffled_chunk(inputs, targets, order, first, last, batch, widths, hold, re
             memoryview(wanted.getvalue()).cast("f", (count, batch, output_width)))
 
 
-def _shuffled_population(inputs, targets, order, first, last, batch, widths, hold, repeat):
+def _shuffled_population(inputs: Sequence[Floats], targets: Sequence[Floats], order: array[int], first: int, last: int,
+                         batch: int, widths: tuple[int, int], hold: int,
+                         repeat: int) -> tuple[memoryview[float], memoryview[float]]:
     """Gather each network directly into its slice of the two packed training buffers."""
     input_width, output_width = widths
     count, networks = last - first, len(inputs)
@@ -102,7 +128,7 @@ def _shuffled_population(inputs, targets, order, first, last, batch, widths, hol
             memoryview(wanted.getvalue()).cast("f", (networks, count, batch, output_width)))
 
 
-def _fitting_threads(settings, count):
+def _fitting_threads(settings: PopulationStep, count: Callable[[SupportsIndex | None], int]) -> int | None:
     """The threads `count` gives a fit's `threads` setting, or None for one it refuses, which `train` then reports."""
     try:
         return count(settings.get("threads"))
@@ -110,86 +136,15 @@ def _fitting_threads(settings, count):
         return None
 
 
-def _fit_history(fitted):
-    """The FitHistory of the passes the library took."""
-    history = FitHistory()
-    history.extend(fitted.losses)
-    history.validation, history.seconds = list(fitted.validation), list(fitted.seconds)
-    history.best_epoch, history.scores = fitted.best_epoch, list(fitted.scores)
-    return history
-
-
-def _waited(history):
-    """How many passes have gone by since the best one."""
-    return len(history) - (0 if history.best_epoch is None else history.best_epoch + 1)
-
-
-def _edges(network):
+def _edges(network: NetworkWorkflow) -> tuple[int, int, int]:
     """The batch, the input width and the output width of a network."""
     first, last = network._layers[0], network._layers[-1]
     return first.batch, first.inputs, last.outputs
 
 
-def _shape(network):
+def _shape(network: NetworkWorkflow) -> list[tuple[int, int, int, Activation]]:
     """Each layer's batch, widths and activation."""
     return [(layer.batch, layer.inputs, layer.outputs, layer.activation) for layer in network._layers]
-
-
-def _progress(epoch, epochs, history):
-    """One line with a pass's training loss, its validation loss and score when `fit` has them, and its time."""
-    line = f"epoch {epoch + 1}/{epochs}: loss {history[-1]:.6g}"
-    line += f", validation {history.validation[-1]:.6g}" if history.validation else ""
-    line += f", score {history.scores[-1]:.6g}" if history.scores else ""
-    return line + f", {history.seconds[-1]:.3g} s"
-
-
-def _sets_best(history, mean=float, min_delta=0.0):
-    """Whether the latest pass is a new best: the first, or one that beats the best pass by more than `min_delta`.
-
-    A pass is better for a higher score where `fit` has one, else for a
-    lower validation loss. `mean` turns one pass's entry into one number,
-    so a population's entries, one number per network, compare by their
-    mean.
-    """
-    entries, sign = (history.scores, 1.0) if history.scores else (history.validation, -1.0)
-    best = -inf if history.best_epoch is None else sign * mean(entries[history.best_epoch]) + min_delta
-    return sign * mean(entries[-1]) > best
-
-
-def _min_delta(min_delta):
-    """min_delta as a float, checked to be finite and not negative."""
-    min_delta = float(min_delta)
-    if not isfinite(min_delta) or min_delta < 0.0:
-        raise ValueError("min_delta must be finite and not negative")
-    return min_delta
-
-
-def _patience(patience):
-    """patience as a whole number of at least one, or None for no end to it."""
-    if patience is None:
-        return None
-    patience = index(patience)
-    if patience < 1:
-        raise ValueError("patience must be at least 1")
-    return patience
-
-
-class FitHistory(list):
-    """Each pass's mean training loss, in order, as `fit` returns it.
-
-    `validation` holds each pass's validation loss when `fit` had
-    validation data, `scores` each pass's score when `fit` had a score,
-    `best_epoch` the pass with the highest score, or else the lowest
-    validation loss, or None, and `seconds` how long each pass took,
-    validation and score included.
-    """
-
-    def __init__(self):
-        super().__init__()
-        self.validation = []
-        self.scores = []
-        self.best_epoch = None
-        self.seconds = []
 
 
 class NetworkWorkflow:
@@ -199,9 +154,30 @@ class NetworkWorkflow:
     so it behaves the same on every device.
     """
 
+    if TYPE_CHECKING:
+        # What `MultilayerGLE` has besides.
+        _layers: tuple[DenseGLE, ...]
+        _gpu: GPUTraining | None
+        _steps: int
+        _adam_steps: int
+
+        def __init__(self, layers: Iterable[DenseGLE], *, device: Device = "cpu") -> None: ...
+        @property
+        def device(self) -> Device: ...
+        def reset_state(self) -> None: ...
+        def run(self, inputs: NetworkFrames, signals: NetworkFrames, *, record_layer: SupportsIndex,
+                **settings: Unpack[RunSettings]) -> memoryview[float]: ...
+        def train(self, inputs: NetworkFrames, targets: NetworkFrames, **settings: Unpack[TrainingSettings]) -> float: ...
+        def state_dict(self) -> Checkpoint: ...
+        def _checkpoint(self, detach: Callable[[Floats], object]) -> Checkpoint: ...
+        @classmethod
+        def from_state_dict(cls, checkpoint: Checkpoint, *, device: Device = "cpu") -> Self: ...
+        def _replace_cpu_layers(self, other: NetworkWorkflow) -> None: ...
+
     @classmethod
-    def from_widths(cls, batch, widths, *, activation="tanh", output_activation="linear", initialization="glorot",
-                    seed=0, device="cpu", **layer_options):
+    def from_widths(cls, batch: SupportsIndex, widths: Iterable[SupportsIndex], *, activation: Activation = "tanh",
+                    output_activation: Activation = "linear", initialization: Initialization = "glorot", seed: int = 0,
+                    device: Device = "cpu", **layer_options: Unpack[LayerOptions]) -> Self:
         """A network whose layers join `widths` in order, each drawn by `DenseGLE.initialized`.
 
         widths lists the inputs, then each layer's outputs, so (784, 128, 10)
@@ -219,38 +195,38 @@ class NetworkWorkflow:
                                          **layer_options)
                     for position, (inputs, outputs) in enumerate(zip(widths, widths[1:]))], device=device)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         widths = (self._layers[0].inputs, *(layer.outputs for layer in self._layers))
         activations = tuple(layer.activation for layer in self._layers)
         return (f"MultilayerGLE(batch={self._layers[0].batch}, widths={widths}, activations={activations}, "
                 f"device={self.device!r})")
 
-    def copy(self, *, device=None):
+    def copy(self, *, device: Device | None = None) -> Self:
         """An independent network with the same parameters and state, on `device` or this one's."""
         from . import _borrowed
         target = self.device if device is None else device
         return type(self).from_state_dict(self._checkpoint(_borrowed), device=target)
 
-    def with_batch(self, batch, *, device=None):
+    def with_batch(self, batch: SupportsIndex, *, device: Device | None = None) -> Self:
         """A network with this one's parameters for batches of `batch` rows, starting from rest.
 
         Each row of a batch runs on its own, so a network trained on large
         batches can predict one sample at a time, and the other way round.
         """
-        from . import DenseGLE, _MODEL_FIELDS, _borrowed
+        from . import DenseGLE, _borrowed
         from ._descent import _restore_moments
         checkpoint = self._checkpoint(_borrowed)
         layers = [DenseGLE(batch, state["inputs"], state["outputs"], state["weights"], bias=state["bias"],
-                           **{name: state[name] for name in _MODEL_FIELDS if name in state})
-                  for state in checkpoint["layers"]]
+                           **_model_options(state)) for state in checkpoint["layers"]]
         for position, (layer, state) in enumerate(zip(layers, checkpoint["layers"])):
             _restore_moments(layer, state, position)
         network = type(self)(layers, device=self.device if device is None else device)
-        network._steps = checkpoint["steps"]
+        network._steps = checkpoint.get("steps", 0)
         network._adam_steps = checkpoint.get("adam_steps", 0)
         return network
 
-    def with_time_constants(self, *, tau_m=None, tau_r=None, device=None):
+    def with_time_constants(self, *, tau_m: Iterable[Iterable[float] | None] | None = None,
+                            tau_r: Iterable[Iterable[float] | None] | None = None, device: Device | None = None) -> Self:
         """An independent network with this one's parameters and state, whose layers keep other time constants.
 
         tau_m and tau_r each take one entry per layer: None, for a layer
@@ -274,7 +250,7 @@ class NetworkWorkflow:
                     entry[name] = constants
         return type(self).from_state_dict(checkpoint, device=self.device if device is None else device)
 
-    def save(self, path):
+    def save(self, path: FilePath) -> None:
         """Write a checkpoint to `path` as JSON, replacing the file only once it is complete."""
         target = Path(path)
         partial = target.with_name(target.name + ".partial")
@@ -282,11 +258,11 @@ class NetworkWorkflow:
         os.replace(partial, target)
 
     @classmethod
-    def load(cls, path, *, device="cpu"):
+    def load(cls, path: FilePath, *, device: Device = "cpu") -> Self:
         """A network restored from a checkpoint that `save` or `fit` wrote."""
         return cls.from_state_dict(json.loads(Path(path).read_text()), device=device)
 
-    def load_state_dict(self, checkpoint):
+    def load_state_dict(self, checkpoint: Checkpoint) -> None:
         """Take the parameters and state of a checkpoint of a network shaped like this one.
 
         The network stays on its device. Layers read from `layers` before
@@ -302,7 +278,7 @@ class NetworkWorkflow:
             self._layers, self._gpu = restored._layers, restored._gpu
         self._steps, self._adam_steps = restored._steps, restored._adam_steps
 
-    def set_eta_scale(self, layer, scale):
+    def set_eta_scale(self, layer: SupportsIndex, scale: float) -> None:
         """Multiply layer `layer`'s learning rate and weight decay by `scale` from now on; 0 freezes it."""
         position = range(len(self._layers))[index(layer)]
         scale = _eta_scale(scale)
@@ -310,7 +286,7 @@ class NetworkWorkflow:
         if self._gpu is not None:
             self._gpu.set_eta_scale(position, scale)
 
-    def set_plasticity(self, layer, shares):
+    def set_plasticity(self, layer: SupportsIndex, shares: float | Iterable[float] | None) -> None:
         """Let layer `layer`'s forward weights and biases take only this share of every step from now on.
 
         shares is one number for the layer, one for each of its neurons, or
@@ -324,7 +300,7 @@ class NetworkWorkflow:
         own = self._layers[index(layer)]
         own.plasticity = _plasticity(shares, own.outputs, own.inputs)
 
-    def summary(self):
+    def summary(self) -> str:
         """A table of the layers: widths, activation and trained parameters, with their total."""
         lines = [f"{'layer':>5}  {'inputs':>6}  {'outputs':>7}  {'activation':<10}  {'parameters':>10}"]
         from . import _borrowed
@@ -337,7 +313,8 @@ class NetworkWorkflow:
         lines.append(f"{'':>5}  {'':>6}  {'':>7}  {'total':<10}  {total:>10}")
         return "\n".join(lines)
 
-    def predict(self, inputs, *, dt, tau_m, tau_r, from_rest=False, threads=None, repeat=1):
+    def predict(self, inputs: NetworkFrames, *, dt: float, tau_m: float, tau_r: float, from_rest: bool = False,
+                threads: SupportsIndex | None = None, repeat: SupportsIndex = 1) -> memoryview[float]:
         """The output layer's rates for `inputs`, of shape (steps, batch, outputs).
 
         The network runs forward on a copy with no error signals and no
@@ -357,7 +334,8 @@ class NetworkWorkflow:
         return trial.run(_chunk(packed, 0, steps, batch, input_width, repeat), silence, dt=dt, tau_m=tau_m,
                          tau_r=tau_r, eta=0.0, record_layer=-1, threads=threads)
 
-    def evaluate(self, inputs, targets, *, dt, tau_m, tau_r, from_rest=False, threads=None, repeat=1):
+    def evaluate(self, inputs: NetworkFrames, targets: NetworkFrames, *, dt: float, tau_m: float, tau_r: float,
+                 from_rest: bool = False, threads: SupportsIndex | None = None, repeat: SupportsIndex = 1) -> float:
         """Mean squared error on targets with learning off, leaving this network unchanged.
 
         As in training, the errors reach the hidden layers, so this is the
@@ -379,10 +357,14 @@ class NetworkWorkflow:
             trial.reset_state()
         return trial.train(inputs, targets, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=0.0, threads=threads)
 
-    def fit(self, inputs, targets, *, epochs, dt, tau_m, tau_r, eta, chunk_steps=None, schedule=None,
-            reset_each_epoch=True, callback=None, validation=None, score=None, patience=None, restore_best=False,
-            min_delta=0.0, shuffle=False, hold=1, seed=0, verbose=False, checkpoint=None, resume=None, repeat=1,
-            **settings):
+    def fit(self, inputs: NetworkFrames, targets: NetworkFrames, *, epochs: SupportsIndex, dt: float, tau_m: float,
+            tau_r: float, eta: float, chunk_steps: SupportsIndex | None = None, schedule: Schedule | None = None,
+            reset_each_epoch: bool = True, callback: Callable[[int, float], object] | None = None,
+            validation: tuple[NetworkFrames, NetworkFrames] | None = None,
+            score: Callable[[Self], float] | HeldOutScore | None = None, patience: SupportsIndex | None = None,
+            restore_best: bool = False, min_delta: float = 0.0, shuffle: bool = False, hold: SupportsIndex = 1,
+            seed: SupportsIndex = 0, verbose: bool = False, checkpoint: FilePath | None = None, resume: FilePath | None = None,
+            repeat: SupportsIndex = 1, **settings: Unpack[NetworkStep]) -> FitHistory[float]:
         """Train for `epochs` passes over a sequence and return each pass's mean loss.
 
         Each pass trains on chunks of chunk_steps frames, all of them by
@@ -455,7 +437,7 @@ class NetworkWorkflow:
         hold = index(hold)
         if hold < 1 or steps % hold:
             raise ValueError("hold must be at least 1 and divide the number of frames")
-        timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         if isinstance(score, HeldOutScore):
             score.prepare(None, batch, input_width, output_width)
         between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
@@ -475,10 +457,10 @@ class NetworkWorkflow:
             return history
         if isinstance(score, HeldOutScore):
             score = partial(score.of_network, repeat=repeat, threads=settings.get("threads"), **timing)
-        waited = _waited(history)
+        waited, limit = _waited(history), None if patience is None else index(patience)
         observe = getattr(schedule, "observe", None)
         for epoch in range(len(history), 0 if between.ended else epochs):
-            if patience is not None and waited >= patience:
+            if limit is not None and waited >= limit:
                 break
             started = perf_counter()
             rate = eta if schedule is None else schedule(epoch)
@@ -486,7 +468,7 @@ class NetworkWorkflow:
                 self.reset_state()
             order = _shuffle_order(steps // hold, index(seed) + epoch) if shuffle else None
             history.append(self._train_pass(packed_inputs, packed_targets, steps * repeat, length, repeat,
-                                            dict(settings, eta=rate, **timing), order=order, hold=hold))
+                                            {**settings, "eta": rate, **timing}, order=order, hold=hold))
             if not isfinite(history[-1]):
                 raise FloatingPointError(f"the loss became {history[-1]} at epoch {epoch}; lower eta")
             if validation is not None:
@@ -495,7 +477,7 @@ class NetworkWorkflow:
             if score is not None:
                 history.scores.append(float(score(self)))
             if validation is not None or score is not None:
-                if _sets_best(history, min_delta=min_delta):
+                if _sets_best(history, float, min_delta):
                     history.best_epoch, waited = epoch, 0
                     best_state = self.state_dict() if restore_best else None
                 else:
@@ -513,12 +495,14 @@ class NetworkWorkflow:
             self.load_state_dict(best_state)
         return history
 
-    def _between(self, *between):
+    def _between(self, *between: Unpack[Between]) -> BetweenPasses:
         """What a fit does between its passes, as the library's side of it takes it."""
         from .networks._between_passes import BetweenPasses
         return BetweenPasses(*between, scores=lambda given: (float(given(self)),), mean=float, line=_progress, report=print)
 
-    def _native_fit(self, inputs, targets, steps, epochs, schedule, timing, validation, settings, *, between, **plan):
+    def _native_fit(self, inputs: Floats, targets: Floats, steps: int, epochs: int, schedule: Schedule | None,
+                    timing: Timing, validation: tuple[NetworkFrames, NetworkFrames] | None, settings: NetworkStep, *,
+                    between: BetweenPasses, **plan: Unpack[FitPlan]) -> FitHistory[float] | None:
         """The history of the passes, taken in one call to the library, or None where Python has to take them."""
         if not self._fits_natively():
             return None
@@ -534,23 +518,26 @@ class NetworkWorkflow:
             validation = given, wanted
         if self._gpu is not None:
             from ._gpu_training._fits import device_fit
-            native = device_fit(self, epochs, schedule, plan["seed"], steps, timing, settings)
+            network = cast("MultilayerGLE", self)  # which alone has these methods
+            native = device_fit(network, epochs, schedule, plan["seed"], steps, timing, settings)
         else:
             from .networks._native_fit import native_fit
             threads = _fitting_threads(settings, _thread_count)
-            native = threads and native_fit(self, lambda: [self], epochs, schedule, plan["seed"], steps, threads, timing,
-                                            settings)
+            network = cast("MultilayerGLE", self)  # which alone has these methods
+            native = threads and native_fit(network, lambda: [network], epochs, schedule, plan["seed"], steps, threads,
+                                            timing, settings)
         if not native:
             return None
         return _fit_history(native.run(inputs, targets, validation, between=between, **plan))
 
-    def _fits_natively(self):
+    def _fits_natively(self) -> bool:
         """Whether the library may take a fit's passes. A network with one of a fit's methods of its own is trained by
         those."""
         from . import MultilayerGLE
         return type(self) is MultilayerGLE and _FITTED_BY.isdisjoint(vars(self))
 
-    def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):
+    def _train_pass(self, inputs: Floats, targets: Floats, steps: int, length: int, repeat: int,
+                    settings: TrainingSettings, *, order: array[int] | None = None, hold: int = 1) -> float:
         """Train on a flat sequence in chunks of `length` steps and return the mean loss over its steps."""
         batch, input_width, output_width = _edges(self)
         total = 0.0

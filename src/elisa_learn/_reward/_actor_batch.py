@@ -32,10 +32,12 @@ from ._critics import Critic, CriticSet, learning_rate, unit_interval
 from ._environment import turns_taken
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from typing import SupportsIndex
 
-    from .. import Buffer, _Matrix
+    from typing_extensions import Buffer
+
+    from .._types import Borrowed, NetworkFrames, Numbers
     from ._environment import NativeEnvironment
 
 _SEEDS: Final = 2**32
@@ -78,7 +80,7 @@ SIGNATURES: Final = {
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("policy_", SIGNATURES, c_int32)
 
 
@@ -88,7 +90,7 @@ def _call(name: str, *arguments: object) -> None:
         raise ValueError(_library_binding.explained(status))
 
 
-def _borrowed(values: Any) -> tuple[Any, int]:
+def _borrowed(values: Buffer) -> tuple[Borrowed, int]:
     """A flat buffer and its length for one call, copied only where it is read-only."""
     view = memoryview(values)
     if not len(view):
@@ -97,12 +99,12 @@ def _borrowed(values: Any) -> tuple[Any, int]:
     return (kind.from_buffer_copy(view) if view.readonly else kind.from_buffer(view)), len(view)
 
 
-def _lent(values: Any, code: str) -> Any:
+def _lent(values: Numbers, code: str) -> array[Any] | memoryview[Any] | None:
     """A flat buffer of native `code` values as it is, or None where the values need converting."""
     if type(values) is array and values.typecode == code:
         return values
     try:
-        view = memoryview(values)
+        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return None
     return view if view.format == code and view.ndim == 1 and view.c_contiguous and len(view) else None
@@ -181,9 +183,9 @@ class BatchActorCritic:
         self._answer = choice(self._threads), *lend(self._pending)
         self._own = {id(owned) for owned in (counts, cells, values, self._pending)}
         self._chosen = memoryview(self._pending).toreadonly()
-        self._errors = self._part(_ERRORS).toreadonly()
-        self._seen: Any = None
-        self._frames: tuple[Any, int] = None, 0
+        self._errors: memoryview[float] = self._part(_ERRORS).toreadonly()  # type: ignore[assignment]  # FP64
+        self._seen: NetworkFrames | None = None
+        self._frames: tuple[Borrowed, int] = None, 0
         # Only where the parts of a network of this shape lie is asked of this one.
         shape = DenseNetwork._described(1, self._rows, [self._inputs, *(layer.outputs for layer in model._layers)],
                                         [layer.activation for layer in model._layers],
@@ -199,11 +201,11 @@ class BatchActorCritic:
             layer._install_packed_views(views)
         self._model = model
 
-    def _part(self, number: int) -> memoryview:
+    def _part(self, number: int) -> memoryview[float]:
         """The live values of one of the policy's parts, as the library numbers them."""
         found = (c_uint64 * 2)()
         _call("place", *_borrowed(self._counts), number, found, 2)
-        return memoryview(self._values)[found[0]:found[0] + found[1]]
+        return memoryview(self._values)[found[0]:found[0] + found[1]]  # type: ignore[return-value]  # its values are FP64
 
     def __getstate__(self) -> dict[str, Any]:
         return {"counts": self._counts[:], "cells": self._cells[:], "values": self._values[:],
@@ -255,9 +257,10 @@ class BatchActorCritic:
         return self._model
 
     @property
-    def critic_errors(self) -> memoryview:
+    def critic_errors(self) -> memoryview[float]:
         """Each environment's TD errors at the last rewards, a live read-only view of one column per critic."""
-        return self._part(_CRITIC_ERRORS).cast("B").cast("d", (self._rows, len(self._critics))).toreadonly()
+        errors = self._part(_CRITIC_ERRORS).cast("B").cast("d", (self._rows, len(self._critics)))
+        return errors.toreadonly()  # type: ignore[return-value]  # FP64, as cast
 
     @property
     def critic_mix(self) -> dict[str, float]:
@@ -269,16 +272,17 @@ class BatchActorCritic:
         self._critics.set_weights(self._part(_CRITIC_WEIGHTS), weights)
 
     @property
-    def actions(self) -> memoryview:
+    def actions(self) -> memoryview[int]:
         """Each environment's pending action, as a live read-only view of unsigned integers."""
         return self._chosen
 
     @property
-    def probabilities(self) -> memoryview:
+    def probabilities(self) -> memoryview[float]:
         """The policy each pending action was drawn from, as a live read-only (environments, actions) view."""
-        return self._part(_PROBABILITIES).cast("B").cast("d", (self._rows, self._counts[0])).toreadonly()
+        policies = self._part(_PROBABILITIES).cast("B").cast("d", (self._rows, self._counts[0]))
+        return policies.toreadonly()  # type: ignore[return-value]  # FP64, as cast
 
-    def start(self, observations: Iterable[_Matrix] | Buffer) -> memoryview:
+    def start(self, observations: NetworkFrames) -> memoryview[int]:
         """Begin a new episode in every environment and return each one's first action.
 
         Observations have shape (steps, environments, width). Pass one packed
@@ -287,9 +291,9 @@ class BatchActorCritic:
         self._run("act", observations)
         return self._chosen
 
-    def step(self, rewards: Iterable[float], observations: Iterable[_Matrix] | Buffer,
-             terminated: Iterable[bool] | None = None, *, streams: Mapping[str, Iterable[float]] | None = None,
-             elapsed: Iterable[float] | None = None) -> memoryview:
+    def step(self, rewards: Iterable[float], observations: NetworkFrames,
+             terminated: Iterable[int] | None = None, *, streams: Mapping[str, Iterable[float]] | None = None,
+             elapsed: Iterable[float] | None = None) -> memoryview[float]:
         """Credit every pending action, choose the next ones, and return the TD errors.
 
         Give one reward per environment. A flat buffer of doubles, such as
@@ -314,7 +318,7 @@ class BatchActorCritic:
         self._run("learn", observations, *lend(gained), *spans, *ended)
         return self._errors
 
-    def practise(self, environment: NativeEnvironment, turns: SupportsIndex) -> memoryview:
+    def practise(self, environment: NativeEnvironment, turns: SupportsIndex) -> memoryview[float]:
         """Take many turns in the library, and return the rewards, an array of shape (turns, environments).
 
         It is what start() and as many calls of step() do, while environment
@@ -342,7 +346,7 @@ class BatchActorCritic:
 
         return turns_taken(gained, in_pieces(turns, piece), self._rows)
 
-    def _run(self, name: str, observations: Iterable[_Matrix] | Buffer, *outcome: object) -> None:
+    def _run(self, name: str, observations: NetworkFrames, *outcome: object) -> None:
         if observations is self._seen:
             frames = self._frames
         else:

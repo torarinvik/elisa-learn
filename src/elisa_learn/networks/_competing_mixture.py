@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from ctypes import Structure, byref, c_double, c_uint64
 from operator import index
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from .._library_binding import Cancellation, flag
 from .._library_calls import lend, quick
@@ -15,8 +15,11 @@ from ._native_fit import _interruptible
 from ._rollout_learner import _seen
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Sequence
+    from collections.abc import Sequence
 
+    from typing_extensions import Buffer, Unpack
+
+    from .._types import LessonRule
     from ._mixture_learner import Step
 
 # What the library advises after a lesson, besides nothing and keeping the experts there are.
@@ -62,6 +65,7 @@ class CompetingMixture:
     `mixture` is replaced by another when the experts change. To answer with
     fewer experts than compete, make another `MixtureLearner` over its networks.
     """
+    mixture: MixtureLearner
 
     def __init__(self, mixture: MixtureLearner, *, candidates: int | None = None, least: int = 1, good: float = 0.0,
                  most: int = 8, gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
@@ -77,7 +81,7 @@ class CompetingMixture:
         _checked(quick("specialists_begin")(*lend(self._specialists), c_uint64(experts),
                                             byref(SpecialistRule(good, gain, idle, most, settle, least))))
 
-    def learn(self, eta: float, inputs: Buffer, targets: Buffer, **settings: Any) -> float:
+    def learn(self, eta: float, inputs: Buffer, targets: Buffer, **settings: Unpack[LessonRule]) -> float:
         """Learn from rows of inputs and of targets, and return the mean of half the squared errors before the lesson.
 
         The settings are those of `MixtureLearner.learn`.
@@ -90,7 +94,7 @@ class CompetingMixture:
         return loss[0]
 
     def fit(self, inputs: Buffer, targets: Buffer, *, eta: float, epochs: int = 1, shuffled: bool = True, seed: int = 0,
-            **settings: Any) -> array[float]:
+            **settings: Unpack[LessonRule]) -> array[float]:
         """Learn from many examples in native calls, and return each epoch's mean loss.
 
         It is what learn() does for each batch of rows in turn. The last batch

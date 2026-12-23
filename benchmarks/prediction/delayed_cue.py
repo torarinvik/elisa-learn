@@ -1,5 +1,7 @@
 """Measure the value of predictive EVLE features with rewards delayed past a forced wait."""
 
+from __future__ import annotations
+
 import argparse
 import json
 from pathlib import Path
@@ -9,13 +11,17 @@ from statistics import median
 import subprocess
 import sys
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import ActorCritic, SuccessorPredictor
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Device, Dynamics
 
 ARMS = ("frozen", "reward_trained", "unconditioned", "conditioned", "conditioned_two_horizons", "effect_policy", "effect_policy_two_horizons")
 # The arms whose hidden layer starts from random weights, without learning to predict first.
 UNPREDICTIVE = ("frozen", "reward_trained")
-TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.75, "tau_r": 0.125}
 WIDTH = 10
 BATCH = 16
 PRETRAIN = 128
@@ -24,7 +30,8 @@ EVALUATE_EVERY = 32
 BLANK = (0.0,) * WIDTH
 
 
-def episode(generator, *, held_out=False, hidden_cue=False):
+def episode(generator: Random, *, held_out: bool = False,
+            hidden_cue: bool = False) -> tuple[list[tuple[float, ...]], int]:
     """The final decision screen is constant. The earlier cue selects one of two ports."""
     correct = generator.randrange(2)
     delay = generator.randint(3, 6) if held_out else generator.randint(2, 5)
@@ -36,17 +43,18 @@ def episode(generator, *, held_out=False, hidden_cue=False):
     return [first, *distractors, BLANK], correct
 
 
-def outcome_screens(port, correct):
+def outcome_screens(port: int, correct: int) -> tuple[tuple[float, ...], tuple[float, ...]]:
     first = (1.0 if port == correct else -1.0, *BLANK[1:])
     second = (first[0], 2.0 * correct - 1.0, *BLANK[2:])
     return first, second
 
 
-def predictor(actions, batch, seed, device, horizons=1):
+def predictor(actions: int, batch: int, seed: int, device: Device, horizons: int = 1) -> SuccessorPredictor:
     return SuccessorPredictor(batch, WIDTH, (8,), actions, horizons, seed=seed, device=device, **TIMING)
 
 
-def pretrain(model, seed, conditioned, horizons, replay_passes, temporal_credit):
+def pretrain(model: SuccessorPredictor, seed: int, conditioned: bool, horizons: int, replay_passes: int,
+             temporal_credit: str) -> tuple[int, int]:
     generator, explorer = Random(seed), Random(seed + 10000)
     interactions = peak_device = 0
     batches = []
@@ -66,7 +74,7 @@ def pretrain(model, seed, conditioned, horizons, replay_passes, temporal_credit)
                                   if horizon < horizons)
                             for (_, correct), port in zip(cases, ports)])
         batches.append((observations, actions, targets))
-    credit = {} if temporal_credit == "reverse" else {"temporal_credit": temporal_credit}
+    credit: dict[str, Any] = {} if temporal_credit == "reverse" else {"temporal_credit": temporal_credit}
     for _ in range(replay_passes):
         explorer.shuffle(batches)
         for observations, actions, targets in batches:
@@ -77,7 +85,7 @@ def pretrain(model, seed, conditioned, horizons, replay_passes, temporal_credit)
     return interactions, peak_device
 
 
-def model_contrast(model):
+def model_contrast(model: SuccessorPredictor) -> dict[str, float]:
     generator = Random(36820)
     matches, error = 0, 0.0
     for _ in range(128):
@@ -93,8 +101,8 @@ def model_contrast(model):
     return {"room_mse": error / 256, "preferred_room_accuracy": matches / 128}
 
 
-def actor(model, seed, arm, rate):
-    options = {}
+def actor(model: SuccessorPredictor, seed: int, arm: str, rate: float) -> ActorCritic:
+    options: dict[str, Any] = {}
     if arm.startswith("effect_policy"):
         options.update(action_features=-1)
     if arm == "reward_trained":
@@ -103,7 +111,7 @@ def actor(model, seed, arm, rate):
                        lambda_actor=0.9, lambda_critic=0.0, gamma=1.0, seed=seed, **options, **TIMING)
 
 
-def play(agent, frames, correct, times):
+def play(agent: ActorCritic, frames: list[tuple[float, ...]], correct: int, times: list[float]) -> bool:
     started = perf_counter()
     decision = agent.select_action(frames)
     times.append(perf_counter() - started)
@@ -116,7 +124,8 @@ def play(agent, frames, correct, times):
     return paid
 
 
-def score(model, agent, *, cue=True, flip=False, held_out=True, effect_policy=False, evaluation_seed=84317):
+def score(model: SuccessorPredictor, agent: ActorCritic, *, cue: bool = True, flip: bool = False, held_out: bool = True,
+          effect_policy: bool = False, evaluation_seed: int = 84317) -> float:
     fixed = Random(evaluation_seed)
     tests = [episode(fixed, held_out=held_out, hidden_cue=not cue) for _ in range(128)]
     correct_choices = 0
@@ -130,7 +139,9 @@ def score(model, agent, *, cue=True, flip=False, held_out=True, effect_policy=Fa
     return correct_choices / len(tests)
 
 
-def train_actor(model, agent, seed, count, *, transfer=False, first_steps=0, effect_policy=False, evaluation_seed=84317):
+def train_actor(model: SuccessorPredictor, agent: ActorCritic, seed: int, count: int, *, transfer: bool = False,
+                first_steps: int = 0, effect_policy: bool = False,
+                evaluation_seed: int = 84317) -> tuple[int | None, list[dict[str, float]], list[float], float]:
     generator = Random(seed)
     times, milestones = [], []
     interactions = first_steps
@@ -152,7 +163,8 @@ def train_actor(model, agent, seed, count, *, transfer=False, first_steps=0, eff
     return first_hit, milestones, times, perf_counter() - started - evaluation_seconds
 
 
-def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credit="reverse", actor_rate=0.35):
+def run(arm: str, seed: int, device: Device, count: int, replay_passes: int, evaluation_seed: int,
+        temporal_credit: str = "reverse", actor_rate: float = 0.35) -> dict[str, Any]:
     started = perf_counter()
     trained = None
     predictive = arm not in UNPREDICTIVE
@@ -169,7 +181,7 @@ def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credi
     preparation = perf_counter() - started
     effect_policy = arm.startswith("effect_policy")
     learner = actor(fixed, seed, arm, actor_rate)
-    scoring = dict(effect_policy=effect_policy, evaluation_seed=evaluation_seed)
+    scoring: dict[str, Any] = dict(effect_policy=effect_policy, evaluation_seed=evaluation_seed)
     hit, curve, times, seconds = train_actor(fixed, learner, seed + 20000, count, first_steps=initial_steps, **scoring)
     contrast = model_contrast(fixed) if arm != "unconditioned" else None
     no_cue = score(fixed, learner, cue=False, **scoring)
@@ -204,7 +216,7 @@ def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credi
     }
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cpu", "metal", "cuda", "rocm"), default="cpu")
     parser.add_argument("--arm", choices=("all", *ARMS), default="all")

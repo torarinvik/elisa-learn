@@ -4,11 +4,18 @@ from __future__ import annotations
 
 from array import array
 from math import log
+from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
-def _chances(chances, situations):
+    # For each action and each situation, the probability of everything that may come of it.
+    Chances = Sequence[Sequence[Sequence[float]]]
+
+
+def _chances(chances: Chances, situations: int) -> tuple[array[float], int]:
     outcomes = len(chances[0][0]) if chances and chances[0] else 0
     flat = array("d", (float(chance) for action in chances for row in action for chance in row))
     if not outcomes or len(flat) != len(chances) * situations * outcomes:
@@ -16,7 +23,7 @@ def _chances(chances, situations):
     return flat, outcomes
 
 
-def expected_information(belief, chances) -> list[float]:
+def expected_information(belief: Iterable[float], chances: Chances) -> list[float]:
     """How many nats less undecided each action is expected to leave one about the situation.
 
     belief holds each situation's probability, and chances[action][situation]
@@ -31,7 +38,8 @@ def expected_information(belief, chances) -> list[float]:
     return gains.tolist()
 
 
-def plan_information(belief, chances, *, steps: int, transitions=None) -> list[float]:
+def plan_information(belief: Iterable[float], chances: Chances, *, steps: int,
+                     transitions: Iterable[Iterable[Iterable[float]]] | None = None) -> list[float]:
     """How much the best plan that starts with each action is expected to tell in `steps` actions.
 
     Each later action is chosen knowing what the ones before it showed.
@@ -47,7 +55,7 @@ def plan_information(belief, chances, *, steps: int, transitions=None) -> list[f
     return gains.tolist()
 
 
-def gaussian_information(variance, noise) -> float:
+def gaussian_information(variance: Iterable[float], noise: Iterable[float]) -> float:
     """How much seeing normally distributed numbers is expected to tell of what lies behind them, in nats.
 
     variance is how unsure each number is for want of knowing better, such as

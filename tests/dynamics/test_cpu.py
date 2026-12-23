@@ -1,13 +1,19 @@
+from __future__ import annotations
+
 from array import array
+from typing import TYPE_CHECKING, Any, NoReturn
 import unittest
 from elisa_learn import DenseGLE, MultilayerGLE, TwoLayerGLE
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 
 class DenseTrajectory(unittest.TestCase):
-    def test_sequence_releases_frame_before_requesting_next(self):
+    def test_sequence_releases_frame_before_requesting_next(self) -> None:
         from elisa_learn._layers import _sequence_buffer
 
-        def frames():
+        def frames() -> Iterator[memoryview[int] | array[float] | list[list[int]]]:
             scratch = array("f", [1, 2])
             yield memoryview(scratch)
             scratch.append(3)
@@ -18,12 +24,12 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"inputs\[2\]"):
             _sequence_buffer([array("f", [1, 2]), [3, 4], [5]], 1, 2, "inputs")
 
-    def test_sequence_snapshots_reused_matrix_views_and_checks_each_shape(self):
+    def test_sequence_snapshots_reused_matrix_views_and_checks_each_shape(self) -> None:
         from elisa_learn._layers import _sequence_buffer
 
         storage = bytearray(array("f", range(8)))
 
-        def frames():
+        def frames() -> Iterator[memoryview[int] | memoryview[float]]:
             yield memoryview(storage).cast("f", (2, 4)).toreadonly()
             storage[:] = array("f", reversed(range(8))).tobytes()
             yield memoryview(storage).cast("f")
@@ -37,7 +43,7 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"inputs\[1\]"):
             _sequence_buffer([data[:8], data[:8].cast("B").cast("f", (4, 2))], 2, 4, "inputs")
 
-    def test_frozen_rates_preserves_immutable_slice_and_snapshots_mutable_input(self):
+    def test_frozen_rates_preserves_immutable_slice_and_snapshots_mutable_input(self) -> None:
         from unittest.mock import Mock
         from elisa_learn._layers import _frozen_rates
 
@@ -55,7 +61,7 @@ class DenseTrajectory(unittest.TestCase):
                 source[:] = bytes(len(source))
             self.assertEqual(packed.tolist(), [[[2, 3]], [[4, 5]]])
 
-    def test_replacement_releases_previous_cpu_buffers_before_rebinding(self):
+    def test_replacement_releases_previous_cpu_buffers_before_rebinding(self) -> None:
         from weakref import ref
 
         for bound in (False, True):
@@ -76,7 +82,7 @@ class DenseTrajectory(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r"layers\[1\].weights expects"):
                         network._cpu_bindings(1.0)
 
-    def test_rejected_restore_keeps_current_binding(self):
+    def test_rejected_restore_keeps_current_binding(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 4, 2))
         binding = network._cpu_bindings(1.0)
         replacement = MultilayerGLE.from_widths(2, (3, 5, 2))
@@ -84,7 +90,7 @@ class DenseTrajectory(unittest.TestCase):
             network.load_state_dict(replacement.state_dict())
         self.assertIs(network._cpu_bindings(1.0), binding)
 
-    def test_velocity_allocation_preserves_layout_and_existing_second_moment(self):
+    def test_velocity_allocation_preserves_layout_and_existing_second_moment(self) -> None:
         for bind_first in (False, True):
             with self.subTest(bind_first=bind_first):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
@@ -107,7 +113,7 @@ class DenseTrajectory(unittest.TestCase):
                 self.assertEqual(second[0], 3.0)
                 self.assertFalse(any(layer.velocity))
 
-    def test_adam_allocation_preserves_layout_checks_and_refreshes_records(self):
+    def test_adam_allocation_preserves_layout_checks_and_refreshes_records(self) -> None:
         names = ("velocity", "second_moment")
         for bind_first in (False, True):
             with self.subTest(bind_first=bind_first):
@@ -136,7 +142,7 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "second_moment expects"):
             network._cpu_bindings(1.0)
 
-    def test_first_binding_rechecks_edits_since_construction(self):
+    def test_first_binding_rechecks_edits_since_construction(self) -> None:
         fields = ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback")
         network = MultilayerGLE.from_widths(2, (3, 4, 5))
         records, _ = network._cpu_bindings(1.0)
@@ -158,7 +164,7 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independent storage"):
             network._cpu_bindings(1.0)
 
-    def test_first_binding_rejects_replaced_empty_moment_after_valid_prefix(self):
+    def test_first_binding_rejects_replaced_empty_moment_after_valid_prefix(self) -> None:
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
@@ -171,7 +177,7 @@ class DenseTrajectory(unittest.TestCase):
                 records, _ = network._cpu_bindings(1.0)
                 self.assertIs(records[1][name], replacement)
 
-    def test_first_binding_validates_moments_and_changed_dimensions(self):
+    def test_first_binding_validates_moments_and_changed_dimensions(self) -> None:
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
@@ -187,7 +193,7 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dimensions must match"):
             network._cpu_bindings(1.0)
 
-    def test_binding_rechecks_shared_state_within_and_across_layers(self):
+    def test_binding_rechecks_shared_state_within_and_across_layers(self) -> None:
         for source in (0, 1):
             with self.subTest(source=source):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
@@ -197,7 +203,7 @@ class DenseTrajectory(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     network._cpu_bindings(1.0)
 
-    def test_shared_layer_rebinds_in_every_network_after_an_unrelated_edit(self):
+    def test_shared_layer_rebinds_in_every_network_after_an_unrelated_edit(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
         shared = MultilayerGLE(network.layers)
         other = MultilayerGLE.from_widths(2, (3, 3), seed=7)
@@ -215,7 +221,7 @@ class DenseTrajectory(unittest.TestCase):
             self.assertIs(current[0][1]["weights"], layer.weights)
             self.assertEqual(current[0][1]["eta_scale"], 0.25)
 
-    def test_new_time_step_reuses_records_only_after_validation(self):
+    def test_new_time_step_reuses_records_only_after_validation(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3))
         last = network.layers[-1]
         last.tau_m = array("f", [1.0]) * last.outputs
@@ -239,7 +245,7 @@ class DenseTrajectory(unittest.TestCase):
         self.assertIsNot(updated, records)
         self.assertEqual(updated[-1]["eta_scale"], 0.25)
 
-    def test_two_steps(self):
+    def test_two_steps(self) -> None:
         for chunks in ((2,), (1, 1)):
             layer = DenseGLE(2, 2, 1, [1, -1])
             for n in chunks:
@@ -252,7 +258,7 @@ class DenseTrajectory(unittest.TestCase):
             for name, values in expected.items():
                 self.assertEqual(list(getattr(layer, name)), values, name)
 
-    def test_fixed_parameters_survive_overflowing_gradient(self):
+    def test_fixed_parameters_survive_overflowing_gradient(self) -> None:
         for eta in (0., -0.):
             with self.subTest(eta=eta):
                 layer = DenseGLE(1, 1, 1, [0.], bias=[-0.])
@@ -261,7 +267,7 @@ class DenseTrajectory(unittest.TestCase):
                 self.assertEqual((layer.weights.tobytes(), layer.bias.tobytes()), parameters)
                 self.assertGreater(layer.errors[0], 1e29)
 
-    def test_weight_updates_across_full_and_partial_feature_blocks(self):
+    def test_weight_updates_across_full_and_partial_feature_blocks(self) -> None:
         for width in (31, 32, 33, 63, 64, 65, 127, 128, 129, 257):
             with self.subTest(width=width):
                 layer = DenseGLE(2, width, 2, [0.] * (2 * width))
@@ -273,7 +279,7 @@ class DenseTrajectory(unittest.TestCase):
                 self.assertEqual(layer.weights.tolist(), expected)
                 self.assertEqual(layer.bias.tolist(), [0., 1.])
 
-    def test_two_outputs(self):
+    def test_two_outputs(self) -> None:
         layer = DenseGLE(1, 1, 2, [3, -2], bias=[1, 2])
         layer.advance([2], [1, 3], dt=1, tau_m=1, tau_r=1, eta=.5)
         self.assertEqual(list(layer.rates), [7, -2])
@@ -281,21 +287,21 @@ class DenseTrajectory(unittest.TestCase):
         self.assertEqual(list(layer.weights), [4, 1])
         self.assertEqual(list(layer.bias), [1.5, 3.5])
 
-    def test_reject_bad_input_before_writing(self):
+    def test_reject_bad_input_before_writing(self) -> None:
         layer = DenseGLE(2, 1, 1, [1])
         with self.assertRaises(ValueError):
             layer.advance([0], [1, 1], dt=1, tau_m=1, tau_r=1, eta=1)
         self.assertEqual(list(layer.weights), [1])
 
-    def test_disabled_options_preserve_fp32_conversion_and_sign(self):
+    def test_disabled_options_preserve_fp32_conversion_and_sign(self) -> None:
         from math import copysign
         from elisa_learn._arguments import _alignment, _finite_fp32, _weight_keep
 
         class Numeric:
-            def __eq__(self, other):
+            def __eq__(self, other: object) -> NoReturn:
                 raise AssertionError("convert numeric inputs before comparing")
 
-            def __float__(self):
+            def __float__(self) -> float:
                 return 0.25
 
         self.assertEqual(_finite_fp32(Numeric(), "rate"), 0.25)
@@ -308,16 +314,16 @@ class DenseTrajectory(unittest.TestCase):
             self.assertEqual(copysign(1.0, alignment["deviation"]), -1.0)
             self.assertEqual(copysign(1.0, alignment["decay"]), 1.0)
 
-    def test_step_conversion_preserves_fp32_rounding_and_callback_order(self):
+    def test_step_conversion_preserves_fp32_rounding_and_callback_order(self) -> None:
         from elisa_learn._arguments import _step_parameters
 
         calls = []
 
         class Number:
-            def __init__(self, value):
+            def __init__(self, value: float) -> None:
                 self.value = value
 
-            def __float__(self):
+            def __float__(self) -> float:
                 calls.append(self.value)
                 return self.value
 
@@ -333,14 +339,14 @@ class DenseTrajectory(unittest.TestCase):
             _step_parameters(1, Number(0.1), Number(1e100), Number(0.2), Number(0.1))
         self.assertEqual(calls, [0.1, 1e100])
 
-    def test_invalid_step_parameters_identify_the_argument_before_mutation(self):
+    def test_invalid_step_parameters_identify_the_argument_before_mutation(self) -> None:
         for model in (DenseGLE(1, 1, 1, [1.]), TwoLayerGLE(1, 1, 1, 1, [1.], [1.])):
             layers = (model,) if isinstance(model, DenseGLE) else (model.hidden, model.output)
 
-            def snapshot():
+            def snapshot() -> tuple[bytes, ...]:
                 return tuple(buffer.tobytes() for layer in layers for buffer in layer._state_buffers())
 
-            valid = dict(steps=1, dt=1., tau_m=2., tau_r=1., eta=.1)
+            valid: dict[str, Any] = dict(steps=1, dt=1., tau_m=2., tau_r=1., eta=.1)
             model.advance([2.], [1.], **valid)
             before = snapshot()
             for name, value, error in (
@@ -355,11 +361,11 @@ class DenseTrajectory(unittest.TestCase):
                         model.advance([2.], [1.], **{**valid, name: value})
                     self.assertEqual(snapshot(), before)
 
-    def test_conversion_errors_name_the_argument_before_updating_state(self):
+    def test_conversion_errors_name_the_argument_before_updating_state(self) -> None:
         with self.assertRaisesRegex(TypeError, "bias expects numeric FP32 input of length 1"):
             DenseGLE(2, 1, 1, [1.], bias=[object()])
         layer = DenseGLE(2, 1, 1, [1.])
-        options = dict(dt=1., tau_m=1., tau_r=1., eta=.5)
+        options: dict[str, Any] = dict(dt=1., tau_m=1., tau_r=1., eta=.5)
         with self.assertRaisesRegex(TypeError, "inputs expects numeric FP32 input of length 2"):
             layer.advance(iter([2., None]), [1., 1.], **options)
         with self.assertRaisesRegex(TypeError, "signals row 1 expects numeric FP32 input of length 1"):
@@ -367,7 +373,7 @@ class DenseTrajectory(unittest.TestCase):
         self.assertEqual(layer.weights.tolist(), [1.])
         self.assertEqual(layer.rates.tolist(), [0., 0.])
 
-    def test_byte_inputs_convert_each_element_to_fp32(self):
+    def test_byte_inputs_convert_each_element_to_fp32(self) -> None:
         for exporter in (bytes, bytearray, memoryview):
             with self.subTest(exporter=exporter):
                 weights = exporter(bytes([1, 2, 3, 4]))
@@ -380,14 +386,14 @@ class DenseTrajectory(unittest.TestCase):
         packed = memoryview(array("f", [1.25, -2.5]).tobytes()).cast("f")
         self.assertEqual(DenseGLE(1, 2, 1, packed).weights.tolist(), [1.25, -2.5])
 
-    def test_typed_numeric_rows_match_flat_inputs(self):
+    def test_typed_numeric_rows_match_flat_inputs(self) -> None:
         layer = DenseGLE(1, 2, 1, [array("d", [2, 3])])
         layer.advance([array("i", [1, 4])], [array("f", [1])],
                       dt=1, tau_m=1, tau_r=1, eta=0)
         self.assertEqual(layer.rates.tolist(), [14.])
 
-    def test_matrix_buffers_match_flat_trajectory(self):
-        def matrix(values, rows, columns):
+    def test_matrix_buffers_match_flat_trajectory(self) -> None:
+        def matrix(values: list[int], rows: int, columns: int) -> memoryview[float]:
             return memoryview(array("f", values)).cast("B").cast("f", (rows, columns))
 
         weights = matrix([1, -1, 2, 3], 2, 2)
@@ -395,34 +401,34 @@ class DenseTrajectory(unittest.TestCase):
         signals = matrix([1, 2, -1, 3], 2, 2).toreadonly()
         layer = DenseGLE(2, 2, 2, weights)
         reference = DenseGLE(2, 2, 2, [1, -1, 2, 3])
-        options = dict(steps=3, dt=.5, tau_m=2, tau_r=1, eta=.25)
+        options: dict[str, Any] = dict(steps=3, dt=.5, tau_m=2, tau_r=1, eta=.25)
         layer.advance(inputs, signals, **options)
         reference.advance([2, 1, 1, 3], [1, 2, -1, 3], **options)
         self.assertEqual(vars(layer), vars(reference))
         self.assertEqual(weights.tolist(), [[1, -1], [2, 3]])
 
-    def test_input_overlapping_state_is_snapshotted(self):
+    def test_input_overlapping_state_is_snapshotted(self) -> None:
         layer = DenseGLE(1, 1, 1, [2])
         reference = DenseGLE(1, 1, 1, [2])
-        options = dict(steps=3, dt=1, tau_m=1, tau_r=1, eta=.5)
+        options: dict[str, Any] = dict(steps=3, dt=1, tau_m=1, tau_r=1, eta=.5)
         layer.advance(memoryview(layer.weights), [1], **options)
         reference.advance([2], [1], **options)
         self.assertEqual(vars(layer), vars(reference))
 
-    def test_wrong_matrix_shape_rejected_before_update(self):
+    def test_wrong_matrix_shape_rejected_before_update(self) -> None:
         layer = DenseGLE(1, 2, 2, [1, 2, 3, 4])
         transposed = memoryview(array("f", [1, 2])).cast("B").cast("f", (2, 1))
         with self.assertRaisesRegex(ValueError, "signals expects 1 by 2"):
             layer.advance([1, 2], transposed, dt=1, tau_m=1, tau_r=1, eta=1)
         self.assertEqual(list(layer.soma), [0, 0])
 
-    def test_strided_input_matches_flat_values(self):
+    def test_strided_input_matches_flat_values(self) -> None:
         layer = DenseGLE(1, 2, 1, [2, 3])
         values = memoryview(array("f", [1, 99, 4, 99]))[::2]
         layer.advance(values, [0], dt=1, tau_m=1, tau_r=1, eta=0)
         self.assertEqual(list(layer.rates), [14])
 
-    def test_reset_preserves_learned_parameters_and_live_output_views(self):
+    def test_reset_preserves_learned_parameters_and_live_output_views(self) -> None:
         layer = DenseGLE(2, 1, 2, [2, 3])
         rates, feedback = layer.rates_view, layer.feedback_view
         layer.advance([1, 2], [1, 0, 0, 1], dt=1, tau_m=1, tau_r=1, eta=1)

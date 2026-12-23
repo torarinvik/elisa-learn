@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from copy import copy
 from math import inf
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from .._layers import _cpu_backend
 from ._importance import read_parameters, records
+
+if TYPE_CHECKING:
+    from .._credit._signal_trainer import SignalTrainer
+    from ._importance import Protection
 
 
 class Control(NamedTuple):
@@ -17,6 +21,12 @@ class Control(NamedTuple):
     least: float
     most: float
     meaning: str
+
+
+class Stepping(Protocol):
+    """Whatever takes the steps: a trainer, or what stands before it, such as a NeuronPlasticity."""
+
+    def step(self, eta: float) -> object: ...
 
 
 class Controls:
@@ -33,6 +43,8 @@ class Controls:
     records what was set. trial() gives controls of a copy of the network, to
     try settings on, and adopt() takes over what a trial learned.
     """
+    trainer: SignalTrainer
+    protection: Protection | None
 
     _LIMITS = {
         "learning_rate": (0.0, inf, "how far a step goes along the gradient"),
@@ -41,10 +53,13 @@ class Controls:
         "update_limit": (0.0, inf, "the longest way one step may move all weights together, or zero for any"),
     }
 
-    def __init__(self, trainer, *, learning_rate, protection=None, steps=None):
+    def __init__(self, trainer: SignalTrainer, *, learning_rate: float, protection: Protection | None = None,
+                 steps: Stepping | None = None) -> None:
         self.trainer, self.protection = trainer, protection
         self._steps = trainer if steps is None else steps
-        self._update_limit, self.changes, self.latest_change = 0.0, [], None
+        self._update_limit = 0.0
+        self.changes: list[tuple[str, float, float]] = []
+        self.latest_change: float | None = None
         self._learning_rate = float(learning_rate)
 
     def settings(self) -> dict[str, Control]:
@@ -54,13 +69,13 @@ class Controls:
             names.append("protection")
         if self.trainer._credit == "traces":
             names.append("trace_decay")
-        names = {name: self._LIMITS[name] for name in names}
-        names.update((f"layer_{position}", (0.0, inf, "what the learning rate of this layer is multiplied by"))
+        limits = {name: self._LIMITS[name] for name in names}
+        limits.update((f"layer_{position}", (0.0, inf, "what the learning rate of this layer is multiplied by"))
                      for position in range(len(self.trainer.network._layers)))
-        return {name: Control(self._value(name), *limits) for name, limits in names.items()}
+        return {name: Control(self._value(name), *limit) for name, limit in limits.items()}
 
-    def _value(self, name):
-        if name == "protection":
+    def _value(self, name: str) -> float:
+        if name == "protection" and self.protection is not None:
             return self.protection.strength
         if name == "trace_decay":
             return sum(self.trainer.trace_decays) / len(self.trainer.trace_decays)
@@ -68,7 +83,7 @@ class Controls:
             return self.trainer.network._layers[int(name[6:])].eta_scale
         return getattr(self, "_" + name)
 
-    def set(self, **values):
+    def set(self, **values: float) -> None:
         """Change some controls, all of them or, where one is out of bounds, none."""
         known = self.settings()
         for name, value in values.items():
@@ -80,8 +95,8 @@ class Controls:
             self.changes.append((name, known[name].value, value))
             self._set(name, value)
 
-    def _set(self, name, value):
-        if name == "protection":
+    def _set(self, name: str, value: float) -> None:
+        if name == "protection" and self.protection is not None:
             self.protection.strength = value
         elif name == "trace_decay":
             self.trainer.trace_decays = value
@@ -90,7 +105,7 @@ class Controls:
         else:
             setattr(self, "_" + name, float(value))
 
-    def step(self):
+    def step(self) -> float:
         """Take a step as the controls say, and return how far it would have moved the weights without a limit."""
         before = read_parameters(self.trainer)
         self._steps.step(self._learning_rate)
@@ -99,7 +114,7 @@ class Controls:
         self.latest_change = _cpu_backend().limit_change(records(self.trainer), before, self._update_limit or inf)
         return self.latest_change
 
-    def trial(self):
+    def trial(self) -> Controls:
         """The same controls of a copy of the network, which learns apart from this one."""
         trainer, trial = self.trainer.on(self.trainer.network.copy()), copy(self)
         trial.trainer = trial._steps = trainer
@@ -109,7 +124,7 @@ class Controls:
             trial.protection._trainer = trainer
         return trial
 
-    def adopt(self, trial):
+    def adopt(self, trial: Controls) -> None:
         """Take over the weights and the controls of a trial."""
         self.trainer.network.load_state_dict(trial.trainer.network.state_dict())
         values = {name: control.value for name, control in trial.settings().items()}

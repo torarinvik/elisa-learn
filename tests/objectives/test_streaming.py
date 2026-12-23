@@ -1,4 +1,7 @@
 """Native local learning keeps row order and the per-step rate divisor."""
+
+from __future__ import annotations
+
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
@@ -10,7 +13,7 @@ from .test_objectives import noise, shaped
 
 
 class LocalBlocks(unittest.TestCase):
-    def test_block_matches_individual_state_transitions(self):
+    def test_block_matches_individual_state_transitions(self) -> None:
         for lateral in (0.0, 0.7):
             member = LocalObjective(12, weight=0.37, rate=0.05, floor=1.3, spread=0.55,
                                     decorrelate=lateral, target=0.3, homeostasis=0.24, sparse=0.1, group=4)
@@ -40,7 +43,7 @@ class LocalBlocks(unittest.TestCase):
                 self.assertEqual(member._local, reference._local)
                 self.assertEqual(member.stable_rate, reference.stable_rate)
 
-    def test_bad_layout_preserves_state_and_signals(self):
+    def test_bad_layout_preserves_state_and_signals(self) -> None:
         member = LocalObjective(4, decorrelate=1.0)
         state = deepcopy(member._local)
         for width, count in ((2, 24), (4, 23), (4, 25)):

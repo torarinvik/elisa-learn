@@ -4,11 +4,23 @@ from __future__ import annotations
 
 from array import array
 from operator import index
+from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
 from .._layers import _cpu_backend
-from .._workflow import _min_delta, _patience
+from .._history import _min_delta, _patience
 from ._buffers import flat
-from ._signal_trainer import PACE, SignalTrainer
+from ._signal_trainer import SignalTrainer, named_pace
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from typing_extensions import Unpack
+
+    from .._network import MultilayerGLE
+    from .._types import Floats, Gates, Lessons, Numbers, RowOptions
+    from ..objectives._objective import Objective
+
+    Result = TypeVar("Result")
 
 
 class RowTrainer(SignalTrainer):
@@ -19,12 +31,12 @@ class RowTrainer(SignalTrainer):
     over them.
     """
 
-    def __init__(self, network, **options):
+    def __init__(self, network: MultilayerGLE, **options: Unpack[RowOptions]) -> None:
         if network.device != "cpu":
             raise ValueError("RowTrainer teaches networks on the CPU")
         super().__init__(network, dt=1.0, tau_m=1.0, tau_r=1.0, **options)
 
-    def _start_over(self):
+    def _start_over(self) -> None:
         super()._start_over()
         if self._has_memory():
             raise ValueError("RowTrainer teaches networks whose layers have no time constants of their own")
@@ -32,35 +44,36 @@ class RowTrainer(SignalTrainer):
         self._share = 1.0
 
     @property
-    def work(self):
+    def work(self) -> int:
         """How many weights an answer takes."""
         return sum(layer.inputs * layer.outputs for layer in self.network._layers)
 
-    def _framed(self, inputs):
+    def _framed(self, inputs: Numbers) -> tuple[Floats, tuple[int, int]]:
         frames = flat(inputs, "inputs")
         if not len(frames) or len(frames) % self._inputs:
             raise ValueError("inputs must be whole rows")
         return frames, (1, len(frames) // self._inputs)
 
-    def rows(self, inputs, *, gates=None):
+    def rows(self, inputs: Numbers, *, gates: Gates | None = None) -> memoryview[float]:
         """Answer rows of inputs, flat, and return the outputs' rows, flat. signals is then as long.
 
         inputs and gates are as forward() takes them, and the answers are
         live, as its rates are.
         """
-        self._run_block(inputs, True, None, gates)
+        self._run_block(inputs, True, None, gates)  # type: ignore[arg-type]  # _framed reads rows here
         return self._answers
 
     @property
-    def _gate_signal_scale(self):
+    def _gate_signal_scale(self) -> float:
         return 1.0 / self._share
 
-    def gate_signals(self, layer):
+    def gate_signals(self, layer: int) -> array[float]:
         signals = super().gate_signals(layer)
         _cpu_backend().scale_values(signals, self._gate_signal_scale)
         return signals
 
-    def backward(self, signals=None, *, input_signals=False, over=None):
+    def backward(self, signals: Numbers | None = None, *, input_signals: bool | Floats = False,
+                 over: float | None = None) -> Floats | None:
         """Add the rows' gradient for `signals`, the trainer's own by default, without moving a weight yet.
 
         It is the mean over the rows, or their sum divided by `over`. With
@@ -81,8 +94,9 @@ class RowTrainer(SignalTrainer):
             _cpu_backend().scale_values(below, 1.0 / self._share)
         return below
 
-    def fit(self, inputs, targets, objective, *, eta, epochs=1, batch=32, shuffled=True, seed=0,
-            patience=None, min_delta=0.0):
+    def fit(self, inputs: Numbers, targets: Numbers, objective: Objective, *, eta: float, epochs: SupportsIndex = 1,
+            batch: SupportsIndex = 32, shuffled: bool = True, seed: int = 0, patience: SupportsIndex | None = None,
+            min_delta: float = 0.0) -> array[float]:
         """Learn from many examples in one call, and return each epoch's mean loss.
 
         Every step learns from `batch` of the rows in `inputs`, and an epoch
@@ -93,8 +107,8 @@ class RowTrainer(SignalTrainer):
         loss by more than `min_delta`. Keep the last completed epoch.
         Ctrl-C ends it between two epochs.
         """
-        goal, inputs, targets = objective._goal(), flat(inputs, "inputs"), flat(targets, "targets")
-        examples, left = divmod(len(inputs), self._inputs)
+        goal, frames, wanted = objective._goal(), flat(inputs, "inputs"), flat(targets, "targets")
+        examples, left = divmod(len(frames), self._inputs)
         epochs, batch = index(epochs), index(batch)
         if min(epochs, batch) < 1:
             raise ValueError("epochs and batch must be at least 1")
@@ -102,16 +116,16 @@ class RowTrainer(SignalTrainer):
             raise ValueError("fit() reverses its blocks, so it takes credit='reverse'")
         min_delta, patience = _min_delta(min_delta), _patience(patience)
         network, pace, losses = self.network, self._pace(eta), array("d", bytes(8 * epochs))
-        practice = dict(rows=min(batch, examples), count=self._batch, shuffled=bool(shuffled), seed=seed,
-                        threads=self._threads)
+        practice: Lessons = {"rows": min(batch, examples), "count": self._batch, "shuffled": bool(shuffled), "seed": seed,
+                             "threads": self._threads}
         if left:
             raise ValueError("inputs must be whole rows")
         backend = _cpu_backend()
         completed = array("Q", [0])
         until = 0 if patience is None or patience >= epochs else patience
         try:
-            fits = backend.practise_rows(*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal, practice,
-                                         dict(zip(PACE, pace)), losses, until, min_delta, completed)
+            fits = backend.practise_rows(*network._cpu_bindings(self._timing["dt"]), frames, wanted, goal, practice,
+                                         named_pace(*pace), losses, until, min_delta, completed)
         finally:
             steps = completed[0] and completed[0] * -(-examples // practice["rows"])
             network._steps += steps
@@ -121,7 +135,7 @@ class RowTrainer(SignalTrainer):
         del losses[completed[0]:]
         return losses
 
-    def rows_native(self, predict, *args):
+    def rows_native(self, predict: Callable[..., Result], *args: object) -> Result:
         """Run a trusted native prediction loop with borrowed layers, models and thread count.
 
         The loop can update activations but must leave parameters and optimizer state unchanged.
@@ -132,7 +146,7 @@ class RowTrainer(SignalTrainer):
         network._block_learner.continues = False
         return result
 
-    def fit_native(self, train, *args, eta, steps):
+    def fit_native(self, train: Callable[..., Result], *args: object, eta: float, steps: SupportsIndex) -> Result:
         """Call a trusted native row loop once with the network and optimizer.
 
         train(layers, models, pace, count, threads, steps, *args) must validate
@@ -143,12 +157,12 @@ class RowTrainer(SignalTrainer):
         if steps < 1 or self._credit != "reverse":
             raise ValueError("native row training requires positive steps and reverse credit")
         network, pace = self.network, self._pace(eta)
-        result = train(*network._cpu_bindings(self._timing["dt"]), dict(zip(PACE, pace)),
+        result = train(*network._cpu_bindings(self._timing["dt"]), named_pace(*pace),
                        self._batch, self._threads, steps, *args)
         network._steps += steps
         network._block_learner.continues = False
         network._adam_steps += steps * pace[-1]["stepping"]
         return result
 
-    def _taken(self, signals):
+    def _taken(self, signals: Floats) -> Floats:
         return signals

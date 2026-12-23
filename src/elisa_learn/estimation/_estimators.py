@@ -9,15 +9,24 @@ from math import isnan, nan
 from operator import index
 from random import Random
 from struct import iter_unpack
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
 
 from .._layers import _cpu_backend
 from ._pooling import pooled
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
+
+    from typing_extensions import Buffer
+
+    from .._types import Floats, LentRecord
 
     Matrix = Sequence[Sequence[float]]
+    # A covariance, or the variances along one.
+    Covariance = Union[Iterable[float], Iterable[Iterable[float]]]
+    Guess = tuple[float, ...]
+    Moved = Union[tuple[Iterable[float], Matrix], tuple[Iterable[float], Matrix, Covariance]]
+    Kept = TypeVar("Kept")
 
 _NOTHING = array("d")
 # Where a track says for how many steps it has room and how many there have been, and where its belief begins.
@@ -34,10 +43,10 @@ class Belief(NamedTuple):
     where that is known.
     """
 
-    mean: tuple = ()
-    variance: tuple = ()
-    probabilities: tuple = ()
-    covariance: tuple = ()
+    mean: tuple[float, ...] = ()
+    variance: tuple[float, ...] = ()
+    probabilities: tuple[float, ...] = ()
+    covariance: tuple[tuple[float, ...], ...] = ()
 
 
 class Estimator:
@@ -48,17 +57,18 @@ class Estimator:
     likelihood. Predicting without correcting leaves the belief less sure.
     """
 
-    def predict(self, action=None, dt: float = 1.0) -> None:
+    def predict(self, action: Any = None, dt: float = 1.0) -> None:  # noqa: ANN401 - each kind of estimator has its own
         raise NotImplementedError
 
-    def correct(self, observation) -> float:
+    def correct(self, observation: Any) -> float:  # noqa: ANN401 - each kind of estimator has its own
         raise NotImplementedError
 
     def belief(self) -> Belief:
         raise NotImplementedError
 
 
-def _matrix(rows, name, height=None, width=None):
+def _matrix(rows: Iterable[Iterable[float]], name: str, height: int | None = None,
+            width: int | None = None) -> array[float]:
     rows = [tuple(map(float, row)) for row in rows]
     found = len(rows[0]) if rows else 0
     if not found or any(len(row) != found for row in rows) or (height or len(rows)) != len(rows) or (
@@ -67,13 +77,12 @@ def _matrix(rows, name, height=None, width=None):
     return array("d", (value for row in rows for value in row))
 
 
-def _diagonal(values):
+def _diagonal(values: Covariance) -> Iterable[Iterable[float]]:
     """A square matrix from its rows, or from the numbers along its diagonal."""
-    values = list(values)
-    if values and not hasattr(values[0], "__iter__"):
-        values = [[float(value) if row == column else 0.0 for column in range(len(values))]
-                  for row, value in enumerate(values)]
-    return values
+    rows: list[Any] = list(values)
+    if rows and not hasattr(rows[0], "__iter__"):
+        rows = [[float(value) if row == column else 0.0 for column in range(len(rows))] for row, value in enumerate(rows)]
+    return rows
 
 
 class CategoricalFilter(Estimator):
@@ -85,27 +94,29 @@ class CategoricalFilter(Estimator):
     where what is seen depends on the action just taken.
     """
 
-    def __init__(self, transition, chances, prior=None):
-        self._transitions = transition if isinstance(transition, dict) else {None: transition}
-        self._chances = chances if isinstance(chances, dict) else {None: chances}
-        size = len(next(iter(self._chances.values())))
+    def __init__(self, transition: Matrix | dict[Any, Matrix], chances: Matrix | dict[Any, Matrix],
+                 prior: Iterable[float] | None = None) -> None:
+        transitions = transition if isinstance(transition, dict) else {None: transition}
+        given = chances if isinstance(chances, dict) else {None: chances}
+        size = len(next(iter(given.values())))
         self._prior = array("d", [1.0 / size] * size if prior is None else prior)
-        self._transitions = {key: _matrix(rows, "transition", size, size) for key, rows in self._transitions.items()}
-        self._chances = {key: [tuple(map(float, row)) for row in rows] for key, rows in self._chances.items()}
+        self._transitions = {key: _matrix(rows, "transition", size, size) for key, rows in transitions.items()}
+        self._chances = {key: [tuple(map(float, row)) for row in rows] for key, rows in given.items()}
         if abs(sum(self._prior) - 1.0) > 1e-6 or len(self._prior) != size:
             raise ValueError("prior must give every situation a probability")
-        self._action = None
+        self._action: Hashable = None
         self._next_belief = array("d", [0.0]) * size
         self._later = self._next_belief[:]
-        self._sensors, self._sensor_ids = [], {}
-        self._columns = {}
+        self._sensors: list[LentRecord] = []
+        self._sensor_ids: dict[tuple[Hashable, Hashable], int] = {}
+        self._columns: dict[Hashable, array[float]] = {}
         self._fixed_actions = array("I")
         self.reset()
 
     def reset(self) -> None:
         self._belief = self._prior[:]
 
-    def predict(self, action=None, dt: float = 1.0) -> None:
+    def predict(self, action: Hashable = None, dt: float = 1.0) -> None:
         if dt != int(dt) or dt < 0:
             raise ValueError("situations change in whole steps")
         self._action = action
@@ -118,12 +129,12 @@ class CategoricalFilter(Estimator):
         if steps % 2:
             self._belief, self._next_belief = self._next_belief, self._belief
 
-    def correct(self, observation) -> float:
+    def correct(self, observation: SupportsIndex | None) -> float:
         if observation is None:
             return 0.0
         return self.weigh([row[observation] for row in _of(self._chances, self._action)])
 
-    def weigh(self, likelihoods) -> float:
+    def weigh(self, likelihoods: Iterable[float]) -> float:
         """Take in how likely each situation made what was seen, and return the log likelihood of it."""
         found = _cpu_backend().weigh_belief(self._belief, array("d", likelihoods))
         if isnan(found):
@@ -137,7 +148,8 @@ class CategoricalFilter(Estimator):
         """How undecided the belief is, in nats."""
         return _cpu_backend().belief_entropy(self._belief)
 
-    def smooth(self, observations, actions=None) -> list[tuple]:
+    def smooth(self, observations: Iterable[SupportsIndex | None],
+               actions: Iterable[Hashable] | None = None) -> list[tuple[float, ...]]:
         """The probabilities of each step's situation given every observation, before and after it."""
         observations = list(observations)
         actions = [None] * len(observations) if actions is None else list(actions)
@@ -166,7 +178,7 @@ class CategoricalFilter(Estimator):
             raise ValueError("no situation allows this observation")
         return list(iter_unpack(f"{size}d", rows))
 
-    def smooth_into(self, codes, rows, *, action=None) -> None:
+    def smooth_into(self, codes: array[int] | memoryview[int], rows: Floats, *, action: Hashable = None) -> None:
         """Smooth a fixed-action sequence into a flat float64 output buffer.
 
         Supply contiguous uint32 codes, zero for missing and one plus the
@@ -187,7 +199,7 @@ class CategoricalFilter(Estimator):
                                             self._later, self._next_belief):
             raise ValueError("invalid observation code or impossible observation")
 
-    def _sensor(self, action, observed):
+    def _sensor(self, action: Hashable, observed: bool) -> int:
         """Share each transition and observation table across the sequence."""
         move = action if action in self._transitions else None
         see = action if action in self._chances else None
@@ -209,7 +221,7 @@ class CategoricalFilter(Estimator):
         return self._sensor_ids[key]
 
 
-def _of(matrices, action):
+def _of(matrices: dict[Any, Kept], action: Hashable) -> Kept:
     return matrices[action] if action in matrices else matrices[None]
 
 
@@ -224,7 +236,9 @@ class ExtendedKalmanFilter(Estimator):
     number is missing.
     """
 
-    def __init__(self, move, see, *, mean, covariance, noise, observation_noise):
+    def __init__(self, move: Callable[[tuple[float, ...], Any, float], Moved],
+                 see: Callable[[tuple[float, ...]], tuple[Sequence[float], Matrix]], *, mean: Iterable[float],
+                 covariance: Covariance, noise: Covariance, observation_noise: Covariance) -> None:
         self._move, self._see = move, see
         start = array("d", map(float, mean))
         size = self._size = len(start)
@@ -239,7 +253,7 @@ class ExtendedKalmanFilter(Estimator):
     def reset(self) -> None:
         _cpu_backend().track_restart(self._track)
 
-    def _make_room(self, more):
+    def _make_room(self, more: int) -> None:
         """Move the track into a longer array where there is no room for so many more steps."""
         steps, room = int(self._track[_STEPS]) + more, int(self._track[_ROOM])
         if steps > room:
@@ -248,7 +262,7 @@ class ExtendedKalmanFilter(Estimator):
             _cpu_backend().track_move(self._track, larger, room)
             self._track = larger
 
-    def predict(self, action=None, dt: float = 1.0) -> None:
+    def predict(self, action: object = None, dt: float = 1.0) -> None:
         size = self._size
         mean, transition, *noise = self._move(self._mean(), action, dt)
         growth, elapsed = (_matrix(_diagonal(noise[0]), "noise", size, size), 1.0) if noise else (self._noise, dt)
@@ -257,7 +271,7 @@ class ExtendedKalmanFilter(Estimator):
                                        growth, elapsed):
             raise ValueError("move must return the state's size")
 
-    def correct(self, observation) -> float:
+    def correct(self, observation: Iterable[float | None] | None) -> float:
         if observation is None:
             return 0.0
         expected, seen = self._see(self._mean())
@@ -266,20 +280,20 @@ class ExtendedKalmanFilter(Estimator):
             raise ValueError("an observation has the size that see returns")
         return self._corrected(_matrix(seen, "seen", len(readings), self._size), readings, array("d", expected))
 
-    def _corrected(self, seen, readings, expected):
+    def _corrected(self, seen: array[float], readings: array[float], expected: array[float]) -> float:
         score = array("d", [0.0])
         if _cpu_backend().track_correct(self._track, seen, self._observation_noise, readings, expected, score):
             raise ValueError("observation_noise must be a covariance of the observation's size")
         return score[0]
 
-    def _mean(self):
+    def _mean(self) -> tuple[float, ...]:
         return tuple(self._track[_BELIEF:_BELIEF + self._size])
 
     def belief(self) -> Belief:
         size, first = self._size, _BELIEF + self._size
         return _believed(self._mean(), iter_unpack(f"{size}d", self._track[first:first + size * size]), size)
 
-    def smooth_into(self, means, covariances) -> None:
+    def smooth_into(self, means: array[float], covariances: array[float]) -> None:
         """Write one mean and row-major covariance per state, including the initial state."""
         states = (int(self._track[_STEPS]) + 1) * self._size
         if (means is covariances or not isinstance(means, array) or not isinstance(covariances, array)
@@ -298,13 +312,13 @@ class ExtendedKalmanFilter(Estimator):
         return [_believed(mean, rows, size) for mean in iter_unpack(f"{size}d", means)]
 
 
-def _believed(mean, rows, size):
+def _believed(mean: tuple[float, ...], rows: Iterator[tuple[float, ...]], size: int) -> Belief:
     """A belief of which the covariance is the next `size` of these rows."""
     square = tuple(islice(rows, size))
     return Belief(mean, tuple(row[place] for place, row in enumerate(square)), covariance=square)
 
 
-def _readings(observation):
+def _readings(observation: Iterable[float | None]) -> array[float]:
     return array("d", (nan if value is None else value for value in observation))
 
 
@@ -316,24 +330,27 @@ class KalmanFilter(ExtendedKalmanFilter):
     function of dt, for steps of any length.
     """
 
-    def __init__(self, transition, observation, *, mean, covariance, noise, observation_noise, control=None):
+    def __init__(self, transition: Matrix | Callable[[float], Matrix], observation: Iterable[Iterable[float]], *,
+                 mean: Iterable[float], covariance: Covariance, noise: Covariance, observation_noise: Covariance,
+                 control: Matrix | None = None) -> None:
         seen = [tuple(map(float, row)) for row in observation]
         self._transition, self._observation, self._control = transition, seen, control
-        self._packed_observation = None
+        self._packed_observation: array[float] | None = None
 
         # The library multiplies the matrices, so no functions move or see the state.
-        super().__init__(None, None, mean=mean, covariance=covariance, noise=noise, observation_noise=observation_noise)
+        super().__init__(None, None,  # type: ignore[arg-type]  # as predict() and correct() are its own
+                         mean=mean, covariance=covariance, noise=noise, observation_noise=observation_noise)
 
-    def predict(self, action=None, dt: float = 1.0) -> None:
+    def predict(self, action: Iterable[float] | None = None, dt: float = 1.0) -> None:
         size = self._size
         transition = _matrix(self._transition(dt) if callable(self._transition) else self._transition,
                              "transition", size, size)
         push = _NOTHING if action is None or self._control is None else array("d", action)
-        control = _matrix(self._control, "control", size, len(push)) if push else _NOTHING
+        control = _NOTHING if self._control is None or not push else _matrix(self._control, "control", size, len(push))
         self._make_room(1)
         _cpu_backend().track_predict(self._track, transition, self._noise, dt, control, push)
 
-    def correct(self, observation) -> float:
+    def correct(self, observation: Iterable[float | None] | None) -> float:
         if observation is None:
             return 0.0
         readings = _readings(observation)
@@ -341,12 +358,13 @@ class KalmanFilter(ExtendedKalmanFilter):
             raise ValueError("an observation has the size that see returns")
         return self._corrected(self._seen("seen"), readings, _NOTHING)
 
-    def _seen(self, name):
+    def _seen(self, name: str) -> array[float]:
         if self._packed_observation is None:
             self._packed_observation = _matrix(self._observation, name, len(self._observation), self._size)
         return self._packed_observation
 
-    def filter_into(self, observations, likelihoods, *, actions=None, dt=1.0) -> None:
+    def filter_into(self, observations: Floats, likelihoods: Floats, *, actions: Floats | None = None,
+                    dt: float = 1.0) -> None:
         """Predict and correct once per row using a fixed linear model.
 
         Pass flat double buffers, with one log likelihood per observation row.
@@ -378,7 +396,7 @@ class KalmanFilter(ExtendedKalmanFilter):
 class ParticleWalk:
     """Scalar random walks with independent increments and Gaussian observations."""
 
-    def __init__(self, guesses, *, variance: float, renew: float = 0.5):
+    def __init__(self, guesses: Iterable[float], *, variance: float, renew: float = 0.5) -> None:
         self._states = array("d", guesses)
         count = len(self._states)
         if not count or not 0.0 < variance < float("inf") or not 0.0 <= renew <= 1.0:
@@ -389,7 +407,8 @@ class ParticleWalk:
         self._chosen = array("I", [0]) * count
         self._snapshot = array("d", [0.0]) * count
 
-    def filter_into(self, increments, readings, draws, scores) -> None:
+    def filter_into(self, increments: array[float], readings: array[float], draws: array[float],
+                    scores: array[float]) -> None:
         """Advance one row of increments per reading. NaN readings skip correction.
 
         Each observed step uses one systematic resampling draw in [0, 1).
@@ -406,7 +425,7 @@ class ParticleWalk:
             raise ValueError("invalid particle buffer lengths, draw or observation likelihood")
 
     @property
-    def guesses(self):
+    def guesses(self) -> tuple[tuple[float, float], ...]:
         """Scalar states paired with their weights, in particle order."""
         return tuple(zip(self._states, self._weights))
 
@@ -420,7 +439,8 @@ class ParticleFilter(Estimator):
     `renew` of them still counts.
     """
 
-    def __init__(self, guesses, move, likelihood, *, renew: float = 0.5, seed: int = 0):
+    def __init__(self, guesses: Iterable[Iterable[float]], move: Callable[[Guess, Any, float, Random], Iterable[float]],
+                 likelihood: Callable[[Any, Guess], float], *, renew: float = 0.5, seed: int = 0) -> None:
         self._guesses = [tuple(map(float, guess)) for guess in guesses]
         if not self._guesses or not 0.0 <= renew <= 1.0:
             raise ValueError("ParticleFilter needs guesses, and renew in [0, 1]")
@@ -431,10 +451,10 @@ class ParticleFilter(Estimator):
         self._chosen = array("I", [0]) * len(self._guesses)
         self._outcome = array("d", [0.0, 0.0])
 
-    def predict(self, action=None, dt: float = 1.0) -> None:
+    def predict(self, action: object = None, dt: float = 1.0) -> None:
         self._guesses = [tuple(self._move(guess, action, dt, self._random)) for guess in self._guesses]
 
-    def correct(self, observation) -> float:
+    def correct(self, observation: object) -> float:
         if observation is None:
             return 0.0
         for index, weight in enumerate(self._weights):
@@ -451,7 +471,7 @@ class ParticleFilter(Estimator):
         return Belief(*pooled(self._guesses, [], self._weights))
 
     @property
-    def guesses(self):
+    def guesses(self) -> tuple[tuple[Guess, float], ...]:
         """The guesses and their weights."""
         return tuple(zip(self._guesses, self._weights))
 
@@ -463,8 +483,9 @@ class MixtureEstimator(Estimator):
     from now on.
     """
 
-    def __init__(self, estimators, *, prior=None, switch: float = 0.0):
-        self.estimators = list(estimators)
+    def __init__(self, estimators: Iterable[Estimator], *, prior: Iterable[float] | None = None,
+                 switch: float = 0.0) -> None:
+        self.estimators: list[Estimator] = list(estimators)
         count = len(self.estimators)
         if not count or not 0.0 <= switch < 1.0:
             raise ValueError("MixtureEstimator needs estimators, and switch in [0, 1)")
@@ -472,21 +493,21 @@ class MixtureEstimator(Estimator):
         if len(self._trust) != count:
             raise ValueError("prior must give every estimator a weight")
         self._evidence = array("d", [0.0]) * count
-        self._scratch = None
+        self._scratch: array[float] | None = None
         self._switch = switch
 
     @property
-    def trust(self) -> tuple:
+    def trust(self) -> tuple[float, ...]:
         """How likely each estimator is to be the right one."""
         return tuple(self._trust)
 
-    def predict(self, action=None, dt: float = 1.0) -> None:
+    def predict(self, action: object = None, dt: float = 1.0) -> None:
         if self._switch and len(self._trust) > 1:
             _cpu_backend().switch_trust(self._trust, self._switch)
         for estimator in self.estimators:
             estimator.predict(action, dt)
 
-    def correct(self, observation) -> float:
+    def correct(self, observation: object) -> float:
         if len(self.estimators) != len(self._trust):
             raise ValueError("each estimator needs a trust weight")
         for index, estimator in enumerate(self.estimators):
@@ -495,7 +516,7 @@ class MixtureEstimator(Estimator):
         self._trust, self._evidence = self._evidence, self._trust
         return found
 
-    def combine_into(self, likelihoods: array, scores: array, *, block: int | None = None) -> None:
+    def combine_into(self, likelihoods: array[float], scores: array[float], *, block: int | None = None) -> None:
         """Update trust from member-major log likelihoods without advancing members.
 
         Each consecutive block holds one row per member, with block steps
@@ -507,7 +528,8 @@ class MixtureEstimator(Estimator):
         if scores:
             self._combine(_cpu_backend().combine_sequence, likelihoods, scores, width)
 
-    def prepare_combination(self, likelihoods: array, scores: array, *, block: int | None = None):
+    def prepare_combination(self, likelihoods: array[float], scores: array[float], *,
+                            block: int | None = None) -> Callable[[], None]:
         """Bind reusable arrays and return a zero-argument trust update.
 
         Fill the likelihoods in place before each call. Both buffers stay
@@ -520,7 +542,7 @@ class MixtureEstimator(Estimator):
         kernel = _cpu_backend().combine_sequence
         return partial(self._combine, kernel, rows, output, width)
 
-    def _validate_batch(self, likelihoods, scores, block):
+    def _validate_batch(self, likelihoods: array[float], scores: array[float], block: SupportsIndex | None) -> int:
         count = len(self._trust)
         if len(self.estimators) != count:
             raise ValueError("each estimator needs a trust weight")
@@ -536,7 +558,7 @@ class MixtureEstimator(Estimator):
             self._scratch = array("d", [0.0]) * count
         return block or len(scores)
 
-    def _combine(self, kernel, rows, output, width):
+    def _combine(self, kernel: Callable[..., bool], rows: Buffer, output: Buffer, width: int) -> None:
         if len(self.estimators) != len(self._trust):
             raise ValueError("each estimator needs a trust weight")
         if not kernel(self._trust, self._switch, rows, self._scratch, output, width, self._evidence):

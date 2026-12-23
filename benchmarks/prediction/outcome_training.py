@@ -1,18 +1,28 @@
 """CPU accounting for compact outcome training and host preparation of device targets."""
 
+from __future__ import annotations
+
 from array import array
 from statistics import median
 from time import perf_counter_ns
+from typing import TYPE_CHECKING, Any
 import tracemalloc
 from unittest.mock import patch
 
 from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
 from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import ModuleType
+
+    from benchmarks._cpu_budget import Budget
+    from elisa_learn import EncodedOutcomes
+
 ENTRIES = ("known_outcomes", "valid_outcomes", "schema_prediction_event_codes", "schema_replay_event_codes")
 
 
-def _measure(label, rows, run, verify=None):
+def _measure(label: str, rows: int, run: Callable[[], object], verify: Callable[[], object] | None = None) -> None:
     durations = []
     for _ in range(5):
         start = perf_counter_ns()
@@ -29,7 +39,7 @@ def _measure(label, rows, run, verify=None):
     print(f"  {label} installed wall ns {durations}, {1e9 * rows / median(durations):.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_outcomes(budget, extension):
+def measure_outcomes(budget: Budget, extension: ModuleType) -> None:
     steps, batch = 1024, 32
     catalog = tuple(SuccessorEvent((float(i),)) for i in range(8))
     schema = tuple((catalog[i], catalog[i + 3]) for i in range(5))
@@ -37,14 +47,14 @@ def measure_outcomes(budget, extension):
     events = [[None if a is None else schema[a][t % 2] for a in row] for t, row in enumerate(actions)]
     frames = memoryview(array("f", [0.25, 0.5, -0.25]) * (steps * batch)).cast("B").cast("f", (steps, batch, 3))
 
-    def model(composed=False):
+    def model(composed: bool = False) -> OutcomeSuccessor:
         descriptors = [(float(i), -1.) for i in range(5)] if composed else None
         return OutcomeSuccessor.from_widths(batch, 3, (8,), schema, action_descriptors=descriptors,
                                             seed=17, dt=.125, tau_m=.625, tau_r=.375)
 
     reference = model()
     log = reference.encode(actions, events)
-    options = dict(block=128, eta=.003, start=True)
+    options: dict[str, Any] = dict(block=128, eta=.003, start=True)
     # Use the iterator adapter as an independent reference for schema identity matching.
     expected = [reference.train_blocks(frames, iter(actions), iter(events), **options) for _ in range(6)]
     for encoded in (False, True):
@@ -53,7 +63,7 @@ def measure_outcomes(budget, extension):
         installed = model()
         installed_losses = [installed.train_blocks(*args, **options)]
 
-        def verify():
+        def verify() -> None:
             if installed_losses != expected or installed.predictor.network.state_dict() != reference.predictor.network.state_dict():
                 raise RuntimeError(f"installed {label} diverged from raw training")
 
@@ -77,12 +87,13 @@ def measure_outcomes(budget, extension):
             _measure_targets(predictor, history, steps, batch, composed, replay, budget, extension)
 
 
-def _measure_targets(model, log, steps, batch, composed, replay, budget, extension):
+def _measure_targets(model: OutcomeSuccessor, log: EncodedOutcomes, steps: int, batch: int, composed: bool,
+                     replay: bool, budget: Budget, extension: ModuleType) -> None:
     predictor = model.predictor
     label = f"outcome host targets {composed=} {replay=}"
     entry = "schema_replay_event_codes" if replay else "schema_prediction_event_codes"
 
-    def prepare():
+    def prepare() -> object:
         actions, events, _, schema = model._target_transitions(log, None, None if replay else batch)
         scratch = predictor.__dict__.pop("_replay_staging", None)
         if replay:
@@ -113,7 +124,7 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
         # the timer, is the sustained form; one preparation alone is a single step of it.
         preparations = 64
 
-        def sustained():
+        def sustained() -> None:
             for _ in range(preparations):
                 prepare()
 

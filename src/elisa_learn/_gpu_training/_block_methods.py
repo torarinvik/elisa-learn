@@ -1,19 +1,40 @@
 """What a network of dense layers adds for block learning on a GPU: training in blocks of steps, a forward pass in
 blocks, and training on many independent sequences in one call."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, SupportsIndex
+
 from ._blocks import run_blocks, train_blocks
 from ._examples import keep_examples, train_examples
 from ._sequences import train_sequences
 
 
-class BlockMethods:
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .._types import (Batches, BeforeStep, BlockOptimizer, Boundary, Examples, MatrixPrecision, NetworkFrames,
+                          NetworkSequences, TapePrecision, Trained)
+    from ._examples import DeviceExamples
+
+else:
+    Trained = object
+
+
+class BlockMethods(Trained):
     """The block-learning methods of MultilayerGLE."""
 
-    def train_blocks(self, inputs, targets, *, block, dt, tau_m, tau_r, eta, boundary="calibrated", forgetting=0.99,
-                     whiten=0.0, whiten_cut=None, whiten_band=0.0, weight_decay=0.0, optimizer="sgd", momentum=0.0,
-                     nesterov=False, betas=None, epsilon=None, damping=0.1, curvature_decay=0.95, trust=False,
-                     probe_seed=0, probe_every=4, damping_floor=0.01, step_bound=0.005, matrix_precision="single",
-                     tape_precision="single", curvature_block=0, invert_every=1, first_sample=0, whole_batch=None,
-                     before_step=None):
+    def train_blocks(self, inputs: NetworkFrames, targets: NetworkFrames, *, block: int, dt: float, tau_m: float,
+                     tau_r: float, eta: float, boundary: Boundary = "calibrated", forgetting: float = 0.99,
+                     whiten: float = 0.0, whiten_cut: float | None = None, whiten_band: float = 0.0,
+                     weight_decay: float = 0.0, optimizer: BlockOptimizer = "sgd", momentum: float = 0.0,
+                     nesterov: bool = False, betas: tuple[float, float] | None = None, epsilon: float | None = None,
+                     damping: float = 0.1, curvature_decay: float = 0.95, trust: bool = False,
+                     probe_seed: SupportsIndex = 0, probe_every: int = 4, damping_floor: float = 0.01,
+                     step_bound: float | None = 0.005, matrix_precision: MatrixPrecision = "single",
+                     tape_precision: TapePrecision = "single", curvature_block: int = 0, invert_every: int = 1,
+                     first_sample: int = 0, whole_batch: int | None = None,
+                     before_step: BeforeStep | None = None) -> float:
         """Train on targets with exact credit over blocks of `block` steps, on a GPU. Returns mean squared error.
 
         The weights stay still while a block is taped. The exact reverse of
@@ -112,7 +133,8 @@ class BlockMethods:
         among several calls; Gauss-Newton's probes then draw for each sample
         the noise it would draw in the whole batch.
         """
-        return train_blocks(self, inputs, targets, block=block, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta,
+        return train_blocks(self, inputs, targets, block=block,  # type: ignore[return-value]  # one network has one loss
+                            dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta,
                             boundary=boundary, forgetting=forgetting, whiten=whiten, whiten_cut=whiten_cut,
                             whiten_band=whiten_band, weight_decay=weight_decay, optimizer=optimizer,
                             momentum=momentum, nesterov=nesterov, betas=betas, epsilon=epsilon, damping=damping,
@@ -122,7 +144,8 @@ class BlockMethods:
                             curvature_block=curvature_block, invert_every=invert_every, first_sample=first_sample,
                             whole_batch=whole_batch, before_step=before_step)
 
-    def run_blocks(self, inputs, *, block, dt, tau_m, tau_r, record_layer=-1, matrix_precision="single"):
+    def run_blocks(self, inputs: NetworkFrames, *, block: int, dt: float, tau_m: float, tau_r: float,
+                   record_layer: SupportsIndex = -1, matrix_precision: MatrixPrecision = "single") -> memoryview[float]:
         """Advance over inputs in blocks of `block` steps, on a GPU, and return a layer's rates.
 
         Nothing is taught and no weight moves: each block is the forward
@@ -137,11 +160,15 @@ class BlockMethods:
         return run_blocks(self, inputs, block=block, dt=dt, tau_m=tau_m, tau_r=tau_r, record_layer=record_layer,
                           matrix_precision=matrix_precision)
 
-    def train_sequences(self, inputs, targets, *, dt, tau_m, tau_r, eta, whiten=0.0, whiten_cut=None, whiten_band=0.0,
-                        weight_decay=0.0, optimizer="sgd", momentum=0.0, nesterov=False, betas=None, epsilon=None,
-                        damping=0.1, curvature_decay=0.95, probe_seed=0, probe_every=4, damping_floor=0.01,
-                        step_bound=0.005, matrix_precision="single", tape_precision="single", curvature_block=0,
-                        invert_every=1):
+    def train_sequences(self, inputs: NetworkSequences, targets: NetworkSequences, *, dt: float, tau_m: float,
+                        tau_r: float, eta: float | Iterable[float], whiten: float = 0.0,
+                        whiten_cut: float | None = None, whiten_band: float = 0.0, weight_decay: float = 0.0,
+                        optimizer: BlockOptimizer = "sgd", momentum: float = 0.0, nesterov: bool = False,
+                        betas: tuple[float, float] | None = None, epsilon: float | None = None, damping: float = 0.1,
+                        curvature_decay: float = 0.95, probe_seed: SupportsIndex = 0, probe_every: int = 4,
+                        damping_floor: float = 0.01, step_bound: float | None = 0.005,
+                        matrix_precision: MatrixPrecision = "single", tape_precision: TapePrecision = "single",
+                        curvature_block: int = 0, invert_every: int = 1) -> tuple[float, ...]:
         """Train on many independent sequences in one call, on a GPU. Returns each sequence's mean squared error.
 
         inputs and targets hold the sequences one after another, with
@@ -160,7 +187,8 @@ class BlockMethods:
         out. The network's state after the call is that of the last
         sequence.
         """
-        return train_sequences(self, inputs, targets, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta, whiten=whiten,
+        return train_sequences(self, inputs, targets,  # type: ignore  # one network has its own sequences and one loss for each
+                               dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta, whiten=whiten,
                                whiten_cut=whiten_cut, whiten_band=whiten_band, weight_decay=weight_decay,
                                optimizer=optimizer, momentum=momentum, nesterov=nesterov, betas=betas, epsilon=epsilon,
                                damping=damping, curvature_decay=curvature_decay, probe_seed=probe_seed,
@@ -168,7 +196,7 @@ class BlockMethods:
                                matrix_precision=matrix_precision, tape_precision=tape_precision,
                                curvature_block=curvature_block, invert_every=invert_every)
 
-    def keep_examples(self, inputs, targets):
+    def keep_examples(self, inputs: Examples, targets: Examples) -> DeviceExamples:
         """Examples copied to the GPU once, as DeviceExamples for train_examples().
 
         An example is one sample's sequence. inputs and targets have shapes
@@ -180,11 +208,15 @@ class BlockMethods:
         """
         return keep_examples(self, inputs, targets)
 
-    def train_examples(self, examples, batches, *, dt, tau_m, tau_r, eta, whiten=0.0, whiten_cut=None,
-                       whiten_band=0.0, weight_decay=0.0, optimizer="sgd", momentum=0.0, nesterov=False, betas=None,
-                       epsilon=None, damping=0.1, curvature_decay=0.95, probe_seed=0, probe_every=4,
-                       damping_floor=0.01, step_bound=0.005, matrix_precision="single", tape_precision="single",
-                       curvature_block=0, invert_every=1):
+    def train_examples(self, examples: DeviceExamples, batches: Batches, *, dt: float, tau_m: float, tau_r: float,
+                       eta: float | Iterable[float], whiten: float = 0.0, whiten_cut: float | None = None,
+                       whiten_band: float = 0.0, weight_decay: float = 0.0, optimizer: BlockOptimizer = "sgd",
+                       momentum: float = 0.0, nesterov: bool = False, betas: tuple[float, float] | None = None,
+                       epsilon: float | None = None, damping: float = 0.1, curvature_decay: float = 0.95,
+                       probe_seed: SupportsIndex = 0, probe_every: int = 4, damping_floor: float = 0.01,
+                       step_bound: float | None = 0.005, matrix_precision: MatrixPrecision = "single",
+                       tape_precision: TapePrecision = "single", curvature_block: int = 0,
+                       invert_every: int = 1) -> tuple[float, ...]:
         """Train on sequences of kept examples in one call, as train_sequences() does. Returns each sequence's mean
         squared error.
 
@@ -196,7 +228,8 @@ class BlockMethods:
         from the kept examples, so the host sends it only the numbers. The other
         settings are those of train_sequences().
         """
-        return train_examples(self, examples, batches, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta, whiten=whiten,
+        return train_examples(self, examples, batches,  # type: ignore[return-value]  # one network has one loss for each
+                              dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta, whiten=whiten,
                               whiten_cut=whiten_cut, whiten_band=whiten_band, weight_decay=weight_decay,
                               optimizer=optimizer, momentum=momentum, nesterov=nesterov, betas=betas, epsilon=epsilon,
                               damping=damping, curvature_decay=curvature_decay, probe_seed=probe_seed,

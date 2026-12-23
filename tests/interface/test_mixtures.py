@@ -1,5 +1,7 @@
 """The Python binding of mixtures against their C header and `ExpertNetwork`. Run it with `make test-library`."""
 
+from __future__ import annotations
+
 import re
 import tempfile
 import unittest
@@ -58,7 +60,7 @@ class HeaderTest(unittest.TestCase):
                              [(field, letter.__name__) for field, letter in kind._fields_])
 
 
-def shaped(answers: array) -> memoryview:
+def shaped(answers: array[float]) -> memoryview[float]:
     """A batch of answers as objectives read them: one time and one step for each row."""
     return memoryview(answers).cast("B").cast("f", (1, len(answers) // OUTPUTS, OUTPUTS))
 
@@ -70,7 +72,7 @@ class MixtureTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def normal(self, count: int) -> array:
+    def normal(self, count: int) -> array[float]:
         return array("f", (self.draw.gauss(0, 1) for _ in range(count)))
 
     def learner(self, optimizer: str = "sgd", **settings: Any) -> MixtureLearner:
@@ -98,7 +100,7 @@ class MixtureTest(unittest.TestCase):
                 for position, layer in enumerate(network.layers) for name in ("weights", "bias")]
 
     @staticmethod
-    def parts(mixture: MixtureLearner) -> list[tuple[list[float], str]]:
+    def parts(mixture: MixtureLearner) -> list[tuple[list[Any], str]]:
         """What the router and every expert have learned."""
         router = [(mixture.router.part(0, name).tolist(), name) for name in ("weights", "bias")]
         return router + [(mixture.experts.part(place, layer, name).tolist(), name) for place in range(len(mixture.experts))
@@ -115,6 +117,7 @@ class MixtureTest(unittest.TestCase):
             self.assertEqual(own.tolist(), list(other))
 
     def test_mixtures_learn_what_an_expert_network_does(self) -> None:
+        settings: dict[str, Any]
         for optimizer, settings in KINDS_OF_DESCENT.items():
             for keep in (1, 2, EXPERTS):
                 with self.subTest(optimizer=optimizer, keep=keep):
@@ -170,6 +173,7 @@ class MixtureTest(unittest.TestCase):
             mixture.fit(inputs, targets, SquaredError(), eta=0.01, epochs=0)
 
     def test_experts_may_differ_in_depth_and_width(self) -> None:
+        settings: dict[str, Any]
         for optimizer, settings in KINDS_OF_DESCENT.items():
             for keep in (1, 2, len(DIFFERENT)):
                 with self.subTest(optimizer=optimizer, keep=keep):
@@ -222,6 +226,7 @@ class MixtureTest(unittest.TestCase):
         self.assertNotEqual(first.part(0, "weights"), copy.part(0, "weights"))
 
     def test_competing_mixtures_grow_as_specialising_experts_do(self) -> None:
+        settings: dict[str, Any]
         for optimizer, settings in KINDS_OF_DESCENT.items():
             for candidates in (1, None):
                 with self.subTest(optimizer=optimizer, candidates=candidates):

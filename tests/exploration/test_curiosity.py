@@ -1,7 +1,11 @@
 """Curiosity is for what can be learned: every source of it must grow tired of noise."""
+
+from __future__ import annotations
+
 from array import array
 from math import exp, log
 from random import Random
+from typing import Any
 import unittest
 
 from elisa_learn.estimation import CategoricalFilter
@@ -10,7 +14,7 @@ from elisa_learn.exploration import (ExplorationRate, IntrinsicReward, LearningP
 
 
 class ProgressTests(unittest.TestCase):
-    def test_falling_errors_are_progress_and_steady_ones_are_not(self):
+    def test_falling_errors_are_progress_and_steady_ones_are_not(self) -> None:
         progress, generator = LearningProgress(), Random(1)
         for step in range(400):
             progress.observe(exp(-step / 100) + generator.gauss(0, 0.05), "new")
@@ -23,14 +27,14 @@ class ProgressTests(unittest.TestCase):
         self.assertIsNone(progress.error("unseen"))
         self.assertAlmostEqual(progress.noise("known"), 0.05, delta=0.02)
 
-    def test_a_noisy_screen_makes_no_progress(self):
+    def test_a_noisy_screen_makes_no_progress(self) -> None:
         progress, generator, total = LearningProgress(), Random(2), 0.0
         for _ in range(3000):
             total += progress.observe(abs(generator.gauss(0, 1)))
         self.assertLess(total / 3000, 0.005)
         self.assertEqual(progress.verdict(low=0.1), "doubt")
 
-    def test_many_errors_at_once_are_the_same(self):
+    def test_many_errors_at_once_are_the_same(self) -> None:
         generator = Random(3)
         errors = [generator.random() for _ in range(50)]
         one, many = LearningProgress(), LearningProgress()
@@ -40,7 +44,7 @@ class ProgressTests(unittest.TestCase):
         self.assertAlmostEqual(one.error(), many.error(), places=6)
         self.assertEqual(many.count(), 50)
 
-    def test_getting_worse_is_no_progress(self):
+    def test_getting_worse_is_no_progress(self) -> None:
         progress = LearningProgress()
         progress.observe([step / 100 for step in range(100)])
         self.assertEqual(progress.progress(), 0.0)
@@ -49,7 +53,7 @@ class ProgressTests(unittest.TestCase):
 class NoisyScreenTests(unittest.TestCase):
     """One room has something to learn and the other shows static."""
 
-    def reward(self, name):
+    def reward(self, name: str) -> dict[str, float]:
         curious, generator = IntrinsicReward(**{name: 1.0}), Random(4)
         earned = {"lesson": 0.0, "static": 0.0}
         mind = CategoricalFilter([[1, 0], [0, 1]], {"lesson": [[0.6, 0.4], [0.4, 0.6]], "static": [[0.5, 0.5]] * 2})
@@ -66,20 +70,20 @@ class NoisyScreenTests(unittest.TestCase):
                                                entropy=(before, mind.entropy()))
         return earned
 
-    def test_what_can_be_learned_pays_more_than_static(self):
+    def test_what_can_be_learned_pays_more_than_static(self) -> None:
         for name in ("learning", "competence", "information", "controllability"):
             with self.subTest(source=name):
                 earned = self.reward(name)
                 self.assertGreater(earned["lesson"], 0.1)
                 self.assertLess(max(0.0, earned["static"]), 0.2 * earned["lesson"])
 
-    def test_static_soon_stops_being_new(self):
+    def test_static_soon_stops_being_new(self) -> None:
         curious = IntrinsicReward(novelty=1.0)
         rewards = [curious.reward("static") for _ in range(400)]
         self.assertEqual(rewards[0], 1.0)
         self.assertLess(rewards[-1], 0.06)
 
-    def test_practice_that_helps_elsewhere_pays(self):
+    def test_practice_that_helps_elsewhere_pays(self) -> None:
         curious, generator = IntrinsicReward(transfer=1.0), Random(6)
         earned = {"scales": 0.0, "static": 0.0}
         for phase in earned:
@@ -89,21 +93,22 @@ class NoisyScreenTests(unittest.TestCase):
                 earned[phase] += curious.reward(phase, error=abs(generator.gauss(0, 1)))
         self.assertGreater(earned["scales"], 4.0 * earned["static"])
 
-    def test_sources_are_kept_apart(self):
+    def test_sources_are_kept_apart(self) -> None:
         curious = IntrinsicReward(novelty=2.0, information=1.0)
         total = curious.reward("here", entropy=(1.0, 0.25))
         self.assertEqual(curious.latest, {"novelty": 2.0, "information": 0.75})
         self.assertEqual(total, 2.75)
         curious.reward("here", entropy=(0.25, 0.5))
         self.assertAlmostEqual(curious.totals["information"], 0.5)
+        weights: dict[str, Any]
         for weights in ({}, {"boredom": 1.0}):
             with self.assertRaisesRegex(ValueError, "learning, competence"):
                 IntrinsicReward(**weights)
 
-    def test_native_rewards_share_all_sources_and_progress_across_contexts(self):
+    def test_native_rewards_share_all_sources_and_progress_across_contexts(self) -> None:
         weights = {name: (index + 1) / 7 for index, name in enumerate(IntrinsicReward.SOURCES)}
 
-        def policy():
+        def policy() -> IntrinsicReward:
             return IntrinsicReward(progress=LearningProgress(quick=.2, slow=.03, confidence=.5), **weights)
 
         native, reference = policy(), policy()
@@ -125,7 +130,7 @@ class NoisyScreenTests(unittest.TestCase):
                 self.assertAlmostEqual(native.totals[name], reference.totals[name], places=10)
             self.assertAlmostEqual(native.reward(key, error=.2), reference.reward(key, error=.2), places=12)
 
-    def test_batch_respects_weight_order_live_totals_and_shared_progress(self):
+    def test_batch_respects_weight_order_live_totals_and_shared_progress(self) -> None:
         output = array("d", [0.])
         for names in (("transfer", "novelty"), tuple(reversed(IntrinsicReward.SOURCES)), IntrinsicReward.SOURCES):
             progress = LearningProgress(confidence=0.)
@@ -148,7 +153,7 @@ class NoisyScreenTests(unittest.TestCase):
             self.assertAlmostEqual(policy.latest["transfer"], 2. * gain)
             self.assertAlmostEqual(totals["transfer"], 5. + 2. * gain)
 
-    def test_native_reward_validates_before_visiting_or_learning(self):
+    def test_native_reward_validates_before_visiting_or_learning(self) -> None:
         policy = IntrinsicReward(novelty=1., learning=2.)
         output = array("d", [8., 9.])
         policy.reward_into(array("d"))
@@ -169,13 +174,13 @@ class NoisyScreenTests(unittest.TestCase):
 class InformationTests(unittest.TestCase):
     LOOK, STATIC = [[0.9, 0.1], [0.1, 0.9]], [[0.5, 0.5], [0.5, 0.5]]
 
-    def test_only_what_depends_on_the_situation_tells(self):
+    def test_only_what_depends_on_the_situation_tells(self) -> None:
         look, static = expected_information([0.5, 0.5], [self.LOOK, self.STATIC])
         self.assertAlmostEqual(look, log(2) + 0.9 * log(0.9) + 0.1 * log(0.1))
         self.assertAlmostEqual(static, 0.0)
         self.assertAlmostEqual(expected_information([1.0, 0.0], [self.LOOK])[0], 0.0)
 
-    def test_planning_ahead_finds_what_one_step_misses(self):
+    def test_planning_ahead_finds_what_one_step_misses(self) -> None:
         """Walking to the window shows nothing itself, but from there one can look."""
         # The situation is where one stands (door or window) and the weather outside.
         blind, belief = [[0.5, 0.5]] * 4, [0.5, 0.5, 0.0, 0.0]
@@ -191,13 +196,13 @@ class InformationTests(unittest.TestCase):
         self.assertEqual(plan_information([0.5, 0.5], [self.LOOK], steps=1),
                          expected_information([0.5, 0.5], [self.LOOK]))
 
-    def test_two_looks_tell_more_than_one_but_less_than_twice(self):
+    def test_two_looks_tell_more_than_one_but_less_than_twice(self) -> None:
         one, = plan_information([0.5, 0.5], [self.LOOK], steps=1)
         two, = plan_information([0.5, 0.5], [self.LOOK], steps=2)
         self.assertGreater(two, one)
         self.assertLess(two, 2 * one)
 
-    def test_noise_hides_what_numbers_tell(self):
+    def test_noise_hides_what_numbers_tell(self) -> None:
         self.assertAlmostEqual(gaussian_information([1.0], [1.0]), 0.5 * log(2))
         self.assertGreater(gaussian_information([1.0], [0.1]), gaussian_information([1.0], [10.0]))
         with self.assertRaisesRegex(ValueError, "every outcome"):
@@ -205,7 +210,7 @@ class InformationTests(unittest.TestCase):
 
 
 class RateTests(unittest.TestCase):
-    def test_batches_continue_after_changes_progress_and_interactive_steps(self):
+    def test_batches_continue_after_changes_progress_and_interactive_steps(self) -> None:
         uncertainty = array("d", [-1., .4, 1.2, .5, .3, .7, .8, .2, 1.])
         progress = array("d", [0., .1, .1, 0., 0., 0., .1, 0., 0.])
         changed = bytes([0, 0, 1, 0, 0, 0, 0, 1, 0])
@@ -228,16 +233,17 @@ class RateTests(unittest.TestCase):
             policy.update_into([.5], memoryview(actual)[:1])
             self.assertAlmostEqual(actual[0], reference.update(.5), delta=2e-16)
 
-    def test_invalid_batch_does_not_spend_patience_or_write_rates(self):
+    def test_invalid_batch_does_not_spend_patience_or_write_rates(self) -> None:
         policy = ExplorationRate(patience=2)
         rates = array("d", [9., 9.])
+        options: dict[str, Any]
         for options in (dict(progress=[.5]), dict(changed=b"x")):
             with self.assertRaises(ValueError):
                 policy.update_into([.2, .3], rates, **options)
             self.assertEqual(list(rates), [9., 9.])
         self.assertEqual(policy.update(1.), .5)
 
-    def test_mix_updates_before_each_row_and_continues_the_same_trajectory(self):
+    def test_mix_updates_before_each_row_and_continues_the_same_trajectory(self) -> None:
         for actions in (1, 2, 7, 32):
             reference, policy = ExplorationRate(patience=2), ExplorationRate(patience=2)
             observations = array("d", [.1, .5, .2, 1., .1])
@@ -254,7 +260,7 @@ class RateTests(unittest.TestCase):
                     self.assertAlmostEqual(actual, expected, delta=2e-16)
             self.assertAlmostEqual(policy.update(.7), reference.update(.7), delta=2e-16)
 
-    def test_invalid_action_rows_and_aliases_preserve_output_and_patience(self):
+    def test_invalid_action_rows_and_aliases_preserve_output_and_patience(self) -> None:
         policy = ExplorationRate(patience=2)
         output = array("d", [4., 5.])
         for actions, rows in ((0, [1., 0.]), (1, [1., 0.]), (2, [1.]), (2, output)):
@@ -263,14 +269,14 @@ class RateTests(unittest.TestCase):
             self.assertEqual(list(output), [4., 5.])
         self.assertEqual(policy.update(1.), .5)
 
-    def test_it_falls_where_uncertainty_will_not(self):
+    def test_it_falls_where_uncertainty_will_not(self) -> None:
         rate = ExplorationRate()
         noisy = [rate.update(1.0) for _ in range(300)]
         self.assertGreater(noisy[50], 0.4)
         self.assertLess(noisy[-1], 0.03)
         self.assertGreater(rate.update(1.0, changed=True), 0.4)
 
-    def test_it_stays_up_while_learning_goes_on(self):
+    def test_it_stays_up_while_learning_goes_on(self) -> None:
         rate = ExplorationRate()
         for step in range(300):
             found = rate.update(1.0, progress=0.1)

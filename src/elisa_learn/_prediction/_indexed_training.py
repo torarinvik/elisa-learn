@@ -1,10 +1,17 @@
 """Bind packed successor inputs to the CPU's native training loop."""
 
+from __future__ import annotations
+
 from array import array
+from typing import TYPE_CHECKING
 
 from .._arguments import _step_parameters
 from .._descent import _descent, _wanted_moments
 from .._layers import _cpu_backend
+
+if TYPE_CHECKING:
+    from .._types import Actions, Codes, EventSchema, Floats
+    from ._successor import SuccessorPredictor
 
 # Bound both row objects and optional integers in the binding's temporary arena.
 _ACTION_ROWS = 512
@@ -19,24 +26,25 @@ _FAILURE = {
 }
 
 
-def _encode_rows(rows, batch, choices, output, shape_error, *, streaming=False):
+def _encode_rows(rows: Actions, batch: int, choices: int, output: memoryview[int], shape_error: str, *,
+                 streaming: bool = False) -> None:
     backend = _cpu_backend()
     try:
         if streaming:
             if not backend.stream_actions(rows, None, list, tuple, batch, choices, output):
                 raise ValueError(shape_error)
         else:
-            backend.encode_actions(rows, batch, choices, output)
+            backend.encode_actions(rows, batch, choices, output)  # type: ignore[arg-type]  # a tuple of rows, for no stream
     except backend.ReplayTargetError as error:
         raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
     except OverflowError as error:
         raise ValueError(_FAILURE[-2.0]) from error
 
 
-def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
-                      shape_error="actions must have one batch of action indices per step"):
+def _executed_actions(actions: Actions, steps: int, batch: int, choices: int, *, encoded_actions: bool = False,
+                      shape_error: str = "actions must have one batch of action indices per step") -> memoryview[int]:
     if encoded_actions:
-        codes = memoryview(actions)
+        codes = memoryview(actions)  # type: ignore[arg-type]  # as the caller says that they are encoded
         if codes.format != "I" or codes.itemsize != 4:
             raise TypeError("encoded actions must use native unsigned 32-bit integers")
         if codes.shape != (steps, batch) or not codes.c_contiguous:
@@ -64,9 +72,10 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
     return executed
 
 
-def train_indexed(predictor, frames, actions, features, events, *, block, eta, optimizer,
-                  start, checkpoint_steps, forward, reset_each_block, passes, precision, encoded_actions,
-                  event_schema=None):
+def train_indexed(predictor: SuccessorPredictor, frames: Floats, actions: Actions, features: Floats,
+                  events: Codes | None, *, block: int, eta: float, optimizer: str, start: bool,
+                  checkpoint_steps: int | None, forward: bool, reset_each_block: bool, passes: int,
+                  precision: array[float], encoded_actions: bool, event_schema: EventSchema | None = None) -> float:
     backend = _cpu_backend()
     entry = getattr(backend, "train_indexed_prediction", None)
     if entry is None:

@@ -1,6 +1,10 @@
 """Gates on what layers read, and on how far their weights may move."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import (ActorCritic, GLEPopulation, MultilayerGLE, RowTrainer, SignalTrainer,
@@ -8,16 +12,21 @@ from elisa_learn import (ActorCritic, GLEPopulation, MultilayerGLE, RowTrainer, 
 from credit.test_signal_trainer import (BATCH, INPUTS, SIGNALS, STEPS, TIMING, WIDTHS, frames, network, noise,
                                         parameters)
 
-SLOW = dict(dt=0.1, tau_m=0.5, tau_r=0.5)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from elisa_learn._types import Dynamics, Floats
+
+SLOW: Dynamics = {"dt": 0.1, "tau_m": 0.5, "tau_r": 0.5}
 
 
-def ways():
+def ways() -> tuple[dict[str, Any], ...]:
     """Every way of descending: the trainer's arguments."""
     return (dict(), dict(momentum=0.9), dict(momentum=0.9, nesterov=True), dict(optimizer="adam"),
             dict(weight_decay=0.1), dict(optimizer="adam", weight_decay=0.1))
 
 
-def shares(model, seed=9):
+def shares(model: MultilayerGLE, seed: int = 9) -> list[array[float]]:
     """For every layer, a random mix of weights that may not move, may move halfway, and may move freely."""
     generator = Random(seed)
     return [array("f", (generator.choice((0.0, 0.5, 1.0)) for _ in range((layer.inputs + 1) * layer.outputs)))
@@ -25,7 +34,8 @@ def shares(model, seed=9):
 
 
 class PlasticityTests(unittest.TestCase):
-    def check(self, build, train, network=lambda built: built):
+    def check(self, build: Callable[..., Any], train: Callable[..., Any],
+              network: Callable[..., Any] = lambda built: built) -> None:
         """One update with gates goes each weight's share of the way that it goes without."""
         before, free, gated = build(), build(), build()
         mixed = shares(network(gated))
@@ -45,25 +55,26 @@ class PlasticityTests(unittest.TestCase):
                     self.assertEqual(own, start)
         self.assertGreater(moved, 10)
 
-    def test_every_way_of_training(self):
+    def test_every_way_of_training(self) -> None:
         for widths in ((4, 5, 2), (40, 37, 70, 3)):
             inputs, targets = (frames(noise(4 * width, seed), width, batch=4) for seed, width in
                                ((1, widths[0]), (2, widths[-1])))
+            way: dict[str, Any]
             for way in ways():
                 with self.subTest(widths=widths, **way):
-                    def build():
+                    def build() -> MultilayerGLE:
                         return MultilayerGLE.from_widths(4, widths, seed=1)
 
                     self.check(build, lambda model: model.train(inputs, targets, eta=0.1, **SLOW, **way))
 
-                    def by_signals(model):
+                    def by_signals(model: MultilayerGLE) -> None:
                         trainer = SignalTrainer(model, **SLOW, **way)
                         trainer.forward(inputs)
                         trainer.learn(0.1, targets)
 
                     self.check(build, by_signals)
 
-    def test_prediction(self):
+    def test_prediction(self) -> None:
         observations, targets = frames(noise(6 * 2 * 4), 4, batch=2), frames(noise(6 * 2 * 4, 2), 4, batch=2)
         actions = [[1, 0], [0, 1], [1, 1], [0, 0], [1, 0], [0, 1]]
         for credit in ("forward", "reverse"):
@@ -75,17 +86,17 @@ class PlasticityTests(unittest.TestCase):
                                    optimizer=optimizer, temporal_credit=credit),
                                lambda predictor: predictor.network)
 
-    def test_networks_trained_together(self):
+    def test_networks_trained_together(self) -> None:
         inputs, targets = (memoryview(noise(2 * 3 * 2 * width, seed)).cast("B").cast("f", (2, 3, 2, width))
                            for seed, width in ((1, 4), (2, 2)))
 
-        def train(model):
+        def train(model: MultilayerGLE) -> None:
             population = GLEPopulation([model, model.copy()])
             population.train(inputs, targets, eta=0.1, **SLOW)
             trained = population.network(0)
             model.load_state_dict(trained.state_dict())
 
-        def build():
+        def build() -> MultilayerGLE:
             return MultilayerGLE.from_widths(2, [4, 5, 2], seed=1)
 
         # Three updates compound, so only the weights that may not move are known to the last bit.
@@ -97,8 +108,8 @@ class PlasticityTests(unittest.TestCase):
         for start, own, share in zip(before, gated.layers[0].weights, values):
             self.assertEqual(start == own, share == 0.0)
 
-    def test_rewards(self):
-        def train(model):
+    def test_rewards(self) -> None:
+        def train(model: MultilayerGLE) -> None:
             learner = ActorCritic(model, 2, dt=0.1, tau_m=0.1, tau_r=0.1, actor_learning_rate=0.1,
                                   critic_learning_rate=0.1, hidden_learning_rate=0.5, seed=2)
             # The second choice is the first that the heads, which start at zero, carry back to the network.
@@ -108,7 +119,7 @@ class PlasticityTests(unittest.TestCase):
 
         self.check(lambda: MultilayerGLE.from_widths(1, [3, 8, 1], seed=1), train)
 
-    def test_one_number_holds_for_a_neuron_or_a_layer(self):
+    def test_one_number_holds_for_a_neuron_or_a_layer(self) -> None:
         model = MultilayerGLE.from_widths(1, [2, 3, 1], seed=1)
         model.set_plasticity(0, [0.0, 0.5, 1.0])
         self.assertEqual(list(model.layers[0].plasticity), [0, 0, 0.5, 0.5, 1, 1, 0, 0.5, 1])
@@ -120,7 +131,7 @@ class PlasticityTests(unittest.TestCase):
             self.assertEqual(copy.layers[0].plasticity, model.layers[0].plasticity)
             self.assertEqual(len(copy.layers[1].plasticity), 0)
 
-    def test_bad_gates_are_refused(self):
+    def test_bad_gates_are_refused(self) -> None:
         model = MultilayerGLE.from_widths(1, [2, 3, 1], seed=1)
         for bad in ([1.0] * 4, -0.5, [float("nan")] * 3):
             with self.assertRaisesRegex(ValueError, "plasticity"):
@@ -133,24 +144,25 @@ class PlasticityTests(unittest.TestCase):
 class ActivityTests(unittest.TestCase):
     """Gates on what layers read, against finite differences."""
 
-    def given(self, rows=None):
+    def given(self, rows: int | None = None) -> dict[int, array[float]]:
         """Gates on the inputs and on the second layer's."""
         generator, size = Random(5), 1 if rows is None else rows
         return {layer: array("f", (generator.uniform(0.2, 1.5) for _ in range(size * WIDTHS[layer])))
                 for layer in (0, 1)}
 
-    def total(self, trainer, gates, inputs=INPUTS):
+    def total(self, trainer: SignalTrainer, gates: dict[int, array[float]],
+              inputs: memoryview[float] = INPUTS) -> float:
         rates = trainer.forward(inputs, gates=gates).cast("B").cast("f")
         return sum(map(float.__mul__, rates, SIGNALS))
 
-    def test_gates_of_one_change_nothing_and_of_zero_shut(self):
+    def test_gates_of_one_change_nothing_and_of_zero_shut(self) -> None:
         trainer = SignalTrainer(network(), **TIMING)
         plain = trainer.forward(INPUTS).tolist()
         self.assertEqual(trainer.forward(INPUTS, gates={1: [1.0] * WIDTHS[1]}).tolist(), plain)
         shut = trainer.forward(INPUTS, gates={0: [0.0] * WIDTHS[0]}).tolist()
         self.assertEqual(shut, trainer.forward(frames(array("f", bytes(INPUTS.nbytes)), WIDTHS[0])).tolist())
 
-    def test_requesting_input_signals_preserves_gate_and_parameter_credit(self):
+    def test_requesting_input_signals_preserves_gate_and_parameter_credit(self) -> None:
         for rows in (None, STEPS * BATCH):
             with self.subTest(rows=rows):
                 gates = self.given(rows)
@@ -164,7 +176,7 @@ class ActivityTests(unittest.TestCase):
                     for layer in gates:
                         self.assertEqual(bytes(left.gate_signals(layer)), bytes(right.gate_signals(layer)))
 
-    def test_every_gradient_is_exact(self):
+    def test_every_gradient_is_exact(self) -> None:
         for rows in (None, STEPS * BATCH):
             with self.subTest(rows=rows):
                 model, gates = network(), self.given(rows)
@@ -184,7 +196,8 @@ class ActivityTests(unittest.TestCase):
                 for place in range(0, len(inputs), 7):
                     self.near(trainer, gates, inputs, place, below[place], frames(inputs, WIDTHS[0]))
 
-    def near(self, trainer, gates, buffer, place, found, inputs=INPUTS):
+    def near(self, trainer: SignalTrainer, gates: dict[int, array[float]], buffer: Floats, place: int,
+             found: float, inputs: memoryview[float] = INPUTS) -> None:
         kept, totals = buffer[place], []
         for nudge in (1e-2, -1e-2):
             buffer[place] = kept + nudge
@@ -192,7 +205,7 @@ class ActivityTests(unittest.TestCase):
         buffer[place] = kept
         self.assertAlmostEqual(found, (totals[0] - totals[1]) / 2e-2, delta=3e-3 * max(1.0, abs(found)))
 
-    def test_rows_that_fill_no_batch(self):
+    def test_rows_that_fill_no_batch(self) -> None:
         model = network()
         trainer = RowTrainer(model)
         rows, width = 4, WIDTHS[1]
@@ -209,7 +222,7 @@ class ActivityTests(unittest.TestCase):
         trainer.backward()
         self.assertEqual(len(trainer.gate_signals(1)), rows * width)
 
-    def test_a_gate_learns_to_shut_out_noise(self):
+    def test_a_gate_learns_to_shut_out_noise(self) -> None:
         generator, gates = Random(7), array("f", [1.0, 1.0])
         model = MultilayerGLE.from_widths(16, [2, 1], seed=1)
         model.layers[0].weights[:] = array("f", [1.0, 1.0])
@@ -224,7 +237,7 @@ class ActivityTests(unittest.TestCase):
         self.assertAlmostEqual(gates[0], 1.0, delta=0.05)
         self.assertAlmostEqual(gates[1], 0.0, delta=0.05)
 
-    def test_bad_gates_are_refused(self):
+    def test_bad_gates_are_refused(self) -> None:
         trainer = SignalTrainer(network(), **TIMING)
         with self.assertRaisesRegex(ValueError, "gates on layer 1"):
             trainer.forward(INPUTS, gates={1: [1.0] * 3})

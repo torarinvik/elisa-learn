@@ -19,7 +19,7 @@ from __future__ import annotations
 from array import array
 from ctypes import POINTER, c_double, c_int32, c_size_t, c_uint32, c_uint64
 from functools import cached_property, lru_cache
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from .._layers import _cpu_backend
 from .._library_binding import explained, functions, lent
@@ -33,8 +33,11 @@ from ..networks._dense_network import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
+    from typing_extensions import Buffer
+
+    from .._types import Floats
     from ._gpu import GPUTraining
 
 # The damping's range under the trust region.
@@ -60,16 +63,16 @@ _SIGNATURES: Final = {"fold": (*_COUNTS, *_REALS, *_CELLS, c_double, c_uint32),
 
 
 @lru_cache(maxsize=1)
-def _steps() -> dict[str, Any]:
+def _steps() -> dict[str, Callable[..., int]]:
     return functions("curvature_", _SIGNATURES, c_int32)
 
 
 @lru_cache(maxsize=1)
-def _count() -> Any:
+def _count() -> Callable[..., int]:
     return functions("curvature_", {"values": (POINTER(c_uint64), c_size_t)}, c_uint64)["values"]
 
 
-def _call(name: str, *arguments: Any) -> None:
+def _call(name: str, *arguments: object) -> None:
     """Take one of the library's steps of a curvature on the processor."""
     status = _steps()[name](*arguments)
     if status == _UNSOLVED:
@@ -106,7 +109,7 @@ class Curvature:
     # Training on a device needs only the shapes and the damping. The host has factors from its first probe, or once
     # they are looked at.
     @cached_property
-    def factors(self) -> memoryview:
+    def factors(self) -> memoryview[float]:
         """Every layer's two factors, in double precision: over its neurons, and over its inputs and the bias."""
         return memoryview(array("d", bytes(8 * self.values)))
 
@@ -116,16 +119,16 @@ class Curvature:
         return _count()(*lent(self.counts, c_uint64, "Q"))
 
     @property
-    def left(self) -> list[memoryview]:
+    def left(self) -> list[memoryview[float]]:
         """Each layer's factor over its neurons."""
         return self._matrices()[::2]
 
     @property
-    def right(self) -> list[memoryview]:
+    def right(self) -> list[memoryview[float]]:
         """Each layer's factor over its inputs and the bias."""
         return self._matrices()[1::2]
 
-    def _matrices(self) -> list[memoryview]:
+    def _matrices(self) -> list[memoryview[float]]:
         found, first = [], 0
         for size in _sizes(self.shapes):
             found.append(self.factors[first:first + size * size].cast("B").cast("d", (size, size)))
@@ -154,7 +157,7 @@ class Curvature:
         self.probes += 1
         _call("fold", *lent(self.counts, c_uint64, "Q"), *_reals(self.factors), *_frames(gradient), self.decay, self.block)
 
-    def precondition(self, gradient: Buffer) -> array[float]:
+    def precondition(self, gradient: Floats) -> array[float]:
         """The damped Gauss-Newton step for every parameter, in the order the gradient lists them."""
         return self._alone.steps([gradient])[0]
 
@@ -207,13 +210,13 @@ class Preconditioner:
         for network, curvature in enumerate(self.curvatures):
             first = network * (1 + 2 * count) + 1
             memoryview(values)[first:first + count] = curvature.factors
-            curvature.factors = memoryview(values)[first:first + count]
+            curvature.factors = memoryview(values)[first:first + count]  # type: ignore[assignment]  # they are FP64
         return values
 
-    def _inverses(self, network: int) -> memoryview:
+    def _inverses(self, network: int) -> memoryview[float]:
         count = self.curvatures[0].values
         last = (network + 1) * (1 + 2 * count)
-        return memoryview(self.values)[last - count:last]
+        return memoryview(self.values)[last - count:last]  # type: ignore[return-value]  # its values are FP64
 
     def hold(self, gpu: GPUTraining) -> None:
         """Keep every network's gradient from the last block for the step."""
@@ -234,7 +237,7 @@ class Preconditioner:
     def refresh(self, gpu: GPUTraining) -> None:
         """Bring the curvatures' factors up to date; the host's always are."""
 
-    def steps(self, gradients: Sequence[Buffer]) -> list[array[float]]:
+    def steps(self, gradients: Sequence[Floats]) -> list[array[float]]:
         """Each network's step for every parameter, in the order its gradient lists them."""
         found = []
         for network, (curvature, gradient) in enumerate(zip(self.curvatures, gradients)):

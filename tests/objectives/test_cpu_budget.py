@@ -1,7 +1,11 @@
 """The CPU gate includes conversion and rejects missing or misrouted native work."""
+
+from __future__ import annotations
+
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
+from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, patch
 
 from benchmarks._cpu_budget import (
@@ -13,9 +17,15 @@ from benchmarks._cpu_budget import (
     thread_outside_percent,
 )
 
+if TYPE_CHECKING:
+    from array import array
+    from collections.abc import Callable, Iterator
+
+    from elisa_learn._types import BlockOptimizer
+
 
 @contextmanager
-def clocks(times):
+def clocks(times: list[int]) -> Iterator[None]:
     """Make the process and calling-thread clocks read the same instants."""
     with patch("benchmarks._cpu_budget.process_time_ns", side_effect=list(times)), \
             patch("benchmarks._cpu_budget.thread_time_ns", side_effect=list(times)):
@@ -23,7 +33,7 @@ def clocks(times):
 
 
 class ObjectiveBudget(unittest.TestCase):
-    def test_budget_commands_require_a_measured_sample_before_building(self):
+    def test_budget_commands_require_a_measured_sample_before_building(self) -> None:
         from benchmarks import estimation, objectives, stateful
 
         for command in (estimation, objectives, stateful):
@@ -36,10 +46,11 @@ class ObjectiveBudget(unittest.TestCase):
                 self.assertIn("at least one measured sample", error.getvalue())
                 build.assert_not_called()
 
-    def test_mixed_objective_gate_times_the_selected_entry_and_checks_reports(self):
+    def test_mixed_objective_gate_times_the_selected_entry_and_checks_reports(self) -> None:
         from benchmarks.stateful import measure
 
-        def evaluate(dynamic, rates, signals, scratch, totals, losses, sizes):
+        def evaluate(dynamic: bool, rates: array[float], signals: array[float], scratch: array[float],
+                     totals: array[float], losses: array[float], sizes: array[float]) -> bool:
             for values in (signals, totals, losses, sizes):
                 for i in range(len(values)):
                     values[i] = i
@@ -54,7 +65,7 @@ class ObjectiveBudget(unittest.TestCase):
                          [("direct", "evaluate_mixed"), ("dynamic", "evaluate_mixed")])
         extension.evaluate.assert_not_called()
 
-        def changed(*args):
+        def changed(*args: Any) -> bool:
             evaluate(*args)
             args[-1][-1] += 1
             return True
@@ -64,7 +75,7 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "instrumented objective changed"):
                 measure(evaluate, 2, 3, 2, (extension, budget), entry="evaluate_mixed")
 
-    def test_flat_team_throughput_excludes_warmup_windows(self):
+    def test_flat_team_throughput_excludes_warmup_windows(self) -> None:
         from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
 
         durations = [9_000_000] * WARM_UP_WINDOWS + [3_000_000, 1_000_000, 2_000_000]
@@ -75,7 +86,7 @@ class ObjectiveBudget(unittest.TestCase):
         # Each measured window processes 28 batches of 32 rows in a median of 2 ms.
         self.assertIn(f"wall ns {durations}, 448000.0 rows/s", output.getvalue())
 
-    def test_retained_layout_releases_buffers_when_training_is_rejected(self):
+    def test_retained_layout_releases_buffers_when_training_is_rejected(self) -> None:
         from benchmarks import flat_routes
         from elisa_learn import _cpu
 
@@ -85,12 +96,13 @@ class ObjectiveBudget(unittest.TestCase):
                 flat_routes.measure(3, False, "retained", "adam")
             release.assert_called_once_with(train.call_args.args[0])
 
-    def test_flat_entry_carries_the_budget_of_the_separate_layout(self):
+    def test_flat_entry_carries_the_budget_of_the_separate_layout(self) -> None:
         from benchmarks import flat_routes
 
         shares = {"separate": 19, "flat": 2, "retained": 3}
 
-        def measured(count, accumulate, layout, optimizer, budget):
+        def measured(count: int, accumulate: bool, layout: str, optimizer: BlockOptimizer,
+                     budget: Budget) -> tuple[str, list[tuple[int, int, int]]]:
             return "same", [(100, 100 - shares[layout], 1)]
 
         for flat_share, passed in ((2, True), (11, False)):
@@ -109,7 +121,7 @@ class ObjectiveBudget(unittest.TestCase):
             flat_routes.measure_layouts(Mock(accumulate=False, optimizer="adam"), ("separate",), budget)
         self.assertFalse(budget.passed)
 
-    def test_retained_training_checks_its_own_entry_and_every_window(self):
+    def test_retained_training_checks_its_own_entry_and_every_window(self) -> None:
         from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
 
         budget = Mock()
@@ -139,7 +151,7 @@ class ObjectiveBudget(unittest.TestCase):
             measure_sequences(3, False, budget, optimizer="adam", packed_routes=True,
                               retained_parameters=True, sustained_calls=1)
 
-    def test_rate_reference_checks_every_crossing_and_binds_to_scheduled_training(self):
+    def test_rate_reference_checks_every_crossing_and_binds_to_scheduled_training(self) -> None:
         from benchmarks.flat_routes import RATE_ENTRIES, measure_rate_schedules
 
         clock = Mock()
@@ -164,7 +176,7 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unexpected crossing count"):
             measure_rate_schedules(3, False, "adam", budget, samples=1)
 
-    def test_scheduled_training_rejects_a_missing_rate_column(self):
+    def test_scheduled_training_rejects_a_missing_rate_column(self) -> None:
         from benchmarks.flat_routes import RATE_ENTRIES, measure_rate_schedules
 
         clock = Mock()
@@ -178,7 +190,7 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unexpected scheduled rate count"), redirect_stdout(StringIO()):
             measure_rate_schedules(3, False, "adam", budget, samples=1)
 
-    def test_scheduled_training_requires_native_rate_validation(self):
+    def test_scheduled_training_requires_native_rate_validation(self) -> None:
         from benchmarks.flat_routes import RATE_ENTRIES, measure_rate_schedules
 
         clock = Mock()
@@ -192,7 +204,7 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unexpected rate validation count"), redirect_stdout(StringIO()):
             measure_rate_schedules(3, False, "adam", budget, samples=1)
 
-    def test_wraps_only_the_expected_call(self):
+    def test_wraps_only_the_expected_call(self) -> None:
         call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
         wrapper = "prepare();\n" + call + "report();\n"
         timed = instrument(wrapper, "example", ["apply"])
@@ -204,25 +216,25 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(ValueError):
                 instrument(invalid, "example", ["apply"])
 
-    def test_row_classification_counts_without_native_cpu_credit(self):
+    def test_row_classification_counts_without_native_cpu_credit(self) -> None:
         call = "    return PyBool_FromLong(elisa_pymodule__cpu_concrete_rows(rows, lists, tuples));\n"
         timed = instrument(call, "_cpu", ["concrete_rows"], process_interval=True, worker_cpu=True)
         self.assertIn('    ++calls; last_entry = "concrete_rows";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
-    def test_streamed_actions_charge_iterator_callbacks_to_the_host(self):
+    def test_streamed_actions_charge_iterator_callbacks_to_the_host(self) -> None:
         call = "    int32_t native_status = elisa_pymodule__cpu_stream_actions(&native_result, rows);\n"
         timed = instrument(call, "_cpu", ["stream_actions"], process_interval=True, worker_cpu=True)
         self.assertIn('    ++calls; last_entry = "stream_actions";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
-    def test_known_outcome_lookup_stays_in_the_host_budget(self):
+    def test_known_outcome_lookup_stays_in_the_host_budget(self) -> None:
         call = "    return PyBool_FromLong(elisa_pymodule__cpu_known_outcomes(rows, events));\n"
         timed = instrument(call, "_cpu", ["known_outcomes"], process_interval=True, worker_cpu=True)
         self.assertIn('    ++calls; last_entry = "known_outcomes";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
-    def test_fresh_targets_do_not_credit_allocation_or_publication(self):
+    def test_fresh_targets_do_not_credit_allocation_or_publication(self) -> None:
         for entry in ("fresh_prediction_targets", "fresh_replay_targets", "snapshot_fp32_slabs"):
             call = (f"    return PyLong_FromLongLong((long long)elisa_pymodule__cpu_{entry}(rows, result));\n"
                     if entry == "snapshot_fp32_slabs" else
@@ -233,14 +245,14 @@ class ObjectiveBudget(unittest.TestCase):
             self.assertIn(f'    ++calls; last_entry = "{entry}";\n' + call, timed)
             self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
-    def test_error_union_times_only_the_native_status_call(self):
+    def test_error_union_times_only_the_native_status_call(self) -> None:
         call = "    int32_t native_status = elisa_pymodule_example_apply(&native_result, value);\n"
         timed = instrument(call + "report(native_status);\n", "example", ["apply"])
         self.assertLess(timed.index("started = thread_ns()"), timed.index(call))
         self.assertLess(timed.index(call), timed.index("elapsed +="))
         self.assertLess(timed.index("elapsed +="), timed.index("report(native_status)"))
 
-    def test_void_kernel_excludes_its_declaration(self):
+    def test_void_kernel_excludes_its_declaration(self) -> None:
         declaration = "extern void elisa_pymodule_example_fill(float);\n"
         call = "    elisa_pymodule_example_fill(value);\n"
         timed = instrument(declaration + call, "example", ["fill"])
@@ -249,7 +261,7 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(ValueError):
             instrument(declaration, "example", ["fill"])
 
-    def test_binding_profile_requires_the_matching_wrapper(self):
+    def test_binding_profile_requires_the_matching_wrapper(self) -> None:
         header = "static PyObject *elisa_py_apply(PyObject *self, PyObject *args, PyObject *kwargs) {\n"
         call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
         source = header + "    prepare();\n" + call + "    return PyBool_FromLong(native_result);\n}\n"
@@ -265,7 +277,7 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(ValueError):
             instrument(source, "example", ["apply", "other"], profile_binding=True)
 
-    def test_preparation_markers_must_be_unique_and_ordered_inside_the_binding(self):
+    def test_preparation_markers_must_be_unique_and_ordered_inside_the_binding(self) -> None:
         header = "static PyObject *elisa_py_apply(PyObject *self, PyObject *args, PyObject *kwargs) {\n"
         call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
         source = header + "    layers();\n    check_buffers();\n" + call + "}\n"
@@ -280,13 +292,13 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(ValueError):
             instrument(source, "example", ["apply"], preparation_markers=markers)
 
-    def test_preparation_intervals_partition_the_original_charge(self):
+    def test_preparation_intervals_partition_the_original_charge(self) -> None:
         self.assertEqual(preparation_intervals(65, [8, 40, 40]), (8, 32, 0, 25))
         for offsets in ([-1], [40, 39], [66], [2**64 - 1]):
             with self.assertRaises(RuntimeError):
                 preparation_intervals(65, offsets)
 
-    def test_binding_time_stays_outside_elisa(self):
+    def test_binding_time_stays_outside_elisa(self) -> None:
         costs = binding_breakdown(1000, 900, 60, 30)
         self.assertEqual(costs, (60, 30, 10))
         self.assertEqual(outside_percent(1000, 900, 1), 10)
@@ -294,7 +306,7 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 binding_breakdown(*sample)
 
-    def test_multiple_crossings_require_the_complete_step(self):
+    def test_multiple_crossings_require_the_complete_step(self) -> None:
         self.assertEqual(outside_percent(100, 95, 19, expected=19), 5)
         for calls in (0, 1, 18, 20):
             with self.assertRaises(RuntimeError):
@@ -302,12 +314,12 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             outside_percent(100, 95, 0, expected=0)
 
-    def test_cannot_credit_missing_or_inconsistent_native_time(self):
+    def test_cannot_credit_missing_or_inconsistent_native_time(self) -> None:
         for native, calls in ((0, 1), (101, 1), (80, 0), (80, 2)):
             with self.assertRaises(RuntimeError):
                 outside_percent(100, native, calls)
 
-    def test_a_coarse_process_clock_charges_its_tick_to_the_host(self):
+    def test_a_coarse_process_clock_charges_its_tick_to_the_host(self) -> None:
         # A 1 µs process clock can read less than the nanosecond thread clock inside Elisa.
         self.assertAlmostEqual(outside_percent(2209000, 2209250, 1, resolution=1000), 100 * 750 / 2210000)
         self.assertEqual(outside_percent(9000, 9000, 1, resolution=1000), 10)
@@ -315,7 +327,7 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 outside_percent(2209000, native, 1, resolution=resolution)
 
-    def test_the_thread_clock_needs_no_tick_and_charges_other_threads_to_the_host(self):
+    def test_the_thread_clock_needs_no_tick_and_charges_other_threads_to_the_host(self) -> None:
         # 82 µs of calling-thread CPU, 81 µs of it native: the process clock's 1 µs ticks add nothing.
         self.assertAlmostEqual(thread_outside_percent(82000, 81000, 82000), 100 * 1000 / 82000)
         self.assertAlmostEqual(thread_outside_percent(82000, 81000, 81000), 100 * 1000 / 82000)
@@ -327,7 +339,7 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 thread_outside_percent(82000, native, 82000, workers)
 
-    def run_gate(self, limit, native, entry=b"apply", total=10000):
+    def run_gate(self, limit: int, native: int, entry: bytes = b"apply", total: int = 10000) -> bool:
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, native, native, 2 * native]
@@ -337,14 +349,14 @@ class ObjectiveBudget(unittest.TestCase):
             budget.check("example", "apply", lambda: None, 2)
         return budget.passed
 
-    def test_each_sample_must_meet_the_selected_ceiling(self):
+    def test_each_sample_must_meet_the_selected_ceiling(self) -> None:
         for limit in (1, 5, 10):
             boundary = 10000 - 100 * limit
             self.assertTrue(self.run_gate(limit, boundary + 1))
             self.assertTrue(self.run_gate(limit, boundary))
             self.assertFalse(self.run_gate(limit, boundary - 1))
 
-    def test_exact_clock_ratios_at_all_thresholds(self):
+    def test_exact_clock_ratios_at_all_thresholds(self) -> None:
         from benchmarks.teams import check_samples
 
         total = 10**19
@@ -405,7 +417,7 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget.check("third", "apply", lambda: None, 2, form=("setup", "second"))
 
-    def test_worker_interval_cannot_override_the_calling_thread_gate(self):
+    def test_worker_interval_cannot_override_the_calling_thread_gate(self) -> None:
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, 100, 100, 200]
@@ -419,8 +431,8 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn("outside interval 1.000", output.getvalue())
         self.assertIn("outside Elisa 99.000", output.getvalue())
 
-    def test_only_measured_worker_durations_count_toward_both_limits(self):
-        def check(tasks, worker, interval, limit=5, extra_caller=0):
+    def test_only_measured_worker_durations_count_toward_both_limits(self) -> None:
+        def check(tasks: int, worker: int, interval: int, limit: int = 5, extra_caller: int = 0) -> bool:
             clock = Mock()
             clock.learn_calls.side_effect = [10, 11, 11, 12]
             clock.learn_elapsed.side_effect = [200, 1200, 1200, 2200]
@@ -491,13 +503,13 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget.check("single", "apply", lambda: None, 1)
 
-    def test_wrong_backend_entry_fails(self):
+    def test_wrong_backend_entry_fails(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
             self.run_gate(5, 9999, b"other")
 
 
 class RouteBudget(unittest.TestCase):
-    def test_momentum_digest_tracks_velocity_without_an_adam_clock(self):
+    def test_momentum_digest_tracks_velocity_without_an_adam_clock(self) -> None:
         from benchmarks.teams import TrainingRoute, make_team, noise, sequence_digest
 
         team = make_team(3, "momentum")
@@ -523,7 +535,7 @@ class RouteBudget(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Adam clock"):
             sequence_digest(team, results, "momentum")
 
-    def test_selected_moment_replacement_changes_only_the_requested_storage(self):
+    def test_selected_moment_replacement_changes_only_the_requested_storage(self) -> None:
         from benchmarks.teams import (
             TrainingRoute,
             make_team,
@@ -548,7 +560,7 @@ class RouteBudget(unittest.TestCase):
 
 
 class SequenceBudget(unittest.TestCase):
-    def test_epoch_gate_requires_all_crossings_in_each_sample(self):
+    def test_epoch_gate_requires_all_crossings_in_each_sample(self) -> None:
         for calls in (5, 6, 7):
             clock = Mock()
             clock.learn_calls.side_effect = [4, 4 + calls, 4 + calls, 4 + 2 * calls]
@@ -564,7 +576,7 @@ class SequenceBudget(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "invalid CPU sample"):
                         budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
 
-    def test_epoch_gate_detects_substitution_with_matching_total_and_last_entry(self):
+    def test_epoch_gate_detects_substitution_with_matching_total_and_last_entry(self) -> None:
         clock = Mock()
         clock.learn_calls.side_effect = [0, 6, 6, 12]
         clock.learn_elapsed.side_effect = [0, 9600, 9600, 19200]
@@ -577,11 +589,12 @@ class SequenceBudget(unittest.TestCase):
         with clocks([0, 10000, 10000, 20000]), self.assertRaisesRegex(RuntimeError, "expected crossings"):
             budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=schedule)
 
-    def test_epoch_gate_rejects_wrong_order_and_restores_backend(self):
+    def test_epoch_gate_rejects_wrong_order_and_restores_backend(self) -> None:
         from benchmarks.multilayer import _FIT_ENTRIES, measure_fit
         from elisa_learn import _cpu
 
-        def check(label, entry, run, repeats, *, expected_calls):
+        def check(label: str, entry: str, run: Callable[..., Any], repeats: int, *,
+                  expected_calls: dict[str, int]) -> None:
             self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, dict.fromkeys(_FIT_ENTRIES, 2)))
             for _ in range(repeats):
                 run()
@@ -589,7 +602,7 @@ class SequenceBudget(unittest.TestCase):
         installed = {name: getattr(_cpu, name) for name in _FIT_ENTRIES}
         extension = Mock(**installed)
 
-        def reversed_order(seed, order):
+        def reversed_order(seed: int, order: array[int]) -> bool:
             self.assertTrue(installed["epoch_order_from_seed"](seed, order))
             order.reverse()
             return True
@@ -600,11 +613,12 @@ class SequenceBudget(unittest.TestCase):
         for name, implementation in installed.items():
             self.assertIs(getattr(_cpu, name), implementation)
 
-    def test_sequence_gate_detects_wrong_loss_and_restores_installed_backend(self):
+    def test_sequence_gate_detects_wrong_loss_and_restores_installed_backend(self) -> None:
         from benchmarks.multilayer import measure
         from elisa_learn import _cpu
 
-        def check(label, entry, run, repeats, *, form=None):
+        def check(label: str, entry: str, run: Callable[..., Any], repeats: int, *,
+                  form: tuple[str, str] | None = None) -> None:
             self.assertEqual(entry, "train_sequence")
             self.assertEqual(repeats, 3)
             self.assertIsNone(form)
@@ -619,18 +633,19 @@ class SequenceBudget(unittest.TestCase):
         self.assertEqual(extension.train_sequence.call_count, 3)
         self.assertIs(_cpu.train_sequence, installed)
 
-    def test_replay_gate_rejects_corrupt_snapshot_even_with_correct_scales(self):
+    def test_replay_gate_rejects_corrupt_snapshot_even_with_correct_scales(self) -> None:
         from benchmarks.multilayer import measure_replay
         from elisa_learn import _cpu
 
         installed = _cpu.snapshot_replay
 
-        def corrupt(*args):
+        def corrupt(*args: Any) -> bool:
             valid = installed(*args)
             args[-2][0] ^= 1
             return valid
 
-        def check(label, entry, run, repeats, *, expected_calls):
+        def check(label: str, entry: str, run: Callable[..., Any], repeats: int, *,
+                  expected_calls: dict[str, int]) -> None:
             self.assertEqual((entry, repeats, expected_calls), ("snapshot_replay", 5, {"snapshot_replay": 16}))
             for _ in range(repeats):
                 run()

@@ -1,15 +1,27 @@
 """Starting weights for a layer drawn from a seeded generator."""
+
+from __future__ import annotations
+
 from math import sqrt
 from operator import index
 from random import Random
+from typing import TYPE_CHECKING, SupportsIndex
 
 from ._data._library_samples import call, generator_state, zeros
+
+if TYPE_CHECKING:
+    from array import array
+
+    from typing_extensions import Self, Unpack
+
+    from ._types import ConstructorOptions, Initialization, Matrix, Seed
 
 # How each scheme scales its draws from the layer's widths.
 _SCHEMES = ("glorot", "he", "uniform")
 
 
-def initial_weights(rows, columns, *, scheme, scale, seed):
+def initial_weights(rows: SupportsIndex, columns: SupportsIndex, *, scheme: Initialization, scale: float | None,
+                    seed: Seed) -> list[array[float]]:
     """A rows-by-columns matrix of starting weights as one FP32 array per row.
 
     "glorot" draws uniformly within sqrt(6 / (rows + columns)), which keeps
@@ -41,9 +53,15 @@ def initial_weights(rows, columns, *, scheme, scale, seed):
 class InitializedLayer:
     """Adds `DenseGLE.initialized`, which draws the layer's starting weights."""
 
+    if TYPE_CHECKING:
+        def __init__(self, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, weights: Matrix,
+                     **options: Unpack[ConstructorOptions]) -> None: ...
+
     @classmethod
-    def initialized(cls, batch, inputs, outputs, *, initialization="glorot", scale=None, seed=None,
-                    backward_initialization=None, **options):
+    def initialized(cls, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, *,
+                    initialization: Initialization = "glorot", scale: float | None = None, seed: Seed = None,
+                    backward_initialization: Initialization | None = None,
+                    **options: Unpack[ConstructorOptions]) -> Self:
         """A layer whose weights are drawn by `initialization` from `seed`.
 
         initialization is "glorot", "he" or "uniform" (which needs scale).

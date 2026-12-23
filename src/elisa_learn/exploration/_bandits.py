@@ -7,20 +7,32 @@ from functools import partial
 from math import inf
 from random import Random
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, Union
 
 from .._layers import _cpu_backend
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 
-    from .. import Buffer
+    from typing_extensions import Buffer, Self
+
+    from .._types import Values
+
 
 # Where the random words are among a bandit's cells, and where what each option brought begins.
 _WORDS: Final = 11
 _FIRST: Final = 640
 _NOTHING: Final = array("d")
 _EVERY: Final = array("I")
+
+if TYPE_CHECKING:
+    # The numbers that a choice depends on, None where it depends on none.
+    Context = Union[Iterable[float], None]
+    # Which options may be chosen at each step, one flag for each.
+    Flags = Union[Sequence[int], Buffer]
+
+Name = TypeVar("Name", bound="Hashable")
+Settings = TypeVar("Settings")
 
 
 class Bandit:
@@ -33,6 +45,7 @@ class Bandit:
     Everything the bandit knows, the state of its random numbers included, is
     in one array of doubles that the native library works on.
     """
+    arms: int
 
     # How the library scores the options: not at all, or as the classes below say.
     _KIND = 0
@@ -57,7 +70,7 @@ class Bandit:
             words = Random(seed).getstate()[1]
             self._cells[_WORDS:_WORDS + 624] = array("d", words[:-1])
 
-    def choose(self, context: Sequence[float] | None = None, *, available: Iterable[int] | None = None) -> int:
+    def choose(self, context: Context | None = None, *, available: Iterable[int] | None = None) -> int:
         """The option to take now, among the available ones."""
         shown = self._shown
         if shown is not None:
@@ -75,7 +88,7 @@ class Bandit:
             raise ValueError("the options must exist, and their results be finite")
         return arm
 
-    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context: Sequence[float] | None = None) -> None:
+    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context: Context | None = None) -> None:
         """Take in what an option brought."""
         shown = self._shown
         if shown is not None:
@@ -87,19 +100,20 @@ class Bandit:
         if shown is not None:
             shown[:] = self._part(0)
 
-    def _row(self, context: Sequence[float] | None) -> Any:
+    def _row(self, context: Context) -> array[float]:
         """What the library takes for a context, which the bandits without features ignore."""
         return _NOTHING
 
-    def _part(self, number: int) -> memoryview:
+    def _part(self, number: int) -> memoryview[float]:
         """One number for each option: how often it was tried, then the sums of its results, of their squares and of its costs."""
-        return memoryview(self._cells)[_FIRST + number * self.arms:_FIRST + (number + 1) * self.arms]
+        first, last = _FIRST + number * self.arms, _FIRST + (number + 1) * self.arms
+        return memoryview(self._cells)[first:last]  # type: ignore[return-value]  # its cells are FP64
 
     @property
     def counts(self) -> list[float]:
         """The live list of counts, including discounted observations."""
         if self._shown is None:
-            self._shown = self._part(0).tolist()
+            self._shown = list(self._part(0))
         return self._shown
 
     @counts.setter
@@ -112,7 +126,8 @@ class Bandit:
             raise ValueError("expected one count per arm")
         self._part(0)[:] = array("d", shown)
 
-    def _play(self, rewards: Any, costs: Any, available: Any, draws: Any, extra: Any, choices: Any) -> None:
+    def _play(self, rewards: Values, costs: Values, available: Flags, draws: Values, extra: Values,
+              choices: Buffer) -> None:
         shown = self._shown
         if shown is not None:
             self._take_counts(shown)
@@ -130,7 +145,7 @@ class Bandit:
         return partial(self._play, memoryview(rewards), memoryview(_NOTHING if costs is None else costs),
                        memoryview(available), memoryview(draws), memoryview(extra), output)
 
-    def decision_context(self, context: Any) -> Any:
+    def decision_context(self, context: Context) -> Context:
         """Keep the context for delayed feedback. Override for mutable inputs."""
         return context
 
@@ -155,8 +170,8 @@ class UCB(Bandit):
                  seed: int = 0) -> None:
         self._begin(arms, 0, discount, cost_limit, seed, confidence)
 
-    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, costs: Buffer = (),
-                 available: Buffer = b"") -> None:
+    def run_into(self, rewards: Values, draws: Values, choices: Buffer, *, costs: Values = (),
+                 available: Flags = b"") -> None:
         """Play rows of rewards in Elisa with a uniform tie draw per step."""
         self._play(rewards, costs, available, draws, _NOTHING, choices)
 
@@ -171,8 +186,8 @@ class ThompsonSampling(Bandit):
 
     _KIND = 2
 
-    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, samples: Buffer, costs: Buffer = (),
-                 available: Buffer = b"") -> None:
+    def run_into(self, rewards: Values, draws: Values, choices: Buffer, *, samples: Values, costs: Values = (),
+                 available: Flags = b"") -> None:
         """Play rows in Elisa with independent standard normal samples per arm and step."""
         self._play(rewards, costs, available, draws, samples, choices)
 
@@ -195,11 +210,11 @@ class LinearBandit(Bandit):
                  drift: float = 0.0, discount: float = 1.0, cost_limit: float | None = None, seed: int = 0) -> None:
         self._begin(arms, features, discount, cost_limit, seed, confidence, noise, prior, drift)
 
-    def decision_context(self, context: Iterable[float]) -> array[float]:
-        return array("d", context)
+    def decision_context(self, context: Context) -> array[float]:
+        return array("d", context)  # type: ignore[arg-type]  # without a context this raises TypeError
 
-    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, contexts: Buffer, costs: Buffer = (),
-                 available: Buffer = b"") -> None:
+    def run_into(self, rewards: Values, draws: Values, choices: Buffer, *, contexts: Values, costs: Values = (),
+                 available: Flags = b"") -> None:
         """Choose and update one model per step using a flat row of features per step."""
         self._play(rewards, costs, available, draws, contexts, choices)
 
@@ -208,38 +223,44 @@ class LinearBandit(Bandit):
         """Bind reusable trials and one context row per step."""
         return self._prepare(rewards, draws, choices, costs, available, contexts)
 
-    def _row(self, context: Sequence[float] | None) -> array[float]:
-        row = context if type(context) is array and context.typecode == "d" else array("d", context)
+    def _row(self, context: Context) -> array[float]:
+        if type(context) is array and context.typecode == "d":
+            row = context
+        else:
+            row = array("d", context)  # type: ignore[arg-type]  # without a context this raises TypeError
         if len(row) != self._features:
             raise ValueError("a context has as many numbers as the bandit has features")
         return row
 
-    def _line(self, arm: int) -> tuple[memoryview, memoryview]:
+    def _line(self, arm: int) -> tuple[memoryview[float], memoryview[float]]:
         """The mean and the covariance of what is believed of an option's slopes."""
         size = self._features * (self._features + 1)
         line = memoryview(self._cells)[_FIRST + 4 * self.arms + arm * size:][:size]
-        return line[:self._features], line[self._features:]
+        return line[:self._features], line[self._features:]  # type: ignore[return-value]  # its cells are FP64
 
 
-class Decision:
+class Decision(Generic[Name, Settings]):
     """A tuner's option and the policy that should receive its feedback."""
 
     __slots__ = ("name", "settings", "_policy", "_arm", "_context", "_lock")
+    name: Name
+    settings: Settings
 
-    def __init__(self, name, settings, policy, arm, context):
+    def __init__(self, name: Name, settings: Settings, policy: Bandit, arm: int, context: Context) -> None:
         self.name, self.settings = name, settings
-        self._policy, self._arm, self._context = policy, arm, context
+        self._policy: Bandit | None = policy
+        self._arm, self._context = arm, context
         self._lock = Lock()
 
-    def __copy__(self):
+    def __copy__(self) -> Self:
         return self
 
-    def __getstate__(self):
+    def __getstate__(self) -> tuple[None, dict[str, Any]]:
         # Preserve the original slot layout for checkpoints without a lock.
         with self._lock:
             return None, {key: getattr(self, key) for key in Decision.__slots__ if key != "_lock"}
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: tuple[None, dict[str, Any]]) -> None:
         _, fields = state
         for key, value in fields.items():
             setattr(self, key, value)
@@ -256,7 +277,7 @@ class Decision:
         policy.learn(self._arm, score, cost=cost, context=self._context)
 
 
-class Tuner:
+class Tuner(Generic[Name, Settings]):
     """Finds settings that work, such as learning rates, optimizers or time constants.
 
     options names each choice and holds its settings. choose() picks one, and
@@ -264,15 +285,15 @@ class Tuner:
     settings themselves.
     """
 
-    def __init__(self, options: Mapping, bandit: Bandit | None = None):
-        self.options = dict(options)
+    def __init__(self, options: Mapping[Name, Settings], bandit: Bandit | None = None) -> None:
+        self.options: dict[Name, Settings] = dict(options)
         self._names = tuple(self.options)
-        self.bandit = ThompsonSampling(len(self._names)) if bandit is None else bandit
+        self.bandit: ThompsonSampling | Bandit = ThompsonSampling(len(self._names)) if bandit is None else bandit
         if self.bandit.arms != len(self._names):
             raise ValueError("the bandit must have an arm for each option")
-        self._chosen = None
+        self._chosen: Decision[Name, Settings] | None = None
 
-    def decide(self, context=None) -> Decision:
+    def decide(self, context: Context | None = None) -> Decision[Name, Settings]:
         """Choose independently of the latest choose/report pair."""
         policy = self.bandit
         if policy.arms != len(self._names):
@@ -282,7 +303,7 @@ class Tuner:
         name = self._names[arm]
         return Decision(name, self.options[name], policy, arm, context)
 
-    def choose(self, context=None):
+    def choose(self, context: Context | None = None) -> tuple[Name, Settings]:
         """The name and settings to use now."""
         self._chosen = self.decide(context)
         return self._chosen.name, self._chosen.settings
@@ -295,6 +316,6 @@ class Tuner:
         decision.report(score, cost=cost)
 
     @property
-    def best(self):
+    def best(self) -> Name:
         """The name of the option that has done best on average."""
         return self._names[self.bandit.best()]

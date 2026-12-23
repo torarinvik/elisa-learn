@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from typing import TYPE_CHECKING, Final, Literal, TypedDict, Union
 
 from .._credit import SignalTrainer
 from .._credit._buffers import copied, flat
@@ -13,11 +14,21 @@ from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, Qu
 from ._representations import (_NO_ORDER, CosineContrast, Decorrelation, DistanceContrast, Invariance, Recognition,
                                Sparsity, TripletContrast, VarianceFloor)
 
-_BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Mapping
+
+    from typing_extensions import Buffer
+
+    from .._network import MultilayerGLE
+    from .._types import Dynamics, Floats, Lent, NetworkFrames, Numbers
+
+    Paired = Union[Invariance, TripletContrast, Recognition, DistanceContrast, CosineContrast]
+
+_BUILTINS: dict[type[Objective], int] = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
              NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9,
              TripletContrast: 10, Recognition: 11, DistanceContrast: 12, CosineContrast: 13}
 # What the native code has to know of an objective besides its weight, as attributes: a scale, a power and a count.
-_SETTINGS = {VarianceFloor: ("floor", None, None), NormalLikelihood: ("floor", "even", None),
+_SETTINGS: dict[type[Objective], tuple[str | None, str | None, str | None]] = {VarianceFloor: ("floor", None, None), NormalLikelihood: ("floor", "even", None),
              MixtureLikelihood: ("floor", None, "parts"), QuantileError: ("knee", None, "quantiles"),
              ChoiceLikelihood: (None, None, "any_right"), Recognition: ("temperature", None, None),
              **dict.fromkeys((TripletContrast, DistanceContrast, CosineContrast), ("margin", None, None))}
@@ -25,10 +36,21 @@ _PAIRED = Invariance, TripletContrast, Recognition, DistanceContrast, CosineCont
 _EMPTY = array("f")
 
 
+class _Precision(TypedDict):
+    """What weighs the errors of one squared error."""
+    values: Lent
+
+
+class _Sampler(TypedDict):
+    """A generator that draws the groups of a decorrelation, and how many neurons each group has."""
+    state: Lent
+    group: int
+
+
 class _Batch:
     """Bindings for a single native call, in the order the user supplied."""
 
-    def __init__(self, objectives):
+    def __init__(self, objectives: Mapping[str, Objective]) -> None:
         names = (name for name, member in objectives.items() if type(member) in _BUILTINS)
         slots = {name: i for i, name in enumerate(names)}
         self.members = tuple(objectives[name] for name in slots)
@@ -37,7 +59,8 @@ class _Batch:
         self.reports = tuple((slots.get(name), name) for name in objectives)
         self.errors = tuple(member for member in self.members if type(member) is SquaredError)
         self.groups = tuple(member for member in self.members if type(member) is Decorrelation)
-        self.paired = tuple(member for member in self.members if type(member) in _PAIRED)
+        self.paired: tuple[Paired, ...] = tuple(
+            member for member in self.members if type(member) in _PAIRED)  # type: ignore[misc]  # as the line says
         self.marked = tuple(member for member in self.members if type(member) in (DistanceContrast, CosineContrast))
         self.choices = tuple(member for member in self.members if type(member) is ChoiceLikelihood)
         self.targets = tuple(member for member in self.members if type(member) in
@@ -51,7 +74,7 @@ class _Batch:
             (member, name, table, index) for index, member in self.bindings
             for name, table in zip(_SETTINGS.get(type(member), ()), (self.scales, self.powers, self.counts)) if name)
         if self.configured or self.groups:
-            self.precisions = [dict(values=_EMPTY) for _ in self.errors]
+            self.precisions: list[_Precision] = [{"values": _EMPTY} for _ in self.errors]
             self.precision_bindings = tuple(zip(self.errors, self.precisions))
             for slot, index in enumerate(index for index, member in self.bindings if type(member) is SquaredError):
                 self.counts[index] = slot
@@ -60,9 +83,11 @@ class _Batch:
         self.losses = self.weights[:]
         self.sizes = self.weights[:]
 
-    def _share_generators(self):
+    def _share_generators(self) -> None:
         """Two names may refer to one generator. Borrow its state once and let each active one draw in declaration order."""
-        slots, self.samplers, bindings = {}, [], []
+        slots: dict[int, int] = {}
+        self.samplers: list[_Sampler] = []
+        bindings: list[tuple[Decorrelation, _Sampler]] = []
         self.permutation = array("I")
         for index, member in self.bindings:
             if type(member) is not Decorrelation:
@@ -70,13 +95,13 @@ class _Batch:
             key = id(member)
             if key not in slots:
                 slots[key] = len(self.samplers)
-                record = {"state": member._state, "group": member.group}
+                record: _Sampler = {"state": member._state, "group": member.group}
                 self.samplers.append(record)
                 bindings.append((member, record))
             self.counts[index] = slots[key]
         self.group_bindings = tuple(bindings)
 
-    def add(self, collection, rates, signals, inputs):
+    def add(self, collection: Objectives, rates: Buffer, signals: Floats, inputs: Mapping[str, Numbers]) -> float:
         for index, member in self.bindings:
             self.weights[index] = member.weight
         if not any(self.weights):
@@ -152,7 +177,7 @@ class _Batch:
         return total
 
 
-def _wanted(block, members, name):
+def _wanted(block: Block, members: Iterable[Objective], name: str) -> Floats:
     """The block's buffer of this name, if any of these objectives has a weight and so needs it."""
     return block.input(name) if any(member.weight for member in members) else _EMPTY
 
@@ -165,7 +190,7 @@ class Objectives:
     weight to zero, as in objectives["variance"].weight = 0, to turn it off.
     """
 
-    def __init__(self, **objectives: Objective):
+    def __init__(self, **objectives: Objective) -> None:
         if not objectives or not all(isinstance(objective, Objective) for objective in objectives.values()):
             raise TypeError("Objectives takes named objectives")
         self._objectives = objectives
@@ -183,10 +208,10 @@ class Objectives:
     def __getitem__(self, name: str) -> Objective:
         return self._objectives[name]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return iter(self._objectives)
 
-    def add(self, rates, signals, **inputs) -> float:
+    def add(self, rates: Buffer, signals: Numbers, **inputs: Numbers) -> float:
         """Add every objective's signals for `rates` to `signals` and return the sum of their weighted losses."""
         signals = flat(signals, "signals")
         size = len(signals)
@@ -206,10 +231,12 @@ class Objectives:
         return total
 
 
-METHODS = ("reverse", "traces", "forward", "dynamics")
+METHODS: Final = ("reverse", "traces", "forward", "dynamics")
 
 
-def teach(network, inputs, objectives, *, eta, dt, tau_m, tau_r, method="reverse", **buffers) -> float:
+def teach(network: MultilayerGLE, inputs: NetworkFrames, objectives: Objectives | Objective, *, eta: float, dt: float,
+          tau_m: float, tau_r: float, method: Literal["reverse", "traces", "forward", "dynamics"] = "reverse",
+          **buffers: Numbers) -> float:
     """Teach a CPU network one block of objectives by any way it can learn, and return their loss.
 
     "reverse" and "traces" teach as SignalTrainer does with that credit, and
@@ -222,7 +249,7 @@ def teach(network, inputs, objectives, *, eta, dt, tau_m, tau_r, method="reverse
     """
     if method not in METHODS:
         raise ValueError(f"method must be one of {', '.join(METHODS)}")
-    timing = dict(dt=dt, tau_m=tau_m, tau_r=tau_r)
+    timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
     trainer = SignalTrainer(network, **timing, credit="traces" if method == "traces" else "reverse")
     if method in ("reverse", "traces"):
         loss = objectives.add(trainer.forward(inputs), trainer.signals, **buffers)
@@ -233,22 +260,24 @@ def teach(network, inputs, objectives, *, eta, dt, tau_m, tau_r, method="reverse
     loss = objectives.add(rates, trainer.signals, **buffers)
     if method == "dynamics":
         for buffer, values in started:
-            buffer[:] = values
-        network.run(inputs, memoryview(trainer.signals).cast("B").cast("f", rates.shape), eta=eta, **timing)
+            buffer[:] = values  # type: ignore[assignment]  # its own values from before
+        signals = memoryview(trainer.signals).cast("B").cast("f", rates.shape or ())
+        network.run(inputs, signals, eta=eta, **timing)
     else:
         _teach_forward(network, trainer, rates, eta, timing)
     return loss
 
 
-def _teach_forward(network, trainer, rates, eta, timing):
+def _teach_forward(network: MultilayerGLE, trainer: SignalTrainer, rates: memoryview[float], eta: float,
+                   timing: Dynamics) -> None:
     """Teach by forward sensitivity, which takes targets: each rate and what its signal asks beyond it."""
-    steps, batch, _ = rates.shape
+    steps, batch, _ = rates.shape  # type: ignore[misc]  # every view has a shape
     targets = copied(rates)
     _cpu_backend().add_signals(targets, trainer.signals)
     network.reset_state()
-    momentum, _, adam = _descent("sgd", 0.0, False, None, None, 0)
+    own, (momentum, _, adam) = trainer._timing, _descent("sgd", 0.0, False, None, None, 0)
     loss = _cpu_backend().train_forward_prediction_block(
         *network._cpu_bindings(timing["dt"]), trainer._frames, targets, array("I", [1]) * (steps * batch), array("f"),
-        batch, steps, *trainer._timing.values(), eta, momentum, adam)
+        batch, steps, own["dt"], own["tau_m"], own["tau_r"], eta, momentum, adam)
     if loss == -1.0:
         raise ValueError("method='forward' needs one hidden layer beneath a linear layer whose tau_m and tau_r are dt")

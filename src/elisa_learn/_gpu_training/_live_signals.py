@@ -18,7 +18,7 @@ from ctypes import (
     create_string_buffer,
 )
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from .._library_binding import Cancellation, explained, flag, functions, lent
 from ..networks._dense_network import (
@@ -32,7 +32,10 @@ from ..networks._dense_network import (
 from ._live_blocks import watched
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Callable, Mapping
+    from collections.abc import Callable
+
+    from .._network import MultilayerGLE
+    from .._types import AdamRule, Dynamics, Floats, Goal
 
 _MESSAGE: Final = 1024
 _FAILED: Final = 21
@@ -43,13 +46,13 @@ class Practice(NamedTuple):
     weights, and when to stop early, with a patience of 0 for never."""
 
     block: int
-    goal: Mapping[str, Any]
-    timing: Mapping[str, float]
+    goal: Goal
+    timing: Dynamics
     eta: float
     weight_decay: float
     momentum: float
     nesterov: bool
-    adam: Mapping[str, Any]
+    adam: AdamRule
     patience: int
     margin: float
 
@@ -83,17 +86,18 @@ SIGNATURES: Final = {"practise_live": (
 
 
 @lru_cache(maxsize=1)
-def _practise() -> Any:
+def _practise() -> Callable[..., int]:
     return functions("credit_", SIGNATURES, c_int32)["practise_live"]
 
 
-def lent_out(network: Any, call: Callable[[tuple[Any, ...], tuple[Any, ...]], int]) -> int:
+def lent_out(network: MultilayerGLE, call: Callable[[tuple[object, ...], tuple[object, ...]], int]) -> int:
     """The status of a call of the library on a network's trainer, or the error that the device raised.
 
     `call` gets the arguments that say where the network is, and those that receive the device's message. The network
     then counts the steps that the call took.
     """
     gpu, layers = network._gpu, network._layers
+    assert gpu is not None and gpu._handle is not None  # a network on the CPU learns by the backend's own calls
     counts = described_counts(layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)], [0] * len(layers))
     counts[2:4] = array("Q", (network._steps, network._adam_steps))
     message = create_string_buffer(_MESSAGE)
@@ -114,7 +118,8 @@ def lent_out(network: Any, call: Callable[[tuple[Any, ...], tuple[Any, ...]], in
     return status
 
 
-def practise(network: Any, practice: Practice, inputs: Buffer, targets: Buffer, epochs: int) -> array[float] | None:
+def practise(network: MultilayerGLE, practice: Practice, inputs: Floats, targets: Floats,
+             epochs: int) -> array[float] | None:
     """Learn from many blocks, each from rest, and return the mean loss of each epoch there was.
 
     None says that something does not fit or that a loss is not a number.
@@ -127,11 +132,14 @@ def practise(network: Any, practice: Practice, inputs: Buffer, targets: Buffer, 
                          floor=goal["floor"], even=goal["even"], parts=goal["parts"], any_right=goal["any_right"])
     losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
 
-    def call(place: tuple[Any, ...], message: tuple[Any, ...]) -> int:
+    gpu = network._gpu
+    assert gpu is not None  # a network on the CPU learns by the backend's own calls
+
+    def call(place: tuple[object, ...], message: tuple[object, ...]) -> int:
         def taken(cancelled: Cancellation | None) -> int:
             return _practise()(*place, byref(rule), byref(block), byref(settings), *_frames(goal["precision"]),
                                *_frames(inputs), *_frames(targets), *_reals(losses), *lent(completed, c_uint64, "Q"),
                                *message, flag(cancelled))
-        return watched(network._gpu, epochs * max(len(inputs) // (first.batch * first.inputs), 1), False, taken)
+        return watched(gpu, epochs * max(len(inputs) // (first.batch * first.inputs), 1), False, taken)
 
     return None if lent_out(network, call) else losses[:completed[0]]

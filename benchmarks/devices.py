@@ -1,4 +1,7 @@
 """Compare synchronized CPU and GPU regression on the same host."""
+
+from __future__ import annotations
+
 import argparse
 from array import array
 import os
@@ -6,25 +9,29 @@ import platform
 from random import Random
 from statistics import median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 import tracemalloc
 
 from elisa_learn import DenseGLE, MultilayerGLE
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Device
 
-def measure(device, batch, widths, steps, profile=False):
+
+def measure(device: Device, batch: int, widths: tuple[int, int, int], steps: int, profile: bool = False) -> None:
     random = Random(177)
     reference = MultilayerGLE(DenseGLE(batch, width, outputs,
                                        [random.uniform(-.05, .05) for _ in range(width * outputs)])
                               for width, outputs in zip(widths, widths[1:])).state_dict()
 
-    def chunk(width, scale):
+    def chunk(width: int, scale: float) -> memoryview[float]:
         data = array("f", (random.uniform(-scale, scale) for _ in range(steps * batch * width)))
         return memoryview(data.tobytes()).cast("f", (steps, batch, width))
 
     inputs, targets = chunk(widths[0], 1.), chunk(widths[-1], .1)
     started = perf_counter()
     trainer = MultilayerGLE.from_state_dict(reference, device=device)
-    options = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4, vectorized=device == "cpu")
+    options: dict[str, Any] = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4, vectorized=device == "cpu")
     trainer.train(inputs, targets, **options)
     first = perf_counter() - started
     timings, execution = [], []
@@ -63,7 +70,7 @@ def measure(device, batch, widths, steps, profile=False):
               f"feedback {feedback * 1e6:.1f}, parameter update {learning * 1e6:.1f}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("devices", nargs="+", choices=("cpu", "metal", "cuda", "rocm"))
     parser.add_argument("--phases", action="store_true", help="profile three GPU phases after timing throughput")

@@ -1,5 +1,7 @@
 """Can EVLE reach a requested effect using actions absent from its training log?"""
 
+from __future__ import annotations
+
 import argparse
 from itertools import combinations, product
 from dataclasses import dataclass
@@ -11,8 +13,19 @@ from statistics import median
 import subprocess
 import sys
 from time import perf_counter
+from typing import TYPE_CHECKING, Union
 
 from elisa_learn import ActorCritic, SuccessorPredictor
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Iterable, Iterator, Sequence
+
+    from elisa_learn._types import Device, Dynamics
+
+    # How far an action moves each component.
+    Action = tuple[float, ...]
+    # The frames, the executed actions and the outcomes of several steps, each one row for every example.
+    Batch = tuple[list[list[tuple[float, ...]]], list[list[Union[int, None]]], list[list[tuple[float, ...]]]]
 
 COMPONENTS = 5
 INPUTS = COMPONENTS + 2
@@ -20,12 +33,12 @@ TRAIN_BATCH = 16
 TRAIN_GROUPS = 24
 TRAIN_STEPS = 5
 BLANK = (0.0,) * INPUTS
-TIMING = dict(dt=0.125, tau_m=0.5, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.5, "tau_r": 0.125}
 ARMS = ("direct", "sum_observed_predictions", "learn_composition")
 PAIRS = tuple(combinations(range(COMPONENTS), 2))
 
 
-def action_vectors(order):
+def action_vectors(order: int) -> Iterator[Action]:
     for active in combinations(range(COMPONENTS), order):
         for signs in product((-1.0, 1.0), repeat=order):
             parts = dict(zip(active, signs))
@@ -41,7 +54,7 @@ class ActionSpace:
     interactions: bool
 
     @classmethod
-    def from_order(cls, interactions):
+    def from_order(cls, interactions: bool) -> ActionSpace:
         orders = tuple(tuple(action_vectors(order)) for order in range(5))
         first_unseen = 3 if interactions else 2
         observed = tuple(action for group in orders[:first_unseen] for action in group)
@@ -50,13 +63,14 @@ class ActionSpace:
                    {action: index for index, action in enumerate((*observed, *unseen[0], *unseen[1]))},
                    interactions)
 
-    def describe(self, action):
+    def describe(self, action: Action) -> Action:
         if not self.interactions:
             return action
         return (*action, *(action[left] * action[right] for left, right in PAIRS))
 
 
-def cue(generator, *, held_out, visible=True):
+def cue(generator: Random, *, held_out: bool,
+        visible: bool = True) -> tuple[list[tuple[float, ...]], tuple[float, ...]]:
     """Layout parity separates training and evaluation contexts."""
     prefix = tuple(generator.choice((-1.0, 1.0)) for _ in range(COMPONENTS - 1))
     context = (*prefix, math.prod(prefix) * (-1.0 if held_out else 1.0))
@@ -68,7 +82,7 @@ def cue(generator, *, held_out, visible=True):
     return [*frames, BLANK], context
 
 
-def outcome(context, action, interactions):
+def outcome(context: Sequence[float], action: Action, interactions: bool) -> tuple[float, ...]:
     result = [0.2 * phase + direction * phase for phase, direction in zip(context, action)]
     if interactions:
         for left, right in PAIRS:
@@ -77,7 +91,7 @@ def outcome(context, action, interactions):
     return tuple(result)
 
 
-def learning_batches(seed, space, groups):
+def learning_batches(seed: int, space: ActionSpace, groups: int) -> Iterator[Batch]:
     generator = Random(seed)
     for group in range(groups):
         observations = [cue(generator, held_out=False) for _ in range(TRAIN_BATCH)]
@@ -92,7 +106,8 @@ def learning_batches(seed, space, groups):
         yield frames, executed, [results] * TRAIN_STEPS
 
 
-def fitted(arm, seed, passes, space, groups, device, replay, max_batches):
+def fitted(arm: str, seed: int, passes: int, space: ActionSpace, groups: int, device: Device, replay: bool,
+           max_batches: int) -> tuple[SuccessorPredictor, int | None, int | None]:
     catalog_size = len(space.all_ids) if arm == "direct" else len(space.observed)
     descriptors = tuple(map(space.describe, space.observed)) if arm == "learn_composition" else None
     predictor = SuccessorPredictor(TRAIN_BATCH, INPUTS, (10,), catalog_size, COMPONENTS, seed=seed,
@@ -123,7 +138,7 @@ def fitted(arm, seed, passes, space, groups, device, replay, max_batches):
     return predictor.with_batch(1), payload, memory
 
 
-def alternatives(correct):
+def alternatives(correct: Action) -> Iterator[Action]:
     # Each distractor changes exactly one component, so correct planning needs the missing effect.
     for axis, direction in enumerate(correct):
         if direction:
@@ -138,11 +153,11 @@ def alternatives(correct):
                 yield tuple(adjusted)
 
 
-def reduced_action(action, subset):
+def reduced_action(action: Action, subset: Collection[int]) -> Action:
     return tuple(value if axis in subset else 0.0 for axis, value in enumerate(action))
 
 
-def observed_terms(action, space):
+def observed_terms(action: Action, space: ActionSpace) -> list[tuple[int, float]]:
     active = tuple(axis for axis, value in enumerate(action) if value)
     count = len(active)
     singles = [space.observed_ids[reduced_action(action, (axis,))] for axis in active]
@@ -154,7 +169,8 @@ def observed_terms(action, space):
     return [(0, 1 - count), *((action_id, 1) for action_id in singles)]
 
 
-def by_inclusion_exclusion(predictor, hidden, options, space):
+def by_inclusion_exclusion(predictor: SuccessorPredictor, hidden: Sequence[float], options: Iterable[Action],
+                           space: ActionSpace) -> list[tuple[float, ...]]:
     terms = [observed_terms(action, space) for action in options]
     needed = sorted({action_id for option in terms for action_id, _ in option})
     effects = dict(zip(needed, predictor.predict(hidden, actions=needed)))
@@ -162,7 +178,8 @@ def by_inclusion_exclusion(predictor, hidden, options, space):
                   for feature in range(COMPONENTS)) for option in terms]
 
 
-def predict_options(predictor, arm, space, hidden, options):
+def predict_options(predictor: SuccessorPredictor, arm: str, space: ActionSpace, hidden: Sequence[float],
+                    options: Sequence[Action]) -> Sequence[Sequence[float]]:
     if arm == "learn_composition":
         return predictor.predict_descriptors(hidden, map(space.describe, options))
     if arm == "sum_observed_predictions":
@@ -170,13 +187,14 @@ def predict_options(predictor, arm, space, hidden, options):
     return predictor.predict(hidden, actions=[space.all_ids[value] for value in options])
 
 
-def last_activity(predictor, frames):
+def last_activity(predictor: SuccessorPredictor, frames: list[tuple[float, ...]]) -> tuple[float, ...]:
     predictor.reset_state()
     rates = predictor.encode(frames)
     return tuple(rates[-1, 0, coordinate] for coordinate in range(rates.shape[-1]))
 
 
-def evaluate(predictor, arm, space, seed, cases, *, visible=True, group=None):
+def evaluate(predictor: SuccessorPredictor, arm: str, space: ActionSpace, seed: int, cases: int, *,
+             visible: bool = True, group: int | None = None) -> dict[str, float]:
     generator = Random(seed)
     errors, decisions, latencies = [], [], []
     for case in range(cases):
@@ -199,16 +217,17 @@ def evaluate(predictor, arm, space, seed, cases, *, visible=True, group=None):
             "p95_us": sorted(latencies)[int(0.95 * cases)] * 1e6}
 
 
-def preference_transfer(predictor, arm, space, seed, cases):
+def preference_transfer(predictor: SuccessorPredictor, arm: str, space: ActionSpace, seed: int,
+                        cases: int) -> dict[str, float]:
     """Teach a new preference by scalar reward, then test it on entirely unseen command combinations."""
     generator = Random(seed)
     catalog = tuple(space.all_ids)
     preference = tuple(generator.uniform(-1.0, 1.0) for _ in range(COMPONENTS))
 
-    def effects(hidden, available):
+    def effects(hidden: Sequence[float], available: Iterable[int]) -> Sequence[Sequence[float]]:
         return predict_options(predictor, arm, space, hidden, [catalog[action] for action in available])
 
-    def reward(context, action):
+    def reward(context: Sequence[float], action: int) -> float:
         observed = outcome(context, catalog[action], space.interactions)
         return sum(weight * value for weight, value in zip(preference, observed))
 
@@ -238,7 +257,7 @@ def preference_transfer(predictor, arm, space, seed, cases):
             "mean_regret": regret / cases}
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=("all", *ARMS), default="all")
     parser.add_argument("--seed", type=int, default=1)

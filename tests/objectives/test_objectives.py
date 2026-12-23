@@ -1,7 +1,11 @@
 """Objectives and the signals they send."""
+
+from __future__ import annotations
+
 from array import array
 from math import exp, isnan, log
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE, SignalTrainer
@@ -10,27 +14,34 @@ from elisa_learn.objectives import (
     MixtureLikelihood, NormalLikelihood, Objectives, QuantileError, Recognition, Sparsity, SquaredError,
     TripletContrast, VarianceFloor, YesNoLikelihood, measure, probabilities, teach, variances)
 
-TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from elisa_learn._types import Dynamics
+    from elisa_learn.objectives import Representation
+
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
 
 
-def noise(count, seed=1, scale=1.0):
+def noise(count: int, seed: int = 1, scale: float = 1.0) -> array[float]:
     generator = Random(seed)
     return array("f", (generator.gauss(0, scale) for _ in range(count)))
 
 
-def shaped(values, *shape):
+def shaped(values: array[float], *shape: int) -> memoryview[float]:
     return memoryview(values).cast("B").cast("f", shape)
 
 
 class SlopeTests(unittest.TestCase):
     STEPS, BATCH = 2, 6
 
-    def check(self, objective, width, *, per=1, nudge=1e-2, places=2, seed=1, **inputs):
+    def check(self, objective: Callable[..., Any], width: int, *, per: float = 1, nudge: float = 1e-2, places: int = 2,
+              seed: int = 1, **inputs: Any) -> None:
         """The signals against how the loss changes as each rate moves. `per` rates make one row of the mean."""
         rates = noise(self.STEPS * self.BATCH * width, seed)
         signals = array("f", bytes(4 * len(rates)))
 
-        def loss(values, into=None):
+        def loss(values: array[float], into: array[float] | None = None) -> float:
             into = array("f", bytes(4 * len(values))) if into is None else into
             return objective().add(shaped(values, self.STEPS, self.BATCH, width), into, **inputs)
 
@@ -49,24 +60,24 @@ class SlopeTests(unittest.TestCase):
             found = found or abs(slope) > 0.05
         self.assertTrue(found, "every slope was flat")
 
-    def rows(self, width, seed=7, **options):
+    def rows(self, width: int, seed: int = 7, **options: Any) -> array[float]:
         return noise(self.STEPS * self.BATCH * width, seed, **options)
 
-    def test_squared_error_weighs_features_and_skips_missing_targets(self):
+    def test_squared_error_weighs_features_and_skips_missing_targets(self) -> None:
         targets = self.rows(3)
         targets[4] = float("nan")
         self.check(lambda: SquaredError(), 3, targets=targets)
         self.check(lambda: SquaredError(precision=[2.0, 0.5, 0.0]), 3, targets=targets)
         self.check(lambda: SquaredError(), 3, targets=targets, precision=array("f", map(abs, self.rows(3, 5))))
 
-    def test_quantiles_aim_at_how_targets_are_spread_out(self):
+    def test_quantiles_aim_at_how_targets_are_spread_out(self) -> None:
         targets = self.rows(2)
         targets[1] = float("nan")
         self.check(lambda: QuantileError(3, knee=0.4), 6, targets=targets)
         with self.assertRaisesRegex(ValueError, "sizes"):
             QuantileError(4).add(shaped(noise(6), 1, 6), noise(6), targets=noise(2))
 
-    def test_normal_likelihood_knows_its_uncertainty(self):
+    def test_normal_likelihood_knows_its_uncertainty(self) -> None:
         targets = self.rows(2)
         targets[1] = float("nan")
         self.check(lambda: NormalLikelihood(floor=0.05), 4, targets=targets)
@@ -75,7 +86,7 @@ class SlopeTests(unittest.TestCase):
         variance = 0.1 + log(1 + exp(0.2))
         self.assertAlmostEqual(loss, 0.5 * (0.25 / variance + log(variance) + log(2 * 3.141592653589793)), places=5)
 
-    def test_even_weights_undo_the_pull_of_large_variances(self):
+    def test_even_weights_undo_the_pull_of_large_variances(self) -> None:
         for even in (0.0, 1.0):
             signals = []
             for spread in (-3.0, 3.0):
@@ -85,7 +96,7 @@ class SlopeTests(unittest.TestCase):
                 signals.append(row[0])
             self.assertAlmostEqual(signals[0] / signals[1], 1.0 if even else signals[0] / signals[1], places=4)
 
-    def test_mixture_likelihood_allows_several_outcomes(self):
+    def test_mixture_likelihood_allows_several_outcomes(self) -> None:
         self.check(lambda: MixtureLikelihood(3, floor=0.05), 3 * 5, targets=self.rows(2))
         guess = MixtureLikelihood(2, floor=0.1)
         self.assertEqual(guess.outputs(2), 10)
@@ -93,24 +104,24 @@ class SlopeTests(unittest.TestCase):
         self.assertEqual(best[1], (3.0, 4.0))
         self.assertAlmostEqual(best[0] + other[0], 1.0, places=6)
 
-    def test_choices_may_have_several_right_answers(self):
+    def test_choices_may_have_several_right_answers(self) -> None:
         answers = array("f", [float(value > 0.3) for value in self.rows(4)])
         self.check(lambda: ChoiceLikelihood(any_right=True), 4, answers=answers,
                    per=self.STEPS * self.BATCH / sum(any(answers[r * 4:r * 4 + 4]) for r in range(12)) )
         shares = array("f", map(abs, self.rows(4)))
         self.check(lambda: ChoiceLikelihood(), 4, answers=shares)
 
-    def test_any_right_answer_is_enough(self):
+    def test_any_right_answer_is_enough(self) -> None:
         """Half sure of each of two right answers is as good as certain of one."""
         for scores in ([9.0, 9.0, -9.0], [9.0, -9.0, -9.0]):
             loss = ChoiceLikelihood(any_right=True).add(shaped(array("f", scores), 1, 3), array("f", [0] * 3),
                                                         answers=array("f", [1.0, 1.0, 0.0]))
             self.assertAlmostEqual(loss, 0.0, places=5)
 
-    def test_yes_or_no(self):
+    def test_yes_or_no(self) -> None:
         self.check(lambda: YesNoLikelihood(), 3, targets=array("f", [float(v > 0) for v in self.rows(3)]))
 
-    def test_representation_objectives(self):
+    def test_representation_objectives(self) -> None:
         self.check(lambda: VarianceFloor(floor=1.5), 3)
         self.check(lambda: Decorrelation(), 4)
         self.check(lambda: Decorrelation(group=2, seed=3), 5)
@@ -118,7 +129,7 @@ class SlopeTests(unittest.TestCase):
         self.check(lambda: Decorrelation(group=4, seed=19), 11)
         self.check(lambda: Sparsity(), 3, nudge=1e-3)
 
-    def test_paired_objectives(self):
+    def test_paired_objectives(self) -> None:
         alike = array("f", [1.0, 0.0, 1.0])
         self.check(lambda: Invariance(), 3, per=2)
         self.check(lambda: DistanceContrast(margin=3.0), 3, per=2, alike=alike)
@@ -126,12 +137,13 @@ class SlopeTests(unittest.TestCase):
         self.check(lambda: TripletContrast(margin=2.0), 3, per=3)
         self.check(lambda: Recognition(temperature=0.5), 3, per=2)
 
-    def test_consequences_decide_how_far_apart_things_are(self):
+    def test_consequences_decide_how_far_apart_things_are(self) -> None:
         self.check(lambda: Consequences(gamma=0.8, seed=2), 3, nudge=1e-3, following=self.rows(3),
                    rewards=noise(self.STEPS * self.BATCH, 4))
 
-    def test_buffers_that_do_not_fit_are_refused(self):
+    def test_buffers_that_do_not_fit_are_refused(self) -> None:
         rates, signals = shaped(noise(12), 2, 2, 3), array("f", bytes(48))
+        inputs: dict[str, Any]
         for objective, inputs, message in ((SquaredError(), dict(targets=noise(4)), "sizes"),
                                            (SquaredError(), {}, "targets"),
                                            (TripletContrast(), {}, "3 equal parts"),
@@ -145,11 +157,11 @@ class SlopeTests(unittest.TestCase):
 
 
 class CollectionTests(unittest.TestCase):
-    def test_native_batch_matches_individual_contributions_in_order(self):
+    def test_native_batch_matches_individual_contributions_in_order(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
-        def members():
+        def members() -> dict[str, Any]:
             return dict(paired=Invariance(25), quiet=Sparsity(0.5), error=SquaredError(0),
                         spread=VarianceFloor(0.4), independent=Decorrelation(0.7, group=2, seed=9),
                         again=Invariance(0.2), quieter=Sparsity(0.1),
@@ -179,12 +191,12 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(list(batch.losses.items()), list(losses.items()))
             self.assertEqual(batch.sizes, sizes)
 
-    def test_marked_contrast_shares_marks_or_reads_one_row_per_step(self):
+    def test_marked_contrast_shares_marks_or_reads_one_row_per_step(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
         rates = shaped(noise(72), 3, 6, 4)
-        members = dict(distance=DistanceContrast(0.4), angle=CosineContrast(0.8, margin=0.2),
+        members: dict[str, Any] = dict(distance=DistanceContrast(0.4), angle=CosineContrast(0.8, margin=0.2),
                        another=DistanceContrast(0.3, margin=0.5), quiet=Sparsity())
         batch = Objectives(**members)
         self.assertTrue(batch.native_batch)
@@ -212,7 +224,7 @@ class CollectionTests(unittest.TestCase):
             batch[name].weight = 0
         batch.add(rates, noise(72))
 
-    def test_contrast_partition_depends_on_active_members(self):
+    def test_contrast_partition_depends_on_active_members(self) -> None:
         batch = Objectives(match=Recognition(), near=TripletContrast(0))
         self.assertTrue(batch.native_batch)
         batch.add(shaped(noise(24), 2, 4, 3), noise(24))
@@ -223,7 +235,7 @@ class CollectionTests(unittest.TestCase):
         batch.add(shaped(noise(24), 2, 3, 4), noise(24))
         self.assertEqual(batch.losses["match"], 0.0)
 
-    def test_repeated_pairs_validate_only_active_members(self):
+    def test_repeated_pairs_validate_only_active_members(self) -> None:
         batch = Objectives(first=Invariance(), second=Invariance(0), quiet=Sparsity())
         self.assertTrue(batch.native_batch)
         rates = shaped(noise(12), 3, 4)
@@ -235,13 +247,13 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(batch.losses["first"], 0.0)
         self.assertEqual(batch.sizes["second"], 0.0)
 
-    def test_independent_configurations_keep_their_own_parameters(self):
+    def test_independent_configurations_keep_their_own_parameters(self) -> None:
         batch = Objectives(low=VarianceFloor(floor=0.1), high=VarianceFloor(floor=2))
         self.assertTrue(batch.native_batch)
         batch.add(shaped(noise(12), 3, 4), noise(12))
         self.assertLess(batch.losses["low"], batch.losses["high"])
 
-    def test_invalid_last_option_preserves_quantile_outputs(self):
+    def test_invalid_last_option_preserves_quantile_outputs(self) -> None:
         from elisa_learn import _cpu
 
         values = array("f", [1, 2, 3, 4])
@@ -257,7 +269,7 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(isnan(_cpu.teach_quantiles(values, array("I", [0, 0]), 2, array("f"), 1.0, 1.0, outputs)))
         self.assertEqual(outputs, before)
 
-    def test_quantiles_match_single_option_lessons(self):
+    def test_quantiles_match_single_option_lessons(self) -> None:
         from elisa_learn import _cpu
 
         rates = noise(144)
@@ -281,7 +293,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(batch.losses, losses)
         self.assertEqual(batch.sizes, sizes)
 
-    def test_likelihood_batches_match_individual_kernels(self):
+    def test_likelihood_batches_match_individual_kernels(self) -> None:
         from elisa_learn import _cpu
 
         answers = array("f", [1, 0, 0, 1, 0, 0]) * 4
@@ -294,6 +306,8 @@ class CollectionTests(unittest.TestCase):
              dict(answers=answers, targets=answers)),
         ]
         rates = shaped(noise(24), 4, 6)
+        inputs: dict[str, Any]
+        members: dict[str, Any]
         for members, inputs in cases:
             with self.subTest(members=members):
                 batch = Objectives(**members)
@@ -312,12 +326,12 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(batch.losses, losses)
                 self.assertEqual(batch.sizes, sizes)
 
-    def test_disabled_custom_member_preserves_native_batch_and_report_order(self):
+    def test_disabled_custom_member_preserves_native_batch_and_report_order(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
         class Custom(SquaredError):
-            def add(self, rates, signals, **inputs):
+            def add(self, rates: memoryview[float], signals: array[float], **inputs: object) -> float:
                 signals[0] += self.weight
                 return 3.0
 
@@ -342,9 +356,9 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(batch.losses["custom"], 0.0)
             self.assertEqual(batch.sizes["custom"], 0.0)
 
-    def test_partial_custom_signals_start_clean_across_members_and_calls(self):
+    def test_partial_custom_signals_start_clean_across_members_and_calls(self) -> None:
         class Partial(SquaredError):
-            def add(self, rates, signals, *, offset):
+            def add(self, rates: memoryview[float], signals: array[float], *, offset: int) -> float:
                 signals[offset] += self.weight
                 return 1.0
 
@@ -357,7 +371,7 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(list(signals), [1.0] * (width - 1) + [2.5])
             self.assertEqual(batch.losses, dict(first=1.0, second=1.0, disabled=0.0))
 
-    def test_batch_refreshes_parameters_and_skips_missing_inputs(self):
+    def test_batch_refreshes_parameters_and_skips_missing_inputs(self) -> None:
         batch = Objectives(a=NormalLikelihood(0), b=ChoiceLikelihood(0), c=VarianceFloor(floor=0.1))
         rates = shaped(noise(24), 4, 6)
         first = batch.add(rates, noise(24))
@@ -370,7 +384,7 @@ class CollectionTests(unittest.TestCase):
             batch.add(rates, noise(24), targets=noise(3))
         self.assertTrue(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
 
-    def test_grouped_stream_matches_seeded_shuffle_across_blocks(self):
+    def test_grouped_stream_matches_seeded_shuffle_across_blocks(self) -> None:
         from elisa_learn import _cpu
 
         for seed in (0, -19, 2**97 + 3):
@@ -400,7 +414,7 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 self.assertEqual(tuple(member._state), random.getstate()[1])
 
-    def test_shuffle_seed_matches_python_before_the_first_draw(self):
+    def test_shuffle_seed_matches_python_before_the_first_draw(self) -> None:
         from elisa_learn import _cpu
 
         for seed in (0, 1, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97, -(2**19968 + 7), "stream"):
@@ -421,7 +435,7 @@ class CollectionTests(unittest.TestCase):
             self.assertFalse(_cpu.seed_shuffle_words(array("I", key), state))
             self.assertEqual(state, before)
 
-    def test_bad_shuffle_storage_is_rejected_before_draws(self):
+    def test_bad_shuffle_storage_is_rejected_before_draws(self) -> None:
         from elisa_learn import _cpu
 
         seed = array("I", Random(19).getstate()[1])
@@ -435,7 +449,7 @@ class CollectionTests(unittest.TestCase):
             self.assertTrue(isnan(loss))
             self.assertEqual((state, permutation, signals), before)
 
-    def test_grouped_workspace_and_state_follow_active_terms(self):
+    def test_grouped_workspace_and_state_follow_active_terms(self) -> None:
         first, second = Decorrelation(0, group=2, seed=13), Decorrelation(group=8, seed=17)
         batch = Objectives(first=first, second=second)
         rates = shaped(noise(32), 4, 8)
@@ -456,11 +470,11 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(first._state, previous)
         self.assertNotEqual(second._state, original[1])
 
-    def test_repeated_buffers_and_shuffles_match_individual_objectives(self):
+    def test_repeated_buffers_and_shuffles_match_individual_objectives(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
-        def members():
+        def members() -> dict[str, Any]:
             return dict(a=SquaredError(0.25, precision=noise(8, 6)), b=Decorrelation(group=3, seed=3),
                         c=Sparsity(0.3), d=SquaredError(0.75), e=Decorrelation(0.4, group=2, seed=4))
 
@@ -469,7 +483,7 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(batch.native_batch)
         for step, enabled in enumerate((True, False, True, True)):
             rates = shaped(noise(64, step), 2, 4, 8)
-            inputs = dict(targets=noise(64, 12))
+            inputs: dict[str, Any] = dict(targets=noise(64, 12))
             if step == 2:
                 inputs["precision"] = noise(64, 9)
             for group in (reference, batch):
@@ -492,7 +506,7 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(list(batch.losses.items()), list(losses.items()))
             self.assertEqual(batch.sizes, sizes)
 
-    def test_reused_descriptors_release_precision_even_if_binding_fails(self):
+    def test_reused_descriptors_release_precision_even_if_binding_fails(self) -> None:
         batch = Objectives(first=SquaredError(), second=SquaredError())
         rates = shaped(noise(16), 4, 4)
         for failing in (False, True, False):
@@ -509,7 +523,7 @@ class CollectionTests(unittest.TestCase):
                     batch.add(rates, noise(16), targets=noise(16))
             precision.append(1.0)
 
-    def test_repeated_precision_rejects_wrong_size_only_when_enabled(self):
+    def test_repeated_precision_rejects_wrong_size_only_when_enabled(self) -> None:
         batch = Objectives(first=SquaredError(0), second=SquaredError(0, precision=noise(3)), active=Sparsity())
         rates = shaped(noise(16), 4, 4)
         batch.add(rates, noise(16))
@@ -517,7 +531,7 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SquaredError"):
             batch.add(rates, noise(16), targets=noise(16))
 
-    def test_objectives_add_up_and_are_measured_alone(self):
+    def test_objectives_add_up_and_are_measured_alone(self) -> None:
         rates, targets = noise(24), noise(24, 5)
         both = Objectives(error=SquaredError(2.0), quiet=Sparsity(0.5))
         total = array("f", bytes(96))
@@ -533,7 +547,7 @@ class CollectionTests(unittest.TestCase):
         self.assertAlmostEqual(both.sizes["error"], (sum(v * v for v in alone) / 24) ** 0.5, places=5)
         self.assertNotEqual(total, alone)
 
-    def test_every_way_of_learning_follows_the_objectives(self):
+    def test_every_way_of_learning_follows_the_objectives(self) -> None:
         for method in ("reverse", "traces", "forward", "dynamics"):
             with self.subTest(method=method):
                 model = MultilayerGLE([DenseGLE.initialized(4, 3, 8, activation="tanh", seed=1),
@@ -548,7 +562,7 @@ class CollectionTests(unittest.TestCase):
 
 
 class CollapseTests(unittest.TestCase):
-    def encode(self, **objectives):
+    def encode(self, **objectives: Any) -> Representation:
         """Two noisy views of the same things, encoded alike."""
         model = MultilayerGLE([DenseGLE.initialized(32, 6, 12, activation="tanh", seed=3),
                                DenseGLE.initialized(32, 12, 4, seed=4)])
@@ -563,7 +577,7 @@ class CollapseTests(unittest.TestCase):
             trainer.learn(0.003)
         return measure(rates)
 
-    def test_variance_and_decorrelation_keep_a_representation_from_collapsing(self):
+    def test_variance_and_decorrelation_keep_a_representation_from_collapsing(self) -> None:
         collapsed = self.encode()
         kept = self.encode(variance=VarianceFloor(25.0), decorrelation=Decorrelation(1.0))
         self.assertEqual(kept.quiet_share, 0.0)
@@ -571,7 +585,7 @@ class CollapseTests(unittest.TestCase):
         self.assertLess(kept.shared, 0.2)
         self.assertLess(collapsed.dimensions, kept.dimensions)
 
-    def test_measures(self):
+    def test_measures(self) -> None:
         same = array("f", [value for value in (1.0, -1.0, 2.0, 0.5) for _ in range(3)])
         found = measure(shaped(same, 4, 3))
         self.assertAlmostEqual(found.dimensions, 1.0, places=5)
@@ -583,10 +597,10 @@ class CollapseTests(unittest.TestCase):
 
 
 class LocalTests(unittest.TestCase):
-    def test_a_step_at_a_time_separates_neurons_that_repeat_one_another(self):
+    def test_a_step_at_a_time_separates_neurons_that_repeat_one_another(self) -> None:
         generator = Random(2)
 
-        def learn(**wishes):
+        def learn(**wishes: Any) -> tuple[Representation, LocalObjective]:
             model = MultilayerGLE([DenseGLE.initialized(1, 4, 4, seed=3, activation="linear")])
             trainer = SignalTrainer(model, **TIMING)
             local = LocalObjective(4, rate=0.02, **wishes)
@@ -606,14 +620,14 @@ class LocalTests(unittest.TestCase):
         self.assertGreater(after.dimensions, before.dimensions + 0.8)
         self.assertGreater(local.stable_rate, 0.002)
 
-    def test_homeostasis_moves_the_mean(self):
+    def test_homeostasis_moves_the_mean(self) -> None:
         local = LocalObjective(2, rate=0.5, homeostasis=1.0, target=0.3)
         signals = array("f", [0.0, 0.0])
         local.add(shaped(array("f", [0.0, 1.0]), 1, 2), signals)
         self.assertGreater(signals[0], 0.0)
         self.assertLess(signals[1], 0.0)
 
-    def test_the_stable_rate_bounds_what_settles(self):
+    def test_the_stable_rate_bounds_what_settles(self) -> None:
         local = LocalObjective(2, rate=1.0, decorrelate=1.0)
         for _ in range(3):
             local.add(shaped(array("f", [1.0, 1.0]), 1, 2), array("f", [0.0, 0.0]))
@@ -623,7 +637,7 @@ class LocalTests(unittest.TestCase):
 
 
 class ReadingTests(unittest.TestCase):
-    def test_scores_become_probabilities_and_spreads_variances(self):
+    def test_scores_become_probabilities_and_spreads_variances(self) -> None:
         for own, expected in zip(probabilities([0.0, log(3.0), 5.0, 5.0], 2), (0.25, 0.75, 0.5, 0.5)):
             self.assertAlmostEqual(own, expected, places=6)
         self.assertAlmostEqual(variances([0.0], 0.5)[0], 0.5 + log(2.0), places=6)

@@ -18,21 +18,24 @@ from ctypes import (
 )
 from functools import lru_cache, partial
 from operator import index
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from .. import _library_binding
 from .._arguments import _thread_count
 from .._library_binding import Cancellation, flag
 from .._library_calls import choice, lend, quick
-from .._workflow import _min_delta, _patience
+from .._history import _min_delta, _patience
 from ._dense_network import DensePopulation, NetworkError
 from ._dense_team import DenseTeam
 from ._native_fit import _interruptible
 from ._rollout_learner import _seen
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
+    from typing_extensions import Buffer, Unpack
+
+    from .._types import LessonRule
     from ..objectives._objective import Objective
     from ._dense_network import DenseNetwork
 
@@ -93,7 +96,7 @@ SIGNATURES: Final = {
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("mixture_", SIGNATURES, c_int32)
 
 
@@ -122,6 +125,9 @@ class MixtureLearner:
     router's batch, and moves its networks once in each lesson. The networks
     keep what their optimizer needs.
     """
+    router: DenseNetwork
+    experts: DenseTeam | DensePopulation
+    keep: int
 
     def __init__(self, router: DenseNetwork, experts: DensePopulation | DenseTeam | Iterable[DenseNetwork], *, keep: int = 1, price: float = 0.0,
                  costs: Sequence[float] | None = None, entropy: float = 0.0, seed: int = 0,
@@ -173,7 +179,8 @@ class MixtureLearner:
         _checked(self._answer(*_seen(inputs), choice(bool(explore)), *lend(answers)))
         return answers
 
-    def learn(self, eta: float, signals: Buffer, *, rewards: Buffer | None = None, **settings: Any) -> None:
+    def learn(self, eta: float, signals: Buffer, *, rewards: Buffer | None = None,
+              **settings: Unpack[LessonRule]) -> None:
         """Learn from the signals at the latest answers and, if given, the rows' rewards.
 
         weight_decay, momentum, nesterov, second_decay and epsilon are optional, and mean what they do in
@@ -183,8 +190,8 @@ class MixtureLearner:
                              *(_NONE if rewards is None else _seen(rewards))))
 
     def fit(self, inputs: Buffer, targets: Buffer, objective: Objective, *, eta: float, epochs: int = 1,
-            explore: bool = False, shuffled: bool = True, seed: int = 0, patience: int | None = None, min_delta: float = 0.0,
-            **settings: Any) -> array[float]:
+            explore: bool = False, shuffled: bool = True, seed: int = 0, patience: int | None = None,
+            min_delta: float = 0.0, **settings: Unpack[LessonRule]) -> array[float]:
         """Learn from many examples in one native call, and return each epoch's mean loss.
 
         It is what rows(), objective.add() and learn() do for each batch of

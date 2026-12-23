@@ -1,33 +1,41 @@
 """Encoders that learn from what happens next and from what was done, and getting to goals with them."""
+
+from __future__ import annotations
+
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import MultilayerGLE
 from elisa_learn.models import GoalController, GoalPolicy, PredictiveEncoder
 from elisa_learn.objectives import Decorrelation, Objectives, VarianceFloor, measure
 
-INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+if TYPE_CHECKING:
+
+    from elisa_learn._types import Dynamics, Floats
+
+INSTANT: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
 BATCH, PLACES = 16, 5
 
 
-def network(*widths, batch=BATCH, seed=0, **options):
+def network(*widths: int, batch: int = BATCH, seed: int = 0, **options: Any) -> MultilayerGLE:
     return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
 
 
-def parameters(model):
+def parameters(model: MultilayerGLE) -> list[Floats]:
     return [buffer for layer in model.layers for buffer in (layer.weights, layer.bias)]
 
 
 class Line:
     """Places in a row with walls at both ends: 0 goes left, 1 stays, 2 goes right. Half of what is seen is noise."""
 
-    def __init__(self, seed=1):
+    def __init__(self, seed: int = 1) -> None:
         self.random = Random(seed)
 
-    def look(self, place):
+    def look(self, place: int) -> list[float]:
         return [float(place == other) for other in range(PLACES)] + [self.random.gauss(0, 1) for _ in range(3)]
 
-    def block(self, steps=8):
+    def block(self, steps: int = 8) -> tuple[list[list[list[float]]], list[int], list[list[int]]]:
         places = [[self.random.randrange(PLACES) for _ in range(BATCH)]]
         actions = []
         for _ in range(steps):
@@ -40,13 +48,13 @@ class Line:
 class GradientTests(unittest.TestCase):
     """The encoder's step against how the loss changes as its weights do."""
 
-    def check(self, options, actions, *, heads):
+    def check(self, options: dict[str, Any], actions: list[float], *, heads: dict[str, tuple[int, int, int]]) -> None:
         generator = Random(3)
         observations = [[[generator.gauss(0, 1) for _ in range(3)] for _ in range(2)] for _ in range(4)]
 
-        def learner():
-            return PredictiveEncoder(network(3, 4, 2, batch=2, seed=5), **INSTANT, optimizer="sgd", **options, **{
-                name: network(*widths, batch=2, seed=6) for name, widths in heads.items()})
+        def learner() -> PredictiveEncoder:
+            made: dict[str, Any] = {name: network(*widths, batch=2, seed=6) for name, widths in heads.items()}
+            return PredictiveEncoder(network(3, 4, 2, batch=2, seed=5), **INSTANT, optimizer="sgd", **options, **made)
 
         stepped = learner()
         stepped.learn(observations, actions, eta=1e-3)
@@ -65,14 +73,15 @@ class GradientTests(unittest.TestCase):
                 self.assertAlmostEqual((moved[place] - start[place]) / 1e-3, -(losses[0] - losses[1]) / 2e-2,
                                        delta=2e-2)
 
-    def test_choices(self):
+    def test_choices(self) -> None:
         self.check(dict(actions=2), [0, 1, 1, 0, 1, 1], heads=dict(forward=(4, 5, 2), inverse=(4, 5, 2)))
 
-    def test_vectors(self):
+    def test_vectors(self) -> None:
         self.check(dict(action_width=1, guesses=2), [0.3, -0.2, 0.7, 0.5, 0.1, -0.9],
                    heads=dict(forward=(3, 5, 2), inverse=(4, 5, 6)))
 
-    def test_unknown_actions_teach_nothing(self):
+    def test_unknown_actions_teach_nothing(self) -> None:
+        options: dict[str, Any]
         for options, unknown in ((dict(actions=2), [None, None]),
                                  (dict(action_width=1, guesses=1), [float("nan")] * 2)):
             heads = dict(actions=((4, 2), (4, 2)), action_width=((3, 2), (4, 3)))["actions" if "actions" in options
@@ -86,7 +95,7 @@ class GradientTests(unittest.TestCase):
 
 class LineTests(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.line = Line()
         cls.encoder = PredictiveEncoder(
             network(PLACES + 3, 16, 4, output_activation="tanh"), forward=network(7, 32, 4, seed=1),
@@ -96,32 +105,32 @@ class LineTests(unittest.TestCase):
             observations, actions, _ = cls.line.block()
             cls.losses = cls.encoder.learn(observations, cls.encoder.actions.encode(actions), eta=0.005)
 
-    def codes(self, places):
+    def codes(self, places: list[int] | range) -> list[tuple[float, ...]]:
         padded = list(places) + [0] * (-len(places) % BATCH)
         rates = self.encoder.encode([[self.line.look(place) for place in padded]]).cast("B").cast("f")
         return [tuple(rates[4 * row:4 * row + 4]) for row in range(len(places))]
 
-    def test_codes_do_not_collapse(self):
+    def test_codes_do_not_collapse(self) -> None:
         self.encoder.encode([[self.line.look(place % PLACES) for place in range(BATCH)]])
         found = measure(self.encoder.encoder.rates())
         self.assertEqual(found.quiet_share, 0.0)
         self.assertGreater(found.dimensions, 2.0)
 
-    def test_the_inverse_model_tells_what_was_done(self):
+    def test_the_inverse_model_tells_what_was_done(self) -> None:
         for place in (1, 2, 3):
             own, *others = self.codes([place, place - 1, place, place + 1])
             for action, later in enumerate(others):
                 chances = self.encoder.infer(own, later)[0]
                 self.assertGreater(chances[action], 0.8)
 
-    def test_where_two_actions_look_alike_both_are_right(self):
+    def test_where_two_actions_look_alike_both_are_right(self) -> None:
         """Against the wall, going left and staying do the same."""
         own, later = self.codes([0, 0])
         left, stay, right = self.encoder.infer(own, later)[0]
         self.assertGreater(min(left, stay), 0.25)
         self.assertLess(right, 0.1)
 
-    def test_the_forward_model_tells_what_comes(self):
+    def test_the_forward_model_tells_what_comes(self) -> None:
         codes = self.codes(range(PLACES))
         for place in (1, 2, 3):
             for action in range(3):
@@ -129,7 +138,7 @@ class LineTests(unittest.TestCase):
                 nearest = min(range(PLACES), key=lambda other: sum((a - b) ** 2 for a, b in zip(guess, codes[other])))
                 self.assertEqual(nearest, place + action - 1)
 
-    def test_routes_lead_to_goals(self):
+    def test_routes_lead_to_goals(self) -> None:
         controller = GoalController(self.encoder)
         arrived = 0
         for start in range(PLACES):
@@ -141,9 +150,10 @@ class LineTests(unittest.TestCase):
                 arrived += place == goal
         self.assertGreaterEqual(arrived, 22)
 
-    def test_routes_are_refused_as_ever(self):
+    def test_routes_are_refused_as_ever(self) -> None:
         start, goal = self.codes([0, 3])
         lost = [float("nan"), *start[1:]]
+        settings: dict[str, Any]
         for settings, code, error in (({}, lost, RuntimeError), ({"proposals": 0}, start, RuntimeError),
                                       ({"width": 0}, start, RuntimeError), ({"width": -1}, start, OverflowError),
                                       ({"proposals": 1.5}, start, TypeError), ({}, start[1:], ValueError)):
@@ -153,12 +163,12 @@ class LineTests(unittest.TestCase):
         for code, steps in ((start, 0), (start, 0.5), (goal, 3)):
             self.assertEqual(GoalController(self.encoder, proposals=0).route(code, goal, steps=steps).actions, [])
 
-    def test_a_route_may_take_as_long_as_it_needs(self):
+    def test_a_route_may_take_as_long_as_it_needs(self) -> None:
         start, goal = self.codes([0, PLACES - 1])
         controller = GoalController(self.encoder)
         self.assertEqual(controller.route(start, goal, steps=10**9, close=0.3), controller.route(start, goal, steps=20, close=0.3))
 
-    def test_ways_that_worked_become_habits(self):
+    def test_ways_that_worked_become_habits(self) -> None:
         policy = GoalPolicy(network(8, 32, 3, seed=7), 4, actions=3, optimizer="adam")
         generator = Random(9)
         for _ in range(300):
@@ -175,7 +185,7 @@ class LineTests(unittest.TestCase):
                     for start in range(PLACES) for goal in range(PLACES) if goal != start)
         self.assertGreaterEqual(right, 18)
 
-    def test_it_learned_to_ignore_the_noise(self):
+    def test_it_learned_to_ignore_the_noise(self) -> None:
         first = self.codes([2] * 8)
         away = self.codes([3])[0]
         spread = max(sum((a - b) ** 2 for a, b in zip(code, first[0])) for code in first)
@@ -183,7 +193,7 @@ class LineTests(unittest.TestCase):
 
 
 class VectorTests(unittest.TestCase):
-    def test_pushes_of_any_size(self):
+    def test_pushes_of_any_size(self) -> None:
         generator = Random(4)
         encoder = PredictiveEncoder(network(1, 16, 2), inverse=network(4, 32, 6, seed=1), action_width=1, guesses=2,
                                     forward=network(3, 32, 2, seed=2), optimizer="adam", **INSTANT,
@@ -204,7 +214,7 @@ class VectorTests(unittest.TestCase):
 
 
 class ShapeTests(unittest.TestCase):
-    def test_what_does_not_fit_is_refused(self):
+    def test_what_does_not_fit_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "forward needs 6 inputs"):
             PredictiveEncoder(network(3, 4), forward=network(4, 4), actions=2, **INSTANT)
         with self.assertRaisesRegex(ValueError, "actions"):

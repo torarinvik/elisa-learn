@@ -101,7 +101,7 @@ class SuccessorContextFilter:
                 raise ValueError("prior context weights must be finite, nonnegative, and nonzero in total")
             return self._read()
 
-    def _menu(self, actions):
+    def _menu(self, actions: Iterable[SupportsIndex]) -> tuple[int, ...]:
         selected = tuple(map(index, actions))
         if any(not 0 <= action < self.adapter._actions for action in selected):
             raise ValueError("action index is outside the adapter's catalog")
@@ -116,13 +116,14 @@ class SuccessorContextFilter:
         """Work out each context's chance before the next outcome."""
         self._checked(self._native.context_expect(self._belief, self._chances))
 
-    def _forecast(self, hidden: array, rates: array, action: int, *, every: bool = False) -> None:
+    def _forecast(self, hidden: array[float], rates: array[float], action: int, *, every: bool = False) -> None:
         """Write what the contexts forecast for an action, those without any chance only if every one is wanted."""
         for chance, (correction, means, variance) in zip(self._chances, self._forecasts):
             if chance or every:
                 correction.forecast_one(hidden, rates, action, means, variance)
 
-    def _activity(self, snapshot: SuccessorSnapshot, *, residual_only: bool = False) -> tuple[array, array]:
+    def _activity(self, snapshot: SuccessorSnapshot, *,
+                  residual_only: bool = False) -> tuple[array[float], array[float]]:
         """The frame's activity as doubles, without the predictor's own forecast if only the corrections count."""
         hidden, rates = (array("d", values) for values in self.adapter._packed(snapshot))
         return hidden, array("d", bytes(8 * len(rates))) if residual_only else rates
@@ -161,7 +162,7 @@ class SuccessorContextFilter:
                 return tuple([self._spread(activity, action) for action in selected])
             return tuple([self._weighed(snapshot, action) for action in selected])
 
-    def _spread(self, activity: tuple[array, array], action: int) -> float:
+    def _spread(self, activity: tuple[array[float], array[float]], action: int) -> float:
         self._forecast(*activity, action)
         self._checked(self._native.context_spread(self._belief, self._means, self._variances, self._still, self._score))
         return self._score[0]

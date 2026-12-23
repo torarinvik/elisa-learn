@@ -1,5 +1,7 @@
 """Recognize noisy returning controls from action effects when the screen is ambiguous."""
 
+from __future__ import annotations
+
 import argparse
 from array import array
 from collections import Counter
@@ -9,8 +11,17 @@ from math import dist
 from random import Random
 from statistics import mean, median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from elisa_learn import SuccessorSnapshot
+
+    # What the hidden control answers to each question.
+    Mode = tuple[int, ...]
 
 DEPTH = 4
 MODES = tuple(product((0, 1), repeat=DEPTH))
@@ -23,14 +34,14 @@ BUDGET = 5
 ARMS = ("fixed_oracle", "random", "discriminating")
 
 
-def effect(mode, action):
+def effect(mode: Mode, action: int) -> float:
     if action in PROBES:
         prefix = QUESTIONS[action]
         return 1.0 if mode[:len(prefix)] == prefix and mode[len(prefix)] == 1 else -1.0
     return float(COMMANDS[MODES.index(mode)] == action)
 
 
-def build_bank(seed):
+def build_bank(seed: int) -> tuple[SuccessorAdapter, dict[Mode, dict[str, Any]]]:
     generator = Random(seed)
     predictor = SuccessorPredictor(1, 1, (3,), len(PROBES) + len(COMMANDS), 1, seed=seed,
                                    dt=0.125, tau_m=0.125, tau_r=0.125)
@@ -51,16 +62,16 @@ def build_bank(seed):
     return adapter, contexts
 
 
-def observed(adapter):
+def observed(adapter: SuccessorAdapter) -> SuccessorSnapshot:
     adapter.predictor.observe([(0.0,)])
     return adapter.capture()
 
 
-def fixed_order():
+def fixed_order() -> list[int]:
     """Greedily partition the complete bank using true, noiseless probe signatures."""
     ordered, remaining = [], list(PROBES)
     while remaining:
-        def ambiguity(candidate):
+        def ambiguity(candidate: int) -> int:
             clusters = Counter(tuple(effect(mode, probe) for probe in (*ordered, candidate)) for mode in MODES)
             return sum(count * count for count in clusters.values())
         selected = min(remaining, key=ambiguity)
@@ -69,12 +80,13 @@ def fixed_order():
     return ordered
 
 
-def effective_action(adapter, moment):
+def effective_action(adapter: SuccessorAdapter, moment: SuccessorSnapshot) -> int:
     forecasts = adapter.predict(moment, actions=COMMANDS, uncertainty=False)
     return min(zip(COMMANDS, forecasts), key=lambda entry: dist(entry[1].features, (1.0,)))[0]
 
 
-def run_trial(detector, mode, order, standard_noise):
+def run_trial(detector: SuccessorContextFilter, mode: Mode | None, order: Sequence[int] | None,
+              standard_noise: tuple[float, ...]) -> tuple[int, float, bool, float]:
     detector.reset()
     started = perf_counter()
     for attempt, noise in enumerate(standard_noise, start=1):
@@ -96,7 +108,8 @@ def run_trial(detector, mode, order, standard_noise):
     return len(standard_noise), 0.0, False, perf_counter() - started
 
 
-def switch_trials(adapter, contexts, seed):
+def switch_trials(adapter: SuccessorAdapter, contexts: dict[Mode, dict[str, Any]],
+                  seed: int) -> dict[str, dict[str, float]]:
     generator = Random(seed)
     switch = SuccessorContextFilter(adapter, contexts, switch_probability=0.04, unknown_prior=0.0)
     fixed = SuccessorContextFilter(adapter, contexts, unknown_prior=0.0)
@@ -122,13 +135,13 @@ def switch_trials(adapter, contexts, seed):
     return {key: _switch_summary(samples) for key, samples in delays.items()}
 
 
-def _switch_summary(samples):
+def _switch_summary(samples: list[int | None]) -> dict[str, float | None]:
     observed_delays = [value for value in samples if value is not None]
     return dict(recovered=len(observed_delays), cases=len(samples),
                 median_probes=median(observed_delays) if observed_delays else None)
 
 
-def audit(seed):
+def audit(seed: int) -> dict[str, Any]:
     started = perf_counter()
     adapter, contexts = build_bank(seed)
     fitting = perf_counter() - started
@@ -148,7 +161,7 @@ def audit(seed):
                     full[arm].append(run_trial(detector, mode, order, noise))
     novelty = [run_trial(detector, None, None, tuple(generator.gauss(0, NOISE) for _ in range(BUDGET)))
                for _ in range(24)]
-    report = {}
+    report: dict[str, Any] = {}
     for arm, rows in results.items():
         completed = [row for row in (full[arm] if arm in full else rows) if row[1]]
         report[arm] = dict(success=mean(row[1] for row in rows),
@@ -164,7 +177,7 @@ def audit(seed):
                 switch=switch_trials(adapter, contexts, seed + 1350), **report)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=81)
     parser.add_argument("--seeds", type=int, default=5)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from math import isfinite
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -22,6 +22,10 @@ def learning_rate(value: float, name: str) -> float:
     if not isfinite(value) or value < 0.0:
         raise ValueError(f"{name} must be finite and nonnegative")
     return value
+
+
+if TYPE_CHECKING:
+    Paid = TypeVar("Paid")
 
 
 class Critic(NamedTuple):
@@ -60,6 +64,7 @@ class CriticSet:
         for critic in critics.values():
             decay = own.lambda_critic if critic.lambda_critic is None else critic.lambda_critic
             rate = own.learning_rate if critic.learning_rate is None else critic.learning_rate
+            assert decay is not None and rate is not None  # as the learner's own critic has both
             self.settings.extend((unit_interval(critic.gamma, "gamma"), unit_interval(decay, "lambda_critic"),
                                   learning_rate(rate, "critic_learning_rate"), self._weight(critic.weight)))
 
@@ -79,14 +84,14 @@ class CriticSet:
         except ValueError:
             raise ValueError(f"unknown critic {name!r}; choose one of {', '.join(self.names)}") from None
 
-    def set_weights(self, kept: memoryview, weights: Mapping[str, float]) -> None:
+    def set_weights(self, kept: memoryview[float], weights: Mapping[str, float]) -> None:
         """Change the named critics' weights where the library keeps them all, unless one is refused."""
-        changed = kept.tolist()
+        changed: list[float] = kept.tolist()  # type: ignore[assignment]  # typeshed knows views of integers alone
         for name, weight in weights.items():
             changed[self.position(name)] = self._weight(weight)
         kept[:] = array("d", changed)
 
-    def _given(self, reward: Any, streams: Mapping[str, Any] | None) -> dict[str, Any]:
+    def _given(self, reward: Paid, streams: Mapping[str, Paid] | None) -> dict[str, Paid]:
         """What each stream paid, the task's among them."""
         if streams and (self.OWN in streams or not self._known_streams >= streams.keys()):
             raise ValueError("streams must name the reward streams of the learner's other critics")

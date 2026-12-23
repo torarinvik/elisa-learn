@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 from array import array
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .._credit._buffers import copied, flat, zeros
 from .._initialization import initial_weights
 from .._layers import _cpu_backend
 from .._network import MultilayerGLE
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from .._credit._signal_trainer import SignalTrainer
+    from .._layers import DenseGLE
+    from .._types import LayerState, LentRecord, Numbers, Seed
+
 # How the native code marks a neuron that is new, and what it says is to be done with a layer.
 _NEW = 0xFFFFFFFF
 _STAY, _KEEP = 0, 1
 
 
-def _picked(values, width, rows, columns, new=0.0):
+def _picked(values: Numbers, width: int, rows: array[int], columns: array[int], new: float = 0.0) -> array[float]:
     """Some rows and columns of a matrix `width` wide, with `new` in those that it does not have."""
     picked = zeros(len(rows) * len(columns))
     if not _cpu_backend().pick_values(copied(values), width, rows, columns, new, picked):
@@ -22,11 +30,12 @@ def _picked(values, width, rows, columns, new=0.0):
     return picked
 
 
-def _moved(entry, rows, columns):
+def _moved(state: LayerState, rows: array[int], columns: array[int]) -> LayerState:
     """A layer's checkpoint with other outputs (rows of its weights) and inputs (columns). _NEW stands for new ones."""
+    entry: dict[str, Any] = {**state}
     batch, inputs, outputs = entry["batch"], entry["inputs"], entry["outputs"]
     samples, one = _places(batch), _places(1)
-    layouts = dict.fromkeys(("soma", "error_state", "rates", "errors", "error_slope"), (outputs, samples, rows))
+    layouts: dict[str, Any] = dict.fromkeys(("soma", "error_state", "rates", "errors", "error_slope"), (outputs, samples, rows))
     layouts.update(dict.fromkeys(("backward_weights", "aligned_weights"), (outputs, columns, rows)),
                    weights=(inputs, rows, columns), bias=(1, rows, one), feedback=(inputs, samples, columns))
     moved = dict(entry, inputs=len(columns), outputs=len(rows))
@@ -40,14 +49,15 @@ def _moved(entry, rows, columns):
         if name in entry:
             weights, biases = entry[name][:inputs * outputs], entry[name][inputs * outputs:]
             moved[name] = (_picked(weights, inputs, rows, columns, new) + _picked(biases, 1, rows, one, new)).tolist()
-    return moved
+    return cast("LayerState", moved)  # it has the fields that `state` has
 
 
-def _places(count):
+def _places(count: int) -> array[int]:
     return array("I", range(count))
 
 
-def resized(network, layer, neurons, *, added=0, seed=None):
+def resized(network: MultilayerGLE, layer: int, neurons: Sequence[int], *, added: int = 0,
+            seed: Seed | None = None) -> MultilayerGLE:
     """A copy of a network in which a layer has only the neurons listed, and then `added` new ones.
 
     A hidden layer's new neurons read what is below by fresh weights, and
@@ -62,21 +72,22 @@ def resized(network, layer, neurons, *, added=0, seed=None):
         raise ValueError("neurons must list neurons of the layer, and some must be left")
     if any("time_state" in entry for entry in entries[position:position + 2]):
         raise ValueError("a layer that learns its time constants keeps its neurons")
-    neurons = array("I", neurons)
-    rows = neurons + array("I", [_NEW]) * added
+    kept = array("I", neurons)
+    rows = kept + array("I", [_NEW]) * added
     entries[position] = entry = _moved(entries[position], rows, _places(entries[position]["inputs"]))
     if position + 1 == len(entries):
         return MultilayerGLE.from_state_dict(checkpoint, device=network.device)
     if added:
         drawn = initial_weights(added, entry["inputs"], scheme="glorot", scale=None, seed=seed)
-        entry["weights"][len(neurons) * entry["inputs"]:] = [weight for row in drawn for weight in row]
+        entry["weights"][len(kept) * entry["inputs"]:] = [weight for row in drawn for weight in row]
     above = entries[position + 1]
     entries[position + 1] = above = _moved(above, _places(above["outputs"]), rows)
+    name: Literal["weights", "backward_weights", "aligned_weights"]
     for name in ("weights", "backward_weights", "aligned_weights"):
         # Weights run along the neurons, and the feedback's across them.
         if name in above:
-            shared, across = copied(above[name]), name != "weights"
-            _cpu_backend().share_copies(shared, above["outputs"] if across else len(rows), neurons, across)
+            shared, across = copied(above[name]), name != "weights"  # type: ignore[typeddict-item]  # it is there
+            _cpu_backend().share_copies(shared, above["outputs"] if across else len(rows), kept, across)
             above[name] = shared.tolist()
     return MultilayerGLE.from_state_dict(checkpoint, device=network.device)
 
@@ -96,37 +107,39 @@ class AdaptiveCapacity:
     The trainer's network changes in place, so make anything else that
     follows its weights, such as a Protection, anew when observe() returns True.
     """
+    trainer: SignalTrainer
+    layer: int
 
-    def __init__(self, trainer, layer=0, *, good=0.0, least=1, most=256, grow=8, idle=0.02, gain=0.1, settle=100,
-                 seed=0):
+    def __init__(self, trainer: SignalTrainer, layer: int = 0, *, good: float = 0.0, least: int = 1, most: int = 256,
+                 grow: int = 8, idle: float = 0.02, gain: float = 0.1, settle: int = 100, seed: int = 0) -> None:
         layers = trainer.network._layers
         if trainer.network.device != "cpu" or not 0 <= layer < len(layers) - 1:
             raise ValueError("AdaptiveCapacity changes a hidden layer of a network on the CPU")
         if not 1 <= least <= most or grow < 1 or settle < 1:
             raise ValueError("AdaptiveCapacity needs 1 <= least <= most, and to grow and settle by at least one")
         self.trainer, self.layer, self._seed = trainer, layer, seed
-        rule = {"good": good, "least": least, "most": most, "grow": grow, "idle": idle, "gain": gain, "settle": settle}
+        rule: LentRecord = {"good": good, "least": least, "most": most, "grow": grow, "idle": idle, "gain": gain, "settle": settle}
         self._kept = array("I", bytes(4 * max(most, self.width)))
         self._state = array("d", bytes(8 * _cpu_backend().capacity_cells(len(self._kept))))
         _cpu_backend().capacity_begin(self._state, rule, self.width)
 
     @property
-    def width(self):
+    def width(self) -> int:
         """How many neurons the layer has."""
         return self.trainer.network._layers[self.layer].outputs
 
     @property
-    def worth(self):
+    def worth(self) -> array[float]:
         """How much the layer above would miss each neuron."""
         worth = zeros(self.width)
         _cpu_backend().capacity_weigh(self._state, self._above.weights, worth)
         return worth
 
     @property
-    def _above(self):
+    def _above(self) -> DenseGLE:
         return self.trainer.network._layers[self.layer + 1]
 
-    def observe(self, error):
+    def observe(self, error: float | Numbers) -> bool:
         """Take in the error of the lesson just learned from. Return whether the layer changed."""
         rates = self.trainer.rates(self.layer).cast("B").cast("f")
         rows = getattr(self.trainer, "_count", None)

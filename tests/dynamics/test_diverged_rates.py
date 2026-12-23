@@ -6,7 +6,7 @@ import unittest
 from array import array
 from collections.abc import Callable
 from math import inf, isnan, nan
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
@@ -15,9 +15,12 @@ from elisa_learn import DenseGLE, MultilayerGLE, RowTrainer, SignalTrainer
 from elisa_learn._gpu_training import _blocks
 from elisa_learn.objectives import NormalLikelihood, SquaredError
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
 # Wide enough for every kernel's widest group of neurons, and for some that are left over.
 NEURONS, BATCH = 19, 2
-TIMING = {"dt": 1.0, "tau_m": 1.0, "tau_r": 1.0}
+TIMING: Dynamics = {"dt": 1.0, "tau_m": 1.0, "tau_r": 1.0}
 # What each activation makes of a potential of minus and of plus infinity.
 BOUNDS = {"linear": (-inf, inf), "tanh": (-1.0, 1.0), "logistic": (0.0, 1.0), "relu": (0.0, inf), "leaky_relu": (-inf, inf),
           "elu": (-1.0, inf), "softplus": (0.0, inf)}
@@ -35,22 +38,24 @@ def network(activation: str, potentials: dict[int, float], device: str = "cpu", 
     return MultilayerGLE(layers, device=device)
 
 
-def stepped(model: MultilayerGLE, eta: float) -> Any:
+def stepped(model: MultilayerGLE, eta: float) -> list[list[float]]:
     silence = [[[0.0] * NEURONS] * BATCH]
-    return model.run(INPUTS, silence, eta=eta, record_layer=0, **TIMING).tolist()[0]
+    recorded = model.run(INPUTS, silence, eta=eta, record_layer=0, **TIMING)
+    return recorded.tolist()[0]  # type: ignore[return-value]  # nested by its shape
 
 
 def in_blocks(passes: int) -> Callable[[MultilayerGLE], Any]:
-    def rates(model: MultilayerGLE) -> Any:
+    def rates(model: MultilayerGLE) -> list[list[float]]:
         with mock.patch.object(_blocks, "_PASSES", passes):
-            return model.run_blocks(INPUTS, block=1, record_layer=0, **TIMING).tolist()[0]
+            rates = model.run_blocks(INPUTS, block=1, record_layer=0, **TIMING)
+            return rates.tolist()[0]  # type: ignore[return-value]  # nested by its shape
 
     return rates
 
 
-def rows(model: MultilayerGLE) -> Any:
+def rows(model: MultilayerGLE) -> list[list[float]]:
     flat = [value for row in INPUTS[0] for value in row]
-    found = RowTrainer(model).rows(array("f", flat)).tolist()
+    found = list(RowTrainer(model).rows(array("f", flat)))
     return [found[first:first + NEURONS] for first in range(0, len(found), NEURONS)]
 
 

@@ -1,12 +1,23 @@
 """Sustained host preparation controls for shuffled fitting and kept examples."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
 from statistics import median
 from time import perf_counter_ns
+from typing import TYPE_CHECKING
 import tracemalloc
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from elisa_learn import FitHistory
+    from elisa_learn._types import Floats
+    from .._cpu_budget import Budget
 
 
 _FIT_ENTRIES = ("epoch_order_from_seed", "shuffled_chunk", "train_sequence")
@@ -16,19 +27,19 @@ class _FittedInPython(MultilayerGLE):
     """A network whose passes `fit` takes in Python, as it does for every subclass."""
 
 
-def measure_fit(batch, widths, steps, budget, extension):
+def measure_fit(batch: int, widths: tuple[int, int, int], steps: int, budget: Budget, extension: ModuleType) -> None:
     """Include preparation of both sides of every shuffled, repeated epoch, in the loop that Python runs."""
     from elisa_learn import _cpu
 
     random = Random(177)
 
-    def frames(width):
+    def frames(width: int) -> memoryview[float]:
         data = array("f", (random.uniform(-.1, .1) for _ in range(steps * batch * width)))
         return memoryview(data.tobytes()).cast("f", (steps, batch, width))
 
     inputs, targets = frames(widths[0]), frames(widths[-1])
 
-    def run(model):
+    def run(model: _FittedInPython) -> FitHistory:
         return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
                          epochs=2, shuffle=True, hold=2, seed=177, repeat=3)
 
@@ -60,7 +71,8 @@ def measure_fit(batch, widths, steps, budget, extension):
 _EXAMPLE_ENTRIES = ("valid_examples", "gather_examples")
 
 
-def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension):
+def measure_examples(steps: int, inputs: int, outputs: int, sequences: int, batch: int, budget: Budget,
+                     extension: ModuleType) -> None:
     """Time the host path for kept examples, including the index snapshot and both outputs."""
     from elisa_learn import _cpu
     from elisa_learn._gpu_training import _examples
@@ -72,7 +84,7 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
     schedules = [memoryview(indices)[i:i + sequences * batch].cast("B").cast("I", (sequences, batch))
                  for i in range(0, len(indices), sequences * batch)]
 
-    def gather():
+    def gather() -> tuple[Floats, Floats]:
         examples = _examples.DeviceExamples(data, None, "cpu", (count, steps, inputs, outputs))
         for batches in schedules:
             numbers = _examples._numbers(batches, count, batch)

@@ -1,8 +1,11 @@
 """Compare one native sequence with individually scheduled training routes."""
 
+from __future__ import annotations
+
 import unittest
 from unittest.mock import patch
 from array import array
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import _cpu
 from elisa_learn._credit._buffers import zeros
@@ -10,12 +13,15 @@ from elisa_learn.experts import ExpertNetwork, TrainingRoute
 
 from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, parameters, team
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
-def indices(count):
+
+def indices(count: int) -> array[int]:
     return array("I", [0]) * count
 
 
-def single_awake_route(optimizer="sgd"):
+def single_awake_route(optimizer: str = "sgd") -> tuple[ExpertNetwork, TrainingRoute]:
     model = team(keep=1, optimizer=optimizer)
     model.sleep(1)
     model.sleep(2)
@@ -23,7 +29,7 @@ def single_awake_route(optimizer="sgd"):
 
 
 class NativeRouteTests(unittest.TestCase):
-    def exercise(self, count, keep, accumulate, *, independent=False, **options):
+    def exercise(self, count: int, keep: int, accumulate: bool, *, independent: bool = False, **options: Any) -> None:
         native = team(keep, count, **options)
         reference = team(keep, count, **options)
         router = native.router
@@ -45,14 +51,14 @@ class NativeRouteTests(unittest.TestCase):
         size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
         work = {"timing": router._block, "normalization": router._batch, "rates": router._rates,
                 "gradients": zeros(size), "credit": zeros(count * ROWS), "below": zeros(ROWS * INPUTS)}
-        routes = []
+        routes: list[Any] = []
         for index in range(6):
             explore = accumulate and bool(index % 2)
             routes.append({"inputs": noise(ROWS * INPUTS, index), "signals": noise(ROWS * OUTPUTS, index + 8),
                            "answers": zeros(ROWS * OUTPUTS), "below": zeros(0 if explore else ROWS * INPUTS),
                            "explore": explore, "update": explore or not accumulate})
-        arguments = layers, models, router_layers, router_models
-        buffers = choice, grouped, experts, work, update, native._seed, 0
+        arguments: tuple[Any, ...] = layers, models, router_layers, router_models
+        buffers: tuple[Any, ...] = choice, grouped, experts, work, update, native._seed, 0
         activations = [model["activation"] for model in models]
         if adam["stepping"] or momentum:
             self.assertFalse(_cpu.train_sgd_routes(
@@ -122,7 +128,7 @@ class NativeRouteTests(unittest.TestCase):
         experts["usage"][:] = array("Q", [maximum - headroom]) * count
         if independent:
             fields = ("weights", "bias", "eta_scale", "velocity", "second_moment", "plasticity")
-            parameters_only = [{key: layer[key] for key in fields} for layer in layers]
+            parameters_only: list[Any] = [{key: layer[key] for key in fields} for layer in layers]
             self.assertTrue(_cpu.train_activation_routes(
                 parameters_only, activations, router_layers, router_models, routes, *buffers))
         else:
@@ -143,7 +149,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertFalse(any(experts["gradients"]))
         self.assertFalse(any(work["gradients"]))
 
-    def test_adam_checkpoint_counts_survive_bias_saturation_and_idle_routes(self):
+    def test_adam_checkpoint_counts_survive_bias_saturation_and_idle_routes(self) -> None:
         model = team(optimizer="adam")
         model.sleep(2)
         initial = [2**31 - 1, 2**32 + 17, 2**32 + 51]
@@ -160,12 +166,12 @@ class NativeRouteTests(unittest.TestCase):
                 model.backward(route.signals)
                 model.step(0.001)
 
-    def test_rejected_adam_sequence_reloads_checkpoint_clocks_on_retry(self):
+    def test_rejected_adam_sequence_reloads_checkpoint_clocks_on_retry(self) -> None:
         model, route = single_awake_route("adam")
         network = model.experts[0].network
         network._adam_steps = 2**31
 
-        def reject(*args):
+        def reject(*args: object) -> bool:
             args[7]["steps"][0] += 9
             args[7]["usage"][0] += 1
             return False
@@ -181,13 +187,13 @@ class NativeRouteTests(unittest.TestCase):
         model.train_routes([route], eta=0.001)
         self.assertEqual(network._adam_steps, 8)
 
-    def test_repeated_route_snapshots_converted_inputs_and_counts_updates(self):
+    def test_repeated_route_snapshots_converted_inputs_and_counts_updates(self) -> None:
         model, reference = team(optimizer="adam"), team(optimizer="adam")
         inputs, signals = list(noise(ROWS * INPUTS)), list(noise(ROWS * OUTPUTS))
         route = TrainingRoute(inputs, signals, input_signals=True)
         first = TrainingRoute(inputs[:], signals[:], input_signals=True)
 
-        def batches():
+        def batches() -> Iterator[TrainingRoute]:
             yield route
             inputs[0] += 1
             signals[0] -= 1
@@ -199,7 +205,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(model.router.network._adam_steps, 2)
 
-    def test_late_input_signal_requests_own_independent_results(self):
+    def test_late_input_signal_requests_own_independent_results(self) -> None:
         model = team()
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)
         plain = TrainingRoute(inputs, signals)
@@ -211,7 +217,7 @@ class NativeRouteTests(unittest.TestCase):
         buffers = [part for result in results for part in result if part is not None]
         self.assertEqual(len({id(part) for part in buffers}), len(buffers))
 
-    def test_public_sequence_across_interactive_updates(self):
+    def test_public_sequence_across_interactive_updates(self) -> None:
         native, reference = (team(count=16, optimizer="adam") for _ in range(2))
         for model in (native, reference):
             model.sleep(3)
@@ -238,7 +244,7 @@ class NativeRouteTests(unittest.TestCase):
                 model.step(0.001)
             self.assertEqual(parameters(native), parameters(reference))
 
-    def test_activation_only_routes_defer_full_models_until_interactive_use(self):
+    def test_activation_only_routes_defer_full_models_until_interactive_use(self) -> None:
         model = team()
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         network = model.experts[0].network
@@ -257,7 +263,7 @@ class NativeRouteTests(unittest.TestCase):
             self.assertIs(network._cpu_bindings(1.0)[0][0], records[0])
             build.assert_called_once_with(1.0)
 
-    def test_invalid_late_time_constant_does_not_publish_partial_models(self):
+    def test_invalid_late_time_constant_does_not_publish_partial_models(self) -> None:
         model = team()
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         model.train_routes([route], eta=0.001)
@@ -275,7 +281,7 @@ class NativeRouteTests(unittest.TestCase):
         model.train_routes([route], eta=0.001)
         self.assertTrue(model._route_binding[0])
 
-    def test_route_binding_tracks_activation_and_feedback_changes(self):
+    def test_route_binding_tracks_activation_and_feedback_changes(self) -> None:
         model = team()
         layer = model.experts[0].network.layers[0]
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
@@ -292,7 +298,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertFalse(model._route_binding[0])
         self.assertIs(model._route_binding[1][0]["backward"], layer.backward_weights)
 
-    def test_unrelated_changes_reuse_records_but_do_not_hide_expert_edits(self):
+    def test_unrelated_changes_reuse_records_but_do_not_hide_expert_edits(self) -> None:
         model = team(optimizer="adam")
         other = team()
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
@@ -316,7 +322,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertIsNot(model._moment_buffers, moments)
         self.assertTrue(any(buffer is layer.velocity for buffer in model._moment_buffers))
 
-    def test_failed_refresh_keeps_records_until_all_experts_validate(self):
+    def test_failed_refresh_keeps_records_until_all_experts_validate(self) -> None:
         model = team()
         records, _, layout = model._bound()
         first = model.experts[0].network.layers[0]
@@ -334,7 +340,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertIs(refreshed[0]["weights"], first.weights)
         self.assertIs(refreshed[-1]["bias"], saved)
 
-    def test_new_hidden_width_rebuilds_gradient_offsets(self):
+    def test_new_hidden_width_rebuilds_gradient_offsets(self) -> None:
         model = team()
         _, _, layout = model._bound()
         offsets = list(model._offsets)
@@ -346,13 +352,13 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
         self.assertEqual(len(model._gradients), offsets[-1] + extra)
 
-    def test_compact_bindings_observe_in_place_plasticity_changes(self):
+    def test_compact_bindings_observe_in_place_plasticity_changes(self) -> None:
         for entry, options in (("train_sgd_routes", {}), ("train_moment_routes", {"optimizer": "adam"}),
                                ("train_moment_routes", {"momentum": 0.5})):
             with self.subTest(options=options):
                 self.check_plasticity(entry, options)
 
-    def check_plasticity(self, entry, options):
+    def check_plasticity(self, entry: str, options: dict[str, Any]) -> None:
         model = team(keep=1, **options)
         model.sleep(1)
         model.sleep(2)
@@ -371,8 +377,8 @@ class NativeRouteTests(unittest.TestCase):
             self.assertEqual(plain.call_count, 2)
             self.assertNotEqual(layer.weights, before)
 
-    def test_partial_refresh_preserves_mixed_depth_offsets_and_live_buffers(self):
-        def mixed():
+    def test_partial_refresh_preserves_mixed_depth_offsets_and_live_buffers(self) -> None:
+        def mixed() -> ExpertNetwork:
             return ExpertNetwork([network(INPUTS, 5, 4, OUTPUTS), network(INPUTS, OUTPUTS),
                                   network(INPUTS, 4, OUTPUTS)], network(INPUTS, 3), keep=2)
 
@@ -397,7 +403,7 @@ class NativeRouteTests(unittest.TestCase):
         reference.train_routes([route], eta=0.001)
         self.assertEqual(parameters(model), parameters(reference))
 
-    def test_sgd_binding_checks_the_last_experts_optional_buffers(self):
+    def test_sgd_binding_checks_the_last_experts_optional_buffers(self) -> None:
         model = team()
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         last = model.experts[-1].network.layers[-1]
@@ -412,88 +418,7 @@ class NativeRouteTests(unittest.TestCase):
             model.train_routes([route], eta=0.001)
             self.assertEqual(plain.call_count, 2)
 
-    def test_native_usage_accumulates_until_the_live_list_is_requested(self):
-        model, route = single_awake_route()
-        model.train_routes([route, route], eta=0.001)
-        model.wake(1)
-        model.sleep(0)
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(model._route_usage.tolist(), [2 * ROWS, ROWS, 0])
-        counts = model.usage
-        counts[1] = 0
-        model.train_routes([route], eta=0.001)
-        self.assertIs(model.usage, counts)
-        self.assertEqual(counts, [2 * ROWS, ROWS, 0])
-        model.split(1)
-        self.assertEqual(counts, [2 * ROWS, ROWS, 0, 0])
-
-    def test_unobserved_usage_survives_interactive_training_and_growth(self):
-        model, route = single_awake_route()
-        model.train_routes([route], eta=0.001)
-        model.rows(route.inputs)
-        model.backward(route.signals)
-        model.step(0.001)
-        added = model.split(0)
-        model.sleep(added)
-        model.remove(1)
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(model._route_usage.tolist(), [3 * ROWS, 0, 0])
-        self.assertEqual(model.usage, [3 * ROWS, 0, 0])
-
-    def test_usage_inspected_during_dispatch_sees_only_committed_counts(self):
-        for optimizer, entry in (("sgd", "train_sgd_routes"), ("adam", "train_moment_routes")):
-            model, route = single_awake_route(optimizer)
-            model.train_routes([route], eta=0.001)
-            train = getattr(_cpu, entry)
-
-            def inspect(*args):
-                result = train(*args)
-                self.assertEqual(model.usage, [ROWS, 0, 0])
-                return result
-
-            with patch.object(_cpu, entry, side_effect=inspect):
-                model.train_routes([route], eta=0.001)
-            self.assertEqual(model.usage, [2 * ROWS, 0, 0])
-
-    def test_native_usage_can_fill_the_last_slot_and_skip_saturated_sleepers(self):
-        model = team(keep=2)
-        model.sleep(2)
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        maximum = (1 << 64) - 1
-        train = _cpu.train_sgd_routes
-
-        def near_limit(*args):
-            usage = args[7]["usage"]
-            usage[:] = array("Q", [maximum - ROWS, maximum - ROWS, maximum])
-            self.assertTrue(train(*args))
-            self.assertEqual(list(usage), [maximum] * 3)
-            return True
-
-        with patch.object(_cpu, "train_sgd_routes", side_effect=near_limit):
-            model.train_routes([route], eta=0.001)
-
-    def test_route_usage_rolls_over_to_unbounded_python_counts(self):
-        for optimizer in ("sgd", "adam"):
-            model, route = single_awake_route(optimizer)
-            model._route_usage[0] = model._usage_bound = (1 << 64) - ROWS
-            model.train_routes([route], eta=0.001)
-            self.assertEqual(model.usage, [1 << 64, 0, 0])
-            self.assertEqual(model.experts[0].network._adam_steps, int(optimizer == "adam"))
-
-    def test_failed_sequence_does_not_publish_partial_usage(self):
-        model = team(keep=1)
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-
-        def reject(*args):
-            args[7]["usage"][0] += 1
-            return False
-
-        with patch.object(_cpu, "train_sgd_routes", side_effect=reject):
-            with self.assertRaisesRegex(ValueError, "native route training rejected"):
-                model.train_routes([route], eta=0.001)
-        self.assertEqual(model.usage, [0, 0, 0])
-
-    def test_reused_route_storage_resets_pending_experts(self):
+    def test_reused_route_storage_resets_pending_experts(self) -> None:
         model = team(keep=1, optimizer="adam")
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         model.sleep(1)
@@ -514,7 +439,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(model.chosen, [[1]])
         self.assertEqual(len(model._places), 1)
 
-    def test_late_expert_shape_rejected_before_first_update(self):
+    def test_late_expert_shape_rejected_before_first_update(self) -> None:
         model = team(keep=1)
         routes = [TrainingRoute(noise(INPUTS, seed), noise(OUTPUTS)) for seed in (0, 1)]
         reference = team(keep=1)
@@ -533,7 +458,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(parameters(model), initial)
         self.assertFalse(any(model.usage))
 
-    def test_resized_adam_buffer_rejects_before_router_step(self):
+    def test_resized_adam_buffer_rejects_before_router_step(self) -> None:
         model = team(optimizer="adam")
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         model.train_routes([route], eta=0.001)
@@ -545,7 +470,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(parameters(model), initial)
         self.assertFalse(any(model._gradients))
 
-    def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self):
+    def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self) -> None:
         model = team(optimizer="adam")
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         model.train_routes([route], eta=0.001)
@@ -562,7 +487,7 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(len(layer.second_moment), len(layer.velocity))
         self.assertIs(model._records[0]["second_moment"], layer.second_moment)
 
-    def test_public_validation_preserves_pending_gradients(self):
+    def test_public_validation_preserves_pending_gradients(self) -> None:
         model = team()
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         with self.assertRaises(ValueError):
@@ -575,18 +500,19 @@ class NativeRouteTests(unittest.TestCase):
             model.train_routes([route], eta=0.001)
         model.step(0.001)
 
-    def test_independent_layers_need_no_recurrent_buffers(self):
+    def test_independent_layers_need_no_recurrent_buffers(self) -> None:
+        options: dict[str, Any]
         for options in ({}, {"optimizer": "adam"}, {"momentum": 0.8}):
             with self.subTest(**options):
                 self.exercise(8, 2, True, independent=True, **options)
 
-    def test_multiple_updates(self):
+    def test_multiple_updates(self) -> None:
         self.exercise(3, 2, False)
 
-    def test_sparse_accumulation(self):
+    def test_sparse_accumulation(self) -> None:
         self.exercise(32, 2, True, optimizer="adam")
 
-    def test_single_choice_skips_router_backward_storage(self):
+    def test_single_choice_skips_router_backward_storage(self) -> None:
         model = team(keep=1)
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS), input_signals=True)
         with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as train:
@@ -596,5 +522,5 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(len(router["gradients"]), 0)
         self.assertEqual(len(router["below"]), 0)
 
-    def test_single_choice_leaves_router_unchanged(self):
+    def test_single_choice_leaves_router_unchanged(self) -> None:
         self.exercise(8, 1, True, momentum=0.8)

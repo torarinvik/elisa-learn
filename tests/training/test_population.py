@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from array import array
 import contextlib
 import io
@@ -5,6 +7,7 @@ from math import isclose
 import os
 from pathlib import Path
 from random import Random
+from typing import Any
 import tempfile
 import unittest
 
@@ -15,29 +18,29 @@ from elisa_learn._gpu_training._gpu import DeviceFrames
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
 WIDTHS = (3, 5, 4, 2)
 BATCH, STEPS, NETWORKS = 4, 6, 5
-OPTIONS = dict(dt=.25, tau_m=2., tau_r=1., eta=.05)
+OPTIONS: dict[str, Any] = dict(dt=.25, tau_m=2., tau_r=1., eta=.05)
 
 
-def network(seed):
+def network(seed: int) -> MultilayerGLE:
     random = Random(seed)
     return MultilayerGLE(DenseGLE(BATCH, inputs, outputs,
                                   [random.uniform(-.5, .5) for _ in range(inputs * outputs)])
                          for inputs, outputs in zip(WIDTHS, WIDTHS[1:]))
 
 
-def chunks(seed, width):
+def chunks(seed: int, width: int) -> list[list[list[list[float]]]]:
     random = Random(seed)
     return [[[[random.uniform(-1., 1.) for _ in range(width)] for _ in range(BATCH)]
              for _ in range(STEPS)] for _ in range(NETWORKS)]
 
 
 class PopulationTests(unittest.TestCase):
-    def test_each_network_trains_as_it_would_alone(self):
+    def test_each_network_trains_as_it_would_alone(self) -> None:
         for options in (OPTIONS, dict(OPTIONS, weight_decay=.3)):
             with self.subTest(options=options):
                 self.check_each_network_trains_as_it_would_alone(options)
 
-    def check_each_network_trains_as_it_would_alone(self, options):
+    def check_each_network_trains_as_it_would_alone(self, options: dict[str, Any]) -> None:
         inputs, targets = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         alone = [network(seed) for seed in range(NETWORKS)]
@@ -54,7 +57,7 @@ class PopulationTests(unittest.TestCase):
                     for x, y in zip(actual[field], expected[field]):
                         self.assertTrue(isclose(x, y, rel_tol=1e-4, abs_tol=1e-6), (field, x, y))
 
-    def test_a_large_population_reports_each_networks_own_loss(self):
+    def test_a_large_population_reports_each_networks_own_loss(self) -> None:
         """A backend may bring the losses from its device several networks at a time."""
         count, steps = 35, 2
         random = Random(11)
@@ -71,9 +74,9 @@ class PopulationTests(unittest.TestCase):
         for position, (actual, expected) in enumerate(zip(together, apart)):
             self.assertTrue(isclose(actual, expected, rel_tol=1e-5, abs_tol=1e-7), (position, actual, expected))
 
-    def test_packed_buffers_and_checkpoints(self):
+    def test_packed_buffers_and_checkpoints(self) -> None:
         inputs, targets = chunks(3, WIDTHS[0]), chunks(4, WIDTHS[-1])
-        def packed(values, width):
+        def packed(values: list[list[list[list[float]]]], width: int) -> memoryview[float]:
             flat = array("f", (x for chunk in values for frame in chunk for row in frame for x in row))
             return memoryview(flat.tobytes()).cast("f", (NETWORKS, STEPS, BATCH, width))
         first = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
@@ -86,7 +89,7 @@ class PopulationTests(unittest.TestCase):
                                     second.train(inputs, targets, **OPTIONS)):
             self.assertTrue(isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-8))
 
-    def test_evaluate_copy_and_network_leave_the_population_unchanged(self):
+    def test_evaluate_copy_and_network_leave_the_population_unchanged(self) -> None:
         inputs, targets = chunks(5, WIDTHS[0]), chunks(6, WIDTHS[-1])
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         population.train(inputs, targets, **OPTIONS)
@@ -107,7 +110,7 @@ class PopulationTests(unittest.TestCase):
         with self.assertRaises(IndexError):
             population.network(NETWORKS)
 
-    def test_from_widths_gives_each_network_its_own_seeds(self):
+    def test_from_widths_gives_each_network_its_own_seeds(self) -> None:
         population = GLEPopulation.from_widths(3, BATCH, WIDTHS, seed=2, activation="relu", device=DEVICE)
         self.assertEqual(len(population), 3)
         layers = len(WIDTHS) - 1
@@ -117,12 +120,13 @@ class PopulationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             GLEPopulation.from_widths(0, BATCH, WIDTHS)
 
-    def test_predict_matches_each_network_alone_and_leaves_the_population(self):
+    def test_predict_matches_each_network_alone_and_leaves_the_population(self) -> None:
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         settings = {name: OPTIONS[name] for name in ("dt", "tau_m", "tau_r")}
         population.train(chunks(13, WIDTHS[0]), chunks(14, WIDTHS[-1]), eta=.05, **settings)
         before = population.state_dicts()
         inputs = chunks(15, WIDTHS[0])
+        options: dict[str, Any]
         for options in (dict(), dict(from_rest=True), dict(repeat=2)):
             with self.subTest(options=options):
                 predicted = population.predict(inputs, **options, **settings)
@@ -134,7 +138,7 @@ class PopulationTests(unittest.TestCase):
                     self.assertEqual(rates.tolist(), alone.tolist())
         self.assertEqual(population.state_dicts(), before)
 
-    def test_repeat_fits_and_evaluates_as_the_expanded_frames_do(self):
+    def test_repeat_fits_and_evaluates_as_the_expanded_frames_do(self) -> None:
         inputs, targets = chunks(11, WIDTHS[0]), chunks(12, WIDTHS[-1])
         expanded_inputs, expanded_targets = ([[frame for frame in sequence for _ in range(3)] for sequence in values]
                                              for values in (inputs, targets))
@@ -150,7 +154,7 @@ class PopulationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compact.fit(inputs, targets, epochs=1, eta=.05, repeat=0, **settings)
 
-    def test_fit_shuffles_as_each_network_alone_and_validates_from_rest(self):
+    def test_fit_shuffles_as_each_network_alone_and_validates_from_rest(self) -> None:
         inputs, targets = chunks(16, WIDTHS[0]), chunks(17, WIDTHS[-1])
         validation = (chunks(18, WIDTHS[0]), chunks(19, WIDTHS[-1]))
         settings = {name: OPTIONS[name] for name in ("dt", "tau_m", "tau_r")}
@@ -167,7 +171,7 @@ class PopulationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             population.fit(inputs, targets, epochs=1, eta=.05, shuffle=True, hold=4, **settings)
 
-    def test_fit_stops_after_patience_and_restores_the_best_mean_pass(self):
+    def test_fit_stops_after_patience_and_restores_the_best_mean_pass(self) -> None:
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         # The mean validation loss falls to pass 1 and then rises.
         scripted = iter([(.5,) * NETWORKS, (.2,) * NETWORKS, (.1, .9) + (.3,) * (NETWORKS - 2), (.4,) * NETWORKS])
@@ -175,7 +179,7 @@ class PopulationTests(unittest.TestCase):
         states = []
         settings = {name: OPTIONS[name] for name in ("dt", "tau_m", "tau_r")}
 
-        def record(epoch, losses):
+        def record(epoch: int, losses: tuple[float, ...]) -> None:
             states.append(population.state_dicts())
 
         history = population.fit(chunks(20, WIDTHS[0]), chunks(21, WIDTHS[-1]), epochs=6, eta=.05,
@@ -188,14 +192,14 @@ class PopulationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             population.fit(chunks(20, WIDTHS[0]), chunks(21, WIDTHS[-1]), epochs=1, eta=.05, patience=1, **settings)
 
-    def test_a_score_per_network_picks_the_best_mean_pass(self):
+    def test_a_score_per_network_picks_the_best_mean_pass(self) -> None:
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         # The mean score peaks at pass 1, though one network scores highest at pass 2.
         scripted = iter([(.1,) * NETWORKS, (.6,) * NETWORKS, (.9, .1) + (.5,) * (NETWORKS - 2), (.2,) * NETWORKS])
         states = []
         settings = {name: OPTIONS[name] for name in ("dt", "tau_m", "tau_r")}
 
-        def record(epoch, losses):
+        def record(epoch: int, losses: tuple[float, ...]) -> None:
             states.append(population.state_dicts())
 
         history = population.fit(chunks(20, WIDTHS[0]), chunks(21, WIDTHS[-1]), epochs=6, eta=.05,
@@ -209,7 +213,7 @@ class PopulationTests(unittest.TestCase):
             population.fit(chunks(20, WIDTHS[0]), chunks(21, WIDTHS[-1]), epochs=1, eta=.05,
                            score=lambda scored: [1.] * (NETWORKS + 1), **settings)
 
-    def test_min_delta_follows_the_mean_score(self):
+    def test_min_delta_follows_the_mean_score(self) -> None:
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         # The mean score rises by 0.02 at pass 1, too little to count, and by 0.2 at pass 2.
         scripted = iter([(.5,) * NETWORKS, (.52,) * NETWORKS, (.7, .74) + (.72,) * (NETWORKS - 2)])
@@ -221,7 +225,7 @@ class PopulationTests(unittest.TestCase):
             population.fit(chunks(20, WIDTHS[0]), chunks(21, WIDTHS[-1]), epochs=1, eta=.05,
                            score=lambda scored: [1.] * NETWORKS, min_delta=-1., **settings)
 
-    def test_load_state_dicts_takes_checkpoints_of_the_same_shape(self):
+    def test_load_state_dicts_takes_checkpoints_of_the_same_shape(self) -> None:
         source = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         source.train(chunks(24, WIDTHS[0]), chunks(25, WIDTHS[-1]), **OPTIONS)
         target = GLEPopulation((network(seed + 10) for seed in range(NETWORKS)), device=DEVICE)
@@ -232,7 +236,7 @@ class PopulationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 target.load_state_dicts(wrong)
 
-    def test_warmup_reports_mean_validation_loss_to_inner_schedule(self):
+    def test_warmup_reports_mean_validation_loss_to_inner_schedule(self) -> None:
         inputs, targets = chunks(9, WIDTHS[0]), chunks(10, WIDTHS[-1])
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         schedule = reduce_on_plateau(.05, patience=1)
@@ -242,7 +246,7 @@ class PopulationTests(unittest.TestCase):
         self.assertEqual(schedule.best, (NETWORKS - 1) / 2)
         self.assertEqual(schedule.eta, .025)
 
-    def test_fit_saves_each_pass_and_feeds_the_mean_loss_to_a_plateau_schedule(self):
+    def test_fit_saves_each_pass_and_feeds_the_mean_loss_to_a_plateau_schedule(self) -> None:
         inputs, targets = chunks(9, WIDTHS[0]), chunks(10, WIDTHS[-1])
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         schedule = reduce_on_plateau(.05, patience=1)
@@ -254,7 +258,7 @@ class PopulationTests(unittest.TestCase):
             self.assertEqual(GLEPopulation.load(path, device=DEVICE).state_dicts(), population.state_dicts())
         self.assertEqual(schedule.best, min(sum(losses) / len(losses) for losses in history))
 
-    def test_fit_matches_chunked_training_and_follows_the_schedule(self):
+    def test_fit_matches_chunked_training_and_follows_the_schedule(self) -> None:
         inputs, targets = chunks(7, WIDTHS[0]), chunks(8, WIDTHS[-1])
         fitted = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         manual = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
@@ -290,7 +294,7 @@ class PopulationTests(unittest.TestCase):
         self.assertEqual(len(stopped.fit(inputs, targets, epochs=3, eta=.05, callback=lambda epoch, losses: False,
                                          **settings)), 1)
 
-    def test_save_and_load_restore_every_network(self):
+    def test_save_and_load_restore_every_network(self) -> None:
         inputs, targets = chunks(9, WIDTHS[0]), chunks(10, WIDTHS[-1])
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         population.train(inputs, targets, **OPTIONS)
@@ -304,7 +308,7 @@ class PopulationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not hold a population"):
                 GLEPopulation.load(path)
 
-    def test_set_eta_scale_freezes_a_layer_in_every_network(self):
+    def test_set_eta_scale_freezes_a_layer_in_every_network(self) -> None:
         inputs, targets = chunks(11, WIDTHS[0]), chunks(12, WIDTHS[-1])
         originals = [network(seed) for seed in range(NETWORKS)]
         untouched = [member.state_dict() for member in originals]
@@ -327,7 +331,7 @@ class PopulationTests(unittest.TestCase):
         if DEVICE != "cpu":
             self.assertEqual([member.state_dict() for member in originals], untouched)
 
-    def test_chunks_kept_on_the_device_train_as_their_buffers_do(self):
+    def test_chunks_kept_on_the_device_train_as_their_buffers_do(self) -> None:
         inputs, targets = chunks(5, WIDTHS[0]), chunks(6, WIDTHS[-1])
         given = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         kept = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
@@ -346,7 +350,7 @@ class PopulationTests(unittest.TestCase):
         # A copy of the same shape on the same device trains on them too.
         self.assertEqual(len(kept.copy().train(kept_inputs, kept_targets, **OPTIONS)), NETWORKS)
 
-    def test_an_evaluation_on_kept_chunks_ends_as_on_their_buffers(self):
+    def test_an_evaluation_on_kept_chunks_ends_as_on_their_buffers(self) -> None:
         """A chunk that leaves the weights still, as an evaluation is, runs on kept chunks too: a backend that runs
         such a chunk forward in blocks from host frames takes kept ones step by step, to the same losses, rates,
         errors and feedback."""
@@ -354,7 +358,7 @@ class PopulationTests(unittest.TestCase):
         given = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         kept = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         kept_inputs, kept_targets = kept.to_device(inputs, targets)
-        still = dict(OPTIONS, eta=0.0)
+        still: dict[str, Any] = dict(OPTIONS, eta=0.0)
         for _ in range(2):
             expected = given.train(inputs, targets, **still)
             actual = kept.train(kept_inputs, kept_targets, **still)
@@ -367,7 +371,7 @@ class PopulationTests(unittest.TestCase):
                     for x, y in zip(actual[field], expected[field]):
                         self.assertTrue(isclose(x, y, rel_tol=1e-4, abs_tol=1e-6), (field, x, y))
 
-    def test_kept_chunks_go_only_to_train_on_a_population_they_fit(self):
+    def test_kept_chunks_go_only_to_train_on_a_population_they_fit(self) -> None:
         population = GLEPopulation([network(0), network(1)], device=DEVICE)
         inputs, targets = chunks(1, WIDTHS[0])[:2], chunks(2, WIDTHS[-1])[:2]
         kept_inputs, kept_targets = population.to_device(inputs, targets)
@@ -385,7 +389,7 @@ class PopulationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not on the population's"):
                 elsewhere.train(kept_inputs, kept_targets, **OPTIONS)
 
-    def test_rejects_mismatched_networks_and_chunks(self):
+    def test_rejects_mismatched_networks_and_chunks(self) -> None:
         other = MultilayerGLE([DenseGLE(BATCH, 3, 2, [0.] * 6)])
         with self.assertRaisesRegex(ValueError, "share one shape"):
             GLEPopulation([network(0), other], device=DEVICE)

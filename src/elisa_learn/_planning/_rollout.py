@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from array import array
 from struct import Struct
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from .._arguments import _matrix
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Sequence
 
     from .._network import MultilayerGLE
+    from .._types import Dynamics, LayerModel, LayerRecord
 
 _EMPTY = array("f")
 
@@ -26,7 +27,7 @@ class Imagined(NamedTuple):
 class _RolloutBatch:
     """Branches from a live batch-one network. States hold every layer's membrane potentials, first layer first."""
 
-    def __init__(self, network: MultilayerGLE, timing: Mapping[str, float]) -> None:
+    def __init__(self, network: MultilayerGLE, timing: Dynamics) -> None:
         from .._layers import _cpu_backend
 
         self._backend = _cpu_backend()
@@ -35,7 +36,7 @@ class _RolloutBatch:
         self._shapes = tuple((layer.inputs, layer.outputs) for layer in network._layers)
         self._neurons = sum(outputs for _, outputs in self._shapes)
         self._rates = Struct(f"={self._shapes[-1][1]}f")
-        self._bound: tuple[Any, Any] = (), ()
+        self._bound: tuple[Sequence[LayerRecord], Sequence[LayerModel]] = (), ()
 
     def start(self) -> Imagined:
         """Read the live row without advancing it."""
@@ -47,7 +48,7 @@ class _RolloutBatch:
         self._bound = self._network._cpu_bindings(self._timing[0])
         return Imagined(b"".join(bytes(layer.soma) for layer in live), tuple(live[-1].rates))
 
-    def advance(self, observations: Sequence[Iterable[float]], parents: Iterable[bytes]) -> list[Imagined]:
+    def advance(self, observations: Sequence[Sequence[float]], parents: Iterable[bytes]) -> list[Imagined]:
         """Show each parent state one observation, and return where each of them gets to."""
         rows = len(observations)
         inputs = _matrix(observations, rows, self._shapes[0][0], "imagined observations")

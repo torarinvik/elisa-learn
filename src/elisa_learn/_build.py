@@ -1,10 +1,16 @@
 """Fingerprint a distribution of the Python API and a selected native backend."""
 
+from __future__ import annotations
+
 from hashlib import sha256
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ._devices import _check_device, _device_kind
+
+if TYPE_CHECKING:
+    from ._types import Device
 
 _ARTIFACTS = {
     "cpu": tuple(f"_cpu{suffix}" for suffix in EXTENSION_SUFFIXES),
@@ -17,7 +23,7 @@ _ARTIFACTS = {
 _LIBRARY = "_library.*"
 
 
-def build_fingerprint(device):
+def build_fingerprint(device: Device) -> str:
     """Return a SHA-256 pin for the Python package and the built artifacts for device."""
     _check_device(device)
     root = Path(__file__).parent

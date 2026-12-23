@@ -1,5 +1,7 @@
 """Streaming posterior parity, portable context isolation, and imagined adaptation."""
 
+from __future__ import annotations
+
 from array import array
 from collections.abc import Iterable
 import json
@@ -7,19 +9,26 @@ from math import sqrt
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import _cpu
 from elisa_learn import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
 
-TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from elisa_learn import AdaptiveForecast, SuccessorSnapshot
+    from elisa_learn._types import Dynamics
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
 
 
-def dot(left, right):
+def dot(left: Sequence[float], right: Sequence[float]) -> float:
     return sum(first * second for first, second in zip(left, right))
 
 
-def solve(matrix, right):
+def solve(matrix: list[list[float]], right: Sequence[float]) -> tuple[float, ...]:
     """Independent dense elimination for the small information systems in these tests."""
     rows = [list(row) + [value] for row, value in zip(matrix, right)]
     for pivot in range(len(rows)):
@@ -48,7 +57,7 @@ class Ridge:
 
 
 class NativeRidge(unittest.TestCase):
-    def test_paired_rotations_match_streaming_at_extreme_scales(self):
+    def test_paired_rotations_match_streaming_at_extreme_scales(self) -> None:
         for width in (1, 3, 16):
             batched = Ridge(width, 2, 1.0)
             stepped = Ridge(width, 2, 1.0)
@@ -60,7 +69,7 @@ class NativeRidge(unittest.TestCase):
             self.assertEqual(batched.upper, stepped.upper)
             self.assertEqual(batched.targets, stepped.targets)
 
-    def test_tiled_update_matches_streaming_across_partial_tiles(self):
+    def test_tiled_update_matches_streaming_across_partial_tiles(self) -> None:
         random = Random(43)
         batched = Ridge(7, 3, 0.25)
         stepped = Ridge(7, 3, 0.25)
@@ -73,7 +82,7 @@ class NativeRidge(unittest.TestCase):
             self.assertEqual(batched.upper, stepped.upper)
             self.assertEqual(batched.targets, stepped.targets)
 
-    def test_batched_factor_and_predictions(self):
+    def test_batched_factor_and_predictions(self) -> None:
         batched = Ridge(2, 2, 1.0)
         stepped = Ridge(2, 2, 1.0)
         features = array("d", [1, 0, 0, 1])
@@ -87,7 +96,7 @@ class NativeRidge(unittest.TestCase):
 
 
 class SuccessorAdaptation(unittest.TestCase):
-    def test_composed_menu_matches_scalar_before_and_after_learning(self):
+    def test_composed_menu_matches_scalar_before_and_after_learning(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=((1,), (-1,)), **TIMING)
         predictor.observe([(.25, -.5)])
         for indices in (None, (), (1,), (2, 0)):
@@ -110,7 +119,7 @@ class SuccessorAdaptation(unittest.TestCase):
                             self.assertAlmostEqual(left, right, places=12)
                 adapter.update(snapshot, step, (1.25, -.5))
 
-    def test_scratch_is_overwritten_after_a_failed_menu(self):
+    def test_scratch_is_overwritten_after_a_failed_menu(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=((1.,), (-1.,)), **TIMING)
         adapter = SuccessorAdapter(predictor, hidden_indices=(2, 0))
         snapshot = adapter.capture()._replace(hidden=(.5, float("nan"), -.25))
@@ -121,7 +130,7 @@ class SuccessorAdaptation(unittest.TestCase):
         self.assertEqual(adapter.predict(snapshot), expected)
         self.assertEqual(adapter.uncertainty(snapshot), tuple(row.variance for row in expected))
 
-    def test_packed_forecasts_own_their_results(self):
+    def test_packed_forecasts_own_their_results(self) -> None:
         for descriptors in (None, ((1.,), (-1.,))):
             predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)
             adapter = SuccessorAdapter(predictor)
@@ -142,14 +151,14 @@ class SuccessorAdaptation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.predict_packed(snapshot, actions=[2])
 
-    def test_independent_menus_track_sparse_updates_and_restore(self):
+    def test_independent_menus_track_sparse_updates_and_restore(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 5, 2, seed=38, **TIMING)
         predictor.observe([(.25, -.5)])
         adapter = SuccessorAdapter(predictor, hidden_indices=(2, 0))
         snapshot = adapter.capture()
         actions = (4, 1, 0, 4, 3)
 
-        def check():
+        def check() -> tuple[AdaptiveForecast, ...]:
             expected = tuple(adapter.predict(snapshot, actions=(i,))[0] for i in actions)
             self.assertEqual(adapter.uncertainty(snapshot, actions=actions), tuple(x.variance for x in expected))
             self.assertEqual(adapter.predict(snapshot, actions=actions), expected)
@@ -173,7 +182,7 @@ class SuccessorAdaptation(unittest.TestCase):
         adapter.load_state_dict(initial)
         self.assertEqual(check(), prior)
 
-    def test_repeated_default_menus_follow_learning_and_restored_state(self):
+    def test_repeated_default_menus_follow_learning_and_restored_state(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 5, 2, seed=38, **TIMING)
         predictor.observe([(.25, -.5)])
         adapter = SuccessorAdapter(predictor)
@@ -193,7 +202,7 @@ class SuccessorAdaptation(unittest.TestCase):
         self.assertEqual((means, variances), learned)
         self.assertEqual(learned, adapter.predict_packed(snapshot, actions=range(5)))
 
-    def test_direct_prediction_freezes_activity_before_iterating_actions(self):
+    def test_direct_prediction_freezes_activity_before_iterating_actions(self) -> None:
         for descriptors in (None, ((1.,), (-1.,))):
             predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)
             predictor.observe([(.25, -.5)])
@@ -202,7 +211,7 @@ class SuccessorAdaptation(unittest.TestCase):
             adapter.update(snapshot, 0, (1., -1.))
             expected = adapter.predict_packed(snapshot, actions=(1, 0, 1))
 
-            def choices():
+            def choices() -> Iterator[int]:
                 yield 1
                 for layer in predictor.network.layers[-2:]:
                     layer.rates[0] += 2.
@@ -217,7 +226,7 @@ class SuccessorAdaptation(unittest.TestCase):
             self.assertEqual(adapter.predict_packed(snapshot, actions=(1, 0, 1)), expected)
             self.assertEqual(adapter.predict_packed(actions=()), adapter.predict_packed(snapshot, actions=()))
 
-    def test_reusable_outputs_match_selected_forecasts_before_and_after_updates(self):
+    def test_reusable_outputs_match_selected_forecasts_before_and_after_updates(self) -> None:
         for descriptors in (None, ((1.,), (-1.,))):
             predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)
             predictor.observe([(.25, -.5)])
@@ -235,7 +244,7 @@ class SuccessorAdaptation(unittest.TestCase):
                     adapter.predict_into(means, variances, snapshot=source, actions=menu)
                     self.assertEqual((means, variances), adapter.predict_packed(source, actions=menu))
 
-    def test_reusable_output_validation_precedes_writes(self):
+    def test_reusable_output_validation_precedes_writes(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor)
         output = array("d", [23., 42.])
@@ -249,13 +258,13 @@ class SuccessorAdaptation(unittest.TestCase):
             adapter.predict_into(output, actions=(0, 2))
         self.assertEqual(list(output), [23., 42.])
 
-    def test_external_readout_retains_double_precision(self):
+    def test_external_readout_retains_double_precision(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor)
         snapshot = adapter.capture()._replace(rates=(1. + 2. ** -45, 1.e100))
         self.assertEqual(tuple(adapter.predict_packed(snapshot)[0]), snapshot.rates)
 
-    def test_readout_cache_is_specific_to_the_captured_snapshot(self):
+    def test_readout_cache_is_specific_to_the_captured_snapshot(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor)
         first = adapter.capture()
@@ -269,7 +278,7 @@ class SuccessorAdaptation(unittest.TestCase):
         self.assertEqual(tuple(adapter.predict_packed(external)[0]), (2., 3.))
         self.assertEqual(tuple(adapter.predict_packed(second)[0]), second.rates)
 
-    def test_independent_solve_failure_preserves_targets_and_other_heads(self):
+    def test_independent_solve_failure_preserves_targets_and_other_heads(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor, hidden_indices=())
         snapshot = adapter.capture()
@@ -284,7 +293,7 @@ class SuccessorAdaptation(unittest.TestCase):
             self.assertEqual(adapter.predict(snapshot, actions=(1, 1)), expected)
             self.assertEqual(adapter.uncertainty(snapshot), (4., 1.))
 
-    def test_refused_evidence_and_factors_change_nothing(self):
+    def test_refused_evidence_and_factors_change_nothing(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor, hidden_indices=(), observation_variance=1.0)
         snapshot = adapter.capture()._replace(rates=(0.0, 0.0))
@@ -302,7 +311,7 @@ class SuccessorAdaptation(unittest.TestCase):
             with self.subTest(factor=factor), self.assertRaises(ValueError):
                 adapter.load_state_dict({**state, "factors": ((0, factor, (0.0,)),)})
 
-    def test_checkpoint_carries_on_and_refuses_another_shape_or_prior(self):
+    def test_checkpoint_carries_on_and_refuses_another_shape_or_prior(self) -> None:
         with TemporaryDirectory() as folder:
             path = Path(folder) / "correction"
             for descriptors in (None, ((1.,), (-1.,), (.5,))):
@@ -318,12 +327,13 @@ class SuccessorAdaptation(unittest.TestCase):
                     each.update(snapshot, 0, (.5, .25))
                 self.assertEqual(other.state_dict(), adapter.state_dict())
                 self.assertEqual(other.predict(snapshot), adapter.predict(snapshot))
+                settings: dict[str, Any]
                 for settings in ({"hidden_indices": (0, 2)}, {"hidden_indices": (2,)},
                                  {"hidden_indices": (2, 0), "prior_precision": 2.0}):
                     with self.assertRaises(ValueError):
                         SuccessorAdapter(predictor, **settings).load(path)
 
-    def test_composed_readout_cancellation_and_bounds(self):
+    def test_composed_readout_cancellation_and_bounds(self) -> None:
         predictor = SuccessorPredictor(1, 1, (1,), 2, 1, action_descriptors=((1, 1), (1, 1)), **TIMING)
         adapter = SuccessorAdapter(predictor)
         snapshot = adapter.capture()._replace(rates=(1e20, 1., -1e20))
@@ -332,13 +342,13 @@ class SuccessorAdaptation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.predict(snapshot, actions=actions)
 
-    def test_streaming_mean_and_variance_match_dense_ridge(self):
+    def test_streaming_mean_and_variance_match_dense_ridge(self) -> None:
         predictor = SuccessorPredictor(1, 2, (2,), 3, 2, seed=38, action_descriptors=((0,), (1,), (-1,)), **TIMING)
         adapter = SuccessorAdapter(predictor, prior_precision=0.7, observation_variance=0.2, hidden_indices=(1,))
         generator = Random(92)
         width, samples = 4, []
 
-        def design(snapshot, action):
+        def design(snapshot: SuccessorSnapshot, action: int) -> tuple[float, ...]:
             point = (1.0, snapshot.hidden[1])
             return (*point, *((0, 1, -1)[action] * value for value in point))
 
@@ -363,7 +373,7 @@ class SuccessorAdaptation(unittest.TestCase):
                          for row in range(width)]
                 self.assertAlmostEqual(actual, prior[feature] + dot(point, solve(information, right)), places=6)
 
-    def test_context_round_trip_and_action_groups_leave_base_untouched(self):
+    def test_context_round_trip_and_action_groups_leave_base_untouched(self) -> None:
         predictor = SuccessorPredictor(1, 1, (3,), 2, 1, **TIMING)
         adapter = SuccessorAdapter(predictor, hidden_indices=())
         predictor.observe([(0.25,)])
@@ -396,7 +406,7 @@ class SuccessorAdaptation(unittest.TestCase):
         with self.assertRaises(ValueError):
             SuccessorAdapter(another, hidden_indices=()).load_state_dict(saved)
 
-    def test_planner_consumes_a_stable_composed_menu_in_request_order(self):
+    def test_planner_consumes_a_stable_composed_menu_in_request_order(self) -> None:
         predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, action_descriptors=((1.,), (-1.,), (0.,)), **TIMING)
         predictor.observe([(.25, -.5)])
         adapter = SuccessorAdapter(predictor)
@@ -407,7 +417,7 @@ class SuccessorAdaptation(unittest.TestCase):
         expected = adapter.predict(snapshot, actions=actions, uncertainty=False)
         seen = []
 
-        def score(features, path):
+        def score(features: tuple[float, ...], path: tuple[int, ...]) -> float:
             seen.append((path[0], features))
             adapter.predict_packed(snapshot, actions=(1, 2))
             return float(path[0])
@@ -416,7 +426,7 @@ class SuccessorAdaptation(unittest.TestCase):
         self.assertEqual(seen, [(action, row.features) for action, row in zip(actions, expected)])
         self.assertEqual(plan.predictions, (expected[0].features,))
 
-    def test_planning_uses_imagined_hidden_activity_for_its_adapted_forecasts(self):
+    def test_planning_uses_imagined_hidden_activity_for_its_adapted_forecasts(self) -> None:
         predictor = SuccessorPredictor(1, 1, (1,), 1, 1, **TIMING)
         hidden, output = predictor.network.layers
         hidden.weights[0], hidden.bias[0] = 1.0, 0.0

@@ -1,5 +1,9 @@
 """Action selection masks and exact credit for successor prediction."""
+
+from __future__ import annotations
+
 from array import array
+from typing import TYPE_CHECKING, Any, NoReturn
 import unittest
 from unittest.mock import patch
 
@@ -8,22 +12,27 @@ from elisa_learn import ActorCritic, SuccessorPredictor
 from elisa_learn._gpu_training import _blocks
 from elisa_learn._prediction._indexed_training import _executed_actions
 
-TIMING = dict(dt=0.125, tau_m=0.5, tau_r=0.125)
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Sequence
+
+    from elisa_learn._types import Device, Dynamics
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.5, "tau_r": 0.125}
 
 
-def model(device):
+def model(device: Device) -> SuccessorPredictor:
     return SuccessorPredictor(1, 1, (2,), 2, 1, device=device, seed=12, **TIMING)
 
 
 class ActionEncoding(unittest.TestCase):
-    def test_action_count_is_checked_before_allocating_storage(self):
+    def test_action_count_is_checked_before_allocating_storage(self) -> None:
         for rows in ([], ()):
             with self.assertRaisesRegex(ValueError, "one batch"):
                 _executed_actions(rows, 2**63, 2, 1)
 
-    def test_native_action_rows_match_streaming_and_reject_invalid_entries(self):
+    def test_native_action_rows_match_streaming_and_reject_invalid_entries(self) -> None:
         class Action:
-            def __index__(self):
+            def __index__(self) -> int:
                 return 1
 
         rows = [(None, Action()), [0, None]]
@@ -41,11 +50,11 @@ class ActionEncoding(unittest.TestCase):
         with self.assertRaises(TypeError):
             _executed_actions([[1.5]], 1, 1, 2)
 
-    def test_action_conversion_keeps_the_block_stable_across_index_callbacks(self):
+    def test_action_conversion_keeps_the_block_stable_across_index_callbacks(self) -> None:
         from elisa_learn import _cpu
 
         class ClearingIndex:
-            def __index__(self):
+            def __index__(self) -> int:
                 first.clear()
                 last.clear()
                 rows.clear()
@@ -60,18 +69,18 @@ class ActionEncoding(unittest.TestCase):
         first = [ClearingIndex()] + [1] * 31
         self.assertEqual(_executed_actions(iter([first]), 1, 32, 2), array("I", [1] + [2] * 31))
 
-    def test_row_dispatch_does_not_call_user_defined_type_equality(self):
+    def test_row_dispatch_does_not_call_user_defined_type_equality(self) -> None:
         class RowType(type):
-            def __eq__(self, other):
+            def __eq__(self, other: object) -> NoReturn:
                 raise AssertionError("row dispatch must use type identity")
 
         class Row(list, metaclass=RowType):
-            def __iter__(self):
+            def __iter__(self) -> Iterator[Any]:
                 return iter([0] * 32)
 
         self.assertEqual(_executed_actions([Row()], 1, 32, 1), array("I", [1]) * 32)
 
-    def test_action_blocks_write_the_tail_and_validate_late_rows(self):
+    def test_action_blocks_write_the_tail_and_validate_late_rows(self) -> None:
         with self.assertRaisesRegex(ValueError, "one batch"):
             _executed_actions([[]], 1, 0, 3)
         for steps, width in ((1025, 2), (257, 128), (2, 32769)):
@@ -88,20 +97,20 @@ class ActionEncoding(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one batch"):
                 _executed_actions(rows, steps, width, 3)
 
-    def test_streaming_distinguishes_missing_actions_without_comparing_indices(self):
+    def test_streaming_distinguishes_missing_actions_without_comparing_indices(self) -> None:
         from elisa_learn import _cpu
 
         class Zero:
-            def __index__(self):
+            def __index__(self) -> int:
                 return 0
 
-            def __eq__(self, other):
+            def __eq__(self, other: object) -> NoReturn:
                 raise AssertionError("an action is missing only when it is None")
 
-            def __bool__(self):
+            def __bool__(self) -> None:
                 raise AssertionError("zero is a valid action")
 
-        def rows():
+        def rows() -> Iterator[Sequence[int | None]]:
             row = [None] * 32
             yield row
             row[-1] = Zero()
@@ -117,8 +126,8 @@ class ActionEncoding(unittest.TestCase):
         expected[63] = expected[96] = 1
         self.assertEqual(codes, expected)
 
-    def test_streamed_action_rows_are_consumed_before_the_next_yield(self):
-        def rows():
+    def test_streamed_action_rows_are_consumed_before_the_next_yield(self) -> None:
+        def rows() -> Iterator[Iterable[int | None]]:
             row = [None] * 32
             row[0] = 1
             yield row
@@ -130,12 +139,12 @@ class ActionEncoding(unittest.TestCase):
         self.assertEqual(_executed_actions(rows(), 4, 32, 2),
                          array("I", [2] + [0] * 31 + [1] * 32 + [0] * 32 + [2] * 32))
 
-        def broken():
+        def broken() -> Iterator[int]:
             yield 0
             raise LookupError("producer failed")
         with self.assertRaisesRegex(LookupError, "producer failed"):
             _executed_actions(iter([broken()]), 1, 2, 2)
-        def invalid(row):
+        def invalid(row: Sequence[int | None]) -> Iterator[Sequence[int | None]]:
             yield row
             self.fail("advanced after an invalid streamed action row")
 
@@ -145,7 +154,7 @@ class ActionEncoding(unittest.TestCase):
 
 
 class SuccessorInference(unittest.TestCase):
-    def test_actor_and_prediction_share_one_forward(self):
+    def test_actor_and_prediction_share_one_forward(self) -> None:
         predictor = model("cpu")
         learner = ActorCritic(predictor.network, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1)
         with patch.object(predictor.network, "run", wraps=predictor.network.run) as forward:
@@ -165,9 +174,9 @@ class SuccessorInference(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SuccessorTraining(unittest.TestCase):
-    def test_reused_device_targets_replace_masks_and_keep_capacity(self):
+    def test_reused_device_targets_replace_masks_and_keep_capacity(self) -> None:
         for descriptors in (None, ((0.,), (1.,))):
-            def predictor():
+            def predictor() -> SuccessorPredictor:
                 return SuccessorPredictor(1, 1, (2,), 2, 1, device=BLOCK_DEVICE, seed=12,
                                           action_descriptors=descriptors, **TIMING)
 
@@ -185,9 +194,9 @@ class SuccessorTraining(unittest.TestCase):
                 self.assertIs(reused._replay_staging, storage)
             self.assertEqual(reused.network.state_dict(), fresh.network.state_dict())
 
-    def test_device_encoded_actions_match_lists_and_reject_invalid_late_codes(self):
+    def test_device_encoded_actions_match_lists_and_reject_invalid_late_codes(self) -> None:
         for descriptors in (None, ((0.,), (1.,))):
-            def predictor():
+            def predictor() -> SuccessorPredictor:
                 return SuccessorPredictor(1, 1, (2,), 2, 1, device=BLOCK_DEVICE, seed=12,
                                           action_descriptors=descriptors, **TIMING)
 
@@ -195,7 +204,7 @@ class SuccessorTraining(unittest.TestCase):
             frames = [(1.,), (.5,), (0.,)]
             features = [(2.,), (float("nan"),), (-1.,)]
             codes = memoryview(array("I", [1, 0, 2])).cast("B").cast("I", (3, 1))
-            options = dict(block=2, eta=.01, start=True)
+            options: dict[str, Any] = dict(block=2, eta=.01, start=True)
             expected = plain.train_blocks(frames, [(0,), (None,), (1,)], features, **options)
             actual = encoded.train_blocks(frames, codes, features, encoded_actions=True, **options)
             self.assertAlmostEqual(actual, expected, places=6)
@@ -206,7 +215,7 @@ class SuccessorTraining(unittest.TestCase):
                 encoded.train_blocks(frames, codes, features, encoded_actions=True, **options)
             self.assertEqual(encoded.network.state_dict(), state)
 
-    def test_missing_actions_leave_no_direct_gradient_on_every_block_path(self):
+    def test_missing_actions_leave_no_direct_gradient_on_every_block_path(self) -> None:
         for passes, steps in ((_blocks._LAYER_PASSES, 3), (_blocks._WAVEFRONT_PASSES, 3),
                               (_blocks._SPAN_PASSES, 64)):
             with self.subTest(passes=passes):
@@ -226,7 +235,7 @@ class SuccessorTraining(unittest.TestCase):
                 self.assertEqual(after[-1]["bias"][0], before[-1]["bias"][0])
                 self.assertNotEqual(after[-1]["bias"][1], before[-1]["bias"][1])
 
-    def test_fit_learns_opposing_successors_from_the_same_input(self):
+    def test_fit_learns_opposing_successors_from_the_same_input(self) -> None:
         predictor = model(BLOCK_DEVICE)
         prefix = [(1.0,), (0.0,), (0.0,)]
         for _ in range(25):
@@ -239,14 +248,14 @@ class SuccessorTraining(unittest.TestCase):
         self.assertLess(predictions[0][0], -0.8)
         self.assertGreater(predictions[1][0], 0.8)
 
-    def test_selected_nonfinite_targets_are_rejected(self):
+    def test_selected_nonfinite_targets_are_rejected(self) -> None:
         predictor = model(BLOCK_DEVICE)
         with self.assertRaisesRegex(ValueError, "finite"):
             predictor.train_blocks([(0.0,)], [(0,)], [(float("nan"),)], block=1, eta=0.1, start=True)
 
 
 class CPUSuccessorTraining(unittest.TestCase):
-    def test_device_target_expansion_rejects_invalid_rows_before_writing(self):
+    def test_device_target_expansion_rejects_invalid_rows_before_writing(self) -> None:
         from elisa_learn import _cpu
 
         for catalog, stride in ((array("f"), 2), (array("f", [1, 2, 1, 3]), 3)):
@@ -269,7 +278,7 @@ class CPUSuccessorTraining(unittest.TestCase):
                 self.assertEqual(caught.exception.variant, reason)
                 self.assertEqual(published, [])
 
-    def test_fresh_targets_publish_only_complete_independent_storage(self):
+    def test_fresh_targets_publish_only_complete_independent_storage(self) -> None:
         from elisa_learn import _cpu
 
         codes = array("I", [0, 2, 1])
@@ -288,24 +297,24 @@ class CPUSuccessorTraining(unittest.TestCase):
             self.assertEqual(published, [expected.tobytes()] * 2)
             self.assertIsNot(published[0], published[1])
 
-    def test_native_block_schedule_matches_separately_reset_calls(self):
+    def test_native_block_schedule_matches_separately_reset_calls(self) -> None:
         frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,)]
         actions = [(None,), (0,), (None,), (1,), (0,)]
         targets = [(0.0,), (0.3,), (0.0,), (-0.4,), (0.25,)]
         for optimizer in ("sgd", "adam"):
             with self.subTest(optimizer=optimizer):
                 scheduled, separate = model("cpu"), model("cpu")
-                options = dict(block=2, eta=0.015, optimizer=optimizer)
+                options: dict[str, Any] = dict(block=2, eta=0.015, optimizer=optimizer)
                 loss = scheduled.train_blocks(frames, actions, targets, reset_each_block=True, passes=3, **options)
                 reference = [separate.train_blocks(frames[i:i + 2], actions[i:i + 2], targets[i:i + 2], start=True,
                                                    **options) for _ in range(3) for i in range(0, len(frames), 2)]
                 self.assertAlmostEqual(loss, sum(reference) / len(reference))
                 self.assertEqual(scheduled.network.state_dict(), separate.network.state_dict())
 
-    def test_native_passes_match_repeated_calls_with_carried_activity(self):
+    def test_native_passes_match_repeated_calls_with_carried_activity(self) -> None:
         frames, actions, targets = [(0.4,), (0.0,), (0.2,)], [(None,), (1,), (0,)], [(0.0,), (-0.1,), (0.4,)]
         combined, separate = model("cpu"), model("cpu")
-        options = dict(block=2, eta=0.02)
+        options: dict[str, Any] = dict(block=2, eta=0.02)
         for network in (combined, separate):
             network.train_blocks(frames, actions, targets, start=True, **options)
         loss = combined.train_blocks(frames, actions, targets, passes=4, **options)
@@ -313,7 +322,7 @@ class CPUSuccessorTraining(unittest.TestCase):
         self.assertAlmostEqual(loss, sum(reference) / len(reference))
         self.assertEqual(combined.network.state_dict(), separate.network.state_dict())
 
-    def test_invalid_later_target_does_not_change_weights_or_create_moments(self):
+    def test_invalid_later_target_does_not_change_weights_or_create_moments(self) -> None:
         predictor = model("cpu")
         before = predictor.network.state_dict()
         with self.assertRaisesRegex(ValueError, "finite"):
@@ -321,7 +330,7 @@ class CPUSuccessorTraining(unittest.TestCase):
                                    block=1, eta=0.02, start=True)
         self.assertEqual(predictor.network.state_dict(), before)
 
-    def test_readonly_packed_targets_match_nested_targets(self):
+    def test_readonly_packed_targets_match_nested_targets(self) -> None:
         frames = [[(0.9,), (-0.3,)], [(0.2,), (0.4,)], [(0.0,), (0.0,)]]
         actions = [(None, None), (None, 1), (0, None)]
         targets = [[(0.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (-0.4, 0.8)], [(-0.2, 0.9), (0.0, 0.0)]]
@@ -333,17 +342,17 @@ class CPUSuccessorTraining(unittest.TestCase):
                 with self.subTest(device=device, descriptors=descriptors):
                     plain, buffered = [SuccessorPredictor(2, 1, (3,), 2, 2, seed=17, device=device,
                                                           action_descriptors=descriptors, **TIMING) for _ in range(2)]
-                    options = dict(block=2, eta=0.03, start=True)
+                    options: dict[str, Any] = dict(block=2, eta=0.03, start=True)
                     self.assertEqual(plain.train_blocks(frames, actions, targets, **options),
                                      buffered.train_blocks(frames, actions, packed, **options))
                     self.assertEqual(plain.network.state_dict(), buffered.network.state_dict())
 
-    def test_masked_reverse_matches_finite_difference_across_frames(self):
+    def test_masked_reverse_matches_finite_difference_across_frames(self) -> None:
         frames = [(0.9,), (0.1,), (-0.2,), (0.0,)]
         actions = [(None,), (None,), (None,), (1,)]
         targets = [(0.0,), (0.0,), (0.0,), (0.8,)]
 
-        def loss_after_perturbation(change):
+        def loss_after_perturbation(change: float) -> float:
             trial = model("cpu")
             trial.network.layers[0].weights[0] += change
             return trial.train_blocks(frames, actions, targets, block=4, eta=0.0, optimizer="sgd", start=True)
@@ -359,7 +368,7 @@ class CPUSuccessorTraining(unittest.TestCase):
         self.assertEqual(predictor.network.layers[-1].bias[0], unused_bias)
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-    def test_adam_matches_gpu_across_batches_and_blocks(self):
+    def test_adam_matches_gpu_across_batches_and_blocks(self) -> None:
         cpu = SuccessorPredictor(2, 2, (3, 2), 2, 2, device="cpu", seed=14, **TIMING)
         gpu = cpu.with_batch(2, device=BLOCK_DEVICE)
         frames = [[(step * 0.125, 0.5), (-0.4, step * -0.05)] for step in range(5)]
@@ -378,11 +387,11 @@ class CPUSuccessorTraining(unittest.TestCase):
 
 
 class CompositionalSuccessor(unittest.TestCase):
-    def predictor(self, batch=1):
+    def predictor(self, batch: int = 1) -> SuccessorPredictor:
         return SuccessorPredictor(batch, 1, (3,), 3, 2, seed=17, **TIMING,
                                   action_descriptors=((0.0, 0.0), (-0.75, 0.0), (0.0, 1.5)))
 
-    def test_composes_a_descriptor_outside_the_training_catalog(self):
+    def test_composes_a_descriptor_outside_the_training_catalog(self) -> None:
         predictor = self.predictor()
         observations = [(0.8,), (0.0,)]
         outcome = ((0.25, 0.15), (-0.6, 0.25), (0.2, 0.9))
@@ -402,14 +411,14 @@ class CompositionalSuccessor(unittest.TestCase):
         self.assertEqual(copy.predict_descriptors(hidden, ((-0.75, 1.5),)), (composed,))
         self.assertEqual(predictor.network.layers[-1].outputs, 6)
 
-    def test_projected_credit_matches_finite_difference_for_hidden_and_output_weights(self):
+    def test_projected_credit_matches_finite_difference_for_hidden_and_output_weights(self) -> None:
         inputs = [[(0.9,), (-0.3,)], [(0.2,), (0.4,)], [(0.0,), (0.0,)]]
         actions = [(None, None), (None, 2), (1, None)]
         targets = [[(0.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (-0.4, 0.8)], [(-0.2, 0.9), (0.0, 0.0)]]
         epsilon, eta = 0.002, 0.1
         for layer, parameter in ((0, 0), (-1, 9)):
             with self.subTest(layer=layer):
-                def loss(change):
+                def loss(change: float) -> float:
                     trial = self.predictor(batch=2)
                     trial.network.layers[layer].weights[parameter] += change
                     return trial.train_blocks(inputs, actions, targets, block=3, eta=0.0,
@@ -424,7 +433,7 @@ class CompositionalSuccessor(unittest.TestCase):
                 # There are two observed rows and two target features, divided by a batch of two.
                 self.assertAlmostEqual(weights[parameter] - before, -eta * gradient, places=5)
 
-    def test_nonfinite_descriptors_and_inconsistent_widths_are_rejected(self):
+    def test_nonfinite_descriptors_and_inconsistent_widths_are_rejected(self) -> None:
         predictor = self.predictor()
         with self.assertRaisesRegex(ValueError, "finite FP32"):
             predictor.predict_descriptors((0.0, 0.0, 0.0), ((0.0, float("nan")),))

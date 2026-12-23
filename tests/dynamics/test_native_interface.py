@@ -1,4 +1,7 @@
 """Exercise the generated native signature with the public layer's typed buffers."""
+
+from __future__ import annotations
+
 from array import array
 from collections import UserList
 from unittest import TestCase

@@ -8,13 +8,30 @@ targets itself, so a call sends the device only those numbers. Where the
 device takes no part in a call, the host gathers the same sequences from
 its own copy.
 """
+
+from __future__ import annotations
+
 from array import array
 from ctypes import c_uint
 from itertools import chain
+from typing import TYPE_CHECKING, Literal, Union, overload
 
 from .._layers import _cpu_backend
 from ._blocks import _check_learns_blocks
 from ._sequences import Packed, train_source
+
+if TYPE_CHECKING:
+    from ctypes import Array
+    from types import TracebackType
+
+    from typing_extensions import Self, Unpack
+
+    from .._types import Batches, Codes, Device, Examples, Floats, Losses, SequenceSettings, Trained
+    from ._gpu import DeviceFrames
+
+    # The host's frames and targets, and in their place the addresses of the kept ones, how many examples there are and the
+    # number of each sample's.
+    Given = tuple[tuple[Union[Floats, None], Union[Floats, None]], Union[tuple[int, int, int, Array[c_uint]], None]]
 
 # The buffer formats of integers, which a batch of example numbers may take.
 _INTEGER_FORMATS = frozenset("bBhHiIlLqQnN")
@@ -33,28 +50,30 @@ class DeviceExamples:
     trains on them. When gathering on the host, the examples retain one
     reusable pair of frame and target buffers for the last batch shape.
     """
+    shape: tuple[int, int, int, int]
 
-    def __init__(self, host, kept, device, shape):
+    def __init__(self, host: tuple[Floats, Floats], kept: tuple[DeviceFrames, DeviceFrames] | None, device: Device,
+                 shape: tuple[int, int, int, int]) -> None:
         self._host, self._kept, self.device, self.shape = host, kept, device, shape
-        self._scratch = {}
+        self._scratch: dict[str, tuple[Floats | None, Floats | None]] = {}
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self.shape[0]
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"DeviceExamples(shape={self.shape}, device={self.device!r})"
 
 
 class _Gathered:
     """Sequences gathered from kept examples: `numbers` lists, sequence by sequence, each sample's example."""
 
-    def __init__(self, examples, numbers, batch, storage=None):
+    def __init__(self, examples: DeviceExamples, numbers: Codes, batch: int, storage: object = None) -> None:
         self._storage = storage
         self.examples, self.numbers, self.batch = examples, numbers, batch
         self.count = len(numbers) // batch
-        self._buffers = None
+        self._buffers: tuple[Floats | None, Floats | None] | None = None
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         # Remove the pair for this synchronous training call. A nested or
         # concurrent call on the same examples must obtain independent storage.
         if self._buffers is not None:
@@ -62,12 +81,13 @@ class _Gathered:
         self._buffers = self.examples._scratch.pop("host", (None, None))
         return self
 
-    def __exit__(self, error, value, traceback):
+    def __exit__(self, error: type[BaseException] | None, value: BaseException | None,
+                 traceback: TracebackType | None) -> None:
         buffers, self._buffers = self._buffers, None
-        if error is None and buffers[0] is not None:
+        if error is None and buffers is not None and buffers[0] is not None:
             self.examples._scratch["host"] = buffers
 
-    def given(self):
+    def given(self) -> Given:
         """No host frames or targets, and the kept examples with the numbers of each sequence's: the device
         gathers the sequences. Without examples on the device the host gathers them."""
         if self.examples._kept is None:
@@ -77,16 +97,16 @@ class _Gathered:
         # The buffer export pins the allocation. Keep its replay lease too, so
         # another schedule cannot overwrite the contents during a submission.
         if self._storage is not None:
-            indices._storage = self._storage
+            indices._storage = self._storage  # type: ignore[attr-defined]  # a ctypes array takes attributes
         return (None, None), (frames.address, targets.address, len(self.examples), indices)
 
-    def rest(self, first):
+    def rest(self, first: int) -> _Gathered:
         """The sequences from sequence `first` on."""
         if first == 0:
             return self
         return _Gathered(self.examples, self.numbers[first * self.batch:], self.batch, self._storage)
 
-    def packed(self):
+    def packed(self) -> Packed:
         """The sequences gathered on the host and packed as a call copies them to the device."""
         steps, inputs, outputs = self.examples.shape[1:]
         frames, targets = self.examples._host
@@ -98,7 +118,7 @@ class _Gathered:
         return Packed(packed, labels, 1, self.count)
 
 
-def keep_examples(model, inputs, targets):
+def keep_examples(model: Trained, inputs: Examples, targets: Examples) -> DeviceExamples:
     """What `MultilayerGLE.keep_examples` does, for the network it is called on."""
     gpu, first, last = model._gpu, model._layers[0], model._layers[-1]
     if gpu is None or not gpu.learns_blocks:
@@ -115,7 +135,8 @@ def keep_examples(model, inputs, targets):
     return DeviceExamples((frames, wanted), kept, model.device, (count, steps, first.inputs, last.outputs))
 
 
-def train_examples(model, examples, batches, **options):
+def train_examples(model: Trained, examples: DeviceExamples, batches: Batches,
+                   **options: Unpack[SequenceSettings]) -> tuple[Losses, ...]:
     """What `MultilayerGLE.train_examples` does, for the network it is called on."""
     first, last = model._layers[0], model._layers[-1]
     _check_learns_blocks(model._gpu)
@@ -131,21 +152,22 @@ def train_examples(model, examples, batches, **options):
         return train_source(model, source, examples.shape[1], **options)
 
 
-def _examples_of(values, width, name, *, immutable_snapshot=False, scratch=None, slot=0):
+def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot: bool = False,
+                 scratch: list[bytearray | None] | None = None, slot: int = 0) -> tuple[Floats, tuple[int, int]]:
     """Flat native FP32 data and the example and step counts.
 
     Buffer inputs can use an immutable snapshot. A contiguous view backed
     by bytes already supplies one.
     """
     try:
-        view = memoryview(values)
+        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         view = None
     copied = array("f")
     if view is None:
         # Snapshot each frame before a streaming producer reuses its values.
-        count, steps = 0, None
-        for example in values:
+        count = steps = 0
+        for example in values:  # type: ignore[union-attr]  # what is no buffer is iterable
             length = 0
             for frame in example:
                 start = len(copied)
@@ -154,7 +176,7 @@ def _examples_of(values, width, name, *, immutable_snapshot=False, scratch=None,
                     raise ValueError(f"{name} expects shape (examples, steps, {width})")
                 length += 1
                 del frame
-            if steps is None:
+            if not count:
                 steps = length
             elif length != steps:
                 raise ValueError(f"{name} expects shape (examples, steps, {width})")
@@ -162,11 +184,11 @@ def _examples_of(values, width, name, *, immutable_snapshot=False, scratch=None,
             del example
         shape = count, steps
     else:
-        if view.ndim != 3 or view.shape[2] != width:
+        if view.ndim != 3 or view.shape is None or view.shape[2] != width:
             raise ValueError(f"{name} expects shape (examples, steps, {width}), received {view.shape}")
         if view.format != "f":
             raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
-        shape = view.shape[:2]
+        shape = view.shape[0], view.shape[1]
         if view.nbytes:
             if immutable_snapshot:
                 if view.c_contiguous and type(view.obj) is bytes:
@@ -180,22 +202,29 @@ def _examples_of(values, width, name, *, immutable_snapshot=False, scratch=None,
                         raise RuntimeError("replay snapshot length changed")
                     return destination.cast("f"), shape
                 if not view.c_contiguous:
-                    slabs = []
+                    slabs: list[bytes] = []
                     if _cpu_backend().snapshot_fp32_slabs(view, slabs):
                         return memoryview(slabs[0]).cast("f"), shape
                 return memoryview(view.tobytes()).cast("f"), shape
             copied.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
     if not copied:
         raise ValueError(f"{name} must hold at least one example of one step")
-    return copied, tuple(shape)
+    return copied, shape
 
 
-def _numbers(batches, examples, batch, *, for_replay=False):
+@overload
+def _numbers(batches: Batches, examples: int | None, batch: int) -> array[int]: ...
+@overload
+def _numbers(batches: Batches, examples: int | None, batch: int, *,
+             for_replay: Literal[True]) -> bytes | bytearray | memoryview[int]: ...
+def _numbers(batches: Batches, examples: int | None, batch: int, *,
+             for_replay: bool = False) -> array[int] | bytes | bytearray | memoryview[int]:
     """The example numbers `batches` lists, of shape (sequences, batch), as native 32-bit unsigned integers, each
     checked to name one of `examples` examples. Without `examples` the caller checks the upper end.
     Replay checks can borrow contiguous buffers until the caller takes a snapshot."""
     try:
-        view = batches if type(batches) is memoryview else memoryview(batches)
+        view = (batches if type(batches) is memoryview
+                else memoryview(batches))  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         view = None
     if view is None:
@@ -204,7 +233,7 @@ def _numbers(batches, examples, batch, *, for_replay=False):
         packed = array("I")
         extend = packed.extend
         end = 0
-        for row in batches:
+        for row in batches:  # type: ignore[union-attr]  # what is no buffer is iterable
             end += batch
             try:
                 try:
@@ -220,7 +249,7 @@ def _numbers(batches, examples, batch, *, for_replay=False):
                 raise ValueError(f"batches expects shape (sequences, {batch})")
             del row
     else:
-        if view.ndim != 2 or view.shape[1] != batch:
+        if view.ndim != 2 or view.shape is None or view.shape[1] != batch:
             raise ValueError(f"batches expects shape (sequences, {batch}), received {view.shape}")
         if view.format not in _INTEGER_FORMATS:
             raise TypeError(f"batches expects integers, received format {view.format!r}")
@@ -242,7 +271,7 @@ def _numbers(batches, examples, batch, *, for_replay=False):
             return storage
         else:
             try:
-                packed = array("I", chain.from_iterable(view.tolist()))
+                packed = array("I", chain.from_iterable(view.tolist()))  # type: ignore[arg-type]  # nested by its shape
             except OverflowError:
                 raise ValueError(_outside(examples)) from None
     if not packed:
@@ -252,11 +281,12 @@ def _numbers(batches, examples, batch, *, for_replay=False):
     return bytearray(packed) if for_replay else packed
 
 
-def _outside(examples):
+def _outside(examples: int | None) -> str:
     return "batches must name examples from 0" + ("" if examples is None else f" to {examples - 1}")
 
 
-def _host_gathered(values, numbers, shape, gathered=None):
+def _host_gathered(values: Floats, numbers: Codes, shape: tuple[int, int, int],
+                   gathered: Floats | None = None) -> Floats:
     """The sequences `numbers` names, gathered on the host from examples laid out example by example and step by
     step, as a call lays out sequences: sequence by sequence, step by step, and sample by sample in a step."""
     steps, batch, width = shape

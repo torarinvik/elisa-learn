@@ -5,35 +5,38 @@ from __future__ import annotations
 from collections.abc import Sequence
 from math import exp
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import ActorCritic, MultilayerGLE
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
 
 # The actor's parts as `src/reward/actor_layout.elisa` numbers them.
 RANDOM, POLICY, CRITIC, CRITIC_TRACES = 6, 7, 8, 10
 
 
-def policy(agent: ActorCritic) -> memoryview:
+def policy(agent: ActorCritic) -> memoryview[float]:
     """The live weights that score the actions."""
     return agent._part(POLICY)
 
 
-def critic(agent: ActorCritic) -> memoryview:
+def critic(agent: ActorCritic) -> memoryview[float]:
     """The live weights of the critics."""
     return agent._part(CRITIC)
 
 
-def critic_traces(agent: ActorCritic, environment: int = 0) -> memoryview:
+def critic_traces(agent: ActorCritic, environment: int = 0) -> memoryview[float]:
     traces, size = agent._part(CRITIC_TRACES), len(critic(agent))
     return traces[environment * size:(environment + 1) * size]
 
 
-def eligibility(agent: ActorCritic, environment: int = 0) -> memoryview:
+def eligibility(agent: ActorCritic, environment: int = 0) -> memoryview[float]:
     """The live traces of the taught layers' weights and biases, which end what each environment keeps of them."""
     cells = memoryview(agent._actor[1])
     size = len(cells) // len(agent._models)
     traces = sum(len(layer.weights) + len(layer.bias) for layer in agent._models[0].layers[:agent._counts[7]])
-    return cells[(environment + 1) * size - traces:(environment + 1) * size]
+    return cells[(environment + 1) * size - traces:(environment + 1) * size]  # type: ignore[return-value]  # FP64
 
 
 def _untempered(word: int) -> int:
@@ -62,7 +65,7 @@ class ReferenceActor:
     def __init__(self, model: MultilayerGLE, actions: int, *, dt: float, tau_m: float, tau_r: float, gamma: float,
                  actor_learning_rate: float, critic_learning_rate: float, lambda_actor: float, lambda_critic: float,
                  environments: int, seed: int) -> None:
-        self.timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        self.timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         self.gamma, self.rates = gamma, (actor_learning_rate, critic_learning_rate)
         self.decays = gamma * lambda_actor, gamma * lambda_critic
         self.models = [model, *(model.with_batch(1) for _ in range(environments - 1))]
@@ -80,12 +83,12 @@ class ReferenceActor:
         self.traces[environment] = [[0.0] * width for _ in self.actor], [0.0] * width
         self.models[environment].reset_state()
 
-    def advance(self, environment: int, inputs: Any) -> list[float]:
+    def advance(self, environment: int, inputs: list[Any]) -> list[float]:
         model = self.models[environment]
         model.run(inputs, [[[0.0] * len(model.layers[-1].rates)]] * len(inputs), eta=0.0, **self.timing)
         return [*model.layers[-2].rates, 1.0]
 
-    def select_action(self, inputs: Any = None, *, available_actions: Sequence[int],
+    def select_action(self, inputs: list[Any] | None = None, *, available_actions: Sequence[int],
                       environment: int) -> tuple[int, tuple[float, ...]]:
         features = self.seen[environment] if inputs is None else self.advance(environment, inputs)
         scores = [sum(w * x for w, x in zip(self.actor[action], features)) for action in available_actions]
@@ -104,7 +107,7 @@ class ReferenceActor:
         self.pending[environment] = features, action, probabilities
         return action, tuple(probabilities)
 
-    def report_reward(self, reward: float, inputs: Any, *, truncated: bool = False, environment: int) -> float:
+    def report_reward(self, reward: float, inputs: list[Any], *, truncated: bool = False, environment: int) -> float:
         (features, action, probabilities), following = self.pending[environment], self.advance(environment, inputs)
         ahead, now = (sum(w * x for w, x in zip(self.critic, seen)) for seen in (following, features))
         delta = reward + self.gamma * ahead - now

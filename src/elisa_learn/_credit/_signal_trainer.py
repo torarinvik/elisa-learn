@@ -5,43 +5,53 @@ from __future__ import annotations
 from array import array
 from copy import copy
 from operator import index
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .._arguments import _finite_fp32, _step_parameters, _thread_count, _weight_keep
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change, _sequence_buffer
-from .._workflow import _min_delta, _patience
+from .._history import _min_delta, _patience
 from ._buffers import Workspace, _PackedGates, flat, frames_view, zeros
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
     from typing import SupportsIndex
 
-    from .. import Buffer, _Matrix
+    from typing_extensions import Self
+
+    from .._network import MultilayerGLE
+    from .._types import (AdamRule, BlockPractice, BlockTiming, Credit, Dynamics, Floats, Gates, Goal, LayerModel,
+                          LayerRecord, LentRecord, NetworkFrames, Optimizer, Pace, PaceRule)
     from ..objectives._objective import Objective
 
-# What a native step takes from `_pace`, in its order.
-PACE = "eta", "weight_keep", "momentum", "nesterov", "adam"
 CREDITS = ("reverse", "traces")
 _OPEN, _NOTHING, _UNREAD = array("f", [1.0]), array("f"), array("I")
+# What an attribute that a block fills holds until one has run. It is declared as what the block leaves in it, as everything
+# but the checks for None reads it after one.
+_NOT_RUN: Any = None
 
 
-def _frames_of(values, rows, columns, name):
+def _frames_of(values: NetworkFrames, rows: int, columns: int, name: str) -> Floats:
     """Frames of rows as one flat buffer: the caller's own, if it holds FP32 values in that order."""
     if type(values) is array:
         fits = values.typecode == "f" and len(values) % (rows * columns) == 0
         return values if fits else _sequence_buffer(values, rows, columns, name)
     if type(values) is not memoryview:
         try:
-            values = memoryview(values)
+            values = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             return _sequence_buffer(values, rows, columns, name)
     if values.format == "f" and values.c_contiguous and values.nbytes:
         if values.ndim == 1 and len(values) % (rows * columns) == 0:
-            return values
-        if values.ndim == 3 and values.shape[1:] == (rows, columns):
+            return values  # type: ignore[return-value]  # FP32, as its format says
+        if values.ndim == 3 and values.shape[1:] == (rows, columns):  # type: ignore[index]  # every view has a shape
             return values.cast("B").cast("f")
     return _sequence_buffer(values, rows, columns, name)
+
+
+def named_pace(eta: float, weight_keep: float, momentum: float, nesterov: bool, adam: AdamRule) -> Pace:
+    """What `_pace` gives, by the names that a native step takes."""
+    return {"eta": eta, "weight_keep": weight_keep, "momentum": momentum, "nesterov": nesterov, "adam": adam}
 
 
 class SignalTrainer:
@@ -66,12 +76,22 @@ class SignalTrainer:
     _gateable = True
     # What the native loop takes as its partners: this trainer's network reads none of its outputs.
     _partners = _UNREAD
+    network: MultilayerGLE
+    signals: array[float]
+    keeps_signals: bool
+    _frames: Floats
+    _rates: Floats
+    _answers: memoryview[float]
+    _shown: memoryview[float]
+    _block: BlockTiming
 
-    def __init__(self, network, *, dt, tau_m, tau_r, optimizer="sgd", momentum=0.0, nesterov=False, betas=None,
-                 epsilon=None, weight_decay=0.0, credit="reverse", trace_decay=0.9, threads=None):
-        _, *timing = _step_parameters(1, dt, tau_m, tau_r, 0.0)
+    def __init__(self, network: MultilayerGLE, *, dt: float, tau_m: float, tau_r: float, optimizer: Optimizer = "sgd",
+                 momentum: float = 0.0, nesterov: bool = False, betas: tuple[float, float] | None = None,
+                 epsilon: float | None = None, weight_decay: float = 0.0, credit: Credit = "reverse",
+                 trace_decay: float | Iterable[float] = 0.9, threads: SupportsIndex | None = None) -> None:
+        _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
         self.network = network
-        self._timing = dict(zip(("dt", "tau_m", "tau_r"), timing))
+        self._timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         self._descent = optimizer, momentum, nesterov, betas, epsilon
         self._rule = _descent(*self._descent, 0)
         self._weight_decay = weight_decay
@@ -86,32 +106,32 @@ class SignalTrainer:
         self._start_over()
         self.trace_decays = trace_decay
 
-    def _start_over(self):
+    def _start_over(self) -> None:
         """Set up for the network, with no block run yet."""
         first, last = self.network._layers[0], self.network._layers[-1]
         self._batch, self._inputs, self._outputs = first.batch, first.inputs, last.outputs
-        self._gradients = None
-        self._frames = self._rates = self.signals = None
+        self._gradients: array[float] | None = None
+        self._frames = self._rates = self.signals = _NOT_RUN
         # How many steps the latest block has, and how many rows each of them.
-        self._shape = 0, self._batch
+        self._shape: tuple[int, int] = (0, self._batch)
         # The latest block's settings, and its last layer's rates, flat and in their shape.
-        self._block = self._answers = self._shown = None
+        self._block = self._answers = self._shown = _NOT_RUN
         self._kept = Workspace()
         # The change after which step() last made sure that every layer keeps the moments it needs.
-        self._moments_at = None
-        self._moment_layers = None
-        self._moment_buffers = ()
+        self._moments_at: int | None = None
+        self._moment_layers: Sequence[DenseGLE] | None = None
+        self._moment_buffers: tuple[Floats | None, ...] = ()
         self._neurons = sum(layer.outputs for layer in self.network._layers)
         self._remembers = self._has_memory()
         self._gate_signals, self._asked = array("f"), array("f")
 
-    def _has_memory(self):
+    def _has_memory(self) -> bool:
         """Whether a step's rates can depend on the steps before it."""
-        dt, tau_m, tau_r = self._timing.values()
-        return dt < tau_m or tau_r != tau_m or any(
+        timing = self._timing
+        return timing["dt"] < timing["tau_m"] or timing["tau_r"] != timing["tau_m"] or any(
             layer.tau_m is not None or layer.tau_r is not None for layer in self.network._layers)
 
-    def on(self, network):
+    def on(self, network: MultilayerGLE) -> Self:
         """A trainer set up as this one is, of another network on the same kind of device."""
         if (network.device == "cpu") != (self.network.device == "cpu"):
             raise ValueError("the other network must run on the same kind of device")
@@ -120,7 +140,7 @@ class SignalTrainer:
         trainer.refit()
         return trainer
 
-    def refit(self):
+    def refit(self) -> None:
         """Set up again after the network's layers have changed. What the latest block left is gone."""
         self._start_over()
         decays = self._trace_decays
@@ -128,23 +148,24 @@ class SignalTrainer:
             self.trace_decays = sum(decays) / len(decays)
 
     @property
-    def trace_decays(self):
+    def trace_decays(self) -> array[float]:
         """What traces keep from step to step: one number, or one for each neuron, the first layer's first."""
         return self._trace_decays
 
     @trace_decays.setter
-    def trace_decays(self, decays):
+    def trace_decays(self, decays: float | Iterable[float]) -> None:
         values = array("f", [decays]) if isinstance(decays, (int, float)) else array("f", decays)
         if len(values) not in (1, self._neurons) or not all(0.0 <= value < 1.0 or value == 1.0 for value in values):
             raise ValueError(f"trace_decay must be in [0, 1]: one number, or one for each of {self._neurons} neurons")
         self._trace_decays = values
 
     @property
-    def steps(self):
+    def steps(self) -> int:
         """How many steps the latest block has."""
         return self._shape[0]
 
-    def forward(self, inputs, *, fresh=True, elapsed=None, gates=None):
+    def forward(self, inputs: NetworkFrames, *, fresh: bool = True, elapsed: Iterable[float] | None = None,
+                gates: Gates | None = None) -> memoryview[float]:
         """Run a block and return the last layer's rates, a live view of shape (steps, batch, outputs).
 
         inputs have shape (steps, batch, inputs), or are a flat FP32 array laid
@@ -162,7 +183,7 @@ class SignalTrainer:
         self._run_block(inputs, fresh, elapsed, gates)
         return self._shown
 
-    def _run_block(self, inputs, fresh, elapsed, gates):
+    def _run_block(self, inputs: NetworkFrames, fresh: bool, elapsed: Iterable[float] | None, gates: Gates | None) -> None:
         """Run a block and clear the signals."""
         self._frames, shape = self._framed(inputs)
         if shape != self._shape:
@@ -175,7 +196,7 @@ class SignalTrainer:
             self._forward_on_gpu(fresh, elapsed)
         _cpu_backend().fill_values(self.signals, 0.0)
 
-    def _take_up(self, frames, shape, rates):
+    def _take_up(self, frames: Floats, shape: tuple[int, int], rates: memoryview[float]) -> None:
         """Take up a block whose steps ran one at a time, with every layer's rates where run_block() leaves them."""
         self._frames = frames
         if shape != self._shape:
@@ -184,28 +205,28 @@ class SignalTrainer:
         self._block["elapsed"] = self._block["gates"] = _NOTHING
         _cpu_backend().fill_values(self.signals, 0.0)
 
-    def _show(self, rates):
+    def _show(self, rates: memoryview[float]) -> None:
         """Take `rates` as every layer's over the block."""
         self._rates, self._answers = rates, rates[len(rates) - len(self.signals):]
         self._shown = frames_view(self._answers, (*self._shape, self._outputs))
 
-    def _make_room(self, shape):
+    def _make_room(self, shape: tuple[int, int]) -> None:
         """Get ready for blocks of so many steps of so many rows."""
         self._shape, (steps, rows) = shape, shape
         self.signals = zeros(steps * rows * self._outputs)
         if self.network.device == "cpu":
             self._show(self._kept.take("rates", self._neurons * steps * rows))
-            self._block = dict(self._timing, batch=rows, steps=steps, elapsed=_NOTHING, gates=_NOTHING,
-                               threads=self._threads, fresh=False)
+            self._block = {**self._timing, "batch": rows, "steps": steps, "elapsed": _NOTHING, "gates": _NOTHING,
+                           "threads": self._threads, "fresh": False}
 
-    def _framed(self, inputs):
+    def _framed(self, inputs: NetworkFrames) -> tuple[Floats, tuple[int, int]]:
         """The inputs as one flat buffer, and how many steps of how many rows they are."""
         frames = _frames_of(inputs, self._batch, self._inputs, "inputs")
         if not len(frames):
             raise ValueError("inputs must contain at least one frame")
         return frames, (len(frames) // (self._batch * self._inputs), self._batch)
 
-    def _packed_gates(self, gates):
+    def _packed_gates(self, gates: Gates) -> Floats:
         """Every layer's gates in turn, one row of them or as many as the block has."""
         if not self._gateable or self._credit != "reverse":
             raise ValueError("only a SignalTrainer or RowTrainer that reverses its blocks takes gates")
@@ -226,7 +247,7 @@ class SignalTrainer:
             packed.extend(values)
         return packed
 
-    def _forward_on_cpu(self, fresh, elapsed, gates):
+    def _forward_on_cpu(self, fresh: bool, elapsed: Iterable[float] | None, gates: Gates | None) -> None:
         network, block, steps = self.network, self._block, self._shape[0]
         lengths = _NOTHING if elapsed is None else array("f", elapsed)
         if elapsed is not None and (
@@ -242,10 +263,12 @@ class SignalTrainer:
         network._steps += steps
         network._block_learner.continues = False
 
-    def _run(self, records, models):
+    def _run(self, records: list[LayerRecord], models: list[LayerModel]) -> bool:
         return _cpu_backend().run_block(records, models, self._frames, self._rates, self._block)
 
-    def _reverse(self, records, models, signals, input_signals):
+    def _reverse(self, records: list[LayerRecord], models: list[LayerModel], signals: Floats,
+                 input_signals: Floats) -> bool:
+        assert self._gradients is not None  # backward() has made room for them
         block = records, models, self._frames, self._rates, signals, self._gradients
         if self._credit == "reverse":
             gates = self._block["gates"]
@@ -258,7 +281,7 @@ class SignalTrainer:
             self._asked = zeros(len(self._rates))
         return _cpu_backend().trace_block(*block, self._trace_decays, self._asked, self._block)
 
-    def _forward_on_gpu(self, fresh, elapsed):
+    def _forward_on_gpu(self, fresh: bool, elapsed: Iterable[float] | None) -> None:
         if not fresh or elapsed is not None:
             raise ValueError("on a GPU every block starts from rest and its steps last equally long")
         self.network.reset_state()
@@ -268,7 +291,7 @@ class SignalTrainer:
         kept.frombytes(memoryview(rates).cast("B"))
         self._show(memoryview(kept))
 
-    def rates(self, layer=-1):
+    def rates(self, layer: int = -1) -> memoryview[float]:
         """A layer's rates over the latest block, a live view of shape (steps, batch, width)."""
         if self._rates is None:
             raise RuntimeError("run forward() first")
@@ -280,18 +303,18 @@ class SignalTrainer:
             return self._shown
         return self._layer_view(self._rates, position)
 
-    def layer_signals(self, layer):
+    def layer_signals(self, layer: int) -> memoryview[float]:
         """What the latest backward() asked of a layer's rates, if credit is by traces and keeps_signals was set."""
         if not self._asked:
             raise RuntimeError("set keeps_signals on a trainer with credit by traces, and run a block backward, first")
         return self._layer_view(self._asked, range(len(self.network._layers))[layer])
 
-    def _layer_view(self, values, position):
+    def _layer_view(self, values: Floats, position: int) -> memoryview[float]:
         layers, (steps, rows) = self.network._layers, self._shape
         first = sum(below.outputs for below in layers[:position])
         return frames_view(values, (steps, rows, layers[position].outputs), offset=first * steps * rows)
 
-    def backward(self, signals=None, *, input_signals=False):
+    def backward(self, signals: NetworkFrames | None = None, *, input_signals: bool | Floats = False) -> Floats | None:
         """Add the block's gradient for `signals`, the trainer's own by default, without moving a weight yet.
 
         With input_signals=True, return what the signals ask of the block's
@@ -314,10 +337,10 @@ class SignalTrainer:
         return None if input_signals is False else below
 
     @property
-    def _gate_signal_scale(self):
+    def _gate_signal_scale(self) -> float:
         return 1.0
 
-    def gate_signals(self, layer):
+    def gate_signals(self, layer: int) -> array[float]:
         """What the latest backward()'s signals ask of the gates on a layer, laid out as they were given."""
         layers = self.network._layers
         position, row = range(len(layers))[layer], sum(own.inputs for own in layers)
@@ -327,7 +350,7 @@ class SignalTrainer:
         first = rows * sum(own.inputs for own in layers[:position])
         return self._gate_signals[first:first + rows * layers[position].inputs]
 
-    def _taken(self, signals):
+    def _taken(self, signals: NetworkFrames | None) -> Floats:
         """A buffer of signals the reverse may overwrite."""
         if self._rates is None:
             raise RuntimeError("run forward() first")
@@ -338,7 +361,7 @@ class SignalTrainer:
         own[:] = signals
         return own
 
-    def step(self, eta):
+    def step(self, eta: float) -> None:
         """Move every weight along the gradient added since the last step, and clear it."""
         if self._gradients is None:
             raise RuntimeError("run backward() first")
@@ -348,7 +371,7 @@ class SignalTrainer:
             raise ValueError("the network's layers must keep the shape they had when the block ran")
         network._adam_steps += pace[-1]["stepping"]
 
-    def _pace(self, eta):
+    def _pace(self, eta: float) -> PaceRule:
         """How a step moves the weights, for a network that keeps the moments it needs: eta, what decay leaves of a
         weight, the momentum, Nesterov's flag and Adam's settings."""
         eta, (momentum, nesterov, adam) = _finite_fp32(eta, "eta"), self._rule
@@ -361,7 +384,7 @@ class SignalTrainer:
                 network, previous = self.network, self._moments_at
                 layers = network._layers
                 # Changes to other networks do not invalidate these buffers.
-                if not (layers is self._moment_layers and all(self._moment_buffers)
+                if not (layers is self._moment_layers and previous is not None and all(self._moment_buffers)
                         and all(layer._revision <= previous for layer in layers)):
                     network._start_moments(names)
                     if network.device == "cpu":
@@ -374,7 +397,7 @@ class SignalTrainer:
             adam["first_step"] = min(self.network._adam_steps, _ADAM_STEP_LIMIT)
         return eta, _weight_keep(eta, self._weight_decay) if self._weight_decay else 1.0, momentum, nesterov, adam
 
-    def fit(self, inputs: Iterable[_Matrix] | Buffer, targets: Iterable[_Matrix] | Buffer, objective: Objective, *,
+    def fit(self, inputs: NetworkFrames, targets: NetworkFrames, objective: Objective, *,
             eta: float, block: SupportsIndex, epochs: SupportsIndex = 1, fresh: bool = True,
             patience: SupportsIndex | None = None, min_delta: float = 0.0) -> array[float]:
         """Learn from many blocks of steps in one native call, and return each epoch's mean loss.
@@ -398,38 +421,41 @@ class SignalTrainer:
         if not on_cpu and not fresh:
             raise ValueError("on a GPU every block starts from rest")
         # The moments that the optimizer needs are there once the pace is known.
-        eta, keep, *descent = self._pace(eta)
+        pace = self._pace(eta)
         if on_cpu:
-            taught = self._practise(frames, wanted, epochs, dict(zip(PACE, (eta, keep, *descent))), block=block, goal=goal,
+            taught = self._practise(frames, wanted, epochs, named_pace(*pace), block=block, goal=goal,
                                     fresh=fresh, patience=patience, margin=min_delta)
         else:
             from .._gpu_training._live_signals import Practice, practise
-            taught = practise(self.network, Practice(block, goal, self._timing, eta, self._weight_decay, *descent, patience,
-                                                     min_delta), frames, wanted, epochs)
+            eta, _, momentum, nesterov, adam = pace
+            taught = practise(self.network, Practice(block, goal, self._timing, eta, self._weight_decay, momentum, nesterov,
+                                                     adam, patience, min_delta), frames, wanted, epochs)
         if taught is None:
             raise ValueError("inputs and targets must be whole steps that match the network and the objective, and every "
                              "loss a number")
         return taught
 
-    def _practise(self, frames, wanted, epochs, pace, *, block, goal, fresh, patience, margin):
+    def _practise(self, frames: Floats, wanted: Floats, epochs: int, pace: Pace, *, block: int, goal: Goal, fresh: bool,
+                  patience: int, margin: float) -> array[float] | None:
         """Take the blocks of fit() on the CPU, and return the losses, or None where something does not fit."""
         network = self.network
         layers, models = network._cpu_bindings(self._timing["dt"])
         taken, losses = array("Q", (network._steps, network._adam_steps)), array("d", bytes(8 * epochs))
-        practice = {"goal": goal, "pace": pace,
-                    "timing": dict(self._timing, batch=self._batch, steps=block, elapsed=_NOTHING, gates=_NOTHING,
-                                   threads=self._threads, fresh=fresh and self._remembers),
+        practice: BlockPractice = {"goal": goal, "pace": pace,
+                    "timing": {**self._timing, "batch": self._batch, "steps": block, "elapsed": _NOTHING,
+                               "gates": _NOTHING, "threads": self._threads, "fresh": fresh and self._remembers},
                     "decays": self._trace_decays if self._credit == "traces" else _NOTHING,
                     "partners": self._partners}
+        lessons: LentRecord = {"inputs": frames, "targets": wanted}
         try:
             completed = _cpu_backend().practise_blocks({"layers": layers, "models": models, "taken": taken}, practice,
-                                                       {"inputs": frames, "targets": wanted}, losses, patience, margin)
+                                                       lessons, losses, patience, margin)
         finally:
             network._steps, network._adam_steps = taken
             network._block_learner.continues = False
         return None if completed is None else losses[:completed]
 
-    def learn(self, eta, signals=None):
+    def learn(self, eta: float, signals: NetworkFrames | None = None) -> None:
         """Move every weight by its share of the block's signals, the trainer's own by default."""
         if self.network.device == "cpu":
             self.backward(signals)

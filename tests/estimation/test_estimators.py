@@ -1,8 +1,12 @@
 """Estimators of hidden states against what they should find."""
+
+from __future__ import annotations
+
 from array import array
 from copy import deepcopy
 from math import log, pi, sqrt
 from random import Random
+from typing import Any
 import unittest
 
 from elisa_learn.estimation import (CategoricalFilter, ExtendedKalmanFilter, KalmanFilter,
@@ -11,13 +15,13 @@ from elisa_learn.estimation import (CategoricalFilter, ExtendedKalmanFilter, Kal
 MOVE, SEE = [[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]]
 
 
-def kalman(**changes):
+def kalman(**changes: Any) -> KalmanFilter:
     return KalmanFilter(MOVE, SEE, **dict(dict(mean=[0.0, 0.0], covariance=[4.0, 4.0], noise=[0.01, 0.04],
                                                observation_noise=[0.25]), **changes))
 
 
 class LinearSequenceTests(unittest.TestCase):
-    def test_reset_reuses_the_history_without_reusing_estimates(self):
+    def test_reset_reuses_the_history_without_reusing_estimates(self) -> None:
         model = kalman()
         scores = array("d", [0.0]) * 4
         model.filter_into(array("d", [1, 2, 3, 4]), scores)
@@ -34,7 +38,7 @@ class LinearSequenceTests(unittest.TestCase):
             self.assertEqual(reference.correct([value]), score)
         self.assertEqual(model.smooth(), reference.smooth())
 
-    def test_transition_changes_and_mixed_batches_do_not_reuse_stale_moves(self):
+    def test_transition_changes_and_mixed_batches_do_not_reuse_stale_moves(self) -> None:
         transition = [row[:] for row in MOVE]
         model = KalmanFilter(transition, SEE, mean=[0, 0], covariance=[4, 4],
                              noise=[0.01, 0.04], observation_noise=[0.25])
@@ -54,7 +58,7 @@ class LinearSequenceTests(unittest.TestCase):
             model.filter_into(observations, scores)
             self.assertEqual(len(model.smooth()), 7)
 
-    def test_failed_reuse_keeps_the_reset_state_and_allows_retry(self):
+    def test_failed_reuse_keeps_the_reset_state_and_allows_retry(self) -> None:
         model = kalman(observation_noise=[-100.0])
         scores = array("d", [0.0]) * 2
         missing = array("d", [float("nan")]) * 2
@@ -76,8 +80,8 @@ class LinearSequenceTests(unittest.TestCase):
         self.assertEqual(len(model.smooth()), 4)
 
 
-    def test_controlled_batches_match_single_steps_including_smoothing(self):
-        def build():
+    def test_controlled_batches_match_single_steps_including_smoothing(self) -> None:
+        def build() -> KalmanFilter:
             return KalmanFilter(MOVE, [[1.0, 0.5], [0.0, 1.0]], mean=[0.0, 1.0],
                                 covariance=[2.0, 1.0], noise=[0.01, 0.02],
                                 observation_noise=[[0.2, 0.05], [0.05, 0.1]], control=[[0.5], [1.0]])
@@ -99,14 +103,14 @@ class LinearSequenceTests(unittest.TestCase):
                 model.predict()
                 model.correct([None, 0.5])
 
-    def test_cancelled_large_terms_keep_the_small_state_component(self):
+    def test_cancelled_large_terms_keep_the_small_state_component(self) -> None:
         model = KalmanFilter([[1, 1, 1], [0, 1, 0], [0, 0, 1]], [[1, 0, 0]],
                              mean=[1e16, 1.0, -1e16], covariance=[1.0] * 3,
                              noise=[1.0] * 3, observation_noise=[1.0])
         model.filter_into(array("d", [float("nan")]), array("d", [0.0]))
         self.assertEqual(model.belief().mean[0], 1.0)
 
-    def test_failed_sequence_does_not_publish_a_partial_history(self):
+    def test_failed_sequence_does_not_publish_a_partial_history(self) -> None:
         model = kalman(observation_noise=[-100.0])
         before = model.belief()
         with self.assertRaises(ValueError):
@@ -114,7 +118,7 @@ class LinearSequenceTests(unittest.TestCase):
         self.assertEqual(model.belief(), before)
         self.assertEqual(model.smooth(), [before])
 
-    def test_fixed_model_checks_dimensions_and_empty_inputs(self):
+    def test_fixed_model_checks_dimensions_and_empty_inputs(self) -> None:
         model = kalman()
         model.filter_into(array("d"), array("d"))
         with self.assertRaises(ValueError):
@@ -129,7 +133,7 @@ class LinearSequenceTests(unittest.TestCase):
 
 
 class KalmanTests(unittest.TestCase):
-    def test_packed_history_is_reusable_and_does_not_change_filtering(self):
+    def test_packed_history_is_reusable_and_does_not_change_filtering(self) -> None:
         from array import array
 
         model = kalman()
@@ -154,7 +158,7 @@ class KalmanTests(unittest.TestCase):
         model.reset()
         self.assertEqual(model.smooth(), [model.belief()])
 
-    def test_smoothing_rejects_a_track_that_does_not_fit(self):
+    def test_smoothing_rejects_a_track_that_does_not_fit(self) -> None:
         from elisa_learn import _cpu
 
         model = kalman()
@@ -167,7 +171,7 @@ class KalmanTests(unittest.TestCase):
         self.assertEqual(_cpu.track_smooth(model._track, means[:-1], squares), shape)
         self.assertEqual((list(means), list(squares)), ([-1] * 4, [-1] * 8))
 
-    def test_smoothing_rejects_outputs_that_alias_the_live_filter(self):
+    def test_smoothing_rejects_outputs_that_alias_the_live_filter(self) -> None:
         from elisa_learn import _cpu
 
         model = kalman()
@@ -179,7 +183,7 @@ class KalmanTests(unittest.TestCase):
         self.assertEqual(list(means), [-1.0, -1.0])
         self.assertEqual(model.belief(), before)
 
-    def test_smoothing_leaves_the_track_and_ends_at_the_belief(self):
+    def test_smoothing_leaves_the_track_and_ends_at_the_belief(self) -> None:
         model = kalman()
         for step in range(12):
             model.predict(dt=0.5 + step % 2)
@@ -191,7 +195,7 @@ class KalmanTests(unittest.TestCase):
         self.assertLess(smoothed[6].variance, kalman().belief().variance)
         self.assertEqual(model._track, saved)
 
-    def test_a_copy_of_a_filter_goes_its_own_way(self):
+    def test_a_copy_of_a_filter_goes_its_own_way(self) -> None:
         model = kalman()
         model.predict()
         other = deepcopy(model)
@@ -202,7 +206,7 @@ class KalmanTests(unittest.TestCase):
         other.correct([1.0])
         self.assertNotEqual(model.belief(), other.belief())
 
-    def test_invalid_move_does_not_append_a_phantom_step(self):
+    def test_invalid_move_does_not_append_a_phantom_step(self) -> None:
         model = ExtendedKalmanFilter(lambda state, action, dt: ([], [[1.0]]), lambda state: (state, [[1.0]]),
                                      mean=[1.0], covariance=[2.0], noise=[0.1], observation_noise=[1.0])
         before = model.belief()
@@ -210,7 +214,7 @@ class KalmanTests(unittest.TestCase):
             model.predict()
         self.assertEqual(model.smooth(), [before])
 
-    def test_one_number_follows_the_textbook(self):
+    def test_one_number_follows_the_textbook(self) -> None:
         single = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[0.5], observation_noise=[1.0])
         single.predict()
         found = single.correct([2.0])
@@ -220,7 +224,7 @@ class KalmanTests(unittest.TestCase):
         self.assertAlmostEqual(belief.variance[0], 1.5 * (1 - gain))
         self.assertAlmostEqual(found, -0.5 * (4.0 / 2.5 + log(2 * pi * 2.5)))
 
-    def test_it_finds_a_speed_nobody_showed_it(self):
+    def test_it_finds_a_speed_nobody_showed_it(self) -> None:
         generator, filter_ = Random(1), kalman()
         place, speed = 0.0, 0.7
         for _ in range(60):
@@ -229,7 +233,7 @@ class KalmanTests(unittest.TestCase):
             filter_.correct([place + generator.gauss(0, 0.5)])
         self.assertAlmostEqual(filter_.belief().mean[1], 0.7, delta=0.3)
 
-    def test_nothing_seen_makes_it_less_sure(self):
+    def test_nothing_seen_makes_it_less_sure(self) -> None:
         filter_ = kalman()
         for step in range(10):
             filter_.predict()
@@ -244,7 +248,7 @@ class KalmanTests(unittest.TestCase):
         self.assertGreater(unsure[0], known.variance[0])
         self.assertAlmostEqual(filter_.belief().mean[0], known.mean[0] + 3 * known.mean[1], places=6)
 
-    def test_two_sensors_are_weighed_by_their_noise(self):
+    def test_two_sensors_are_weighed_by_their_noise(self) -> None:
         both = KalmanFilter([[1.0]], [[1.0], [1.0]], mean=[0.0], covariance=[1e6], noise=[0.0],
                             observation_noise=[1.0, 9.0])
         both.correct([0.0, 10.0])
@@ -254,14 +258,14 @@ class KalmanTests(unittest.TestCase):
         linked.correct([1.0, 1.0])
         self.assertAlmostEqual(linked.belief().variance[0], 1 / (1 + 4 / 3), places=9)
 
-    def test_actions_push_and_steps_may_be_long(self):
+    def test_actions_push_and_steps_may_be_long(self) -> None:
         pushed = KalmanFilter(lambda dt: [[1.0, dt], [0.0, 1.0]], SEE, mean=[0.0, 1.0], covariance=[1.0, 1.0],
                               noise=[0.1, 0.1], observation_noise=[1.0], control=[[0.0], [1.0]])
         pushed.predict([2.0], dt=3.0)
         self.assertEqual(pushed.belief().mean, (3.0, 3.0))
         self.assertAlmostEqual(pushed.belief().variance[0], 1.0 + 9.0 + 0.3)
 
-    def test_smoothing_uses_what_came_after(self):
+    def test_smoothing_uses_what_came_after(self) -> None:
         generator, errors = Random(7), [0.0, 0.0]
         filter_, places, filtered = kalman(), [], []
         place, speed = 0.0, 0.5
@@ -282,7 +286,7 @@ class KalmanTests(unittest.TestCase):
         self.assertLess(errors[1], 0.5 * errors[0])
         self.assertAlmostEqual(smoothed[-1].mean[0], filtered[-1].mean[0], places=9)
 
-    def test_smoothing_two_steps_is_the_joint_answer(self):
+    def test_smoothing_two_steps_is_the_joint_answer(self) -> None:
         """x1 ~ N(0, 1), x2 = x1 + N(0, 1), only x2 seen with noise 1: E[x1] is a third of what was seen."""
         filter_ = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[1.0], observation_noise=[1.0])
         filter_.predict()
@@ -292,7 +296,7 @@ class KalmanTests(unittest.TestCase):
         self.assertAlmostEqual(second.mean[0], 2.0)
         self.assertAlmostEqual(first.variance[0], 1 - 1 / 3)
 
-    def test_shapes_that_do_not_fit_are_refused(self):
+    def test_shapes_that_do_not_fit_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "covariance"):
             kalman(covariance=[1.0])
         with self.assertRaisesRegex(ValueError, "size"):
@@ -300,10 +304,10 @@ class KalmanTests(unittest.TestCase):
 
 
 class ExtendedTests(unittest.TestCase):
-    def test_it_finds_a_place_from_distances(self):
+    def test_it_finds_a_place_from_distances(self) -> None:
         towers = ((0.0, 0.0), (10.0, 0.0), (0.0, 10.0))
 
-        def see(state):
+        def see(state: tuple[float, ...]) -> tuple[list[float], list[list[float]]]:
             distances, rows = [], []
             for x, y in towers:
                 far = sqrt((state[0] - x) ** 2 + (state[1] - y) ** 2) + 1e-9
@@ -324,7 +328,7 @@ class ExtendedTests(unittest.TestCase):
 class CategoricalTests(unittest.TestCase):
     STAY, CHANCES = [[0.9, 0.1], [0.2, 0.8]], [[0.7, 0.3], [0.1, 0.9]]
 
-    def test_invalid_transition_dimensions_leave_both_distributions_intact(self):
+    def test_invalid_transition_dimensions_leave_both_distributions_intact(self) -> None:
         from array import array
         from elisa_learn import _cpu
 
@@ -339,7 +343,7 @@ class CategoricalTests(unittest.TestCase):
                 self.assertFalse(_cpu.advance_belief_steps(current, transition, 3, following))
                 self.assertEqual((current, following), before)
 
-    def test_overlapping_prediction_buffers_are_rejected_before_writing(self):
+    def test_overlapping_prediction_buffers_are_rejected_before_writing(self) -> None:
         from array import array
         from elisa_learn import _cpu
 
@@ -350,7 +354,7 @@ class CategoricalTests(unittest.TestCase):
                 _cpu.advance_belief_steps(values[:2], swap, 3, values[1:])
         self.assertEqual(list(storage), [1.0, 0.0, 0.0])
 
-    def test_elapsed_steps_match_individual_transitions(self):
+    def test_elapsed_steps_match_individual_transitions(self) -> None:
         from array import array
         from unittest.mock import patch
         from elisa_learn import _cpu
@@ -370,14 +374,14 @@ class CategoricalTests(unittest.TestCase):
         filter_.predict("swap")
         self.assertEqual(filter_.belief().probabilities, (0.1, 0.9))
 
-    def test_bayes_rule(self):
+    def test_bayes_rule(self) -> None:
         filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.5, 0.5])
         filter_.predict()
         found = filter_.correct(0)
         self.assertAlmostEqual(found, log(0.55 * 0.7 + 0.45 * 0.1))
         self.assertAlmostEqual(filter_.belief().probabilities[0], 0.55 * 0.7 / (0.55 * 0.7 + 0.45 * 0.1))
 
-    def test_not_seeing_is_not_the_same_as_seeing_nothing(self):
+    def test_not_seeing_is_not_the_same_as_seeing_nothing(self) -> None:
         filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.9, 0.1])
         before = filter_.entropy()
         filter_.correct(None)
@@ -388,7 +392,7 @@ class CategoricalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no situation"):
             CategoricalFilter(self.STAY, [[1.0, 0.0], [1.0, 0.0]]).correct(1)
 
-    def test_what_is_seen_may_depend_on_the_action(self):
+    def test_what_is_seen_may_depend_on_the_action(self) -> None:
         filter_ = CategoricalFilter([[1, 0], [0, 1]], {"look": [[0.9, 0.1], [0.1, 0.9]], "wait": [[0.5, 0.5]] * 2})
         filter_.predict("wait")
         filter_.correct(0)
@@ -397,7 +401,7 @@ class CategoricalTests(unittest.TestCase):
         filter_.correct(0)
         self.assertAlmostEqual(filter_.belief().probabilities[0], 0.9)
 
-    def test_smoothing_uses_the_arriving_action_and_retains_the_filtered_endpoint(self):
+    def test_smoothing_uses_the_arriving_action_and_retains_the_filtered_endpoint(self) -> None:
         from itertools import product
 
         moves = {None: self.STAY, "flip": [[0.0, 1.0], [1.0, 0.0]]}
@@ -425,7 +429,7 @@ class CategoricalTests(unittest.TestCase):
         self.assertEqual(model.belief().probabilities, (0.5, 0.5))
         self.assertEqual(model.smooth(seen, actions), result)
 
-    def test_packed_smoothing_reuses_storage_and_switches_sensors(self):
+    def test_packed_smoothing_reuses_storage_and_switches_sensors(self) -> None:
         from array import array
 
         model = CategoricalFilter(self.STAY, {"a": self.CHANCES, "b": self.CHANCES[::-1]})
@@ -445,7 +449,7 @@ class CategoricalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             model.smooth_into(codes, rows[:-1], action="a")
 
-    def test_smoothing_rejects_invalid_sequences(self):
+    def test_smoothing_rejects_invalid_sequences(self) -> None:
         model = CategoricalFilter(self.STAY, [[1.0, 0.0], [1.0, 0.0]])
         with self.assertRaisesRegex(ValueError, "one action"):
             model.smooth([0, 1], [None])
@@ -455,7 +459,7 @@ class CategoricalTests(unittest.TestCase):
             model.smooth([-3])
         self.assertEqual(model.smooth([None]), [(0.5, 0.5)])
 
-    def test_smoothing_weighs_every_path(self):
+    def test_smoothing_weighs_every_path(self) -> None:
         seen = [0, None, 1, 1]
         filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.6, 0.4])
         smoothed = filter_.smooth(seen)
@@ -475,7 +479,7 @@ class CategoricalTests(unittest.TestCase):
 
 
 class ParticleTests(unittest.TestCase):
-    def test_native_walk_matches_callbacks_across_batches(self):
+    def test_native_walk_matches_callbacks_across_batches(self) -> None:
         guesses = [-3.0, 0.0, 1.0, 8.0]
         walk = ParticleWalk(guesses, variance=0.5, renew=0.8)
         reference = ParticleFilter([(x,) for x in guesses],
@@ -495,7 +499,7 @@ class ParticleTests(unittest.TestCase):
                 self.assertEqual(x, guess[0])
                 self.assertAlmostEqual(weight, prior)
 
-    def test_invalid_walk_buffers_do_not_move_particles(self):
+    def test_invalid_walk_buffers_do_not_move_particles(self) -> None:
         walk = ParticleWalk([1, 2], variance=1.0)
         values = array("d", [0.5])
         before = walk.guesses
@@ -506,10 +510,10 @@ class ParticleTests(unittest.TestCase):
         self.assertEqual(walk.guesses, before)
 
 
-    def test_zero_weight_skips_likelihood_and_failed_update_preserves_weights(self):
+    def test_zero_weight_skips_likelihood_and_failed_update_preserves_weights(self) -> None:
         seen = []
 
-        def likelihood(observation, guess):
+        def likelihood(observation: int, guess: tuple[float, ...]) -> float:
             seen.append(guess)
             return 0.0 if observation == guess[0] else float("-inf")
 
@@ -523,7 +527,7 @@ class ParticleTests(unittest.TestCase):
         self.assertEqual(particles.guesses, before)
         self.assertEqual(particles.correct(1), 0.0)
 
-    def test_guesses_agree_with_the_exact_filter(self):
+    def test_guesses_agree_with_the_exact_filter(self) -> None:
         generator = Random(4)
         exact = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[0.1], observation_noise=[0.5])
         guesses = ParticleFilter([(generator.gauss(0, 1),) for _ in range(4000)],
@@ -537,7 +541,7 @@ class ParticleTests(unittest.TestCase):
         self.assertAlmostEqual(guesses.belief().mean[0], exact.belief().mean[0], delta=0.06)
         self.assertAlmostEqual(guesses.belief().variance[0], exact.belief().variance[0], delta=0.04)
 
-    def test_it_keeps_two_possibilities_apart(self):
+    def test_it_keeps_two_possibilities_apart(self) -> None:
         """Seeing only the square of a place leaves its sign open."""
         spread = ParticleFilter([(value / 50.0,) for value in range(-100, 101)], lambda guess, *_: guess,
                                 lambda seen, guess: -0.5 * (seen - guess[0] ** 2) ** 2 / 0.01, seed=1)
@@ -547,13 +551,13 @@ class ParticleTests(unittest.TestCase):
 
 
 class MixtureTests(unittest.TestCase):
-    def test_switch_divides_outgoing_trust_with_scalar_rounding(self):
+    def test_switch_divides_outgoing_trust_with_scalar_rounding(self) -> None:
         members = [CategoricalFilter([[1]], [[1]]) for _ in range(4)]
         mixture = MixtureEstimator(members, prior=[1, 0, 0, 0], switch=0.0123)
         mixture.predict()
         self.assertEqual(mixture.trust, (1 - 0.0123,) + (0.0123 / 3,) * 3)
 
-    def test_switch_reactivates_an_estimator_with_zero_trust(self):
+    def test_switch_reactivates_an_estimator_with_zero_trust(self) -> None:
         first = CategoricalFilter([[1]], [[0.25, 0.75]])
         second = CategoricalFilter([[1]], [[0.75, 0.25]])
         mixture = MixtureEstimator([first, second], prior=[1, 0], switch=0.25)
@@ -565,7 +569,7 @@ class MixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "prior"):
             MixtureEstimator([first, second], prior=[1])
 
-    def test_the_estimator_that_expects_what_comes_is_trusted(self):
+    def test_the_estimator_that_expects_what_comes_is_trusted(self) -> None:
         still, moving = (KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[0.1], noise=[0.01],
                                       observation_noise=[0.1], control=[[push]]) for push in (0.0, 1.0))
         mixture = MixtureEstimator([still, moving], switch=0.01)

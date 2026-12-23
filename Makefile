@@ -82,13 +82,16 @@ test-native-objectives:
 test: $(CPU_MODULE) library
 	PYTHONPATH="src$${PYTHONPATH:+:$$PYTHONPATH}" "$(PYTHON)" -m unittest discover -s tests -v
 
-# What needs no compiler: ruff on the code, that no Python file loops more than its entry in
-# tests/python_loops.txt, and that the C interface still has what tests/published_interface.txt lists. The private packages import what they pass on; E731 and F402 still have older findings.
+# What needs no compiler: ruff on the code, which wants every function typed, that no Python file loops more than
+# its entry in tests/python_loops.txt, and that the C interface still has what tests/published_interface.txt lists.
+# The private packages import what they pass on, F402 still has older findings, and options that a function only
+# passes on may be of any type.
 RUFF ?= ruff
 
 .PHONY: check
 check:
-	$(RUFF) check --select E4,E7,E9,F --ignore E731,F402 --per-file-ignores '__init__.py:F401' .
+	$(RUFF) check --select E4,E7,E9,F,ANN --ignore F402 --per-file-ignores '__init__.py:F401' \
+		--config 'lint.flake8-annotations.allow-star-arg-any = true' .
 	"$(PYTHON)" tests/test_python_loops.py
 	"$(PYTHON)" tests/test_published_interface.py
 

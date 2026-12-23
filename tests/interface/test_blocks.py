@@ -8,7 +8,7 @@ from array import array
 from collections.abc import Sequence
 from pathlib import Path
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import GLEPopulation, MultilayerGLE
 from elisa_learn.networks import (
@@ -20,10 +20,14 @@ from elisa_learn.networks import (
     NetworkError,
 )
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Activation, Dynamics
+    from elisa_learn.networks._dense_network import NetworkArrays
+
 SHAPE, CANCELLED, STORAGE, FORMAT, SETTING, DIVERGED, DEVICE = 1, 5, 6, 7, 11, 12, 21
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
 WIDTHS, BATCH, STEPS = (5, 7, 3), 3, 23
-ACTIVATIONS = ("tanh", "logistic")
+ACTIVATIONS: tuple[Activation, ...] = ("tanh", "logistic")
 WHITENED = {"whiten": 0.5, "whiten_cut": 0.25, "whiten_band": 0.15}
 CURVED = {"damping": 0.3, "curvature_decay": 0.9, "probe_every": 2, "probe_seed": 5}
 # The settings of a learner, the learning rate, the network's optimizer, and what its rule adds.
@@ -47,18 +51,18 @@ def metal() -> bool:
     return True
 
 
-def frames(seed: int, count: int) -> array:
+def frames(seed: int, count: int) -> array[float]:
     draw = Random(seed)
     return array("f", (draw.uniform(-1, 1) for _ in range(count)))
 
 
-def shaped(values: array, *shape: int) -> memoryview:
+def shaped(values: array[float], *shape: int) -> memoryview[float]:
     return memoryview(values).cast("B").cast("f", shape)
 
 
 def referred(settings: dict[str, Any], optimizer: str, rule: dict[str, Any]) -> dict[str, Any]:
     """What `MultilayerGLE.train_blocks` calls the same settings."""
-    options = {**settings, **rule, **TIMING}
+    options: dict[str, Any] = {**settings, **rule, **TIMING}
     curvature, second = options.pop("curvature", None), options.pop("second_decay", None)
     options["optimizer"] = curvature or ("adam" if optimizer == "adam" else "sgd")
     if second is not None:
@@ -70,7 +74,7 @@ def lessons(seed: int, networks: int = 1, steps: int = STEPS) -> tuple[array, ar
     return frames(seed, networks * steps * BATCH * WIDTHS[0]), frames(seed + 1, networks * steps * BATCH * WIDTHS[-1])
 
 
-def learned(network: DenseNetwork | DensePopulation) -> bytes:
+def learned(network: NetworkArrays[Any]) -> bytes:
     return bytes(memoryview(network._cells).cast("B"))
 
 
@@ -82,6 +86,8 @@ class BlockLearnerTests(unittest.TestCase):
     @unittest.skipUnless(metal(), "needs Metal")
     def test_a_network_learns_as_multilayer_gle_does(self) -> None:
         inputs, targets = lessons(1)
+        rule: dict[str, Any]
+        settings: dict[str, Any]
         for number, (settings, eta, optimizer, rule) in enumerate(CASES):
             reference = MultilayerGLE.from_widths(BATCH, WIDTHS, activation=ACTIVATIONS[0], output_activation=ACTIVATIONS[1],
                                                   seed=number, device="metal")
@@ -104,6 +110,8 @@ class BlockLearnerTests(unittest.TestCase):
     @unittest.skipUnless(metal(), "needs Metal")
     def test_a_population_learns_as_gle_population_does(self) -> None:
         inputs, targets = lessons(3, networks=3)
+        rule: dict[str, Any]
+        settings: dict[str, Any]
         for number, (settings, eta, optimizer, rule) in enumerate(CASES):
             reference = GLEPopulation.from_widths(3, BATCH, WIDTHS, activation=ACTIVATIONS[0], output_activation=ACTIVATIONS[1],
                                                   seed=number, device="metal")
@@ -121,6 +129,8 @@ class BlockLearnerTests(unittest.TestCase):
     @unittest.skipUnless(metal(), "needs Metal")
     def test_sequences_learn_as_train_sequences_does(self) -> None:
         inputs, targets = lessons(5, steps=30)
+        rule: dict[str, Any]
+        settings: dict[str, Any]
         for number, (settings, eta, optimizer, rule) in enumerate(CASES):
             if settings["boundary"] != "zero" or settings.get("trust"):
                 continue
@@ -144,6 +154,8 @@ class BlockLearnerTests(unittest.TestCase):
         inputs, targets = lessons(7, networks=2)
         with tempfile.TemporaryDirectory() as folder:
             for device in ("cpu", "metal") if metal() else ("cpu",):
+                rule: dict[str, Any]
+                settings: dict[str, Any]
                 for number, (settings, eta, optimizer, rule) in enumerate(CASES):
                     with self.subTest(case=number, device=device):
                         whole, half, resumed = (
@@ -171,6 +183,7 @@ class BlockLearnerTests(unittest.TestCase):
     def test_refusals(self) -> None:
         inputs, targets = lessons(11)
         network = DenseNetwork(BATCH, WIDTHS, ACTIVATIONS)
+        settings: dict[str, Any]
         for settings in ({"block": 0}, {"block": 4, "damping": -1.0, "curvature": "gauss_newton"}, {"block": 4, "forgetting": 1.5}):
             with self.subTest(settings=settings), self.assertRaises(NetworkError):
                 BlockLearner(network, **settings)

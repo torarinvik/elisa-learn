@@ -14,7 +14,10 @@ from ._gpu import GPUTraining, device_state
 from ._signatures import _VIEW, _declare_blocks
 
 if TYPE_CHECKING:
+    from ctypes import Array, c_char
+
     from .._network import MultilayerGLE
+    from .._types import LayerParts
 
 # The entry points that the processor has, by the names they have in a GPU backend.
 _ENTRIES = ("destroy", "read", "write", "read_blocks", "write_blocks", "run_blocks", "newton", "read_curvature",
@@ -22,13 +25,13 @@ _ENTRIES = ("destroy", "read", "write", "read_blocks", "write_blocks", "run_bloc
 
 
 @lru_cache(maxsize=1)
-def _entries() -> Any:
+def _entries() -> SimpleNamespace:
     """Elisa Learn's own library under the names of a GPU backend's entry points."""
     native = library()
     create = native.elisa_learn_processor_create
     create.argtypes, create.restype = [*_VIEW, c_uint, *_VIEW], c_void_p
 
-    def created(threads: int, state: int, count: int, message: Any, size: int) -> int | None:
+    def created(threads: int, state: int, count: int, message: Array[c_char], size: int) -> int | None:
         return create(state, count, threads, message, size)
 
     found = SimpleNamespace(**{f"elisa_gpu_{name}": getattr(native, f"elisa_learn_processor_{name}") for name in _ENTRIES},
@@ -55,7 +58,7 @@ class ProcessorTraining(GPUTraining):
         super().__init__("cpu", model._layers, self._parts(model), self._activations(model))
         self._shape = self._shape_of(model)
 
-    def _opened(self, device: str) -> tuple[Any, None, int]:
+    def _opened(self, device: str) -> tuple[SimpleNamespace, None, int]:
         return _entries(), None, self._threads
 
     def fits(self, model: MultilayerGLE) -> bool:
@@ -82,7 +85,7 @@ class ProcessorTraining(GPUTraining):
                     first += len(part)
 
     @staticmethod
-    def _parts(model: MultilayerGLE) -> list[tuple[Any, ...]]:
+    def _parts(model: MultilayerGLE) -> list[LayerParts]:
         return [device_state(layer, state) for layer, state in zip(model._layers, model._validated_state())]
 
     @staticmethod

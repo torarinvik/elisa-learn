@@ -1,10 +1,20 @@
 """Checks that turn the numbers and buffers callers pass into what every backend takes."""
+
+from __future__ import annotations
+
 from array import array
 from collections.abc import Sequence
 from glob import glob
 from math import isfinite
 from operator import index
+from typing import TYPE_CHECKING, SupportsIndex
 import os
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from ._layers import DenseGLE
+    from ._types import AlignmentRule, Matrix, Floats
 
 # Multiplication always creates independent storage, including for one value.
 _ZERO = array("f", [0.0])
@@ -17,11 +27,12 @@ _SMALL_POPULATION_THREAD_LIMIT = 32
 _COUNTER_RANGE = 2**32
 
 
-def _buffer(values, size, name):
+def _buffer(values: Matrix, size: int, name: str) -> array[float]:
     try:
         # bytes and bytearray are numeric sequences here. Passing either
         # directly to array() would reinterpret groups of four bytes as FP32.
-        result = array("f", iter(values) if isinstance(values, (bytes, bytearray)) else values)
+        result = array("f", iter(values) if isinstance(
+            values, (bytes, bytearray)) else values)  # type: ignore[arg-type]  # what holds no numbers is refused here
     except TypeError as error:
         raise TypeError(f"{name} expects numeric FP32 input of length {size}") from error
     if len(result) != size:
@@ -29,13 +40,14 @@ def _buffer(values, size, name):
     return result
 
 
-def _matrix(values, rows, columns, name, *, state=(), borrow=False):
+def _matrix(values: Matrix, rows: int, columns: int, name: str, *, state: Sequence[Floats] = (),
+            borrow: bool = False) -> Floats:
     """Normalize flat iterables and row-major FP32 matrices for the native view."""
     # Copy an already flat FP32 array directly, preserving snapshot semantics.
     if type(values) is array and not borrow and values.typecode == "f" and len(values) == rows * columns:
         return values[:]
     try:
-        view = memoryview(values)
+        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         if (isinstance(values, Sequence) and not isinstance(values, str) and len(values)
                 and isinstance(values[0], (Sequence, array))):
@@ -66,13 +78,13 @@ def _matrix(values, rows, columns, name, *, state=(), borrow=False):
     if borrow and view.c_contiguous and type(view.obj) in (array, bytes) and all(
         view.obj is not (field.obj if type(field) is memoryview else field) for field in state
     ):
-        return view if view.ndim == 1 else view.cast("B").cast("f")
+        return view if view.ndim == 1 else view.cast("B").cast("f")  # type: ignore[return-value]  # FP32, as checked above
     result = array("f")
     result.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
     return result
 
 
-def _available_cpus():
+def _available_cpus() -> int:
     """How many CPUs this process may run on."""
     affinity = getattr(os, "sched_getaffinity", None)
     if affinity is not None:
@@ -85,7 +97,7 @@ _CACHE_DIRECTORIES = "/sys/devices/system/cpu/cpu0/cache/index*"
 _SIZE_UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
 
 
-def _cache_bytes(directory):
+def _cache_bytes(directory: str) -> int:
     """The size of the cache `directory` describes, or zero where it cannot be read."""
     try:
         with open(os.path.join(directory, "size"), encoding="ascii") as handle:
@@ -97,12 +109,12 @@ def _cache_bytes(directory):
     return int(digits) * scale if digits.isdigit() else 0
 
 
-def _shared_cache_bytes():
+def _shared_cache_bytes() -> int:
     """The size of the largest cache the first CPU has, the one its cores share, or zero where the system does not say."""
     return max((_cache_bytes(directory) for directory in glob(_CACHE_DIRECTORIES)), default=0)
 
 
-def _thread_count(threads):
+def _thread_count(threads: SupportsIndex | None) -> int:
     """The number of CPU threads to offer the backend: the caller's, or one per available core."""
     if threads is None:
         return min(_available_cpus(), _DEFAULT_THREAD_LIMIT)
@@ -112,7 +124,7 @@ def _thread_count(threads):
     return count
 
 
-def _population_thread_count(threads, chunk_bytes, networks):
+def _population_thread_count(threads: SupportsIndex | None, chunk_bytes: int, networks: int) -> int:
     """
     The number of CPU threads to offer a population of `networks` networks
     whose chunk takes `chunk_bytes`: the caller's, or the default. A
@@ -131,7 +143,7 @@ def _population_thread_count(threads, chunk_bytes, networks):
     return default
 
 
-def _time_constants(values, count, name):
+def _time_constants(values: Iterable[float], count: int, name: str) -> array[float]:
     """One positive, finite FP32 time constant per neuron."""
     constants = _buffer(values, count, name)
     if not all(isfinite(value) and value > 0 for value in constants):
@@ -139,7 +151,7 @@ def _time_constants(values, count, name):
     return constants
 
 
-def _finite_fp32(value, name):
+def _finite_fp32(value: float, name: str) -> float:
     """A finite FP32 number."""
     # Disabled options already have an exact FP32 representation, including -0.0.
     if type(value) is float and value == 0.0:
@@ -153,7 +165,7 @@ def _finite_fp32(value, name):
     return rate
 
 
-def _eta_scale(value, name="eta_scale"):
+def _eta_scale(value: float, name: str = "eta_scale") -> float:
     """A learning rate or a layer's scale of one: a finite FP32 number, at least zero."""
     scale = _finite_fp32(value, name)
     if scale < 0:
@@ -161,7 +173,7 @@ def _eta_scale(value, name="eta_scale"):
     return scale
 
 
-def _plasticity(shares, outputs, inputs):
+def _plasticity(shares: float | Iterable[float] | None, outputs: int, inputs: int) -> array[float]:
     """The share of its step that each of a layer's weights and then each of its biases takes, or nothing for None.
 
     One number holds for the whole layer, and one for each neuron for its
@@ -187,7 +199,7 @@ def _plasticity(shares, outputs, inputs):
     return values
 
 
-def _weight_keep(eta, weight_decay):
+def _weight_keep(eta: float, weight_decay: float) -> float:
     """What each step multiplies the forward weights by: one less eta times the weight decay.
 
     Worked out once in FP32 so every backend scales by the same number.
@@ -203,7 +215,7 @@ def _weight_keep(eta, weight_decay):
     return keep
 
 
-def _momentum(value):
+def _momentum(value: float) -> float:
     """What carries each velocity from one step to the next: a finite FP32 number from zero up to one."""
     momentum = _finite_fp32(value, "momentum")
     if not 0 <= momentum < 1:
@@ -211,14 +223,15 @@ def _momentum(value):
     return momentum
 
 
-def _check_time_constants(layer, dt):
+def _check_time_constants(layer: DenseGLE, dt: float) -> None:
     """Refuse a layer whose own time constants are shorter than the step."""
     for name in ("tau_m", "tau_r"):
         if getattr(layer, name) is not None and min(getattr(layer, name)) < dt:
             raise ValueError(f"every {name} must be at least dt")
 
 
-def _alignment(pal_noise, pal_rate, pal_decay, pal_seed, step):
+def _alignment(pal_noise: float, pal_rate: float, pal_decay: float | None, pal_seed: SupportsIndex,
+               step: int) -> AlignmentRule:
     """Phaseless Alignment Learning settings, as every backend takes them."""
     deviation = _finite_fp32(pal_noise, "pal_noise")
     if pal_decay is None:
@@ -237,7 +250,8 @@ def _alignment(pal_noise, pal_rate, pal_decay, pal_seed, step):
             "seed": seed, "first_step": step % _COUNTER_RANGE}
 
 
-def _step_parameters(steps, dt, tau_m, tau_r, eta):
+def _step_parameters(steps: SupportsIndex, dt: float, tau_m: float, tau_r: float,
+                     eta: float) -> tuple[int, float, float, float, float]:
     try:
         steps = index(steps)
     except TypeError as error:

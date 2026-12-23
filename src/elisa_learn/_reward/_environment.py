@@ -18,16 +18,17 @@ from ctypes import (
     cast,
 )
 from operator import index
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from .._credit._buffers import flat
 from .._library_binding import explained, functions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from ctypes import _CData, _Pointer
     from typing import SupportsIndex
 
-    from .. import Buffer
+    from typing_extensions import Buffer
 
 
 class EnvironmentTurn(Structure):
@@ -65,10 +66,11 @@ class NativeEnvironment:
     this does. elisa_learn_policies.h has both declarations.
     """
 
-    def __init__(self, answer: Any, context: Any = None) -> None:
+    def __init__(self, answer: int | Callable[..., int], context: int | _CData | None = None) -> None:
         self._kept = answer, context
         place = context if context is None or isinstance(context, int) else addressof(context)
-        self._native = _Environment(place, answer if isinstance(answer, int) else cast(answer, c_void_p))
+        self._native = _Environment(place, answer if isinstance(answer, int)
+                                    else cast(answer, c_void_p))  # type: ignore[arg-type]  # a function that ctypes made
 
     @property
     def address(self) -> int:
@@ -89,7 +91,7 @@ class PythonEnvironment(NativeEnvironment):
     def __init__(self, answer: Callable[[EnvironmentTurn], object]) -> None:
         self._failure: BaseException | None = None
 
-        def answered(_context: int | None, turn: Any) -> int:
+        def answered(_context: int | None, turn: _Pointer[EnvironmentTurn]) -> int:
             try:
                 answer(turn.contents)
             except BaseException as error:  # noqa: BLE001 - raised again where practise() was called
@@ -108,10 +110,10 @@ class PythonEnvironment(NativeEnvironment):
 def _doubles(values: Buffer | Iterable[float]) -> array[float]:
     """A flat copy of numbers, whatever the shape of the buffer they are in."""
     try:
-        view = memoryview(values)
+        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
-        return array("d", values)
-    return array("d", view.cast("B").cast(view.format) if view.ndim > 1 else view)
+        return array("d", values)  # type: ignore[arg-type]  # what is no buffer is iterable
+    return array("d", view.cast("B").cast(view.format) if view.ndim > 1 else view)  # type: ignore  # the view's own format
 
 
 class RecordedEnvironment(NativeEnvironment):
@@ -151,7 +153,7 @@ class RecordedEnvironment(NativeEnvironment):
         return self._recording.position
 
 
-def turns_taken(gained: array[float], turns: int, environments: int) -> memoryview:
+def turns_taken(gained: array[float], turns: int, environments: int) -> memoryview[float]:
     """The rewards of the turns that were taken, a live view of shape (turns, environments)."""
     taken = memoryview(gained)[:turns * environments]
-    return taken.cast("B").cast("d", (turns, environments)) if turns else taken
+    return taken.cast("B").cast("d", (turns, environments)) if turns else taken  # type: ignore[return-value]  # FP64 alike

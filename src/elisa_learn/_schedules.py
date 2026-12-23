@@ -9,13 +9,14 @@ from __future__ import annotations
 from ctypes import POINTER, c_double, c_int32, c_size_t, c_uint64
 from functools import lru_cache
 from operator import index
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from . import _library_binding
-from ._workflow import _min_delta
+from ._history import _min_delta
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from ctypes import Array
     from typing import SupportsIndex
 
 # The parameters of the library's functions, as elisa_learn.h declares them.
@@ -35,12 +36,12 @@ _PLACES: Final = 8
 
 
 @lru_cache(maxsize=1)
-def _rates() -> dict[str, Any]:
+def _rates() -> dict[str, Callable[..., float]]:
     return _library_binding.functions("rate_", RATES, c_double)
 
 
 @lru_cache(maxsize=1)
-def _plateaus() -> dict[str, Any]:
+def _plateaus() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("plateau_", PLATEAUS, c_int32)
 
 
@@ -123,7 +124,7 @@ class _Warmup:
 
     @property
     def observe(self) -> Callable[[float], None]:
-        return self._schedule.observe
+        return self._schedule.observe  # type: ignore[attr-defined]  # a schedule that hears no loss has none here either
 
 
 def warmup(schedule: Callable[[int], float], epochs: SupportsIndex) -> Callable[[int], float]:
@@ -142,7 +143,7 @@ class PlateauSchedule:
     def __init__(self, eta: float, factor: float, patience: int, floor: float, min_delta: float) -> None:
         # The library's own state: the rate, factor, floor, margin, patience, passes waited, best loss and
         # whether there is one.
-        self._state = (c_double * _PLACES)()
+        self._state: Array[c_double] = (c_double * _PLACES)()
         self._call("begin", eta, factor, patience, floor, min_delta)
 
     def _call(self, name: str, *arguments: float) -> None:

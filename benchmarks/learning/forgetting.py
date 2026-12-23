@@ -1,13 +1,20 @@
 """Learning something new without losing what was learned before."""
 
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING
 
 from elisa_learn.estimation import ChangeDetector
 from elisa_learn.objectives import SquaredError
 from elisa_learn.plasticity import ContextAdapters, Importance, Protection, Rehearsal
 
 from .harness import Benchmark, explained, learner, lesson, random_function
+
+if TYPE_CHECKING:
+    from elisa_learn import RowTrainer
+    from .harness import Arm, Meter
 
 INPUTS, HIDDEN, BATCH = 6, 48, 32
 
@@ -17,10 +24,10 @@ class Rules:
 
     WIDTH = INPUTS + 2
 
-    def __init__(self, seed):
+    def __init__(self, seed: int) -> None:
         self._generator, self._rule = Random(seed), random_function(INPUTS, seed)
 
-    def rows(self, context, count=BATCH, *, told=True):
+    def rows(self, context: int, count: int = BATCH, *, told: bool = True) -> tuple[array[float], array[float]]:
         inputs, targets = array("f"), array("f")
         for _ in range(count):
             row = [self._generator.gauss(0, 1) for _ in range(INPUTS)]
@@ -29,15 +36,16 @@ class Rules:
         return inputs, targets
 
 
-def well(world, trainer, context, *, told=True, gates=None, count=256):
+def well(world: Rules, trainer: RowTrainer, context: int, *, told: bool = True, gates: ContextAdapters | None = None,
+         count: int = 256) -> float:
     inputs, targets = world.rows(context, count, told=told)
     packed = gates.packed_gates([context] * count) if gates else None
     return explained(trainer.rows(inputs, gates=packed), targets)
 
 
-def conflict(way):
+def conflict(way: str) -> Arm:
     """Learn the first rule, and then the second. The score is the worse of the two afterwards."""
-    def arm(meter, seed, lessons=1200):
+    def arm(meter: Meter, seed: int, lessons: int = 1200) -> None:
         world, trainer = Rules(seed), learner((Rules.WIDTH, HIDDEN, 1), seed=seed)
         kept = Rehearsal(512, seed=seed, inputs=Rules.WIDTH, targets=1) if way == "rehearsal" else None
         protection = Protection(trainer, strength=3000.0) if way == "protected" else None
@@ -83,14 +91,14 @@ def conflict(way):
 class RuleKeeper:
     """A learner for each rule, told apart only by how well each one does when errors change."""
 
-    def __init__(self, trainer):
+    def __init__(self, trainer: RowTrainer) -> None:
         self.trainers, self.now, self._watch = [trainer], 0, ChangeDetector(rate=0.02, settle=20)
 
     @property
-    def trainer(self):
+    def trainer(self) -> RowTrainer:
         return self.trainers[self.now]
 
-    def learn(self, inputs, targets, eta):
+    def learn(self, inputs: array[float], targets: array[float], eta: float) -> None:
         before = self.trainer
         error = lesson(before, inputs, targets, eta)
         usual = self._watch.usual[0]
@@ -106,16 +114,16 @@ class RuleKeeper:
 
 
 class OneLearner:
-    def __init__(self, trainer):
+    def __init__(self, trainer: RowTrainer) -> None:
         self.trainer = trainer
 
-    def learn(self, inputs, targets, eta):
+    def learn(self, inputs: array[float], targets: array[float], eta: float) -> None:
         lesson(self.trainer, inputs, targets, eta)
 
 
-def returning(keeper):
+def returning(keeper: type[OneLearner] | type[RuleKeeper]) -> Arm:
     """The rule turns into its opposite unannounced, and later back. The score is how well it does just after."""
-    def arm(meter, seed, lessons=800):
+    def arm(meter: Meter, seed: int, lessons: int = 800) -> None:
         world, learned = Rules(seed), keeper(learner((Rules.WIDTH, HIDDEN, 1), seed=seed))
         scores = []
         for phase, context in enumerate((0, 1, 0)):

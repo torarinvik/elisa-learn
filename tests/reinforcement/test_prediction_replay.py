@@ -1,11 +1,14 @@
 """GPU replay keeps compact targets while preserving masked predictive updates."""
 
+from __future__ import annotations
+
 import unittest
 from array import array
 from copy import copy
 from gc import collect
 from math import sin
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 from weakref import ref
 
@@ -14,12 +17,18 @@ from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_learn import SuccessorPredictor, SuccessorReplay
 from elisa_learn._gpu_training import _prediction_replay
 
-TIMING = {"dt": 0.125, "tau_m": 0.625, "tau_r": 0.375}
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from elisa_learn import ReplayBatches
+    from elisa_learn._types import Dynamics, Floats
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.625, "tau_r": 0.375}
 BATCH, EXAMPLES, WIDTH, ACTIONS, FEATURES = 3, 7, 4, 5, 3
 BATCHES = ((0, 1, 1), (3, 2, 5), (6, 4, 2), (0, 4, 2), (3, 3, 5))
 
 
-def data(steps):
+def data(steps: int) -> tuple[list[list[list[float]]], list[list[int | None]], list[list[list[float]]]]:
     frames = [[[sin(example + time / 4 + feature) for feature in range(WIDTH)] for time in range(steps)]
               for example in range(EXAMPLES)]
     actions = [[(example + time) % ACTIONS if time == steps - 1 or (time + example) % 7 == 0 else None
@@ -29,21 +38,21 @@ def data(steps):
     return frames, actions, outcomes
 
 
-def sampled(values, numbers, steps):
+def sampled(values: list[list[Any]], numbers: tuple[int, ...], steps: int) -> list[list[Any]]:
     return [[values[example][time] for example in numbers] for time in range(steps)]
 
 
-def predictor(batch=BATCH):
+def predictor(batch: int = BATCH) -> SuccessorPredictor:
     return SuccessorPredictor(batch, WIDTH, (8, 5), ACTIONS, FEATURES, seed=29, device=BLOCK_DEVICE, **TIMING)
 
 
 class ReplaySchedule(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.model = SuccessorPredictor(BATCH, WIDTH, (8, 5), ACTIONS, FEATURES, seed=29, device="cpu", **TIMING)
         self.observed = array("I", [2, 1, 0, 4, 0, 5, 3])
         self.replay = SuccessorReplay("cpu", (EXAMPLES, 5, WIDTH, FEATURES), ACTIONS, None, (), self.observed)
 
-    def test_repeated_examples_masks_and_submission_storage(self):
+    def test_repeated_examples_masks_and_submission_storage(self) -> None:
         packed = array("I", (n for row in BATCHES for n in row))
         rows = memoryview(packed).cast("B").cast("I", (len(BATCHES), BATCH))
         checked = self.model.replay_batches(self.replay, rows)
@@ -60,7 +69,7 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(actual, [n for row in BATCHES for n in row])
         self.assertIsNot(self.model.replay_batches(self.replay, rows), checked)
 
-    def test_partitions_lend_one_owned_index_buffer_at_the_correct_offsets(self):
+    def test_partitions_lend_one_owned_index_buffer_at_the_correct_offsets(self) -> None:
         self.replay._kept = SimpleNamespace(address=1), SimpleNamespace(address=2)
         for immutable in (False, True):
             packed = array("I", (n for row in BATCHES for n in row))
@@ -80,8 +89,8 @@ class ReplaySchedule(unittest.TestCase):
             self.assertIs(checked._chunks(len(BATCHES)), checked._chunks(len(BATCHES) + 1))
             self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
 
-    def test_iterator_can_reuse_its_row_and_immutable_storage_can_be_shared(self):
-        def rows():
+    def test_iterator_can_reuse_its_row_and_immutable_storage_can_be_shared(self) -> None:
+        def rows() -> Iterator[list[int]]:
             scratch = []
             for row in BATCHES:
                 scratch[:] = row
@@ -104,7 +113,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIsNot(self.model.replay_batches(self.replay, mutable), changed)
         self.assertEqual(len(single), 1)
 
-    def test_immutable_cache_requires_exact_length_for_borrowed_schedules(self):
+    def test_immutable_cache_requires_exact_length_for_borrowed_schedules(self) -> None:
         packed = array("I", (n for row in BATCHES for n in row))
         raw = packed.tobytes()
         mutable = memoryview(packed).cast("B").cast("I", (len(BATCHES), BATCH))
@@ -117,11 +126,12 @@ class ReplaySchedule(unittest.TestCase):
             self.assertIsNot(checked, cached)
             self.assertEqual(len(checked), incoming)
 
-    def _schedule(self, row, blocks=1, owner=bytearray):
+    def _schedule(self, row: list[int], blocks: int = 1,
+                  owner: type[bytearray] | type[bytes] = bytearray) -> ReplayBatches:
         rows = memoryview(owner(array("I", row) * blocks)).cast("I", (blocks, BATCH))
         return self.model.replay_batches(self.replay, rows)
 
-    def test_retained_submission_keeps_its_schedule_indices(self):
+    def test_retained_submission_keeps_its_schedule_indices(self) -> None:
         self.replay._kept = SimpleNamespace(address=1), SimpleNamespace(address=2)
         source = self._schedule([0] * BATCH, 2)._chunks(2)[0][1].rest(1)
         self._schedule([1] * BATCH, 2)
@@ -132,7 +142,7 @@ class ReplaySchedule(unittest.TestCase):
         self._schedule([5] * BATCH, 2)
         self.assertEqual(list(indices), [0] * BATCH)
 
-    def test_only_released_schedules_lend_their_storage(self):
+    def test_only_released_schedules_lend_their_storage(self) -> None:
         retained = copy(self._schedule([0] * BATCH))
         first_scales = list(retained._scales)
         second = self._schedule([1] * BATCH)
@@ -153,7 +163,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIs(self._schedule([5] * BATCH), fourth)
 
     @patch.object(_prediction_replay, "_SCRATCH_VALUES", 2)  # Only one double fits.
-    def test_spare_limit_counts_only_buffers_returned_to_the_pool(self):
+    def test_spare_limit_counts_only_buffers_returned_to_the_pool(self) -> None:
         for owner in (bytes, bytearray):
             first = self._schedule([0] * BATCH, owner=owner)
             scales, indices = first._scales, first._numbers
@@ -163,19 +173,19 @@ class ReplaySchedule(unittest.TestCase):
             self.assertIs(third._scales, scales)
             self.assertIsNot(third._numbers.obj, indices.obj)
 
-    def test_spare_snapshot_requires_the_same_number_of_indices(self):
+    def test_spare_snapshot_requires_the_same_number_of_indices(self) -> None:
         for blocks in (4, 2, 1, 3, 5):
             checked = self._schedule([0, 1, 3], blocks)
             self.assertEqual(list(checked._numbers), [0, 1, 3] * blocks)
             self.assertEqual(len(checked._scales), blocks)
             del checked
 
-    def test_stream_snapshots_indices_before_advancing(self):
+    def test_stream_snapshots_indices_before_advancing(self) -> None:
         class Selection:
-            def __index__(self):
+            def __index__(self) -> int:
                 return self.number
 
-        def rows():
+        def rows() -> Iterator[list[Any]]:
             item = Selection()
             for item.number in (0, 1, 3):
                 yield [item] * BATCH
@@ -183,8 +193,8 @@ class ReplaySchedule(unittest.TestCase):
         checked = self.model.replay_batches(self.replay, rows())
         self.assertEqual(list(checked._numbers), [0] * BATCH + [1] * BATCH + [3] * BATCH)
 
-    def test_stream_can_release_and_resize_between_rows(self):
-        def rows():
+    def test_stream_can_release_and_resize_between_rows(self) -> None:
+        def rows() -> Iterator[memoryview[int]]:
             scratch = array("I")
             for row in BATCHES:
                 scratch.extend(row)
@@ -198,8 +208,8 @@ class ReplaySchedule(unittest.TestCase):
             self.model.replay_batches(self.replay, [array("i", [0, 1, -1])])
         self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
 
-    def test_stream_checks_actual_row_width_before_requesting_another(self):
-        def rows():
+    def test_stream_checks_actual_row_width_before_requesting_another(self) -> None:
+        def rows() -> Iterator[Iterator[int]]:
             yield iter(BATCHES[0])
             yield iter(BATCHES[1][:-1])
             self.fail("consumed a row after a shape error")
@@ -207,7 +217,7 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expects shape"):
             self.model.replay_batches(self.replay, rows())
 
-    def test_snapshot_cache_distinguishes_batch_boundaries_and_mutable_owners(self):
+    def test_snapshot_cache_distinguishes_batch_boundaries_and_mutable_owners(self) -> None:
         packed = array("I", [0, 1, 2, 3, 4, 5])
         data = memoryview(packed).cast("B").toreadonly()
         rows = data.cast("I", (2, 3))
@@ -222,14 +232,14 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(checked._numbers[0], 0)
         self.assertIsNot(other.replay_batches(self.replay, data.cast("I", (3, 2))), pairs)
 
-    def test_invalid_schedule_leaves_cached_batches_usable(self):
+    def test_invalid_schedule_leaves_cached_batches_usable(self) -> None:
         checked = self.model.replay_batches(self.replay, BATCHES)
         for row, error in (((4, 2, 2), "each replay batch"), ((1, 2, EXAMPLES), "from 0")):
             with self.assertRaisesRegex(ValueError, error):
                 self.model.replay_batches(self.replay, BATCHES + (row,))
             self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
 
-    def test_composed_width_and_immutable_slice(self):
+    def test_composed_width_and_immutable_slice(self) -> None:
         catalog = ((1., 0.),) * ACTIONS
         replay = SuccessorReplay("cpu", self.replay.shape, ACTIONS, catalog, (), self.observed)
         data = array("I", [6, 6, 6, 0, 1, 1]).tobytes()
@@ -237,7 +247,7 @@ class ReplaySchedule(unittest.TestCase):
         checked = self.model.replay_batches(replay, rows)
         self.assertEqual(list(checked._scales), [5 * BATCH * (FEATURES + 2) / (4 * FEATURES)])
 
-    def test_wide_contiguous_schedules_use_native_index_staging(self):
+    def test_wide_contiguous_schedules_use_native_index_staging(self) -> None:
         from elisa_learn import _cpu
         from elisa_learn._gpu_training._examples import _numbers
 
@@ -260,7 +270,7 @@ class ReplaySchedule(unittest.TestCase):
                 self.assertIs(self.replay._checked, reference)
             self.assertEqual(list(reference._numbers), [n for row in BATCHES for n in row])
 
-    def test_wide_schedule_cache_requires_the_same_number_of_examples(self):
+    def test_wide_schedule_cache_requires_the_same_number_of_examples(self) -> None:
         short = self.model.replay_batches(self.replay, [[0] * BATCH])
         values = array("q", [0]) * (4 * BATCH)
         rows = memoryview(values).cast("B").cast("q", (4, BATCH))
@@ -274,14 +284,14 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIs(self.replay._checked, checked)
         self.assertEqual(list(checked._numbers), [0] * (4 * BATCH))
 
-    def test_direct_schedule_checks_supplied_counts(self):
+    def test_direct_schedule_checks_supplied_counts(self) -> None:
         numbers = array("I", BATCHES[0])
         checked = _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [4]))
         self.assertEqual(list(checked._scales), [5 * BATCH * ACTIONS / 4])
         with self.assertRaisesRegex(ValueError, "observation counts"):
             _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [3]))
 
-    def test_native_target_validation_precedes_all_writes(self):
+    def test_native_target_validation_precedes_all_writes(self) -> None:
         from elisa_learn import _cpu
 
         for catalog in (array("f"), array("f", [1, 2, 3, 4])):
@@ -303,7 +313,7 @@ class ReplaySchedule(unittest.TestCase):
                 self.assertEqual(published, [])
                 self.assertEqual(list(counts), [7])
 
-    def test_fresh_replay_initializes_every_byte_before_publication(self):
+    def test_fresh_replay_initializes_every_byte_before_publication(self) -> None:
         from elisa_learn import _cpu
 
         for catalog in (array("f"), array("f", [1, 2, 3, 4])):
@@ -323,7 +333,7 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(published, [expected.tobytes()])
             self.assertEqual(observed, counts)
 
-    def test_replay_shape_guards_stop_before_zero_divisors(self):
+    def test_replay_shape_guards_stop_before_zero_divisors(self) -> None:
         from elisa_learn import _cpu
 
         for actions, choices, counts in (([], 1, [7]), ([1], 0, [7]), ([1], 1, [])):
@@ -335,10 +345,10 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(list(observed), counts)
             self.assertEqual(list(packed), [-1] * 3)
 
-    def test_action_rows_stop_at_the_first_wrong_width(self):
+    def test_action_rows_stop_at_the_first_wrong_width(self) -> None:
         args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, array("f")
 
-        def rows(last):
+        def rows(last: tuple[int | None, ...]) -> Iterator[Iterator[int | None]]:
             yield iter((None, 1))
             yield iter(last)
             self.fail("consumed another row after invalid action width")
@@ -347,7 +357,7 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one executed action"):
                 _prediction_replay._compact_targets(rows(last), *args)
 
-    def test_keep_replay_borrows_immutable_float_histories(self):
+    def test_keep_replay_borrows_immutable_float_histories(self) -> None:
         from ctypes import string_at
 
         from elisa_learn._gpu_training._native import _view
@@ -359,7 +369,7 @@ class ReplaySchedule(unittest.TestCase):
         targets = memoryview(features).cast("f", (1, 2, FEATURES))
         uploaded = []
 
-        def keep(values):
+        def keep(values: Floats) -> object:
             view, owner = _view(values)
             uploaded.append((values, string_at(view.data, 4 * view.len)))
             return owner
@@ -373,7 +383,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIs(prepare.call_args.args[1].obj, features)
         self.assertEqual(list(replay._observed), [2])
 
-    def test_keep_replay_snapshots_mutable_owners_before_action_callbacks(self):
+    def test_keep_replay_snapshots_mutable_owners_before_action_callbacks(self) -> None:
         observations = array("f", range(2 * WIDTH))
         features = array("f", range(2 * FEATURES))
         original = observations.tobytes()
@@ -381,7 +391,7 @@ class ReplaySchedule(unittest.TestCase):
         targets = memoryview(features).cast("B").cast("f", (1, 2, FEATURES)).toreadonly()
 
         class ChangingIndex:
-            def __index__(self):
+            def __index__(self) -> int:
                 observations[0] = -99.
                 features[0] = -99.
                 return 0
@@ -394,21 +404,21 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(replay._kept, expected._kept)
         self.assertEqual(replay._kept[0], original)
 
-    def test_reentrant_replay_uses_independent_mutable_snapshots(self):
+    def test_reentrant_replay_uses_independent_mutable_snapshots(self) -> None:
         observations = array("f", range(2 * WIDTH))
         features = array("f", range(2 * FEATURES))
         frames = memoryview(observations).cast("B").cast("f", (1, 2, WIDTH))
         targets = memoryview(features).cast("B").cast("f", (1, 2, FEATURES))
         observed = []
 
-        def keep(values):
+        def keep(values: memoryview[float]) -> bytes:
             observed.append(values.obj)
             return values.tobytes()
 
         model = self.model
 
         class ReentrantIndex:
-            def __index__(self):
+            def __index__(self) -> int:
                 observations[0] = -9.
                 features[0] = -8.
                 model.keep_replay(frames, [[0, 1]], targets)
@@ -428,7 +438,7 @@ class ReplaySchedule(unittest.TestCase):
             model.keep_replay(frames, [[0, 1]], targets)
         self.assertFalse(hasattr(model, "_replay_input_staging"))
 
-    def test_native_replay_input_copy_rejects_aliasing_and_wrong_length(self):
+    def test_native_replay_input_copy_rejects_aliasing_and_wrong_length(self) -> None:
         from elisa_learn import _cpu
 
         values = bytearray(range(8))
@@ -441,7 +451,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertTrue(_cpu.copy_replay_input(view, target))
         self.assertEqual(target, values)
 
-    def test_strided_replay_snapshots_keep_logical_order(self):
+    def test_strided_replay_snapshots_keep_logical_order(self) -> None:
         from elisa_learn import _cpu
 
         physical = array("f", range(3 * 2 * WIDTH))
@@ -450,7 +460,7 @@ class ReplaySchedule(unittest.TestCase):
         original = frames.tobytes()
         uploaded = []
 
-        def keep(values):
+        def keep(values: memoryview[float]) -> bytes:
             uploaded.append(values)
             return values.tobytes()
 
@@ -470,7 +480,7 @@ class ReplaySchedule(unittest.TestCase):
         physical[-1] = -99.
         self.assertEqual(uploaded[0].tobytes(), original)
 
-    def test_native_slab_snapshot_releases_the_buffer_and_rejects_other_shapes(self):
+    def test_native_slab_snapshot_releases_the_buffer_and_rejects_other_shapes(self) -> None:
         from elisa_learn import _cpu
 
         values = array("f", range(48))
@@ -485,11 +495,11 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(published, [])
         values.append(48.)
 
-    def test_replay_rejects_partial_coefficient_rows(self):
+    def test_replay_rejects_partial_coefficient_rows(self) -> None:
         with self.assertRaisesRegex(ValueError, "one row per action"):
             _prediction_replay._compact_targets([[0]], array("f", [1]), 1, 1, 1, 2, array("f", [1, 2, 3]))
 
-    def test_replay_staging_reuses_a_typed_prefix_without_truncating_capacity(self):
+    def test_replay_staging_reuses_a_typed_prefix_without_truncating_capacity(self) -> None:
         features = array("f", [1, 2, 3, 4])
         for catalog in (array("f"), array("f", [1, 2, 3, 4])):
             args = features, 2, 2, 1, 2, catalog
@@ -505,7 +515,7 @@ class ReplaySchedule(unittest.TestCase):
             self.assertIs(full, staging)
             self.assertEqual(full.tobytes(), original)
 
-    def test_encoded_action_layouts_and_masked_features(self):
+    def test_encoded_action_layouts_and_masked_features(self) -> None:
         features = array("f", [1, float("nan"), 3, 4])
         codes = memoryview(array("I", [2, 0, 1, 2])).cast("B").cast("I", (2, 2))
         for catalog in (array("f"), array("f", [1, 2, 3, 4])):
@@ -530,7 +540,7 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaises(ValueError):
             _prediction_replay._compact_targets(codes[0:1], *args, encoded_actions=True)
 
-    def test_replay_loss_normalization_widens_before_multiplication(self):
+    def test_replay_loss_normalization_widens_before_multiplication(self) -> None:
         from elisa_learn import _cpu
 
         raw = array("f", [0.125, 1.1, 3e38, 0.0])
@@ -542,7 +552,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertTrue(_cpu.replay_losses(raw, scales, output))
         self.assertEqual(list(output), [loss * scale for loss, scale in zip(raw, scales)])
 
-    def test_native_snapshot_rejects_invalid_schedules_without_publishing_scales(self):
+    def test_native_snapshot_rejects_invalid_schedules_without_publishing_scales(self) -> None:
         from elisa_learn import _cpu
 
         scales = array("d", [-1, -1])
@@ -558,7 +568,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(output, numbers)
         self.assertEqual(list(scales), [20 / 6, 20 / 8])
 
-    def test_rejected_mutable_schedule_preserves_the_cached_snapshot(self):
+    def test_rejected_mutable_schedule_preserves_the_cached_snapshot(self) -> None:
         source = array("I", [0, 1, 2, 2, 4, 3])
         rows = memoryview(source).cast("B").cast("I", (2, BATCH))
         checked = self.model.replay_batches(self.replay, rows)
@@ -570,7 +580,7 @@ class ReplaySchedule(unittest.TestCase):
         source[-1] = 3
         self.assertIs(self.model.replay_batches(self.replay, rows), checked)
 
-    def test_native_invalid_late_entries_do_not_write_a_prefix(self):
+    def test_native_invalid_late_entries_do_not_write_a_prefix(self) -> None:
         from elisa_learn import _cpu
 
         scales = array("d", [-1, -1])
@@ -587,7 +597,7 @@ class ReplaySchedule(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class PredictiveReplay(unittest.TestCase):
-    def test_upload_reuses_only_host_storage(self):
+    def test_upload_reuses_only_host_storage(self) -> None:
         model, reference = predictor(), predictor()
         frames, actions, targets = data(5)
         codes = array("I", (0 if a is None else a + 1 for row in actions for a in row))
@@ -606,7 +616,7 @@ class PredictiveReplay(unittest.TestCase):
         self.assertEqual(model.train_replay(first, BATCHES, eta=0.02),
                          reference.train_replay(other, BATCHES, eta=0.02))
 
-    def test_replay_matches_fresh_batches_and_reuses_kept_storage(self):
+    def test_replay_matches_fresh_batches_and_reuses_kept_storage(self) -> None:
         for steps in (5, 65):
             for optimizer in ("sgd", "adam"):
                 with self.subTest(steps=steps, optimizer=optimizer):
@@ -642,7 +652,7 @@ class PredictiveReplay(unittest.TestCase):
                                 for value, expected_value in zip(current.get(field, ()), reference.get(field, ())):
                                     self.assertAlmostEqual(value, expected_value, places=6, msg=field)
 
-    def test_a_repeated_schedule_is_checked_once_and_holds_nothing_alive(self):
+    def test_a_repeated_schedule_is_checked_once_and_holds_nothing_alive(self) -> None:
         model = predictor()
         replay = model.keep_replay(*data(5))
         checked = model.replay_batches(replay, BATCHES)
@@ -657,7 +667,7 @@ class PredictiveReplay(unittest.TestCase):
         self.assertIsNone(network())
         self.assertEqual(len(checked), len(BATCHES))
 
-    def test_empty_batch_rejected_before_any_gpu_update(self):
+    def test_empty_batch_rejected_before_any_gpu_update(self) -> None:
         model = predictor()
         frames, actions, targets = data(3)
         actions[-1] = [None] * 3

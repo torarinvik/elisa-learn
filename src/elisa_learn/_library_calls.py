@@ -26,12 +26,12 @@ _BRIEF: Final = 0.1
 _FIRST_PIECE: Final = 16
 
 
-def quick(name: str) -> Any:
+def quick(name: str) -> Callable[..., int]:
     """The library's function `elisa_learn_{name}`, which answers a status, for arguments made here."""
     return library()[f"elisa_learn_{name}"]
 
 
-def lend(values: array[Any] | memoryview) -> tuple[Any, Any]:
+def lend(values: array[Any] | memoryview[Any]) -> tuple[Any, Any]:
     """The address of a flat, contiguous buffer and its length, for as long as the result is kept.
 
     The caller has checked the type of its values. A read-only buffer is lent too, for functions that only read it.

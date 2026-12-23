@@ -1,12 +1,16 @@
 """Learning how reward may turn out, and choosing by the outcomes that count."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import Any
 import unittest
 
 from elisa_learn import MultilayerGLE, QuantileCritic
 
 
-def network(*widths, batch=16, seed=1, **options):
+def network(*widths: int, batch: int = 16, seed: int = 1, **options: Any) -> MultilayerGLE:
     return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
 
 
@@ -14,10 +18,10 @@ class Gamble:
     """One action pays one for certain; the other pays three, or with one chance in five loses four."""
 
     @staticmethod
-    def pay(action, generator):
+    def pay(action: int, generator: Random) -> float:
         return 1.0 if action == 0 else (3.0 if generator.random() < 0.8 else -4.0)
 
-    def learn(self, **options):
+    def learn(self, **options: Any) -> tuple[QuantileCritic, float]:
         generator = Random(1)
         critic = QuantileCritic(network(1, 20), actions=2, optimizer="adam", slow_rate=0.1, knee=0.1, **options)
         ones = array("f", [1.0]) * 16
@@ -29,7 +33,7 @@ class Gamble:
 
 
 class OutcomeTests(unittest.TestCase):
-    def test_how_careful_decides_what_to_do(self):
+    def test_how_careful_decides_what_to_do(self) -> None:
         critic, loss = Gamble().learn()
         safe, risky = critic.quantiles([1.0]).tolist()[0]
         self.assertAlmostEqual(sum(safe) / 10, 1.0, delta=0.1)
@@ -46,18 +50,19 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(list(critic.choose([1.0, 1.0])), [1, 1])
         self.assertGreater(loss, 0.0)
 
-    def test_exploring_tries_everything(self):
+    def test_exploring_tries_everything(self) -> None:
         critic = QuantileCritic(network(1, 6), actions=3)
         self.assertEqual(set(critic.choose([1.0] * 200, explore=1.0)), {0, 1, 2})
         self.assertEqual(len(set(critic.choose([1.0] * 200))), 1)
 
-    def test_batches_learn_what_calls_one_after_another_do(self):
+    def test_batches_learn_what_calls_one_after_another_do(self) -> None:
         generator = Random(3)
         rows, inputs = 48, 2
         before, after = (array("f", (generator.gauss(0, 1) for _ in range(rows * inputs))) for _ in range(2))
         taken = array("I", (generator.randrange(3) for _ in range(rows)))
         rewards = array("f", (generator.gauss(0, 1) for _ in range(rows)))
         ended, elapsed = array("I", (generator.random() < 0.3 for _ in range(rows))), array("f", [1.0, 2.0]) * (rows // 2)
+        options: dict[str, Any]
         for options in ({}, {"optimizer": "adam", "weight_decay": 0.01}):
             together, apart = (QuantileCritic(network(inputs, 5, 12), actions=3, slow_rate=0.2, **options) for _ in range(2))
             mean = together.learn(0.05, before, taken, rewards, after, ended=ended, elapsed=elapsed, batches=3)
@@ -70,7 +75,7 @@ class OutcomeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             together.learn(0.05, before, taken, rewards, after, batches=5)
 
-    def test_bad_arguments_are_refused(self):
+    def test_bad_arguments_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "quantiles"):
             QuantileCritic(network(1, 5), actions=2)
         with self.assertRaisesRegex(ValueError, "range"):
@@ -85,7 +90,8 @@ class OutcomeTests(unittest.TestCase):
 class ChainTests(unittest.TestCase):
     """Three places in a row; the last step pays three or nothing, and gamma and time make it worth less before."""
 
-    def transitions(self, generator, count=48):
+    def transitions(self, generator: Random,
+                    count: int = 48) -> tuple[array[float], array[int], array[float], array[float], dict[str, Any]]:
         observations, rewards, following, ended, elapsed = array("f"), array("f"), array("f"), [], []
         for _ in range(count):
             place = generator.randrange(3)
@@ -96,10 +102,11 @@ class ChainTests(unittest.TestCase):
             elapsed.append(2.0 if place == 0 else 1.0)
         return observations, array("I", [0] * count), rewards, following, dict(ended=ended, elapsed=elapsed)
 
-    def test_what_may_come_later_spreads_back_to_now(self):
+    def test_what_may_come_later_spreads_back_to_now(self) -> None:
         generator = Random(2)
         critic = QuantileCritic(network(3, 8, batch=48), gamma=0.5, optimizer="adam", slow_rate=0.05, knee=0.1)
         for _ in range(3000):
+            options: dict[str, Any]
             *transition, options = self.transitions(generator)
             critic.learn(0.01, *transition, **options)
         for place, most in enumerate((0.375, 1.5, 3.0)):
@@ -107,7 +114,7 @@ class ChainTests(unittest.TestCase):
             self.assertAlmostEqual(low, 0.0, delta=0.15 * most + 0.02)
             self.assertAlmostEqual(high, most, delta=0.15 * most + 0.02)
 
-    def test_the_next_action_may_be_given(self):
+    def test_the_next_action_may_be_given(self) -> None:
         """What follows is judged by the action that was taken there, not by the best."""
         ones, found = array("f", [1.0]) * 16, []
         for then in (None, [0] * 16):

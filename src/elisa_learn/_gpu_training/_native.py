@@ -4,23 +4,35 @@ host memory crosses into it. `_signatures` gives the entry points their C signat
 A device is a backend's name, for its default device, or the name and the
 number of one of its devices, such as "cuda:1".
 """
+
+from __future__ import annotations
+
 import atexit
 from ctypes import (CDLL, Structure, addressof, byref, c_char_p, c_float, c_size_t, c_uint, c_void_p, cast,
                     create_string_buffer)
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING, Union
 
 from .._devices import _device_kind, _device_number
 from ._signatures import _declare, _declare_blocks
 
+if TYPE_CHECKING:
+    from ctypes import Array
+
+    from .._types import Device, Floats
+
+    # What owns the memory that a backend reads, None where it reads nothing.
+    Owner = Union[c_char_p, Array[c_float], None]
+
 # Each backend's library, loaded once, by the backend's name.
-_LIBRARIES = {}
+_LIBRARIES: dict[str, tuple[CDLL, Path]] = {}
 # Each device's library, and its kernels compiled once where the backend shares them, for every trainer of the process.
-_BACKENDS = {}
+_BACKENDS: dict[str, tuple[CDLL, Path, int | None]] = {}
 _BACKENDS_LOCK = Lock()
 
 
-def _kernel_source(kind, library):
+def _kernel_source(kind: str, library: Path) -> bytes:
     """The kernels shipped beside the backend library: source Metal compiles, PTX the CUDA driver
     compiles, or a code object HIP loads as it is."""
     if kind == "metal":
@@ -34,13 +46,13 @@ def _kernel_source(kind, library):
 _BLOCK_KERNELS = {"cuda": "_cuda_block_kernels.ptx", "rocm": "_rocm_block_kernels.hsaco"}
 
 
-def _block_kernels(kind, library):
+def _block_kernels(kind: str, library: Path) -> bytes | None:
     """The compiled block kernels shipped beside a CUDA or ROCm backend library, or None where they were not built."""
     path = library.with_name(_BLOCK_KERNELS[kind]) if kind in _BLOCK_KERNELS else None
     return path.read_bytes() if path is not None and path.exists() else None
 
 
-def _backend(device):
+def _backend(device: Device) -> tuple[CDLL, Path, int | None]:
     """The loaded library of `device`'s backend, the path it was loaded from, and the kernels compiled once for
     `device`, or None where each trainer compiles its own."""
     with _BACKENDS_LOCK:
@@ -53,7 +65,7 @@ def _backend(device):
         return _BACKENDS[device]
 
 
-def _library(kind):
+def _library(kind: str) -> tuple[CDLL, Path]:
     """The library of backend `kind`, loaded and declared once, and the path it lies at."""
     if kind not in _LIBRARIES:
         extension = ".dylib" if kind == "metal" else ".so"
@@ -70,7 +82,7 @@ def _library(kind):
     return _LIBRARIES[kind]
 
 
-def _compiled(native, library, kind, number):
+def _compiled(native: CDLL, library: Path, kind: str, number: int | None) -> int | None:
     """The kernels compiled once for device `number` of backend `kind`, its default where `number` is None, for its
     trainers to share; None where the backend compiles them for each trainer."""
     if not hasattr(native, "elisa_gpu_compile"):
@@ -90,7 +102,7 @@ def _compiled(native, library, kind, number):
     return compiled
 
 
-def _check_number(native, kind, number):
+def _check_number(native: CDLL, kind: str, number: int) -> None:
     """Refuse device `number` where backend `kind` has no device of that number."""
     if not hasattr(native, "elisa_gpu_device_count"):
         raise RuntimeError(f"this {kind} backend was built before devices could be chosen by number; run make {kind}")
@@ -102,7 +114,7 @@ def _check_number(native, kind, number):
                            f"{named}")
 
 
-def _device_count(native):
+def _device_count(native: CDLL) -> int:
     """How many devices a loaded backend sees."""
     count, error = c_uint(), create_string_buffer(1024)
     if not native.elisa_gpu_device_count(byref(count), error, len(error)):
@@ -110,7 +122,7 @@ def _device_count(native):
     return count.value
 
 
-def device_count(kind):
+def device_count(kind: str) -> int:
     """How many devices backend `kind` sees on this machine: none where it is not built or cannot load."""
     try:
         native, _ = _library(kind)
@@ -125,7 +137,7 @@ class _View(Structure):
     _fields_ = [("data", c_void_p), ("len", c_size_t)]
 
 
-def _view(values):
+def _view(values: Floats | Array[c_uint] | None) -> tuple[_View, Owner]:
     """A view of `values` for the backend, and the ctypes object that owns the memory it points at, which must
     stay alive until the call that reads the view returns. None or no values give an empty view."""
     if values is None or not len(values):
@@ -134,14 +146,14 @@ def _view(values):
     return _View(_address(owner), len(values)), owner
 
 
-def _address(owner):
+def _address(owner: Owner) -> int | None:
     """The address of the memory a ctypes object from `_pointer` reads, or zero for none."""
     if owner is None:
         return 0
     return cast(owner, c_void_p).value if isinstance(owner, c_char_p) else addressof(owner)
 
 
-def _pointer(values):
+def _pointer(values: Floats | Array[c_uint]) -> Owner:
     """A ctypes object that reads `values` in place, or a copy where they are read-only; None for no values."""
     if not len(values):
         return None

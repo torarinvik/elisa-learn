@@ -7,6 +7,9 @@ that comes and goes on a shared host falls on all of them alike. Wall time is pe
 is what the device spent on the chunk, from the library's metrics or from CUDA events around
 PyTorch's. Each case ends with how far PyTorch's weights moved from the library's.
 """
+
+from __future__ import annotations
+
 import argparse
 from array import array
 import os
@@ -14,13 +17,19 @@ import platform
 from random import Random
 from statistics import median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 import torch
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 from benchmarks.torch_reference import Settings, TorchGLE
 
-DYNAMICS = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4)
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from elisa_learn._types import Checkpoint, Device
+
+DYNAMICS: dict[str, Any] = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4)
 OPTIMIZERS = {"plain": {}, "momentum": dict(momentum=.9), "adam": dict(optimizer="adam")}
 # The single networks of benchmarks/devices.py and the populations of benchmarks/population.py.
 DENSE = ((2, (2, 3, 1), 128), (32, (256, 384, 64), 32), (128, (512, 768, 128), 12))
@@ -29,12 +38,12 @@ POPULATIONS = ((16, (8, 16, 4), 64), (100, (1, 8, 8, 8, 8, 8, 8, 10), 32))
 NETWORK_COUNTS = (1, 4, 16, 64, 256)
 
 
-def network(random, batch, widths):
+def network(random: Random, batch: int, widths: Sequence[int]) -> MultilayerGLE:
     return MultilayerGLE(DenseGLE(batch, width, outputs, [random.uniform(-.05, .05) for _ in range(width * outputs)])
                          for width, outputs in zip(widths, widths[1:]))
 
 
-def chunk(random, shape, scale):
+def chunk(random: Random, shape: tuple[int, ...], scale: float) -> memoryview[float]:
     count = 1
     for size in shape:
         count *= size
@@ -45,7 +54,8 @@ def chunk(random, shape, scale):
 class Library:
     """The library on one device: one network, or a population when `networks` is given."""
 
-    def __init__(self, checkpoints, device, inputs, targets, options, population):
+    def __init__(self, checkpoints: list[Checkpoint], device: Device, inputs: memoryview[float],
+                 targets: memoryview[float], options: dict[str, Any], population: bool) -> None:
         self.population = population
         self.options = dict(options) if population else dict(options, vectorized=device == "cpu")
         self.model = (GLEPopulation.from_state_dicts(checkpoints, device=device) if population
@@ -54,21 +64,22 @@ class Library:
         self.inputs, self.targets = self.model.to_device(inputs, targets) if population else (inputs.cast("B").cast(
             "f", inputs.shape[1:]), targets.cast("B").cast("f", targets.shape[1:]))
 
-    def chunk(self):
+    def chunk(self) -> tuple[float, float | None]:
         started = perf_counter()
         self.model.train(self.inputs, self.targets, **self.options)
         wall = perf_counter() - started
         metrics = self.model.device_metrics
         return wall, None if metrics is None else metrics["seconds"]
 
-    def checkpoints(self):
+    def checkpoints(self) -> list[Checkpoint]:
         return self.model.state_dicts() if self.population else [self.model.state_dict()]
 
 
 class PyTorch:
     """The PyTorch statement of the same step: eager or compiled in `mode`, and on CUDA one graph per chunk if `graphed`."""
 
-    def __init__(self, checkpoints, device, inputs, targets, options, mode, graphed=False):
+    def __init__(self, checkpoints: list[Checkpoint], device: Device, inputs: memoryview[float],
+                 targets: memoryview[float], options: dict[str, Any], mode: str | None, graphed: bool = False) -> None:
         self.device, self.mode = torch.device(device), mode
         self.model = TorchGLE(checkpoints, device=device)
         self.settings = Settings(**options)
@@ -77,7 +88,7 @@ class PyTorch:
         self.replay = (self.model.graphed(self.inputs, self.targets, self.settings, compile_mode=mode)
                        if graphed else None)
 
-    def chunk(self):
+    def chunk(self) -> tuple[float, float | None]:
         on_gpu = self.device.type == "cuda"
         if on_gpu:
             torch.cuda.synchronize()
@@ -95,15 +106,15 @@ class PyTorch:
         return wall, start.elapsed_time(end) / 1000 if on_gpu else None
 
 
-def implementations(device):
+def implementations(device: Device) -> list[tuple[str, str | None, bool]]:
     """Each implementation's name, its PyTorch compile mode, and whether a CUDA graph runs each chunk."""
-    modes = [("torch eager", None, False), ("torch compile", "default", False)]
+    modes: list[tuple[str, str | None, bool]] = [("torch eager", None, False), ("torch compile", "default", False)]
     if device == "cuda":
         modes += [("torch eager cuda graph", None, True), ("torch compile cuda graph", "default", True)]
     return [("library", "library", False)] + modes
 
 
-def largest_difference(library, pytorch):
+def largest_difference(library: Library, pytorch: PyTorch) -> tuple[float, float]:
     """The largest weight or bias difference between the two, absolute and relative to the largest weight."""
     absolute, largest = 0.0, 0.0
     for index, checkpoint in enumerate(library.checkpoints()):
@@ -114,12 +125,13 @@ def largest_difference(library, pytorch):
     return absolute, absolute / largest if largest else 0.0
 
 
-def measure(device, label, networks, batch, widths, steps, optimizer, rounds):
+def measure(device: Device, label: str, networks: int | None, batch: int, widths: Sequence[int], steps: int,
+            optimizer: str, rounds: int) -> None:
     random = Random(177)
     checkpoints = [network(random, batch, widths).state_dict() for _ in range(networks or 1)]
     shape = (networks or 1, steps, batch)
     inputs, targets = chunk(random, (*shape, widths[0]), 1.), chunk(random, (*shape, widths[-1]), .1)
-    options = dict(DYNAMICS, **OPTIMIZERS[optimizer])
+    options: dict[str, Any] = dict(DYNAMICS, **OPTIMIZERS[optimizer])
     contenders = {}
     torch._dynamo.reset()
     for name, mode, graphed in implementations(device):
@@ -152,7 +164,7 @@ def measure(device, label, networks, batch, widths, steps, optimizer, rounds):
                   f"{relative:.2e} of the largest")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("devices", nargs="+", choices=("cpu", "cuda"))
     parser.add_argument("--rounds", type=int, default=5)

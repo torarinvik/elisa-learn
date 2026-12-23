@@ -17,11 +17,13 @@ from ctypes import (
     c_void_p,
 )
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from ctypes import Array
+    from ctypes import _Pointer, Array
+
+    from typing_extensions import Unpack
 
     from .._held_out_score import HeldOutScore
 
@@ -65,6 +67,11 @@ class FitArrays:
         return getattr(self, name)[number * self.everyone:(number + 1) * self.everyone]
 
 
+if TYPE_CHECKING:
+    # The pass, the stage, and the values that `Observation.watch` reads and fills in.
+    Question = tuple[int, int, _Pointer[c_double]]
+
+
 @dataclass
 class Observation:
     """What comes between the passes of a fit.
@@ -75,7 +82,7 @@ class Observation:
     `text` says: 1 for that of a network, 2 for that of a population. The whole fit is kept at `resume`, where it goes on from what is there. `arrays` is there once the fit has begun.
     """
 
-    watch: Callable[[int, int, Any], int] | None = None
+    watch: Callable[[Unpack[Question]], int] | None = None
     stages: int = 0
     score: HeldOutScore | None = None
     checkpoint: str | os.PathLike[str] | None = None
@@ -90,8 +97,8 @@ class Observation:
 
     def observer(self) -> Observer:
         """The settings as the library takes them. They hold on to the callback."""
-        def called(_: int | None, number: int, stage: int, values: Any, count: int) -> int:
-            return self.watch(number, stage, values)
+        def called(_: int | None, number: int, stage: int, values: _Pointer[c_double], count: int) -> int:
+            return self.watch(number, stage, values)  # type: ignore[misc]  # it has `stages`, for which `watch` answers
 
         kept, floor, hold, measure = (0, 0.0, 1, 0) if self.score is None else self.score.settings()
         return Observer(watch=_WATCH(called) if self.stages else _WATCH(), network_path=_name(self.checkpoint),

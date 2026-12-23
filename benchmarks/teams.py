@@ -1,5 +1,7 @@
 """Measure a fixed sparse training workload as the number of available experts grows."""
 
+from __future__ import annotations
+
 import ctypes
 import gc
 import os
@@ -13,6 +15,7 @@ from random import Random
 from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, _cpu
@@ -23,8 +26,15 @@ from elisa_learn.experts import (
     TrainingRoute,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
-def noise(length, seed):
+    from benchmarks._cpu_budget import Budget
+    from elisa_learn._types import Floats
+    from elisa_learn.experts import PackedRouteResult
+
+
+def noise(length: int, seed: int) -> array[float]:
     random = Random(seed)
     return array("f", (random.gauss(0, 1) for _ in range(length)))
 
@@ -36,7 +46,8 @@ ENTRIES = (
 )
 
 
-def check_samples(count, samples, budget, crossings, form=None, name=None):
+def check_samples(count: int, samples: list[tuple[int, int, int]], budget: Budget, crossings: int,
+                  form: tuple[str, str] | None = None, name: str | None = None) -> None:
     """Gate the samples of `count` experts, recorded as `name`, or through the native control `form` names."""
     from benchmarks._cpu_budget import outside_percent
 
@@ -47,7 +58,7 @@ def check_samples(count, samples, budget, crossings, form=None, name=None):
           f"10% {peak <= 10}, 5% {peak <= 5}, 1% {peak <= 1}, {budget.record(name or f'{count} experts', peak, form)}")
 
 
-def flat_name(count):
+def flat_name(count: int) -> str:
     return f"flat packed routes, {count} experts"
 
 
@@ -71,12 +82,12 @@ SUSTAINED_CALLS = 16
 WARM_UP_WINDOWS = 8
 
 
-def preparation_markers(parameters):
+def preparation_markers(parameters: Iterable[str]) -> tuple[str, ...]:
     return (*(f'elisa_pymodule_current_parameter = "{name}";' for name in parameters),
             "if (elisa_pymodule_records_disjoint(")
 
 
-def make_team(count, optimizer="sgd"):
+def make_team(count: int, optimizer: str = "sgd") -> ExpertNetwork:
     experts = [MultilayerGLE.from_widths(4, (3, 4, 2), seed=5 + i) for i in range(count)]
     router = MultilayerGLE.from_widths(4, (3, 5, count), seed=55)
     if optimizer == "momentum":
@@ -84,7 +95,8 @@ def make_team(count, optimizer="sgd"):
     return ExpertNetwork(experts, router, keep=2, optimizer=optimizer)
 
 
-def measure(count, accumulate=False, budget=None, form=None):
+def measure(count: int, accumulate: bool = False, budget: Budget | None = None,
+            form: tuple[str, str] | None = None) -> str:
     samples = []
     team = make_team(count)
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
@@ -124,7 +136,7 @@ def measure(count, accumulate=False, budget=None, form=None):
     return digest.hexdigest()
 
 
-def sequence_digest(team, results, optimizer):
+def sequence_digest(team: ExpertNetwork, results: Sequence[tuple[Floats, Floats | None]], optimizer: str) -> str:
     digest = sha256()
     for answers, below in results:
         digest.update(answers)
@@ -154,7 +166,8 @@ def sequence_digest(team, results, optimizer):
     return digest.hexdigest()
 
 
-def split_sequence(team, inputs, signals, accumulate, optimizer, calls=1):
+def split_sequence(team: ExpertNetwork, inputs: array[float], signals: array[float], accumulate: bool,
+                   optimizer: str, calls: int = 1) -> str:
     results = []
     for _ in range(28 * calls):
         # Interactive answers are live and may be overwritten by the next route.
@@ -168,7 +181,8 @@ def split_sequence(team, inputs, signals, accumulate, optimizer, calls=1):
     return sequence_digest(team, results, optimizer)
 
 
-def route_results(window, packed_routes, accumulate):
+def route_results(window: list[tuple[int, PackedRouteResult | list[tuple[array[float], array[float]]]]],
+                  packed_routes: bool, accumulate: bool) -> list[tuple[Floats, Floats]]:
     """Per-route answers and requested input signals of a window of public calls."""
     results = []
     for count_of_routes, result in window:
@@ -184,12 +198,12 @@ def route_results(window, packed_routes, accumulate):
     return results
 
 
-def edit_selected_expert(team):
+def edit_selected_expert(team: ExpertNetwork) -> None:
     layer = team.experts[team._choice["chosen"][0]].network.layers[0]
     layer.activation = "relu" if layer.activation == "tanh" else "tanh"
 
 
-def replace_selected_moment(team, optimizer, index):
+def replace_selected_moment(team: ExpertNetwork, optimizer: str, index: int) -> None:
     """Move one live buffer to independent storage without changing the training trajectory."""
     layer = team.experts[team._choice["chosen"][0]].network.layers[0]
     name = "second_moment" if optimizer == "adam" and index == 2 else "velocity"
@@ -202,7 +216,8 @@ def replace_selected_moment(team, optimizer, index):
 _RETAINED_ENTRY = "train_retained_routes"
 
 
-def _sequence_entry(optimizer, packed_routes, flat_parameters, retained_parameters):
+def _sequence_entry(optimizer: str, packed_routes: bool, flat_parameters: bool,
+                    retained_parameters: bool) -> str:
     if retained_parameters:
         return _RETAINED_ENTRY
     if flat_parameters:
@@ -210,8 +225,8 @@ def _sequence_entry(optimizer, packed_routes, flat_parameters, retained_paramete
     return (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
 
 
-def measure_sequences(count, accumulate, budget=None, *, optimizer="sgd", flat_parameters=False,
-                      retained_parameters=False, **options):
+def measure_sequences(count: int, accumulate: bool, budget: Budget | None = None, *, optimizer: str = "sgd",
+                      flat_parameters: bool = False, retained_parameters: bool = False, **options: Any) -> str:
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
     stable = flat_parameters or retained_parameters
     before = process_time_ns()
@@ -226,10 +241,11 @@ def measure_sequences(count, accumulate, budget=None, *, optimizer="sgd", flat_p
                                 retained_parameters, **options)
 
 
-def _measure_windows(count, accumulate, team, reference, budget, optimizer, flat_parameters,
-                     retained_parameters, *, binding=None, edit_expert=False, replace_moment=False,
-                     matrix_views=False, packed_routes=False, sustained_calls=SUSTAINED_CALLS,
-                     form=None, name=None):
+def _measure_windows(count: int, accumulate: bool, team: ExpertNetwork, reference: ExpertNetwork, budget: Budget | None,
+                     optimizer: str, flat_parameters: bool, retained_parameters: bool, *,
+                     binding: ctypes.CDLL | None = None, edit_expert: bool = False, replace_moment: bool = False,
+                     matrix_views: bool = False, packed_routes: bool = False, sustained_calls: int = SUSTAINED_CALLS,
+                     form: tuple[str, str] | None = None, name: str | None = None) -> str:
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     stable = flat_parameters or retained_parameters
     calls = sustained_calls if stable else 1
@@ -317,7 +333,7 @@ def _measure_windows(count, accumulate, team, reference, budget, optimizer, flat
     return actual
 
 
-def main():
+def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--accumulate", action="store_true", help="train on two routes per optimizer step")
     parser.add_argument("--sequences", action="store_true", help="check three public calls of 28 updates each")

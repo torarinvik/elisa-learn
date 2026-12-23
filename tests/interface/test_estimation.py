@@ -1,5 +1,7 @@
 """The estimators against the C library, on the same numbers. Run it with `make test-library`."""
 
+from __future__ import annotations
+
 import unittest
 from array import array
 from collections.abc import Iterable
@@ -37,7 +39,7 @@ class Rule(Structure):
     _fields_: ClassVar = [(name, c_double) for name in ("rate", "settle", "slack", "limit", "spike")]
 
 
-def flat(rows: Iterable[Iterable[float]]) -> array:
+def flat(rows: Iterable[Iterable[float]]) -> array[float]:
     return array("d", (value for row in rows for value in row))
 
 
@@ -58,7 +60,7 @@ class EstimationTest(unittest.TestCase):
                 parts.append(value)
         self.assertEqual(getattr(self.library, f"elisa_learn_{name}")(*parts), 0, name)
 
-    def normal(self, count: int, scale: float = 1.0) -> array:
+    def normal(self, count: int, scale: float = 1.0) -> array[float]:
         return array("d", (self.draw.gauss(0, scale) for _ in range(count)))
 
     def shares(self, count: int) -> list[float]:

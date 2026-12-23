@@ -1,10 +1,17 @@
 """Compare TD(0) and TD(lambda) on the same delayed-reward task and seeds."""
+
+from __future__ import annotations
+
 import argparse
+from typing import TYPE_CHECKING
 
 from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Device
 
-def run(seed, trace_decay, episodes, device):
+
+def run(seed: int, trace_decay: float, episodes: int, device: Device) -> float:
     model = MultilayerGLE([DenseGLE(1, 1, 1, [1.0]), DenseGLE(1, 1, 1, [1.0])], device=device)
     agent = ActorCritic(model, 2, dt=0.125, tau_m=0.125, tau_r=0.125, gamma=1.0,
                         actor_learning_rate=0.2, critic_learning_rate=0.05,
@@ -21,7 +28,7 @@ def run(seed, trace_decay, episodes, device):
     return agent.select_action(choice_frames).probabilities[1]
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cpu", "metal", "cuda", "rocm"), default="cpu")
     parser.add_argument("--episodes", type=int, default=20)

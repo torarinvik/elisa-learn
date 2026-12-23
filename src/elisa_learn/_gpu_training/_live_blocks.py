@@ -37,13 +37,16 @@ from ..networks._native_fit import _interruptible
 from ._curvature import DevicePreconditioner
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Callable, Sequence
+    from collections.abc import Callable, Sequence
 
+    from typing_extensions import Buffer
+
+    from .._types import CurvatureSettings
     from ._curvature import Preconditioner
     from ._gpu import BlockPlan as DevicePlan
     from ._gpu import GPUTraining
 
-Losses = TypeVar("Losses")
+Made = TypeVar("Made")
 _UNSOLVED: Final = 20
 # The seconds that a call may keep Ctrl-C waiting.
 _BRIEF: Final = 0.1
@@ -90,7 +93,7 @@ def _followers() -> dict[str, Any]:
 
 
 def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], settings: DevicePlan,
-           newton: dict[str, Any], steps: Preconditioner, counts: LearnerCounts, cancelled: Cancellation | None,
+           newton: CurvatureSettings, steps: Preconditioner, counts: LearnerCounts, cancelled: Cancellation | None,
            rates: array[float] | None = None) -> tuple[LearnerCounts, Callable[[], array[float] | None]]:
     """Take every block of the lessons, and move the curvatures' dampings and probes on.
 
@@ -113,7 +116,7 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
     kept = array("Q", (*counts, not steps.stale, _APART if apart else _BESIDE, first.block))
     # Each network's damping comes first among its values, and is the only one that the host keeps of a device's.
     values = array("d", bytes(8 * gpu.networks)) if apart else steps.values
-    dampings = memoryview(values)[::len(values) // gpu.networks]
+    dampings: memoryview[float] = memoryview(values)[::len(values) // gpu.networks]  # type: ignore[assignment]  # FP64
     for network, curvature in enumerate(steps.curvatures):
         dampings[network] = curvature.damping
     losses = array("d", bytes(8 * gpu.networks * (1 if rates is None else len(rates))))
@@ -134,7 +137,7 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
         gpu._failed = bool(message.value) or status not in (0, _CANCELLED, _DIVERGED, _UNSOLVED)
     for curvature, damping in zip(steps.curvatures, dampings):
         curvature._damped(damping)
-    steps.drawn(kept[1] - counts.folds, kept[5])
+    steps.drawn(kept[1] - counts.folds, bool(kept[5]))
 
     def ended() -> array[float] | None:
         if gpu._failed:
@@ -143,10 +146,10 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
             raise ArithmeticError("Cannot invert the damped curvature of a network")
         return None if status == _CANCELLED else losses
 
-    return LearnerCounts(*kept[:4], bool(kept[4])), ended
+    return LearnerCounts(kept[0], kept[1], kept[2], kept[3], bool(kept[4])), ended
 
 
-def watched(gpu: GPUTraining, steps: int, whole: bool, taken: Callable[[Cancellation | None], Losses]) -> Losses:
+def watched(gpu: GPUTraining, steps: int, whole: bool, taken: Callable[[Cancellation | None], Made]) -> Made:
     """What `taken` returns, which trains for `steps` steps, all in one piece where `whole`.
 
     Ctrl-C ends a long call between its pieces. Python acts on it soon enough after a brief one.
