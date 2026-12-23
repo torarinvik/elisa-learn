@@ -106,7 +106,7 @@ static void corrections_say_what_to_expect(void) {
         REQUIRE(elisa_learn_correction_describe(counts[context], length, HIDDEN, NULL, 0, 0, ACTIONS, 1, ACTIONS) == 0);
         size = elisa_learn_correction_values(counts[context], length);
         REQUIRE(size > 0 && size <= VALUES);
-        corrections[context] = (ElisaLearnCorrection){counts[context], length, values[context], size};
+        corrections[context] = (ElisaLearnCorrection){(void *)counts[context], length, values[context], size};
         REQUIRE(elisa_learn_correction_begin(counts[context], length, values[context], size, 0.01, 0.04, NULL, 0) == 0);
         REQUIRE(elisa_learn_correction_update_wide(counts[context], length, values[context], size, hidden, HIDDEN, rates, ACTIONS, 0, &outcome, 1) == 0);
         REQUIRE(elisa_learn_correction_update_wide(counts[context], length, values[context], size, hidden, HIDDEN, rates, ACTIONS, 1, one, 1) == 0);
