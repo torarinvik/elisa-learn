@@ -1,0 +1,244 @@
+"""
+What C programs call to teach a network from any signals at its output: how much
+better things would have been for a little more of each rate. The compiler writes the
+header `elisa_learn_credit.h`. It is part of the same library as `elisa_learn.elisa`,
+which has the rules for buffers and statuses, and `elisa_learn_networks.elisa` has
+those for networks. What a rule carries from step to step has to be among the moments
+the network was described with.
+
+`run` takes the network over a block of steps, whose rows follow each other within
+a step, and fills `rates` with every layer's, the first layer's at all steps first:
+the last layer's rates end the buffer. `reverse` then adds to `gradients` how fast
+each weight and bias raises the last layer's rates weighted by `signals`, exactly
+and through all the steps. `trace` estimates the same from traces that keep the
+share `decays` of themselves from step to step, one for all neurons or one for each,
+and needs no reversal. `step` moves every weight along the gradients divided by
+`count`, which is most often the number of rows, and clears them. Several blocks may
+add to the gradients first. `elisa_learn_credit_sizes` answers how many floats the
+buffers have.
+
+`elapsed` says how long each step lasts, or is empty where all last `dt`. `gates` says
+how much of each value the layers read, every layer's inputs in turn, for each row or
+once for all, or is empty. `input_signals`, `gate_signals` and `layer_signals` receive
+what the signals ask of the inputs, the gates and all the layers' rates, and each may
+be empty. `signals` is overwritten.
+
+`run_loop` and `reverse_loop` do the same for a network that reads its own outputs: an
+input that is not a number becomes what the output before it was that `partners` names
+for it, counted from 1, or 0 where that is 0. `filled` has a number for each input.
+
+`practise` learns from many examples in rows of `rows` for as many rounds as `losses`
+has room for, and stops after `patience` of them, where that is above 0, without a
+loss that is lower by more than `margin`. The network answers every row on its own.
+`completed` receives how many rounds it took. `follow` moves the weights and biases of
+one network a share of the way to those of another of the same shape.
+
+The rows of a block may be more or fewer than the network's batch where no step
+depends on the one before. Refused arguments change nothing.
+"""
+include "../networks/lending.elisa"
+include "../credit/taught_network.elisa"
+include "../credit/loop.elisa"
+
+# How a step moves the weights, as `ElisaLearnNetworkRule` describes. Backward weights and time constants do not learn here.
+struct ElisaLearnCreditRule layout(c):
+    eta: f64
+    weight_decay: f64
+    # Under Adam, what the first moments decay by.
+    momentum: f64
+    second_decay: f64
+    epsilon: f64
+    nesterov: u32
+    adam: u32
+
+# How a block runs.
+struct ElisaLearnCreditBlock layout(c):
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    steps: u64
+    # How many rows each step has, and 0 for the network's batch.
+    rows: u64
+    # Nonzero to start from rest, and otherwise from where the network is.
+    fresh: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+
+# How `practise` goes about it.
+struct ElisaLearnPractice layout(c):
+    rows: u64
+    # What a step divides its gradient by, and 0 for the network's batch.
+    count: u64
+    seed: u64
+    patience: u64
+    margin: f64
+    # What the targets are compared by: 0 squared errors, 1 a normal distribution, 2 a mixture of them, 3 one choice among many, 4 yes or no for each.
+    aim: u32
+    # How much the aim counts, the least deviation of a distribution, and how much even chances count.
+    weight: f32
+    floor: f32
+    even: f32
+    # How many distributions a mixture has.
+    parts: u32
+    # Nonzero where any of several right choices will do, and where every round takes the examples in a new order.
+    any_right: u32
+    shuffled: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+
+module CreditInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+
+        def network(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
+            DenseNetwork{counts: counts, cells: cells}
+
+        # A step has no duration, so any does.
+        def rule_of(rule: ElisaLearnCreditRule&) -> NetworkRule:
+            NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: 1}
+
+        def refused(reason: NetworkError) -> i32:
+            match reason:
+                NetworkError.Shape: Shape
+                NetworkError.Setting: Setting
+
+        # The caller's network, once it is known to be whole and to run at the block's time constants.
+        def lent(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&) -> TaughtNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if cells.len != (try DenseNetworks::cells(counts))
+            raise NetworkError.Setting if not DenseNetworks::runs_at(network(counts, cells), block.dt, block.tau_m, block.tau_r)
+            own = DenseNetworks::lent(network(counts, cells))
+            TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}
+
+        def timing(counts: view[u64], block: ElisaLearnCreditBlock&, elapsed: view[f32], gates: view[f32]) -> DenseLayer::BlockTiming can[Abort.Panic]:
+            DenseLayer::BlockTiming{batch: (block.rows if block.rows > 0 else counts[0]).usize(), steps: block.steps.usize(), dt: block.dt.f32(), tau_m: block.tau_m.f32(), tau_r: block.tau_r.f32(), elapsed: elapsed, gates: gates, threads: block.threads.usize() if block.threads > 0 else 1, fresh: block.fresh != 0}
+
+        def lasting(elapsed: view[f32]) -> bool:
+            not any span in elapsed where not (span > 0.0 and span < 1.0 / 0.0)
+
+        def goal(practice: ElisaLearnPractice&, precision: view[f32]) -> DenseLayer::Goal? can[Abort.Panic]:
+            return null if practice.aim > 4
+            aims: DenseLayer::Aim[5] = [DenseLayer::Aim.Squared, DenseLayer::Aim.Normal, DenseLayer::Aim.Mixture, DenseLayer::Aim.Choice, DenseLayer::Aim.YesNo]
+            DenseLayer::Goal{aim: aims[practice.aim.usize()], weight: practice.weight, precision: precision, floor: practice.floor, even: practice.even, parts: practice.parts.usize(), any_right: practice.any_right != 0}
+
+        def examples(counts: view[u64], inputs: view[f32]) -> u64 can[Abort.Panic]:
+            inputs.len.u64() / NetworkLayout::width(counts, 0)
+
+        # How many rows a step of `practise` learns from.
+        def shared(counts: view[u64], inputs: view[f32], practice: ElisaLearnPractice&) -> u64 can[Abort.Panic]:
+            practice.rows if practice.rows < examples(counts, inputs) else examples(counts, inputs)
+
+        # How many steps it takes to go through some rows, a few at a time.
+        def steps_of(rows: u64, together: u64) -> u64:
+            requires together > 0
+            (rows + together - 1) / together
+
+        def counted(counts: mutable view[u64], steps: u64, adam: bool) -> void can[Abort.Panic]:
+            counts[2] <- counts[2] + steps
+            counts[3] <- counts[3] + steps if adam
+
+        def practised(own: TaughtNetwork, inputs: view[f32], targets: view[f32], aim: DenseLayer::Goal, practice: DenseLayer::Practice, pace: DenseLayer::Pace, losses: mutable view[f64], patience: u64, margin: f64) -> usize? can[Abort.Panic, Memory.Allocate]:
+            return DenseLayer::practise_until(own.layers, own.models, inputs, targets, aim, practice, pace, losses, patience.usize(), margin) if patience > 0
+            return null if not DenseLayer::practise(own.layers, own.models, inputs, targets, aim, practice, pace, losses)
+            losses.len
+
+        # Whether two networks differ at most in their batch and in what they have learned.
+        def same_shape(one: DenseNetwork, other: DenseNetwork) -> void error[NetworkError] can[Abort.Panic]:
+            raise NetworkError.Shape if one.cells.len != (try DenseNetworks::cells(one.counts)) or other.cells.len != (try DenseNetworks::cells(other.counts))
+            raise NetworkError.Shape if one.counts.len != other.counts.len or any index in 5..<one.counts.len where one.counts[index] != other.counts[index]
+
+    public:
+        # How many rates a row has at each step, how many gradients there are, and how many gates one row of them has.
+        def sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if lengths.len != 3
+            catch DenseNetworks::cells(counts):
+                _:
+                    for index in 0..<3 |lengths|:
+                        lengths[index] <- 0
+                    for layer in 0..<NetworkLayout::layers(counts) |lengths|:
+                        below = NetworkLayout::width(counts, layer)
+                        lengths[0] <- lengths[0] + NetworkLayout::width(counts, layer + 1)
+                        lengths[1] <- lengths[1] + NetworkLayout::width(counts, layer + 1) * (below + 1)
+                        lengths[2] <- lengths[2] + below
+                    Success
+                error reason:
+                    refused(reason)
+
+        def run(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not lasting(elapsed)
+            catch lent(counts, cells, block):
+                own: Success if TaughtNetworks::run(own, inputs, rates, timing(counts, block, elapsed, gates)) else Shape
+                error reason: refused(reason)
+
+        def reverse(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], input_signals: mutable view[f32], gate_signals: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch lent(counts, cells, block):
+                own:
+                    # Whoever wants no signals for the gates need not make room for them.
+                    room: mutable darray[f32] = [0.0 for _ in 0..<(gates.len if gate_signals.len == 0 else 0)]
+                    Success if DenseLayer::reverse_block(own.layers, own.models, inputs, rates, signals, gradients, input_signals, gate_signals if gate_signals.len > 0 else room[:], timing(counts, block, elapsed, gates)) else Shape
+                error reason:
+                    refused(reason)
+
+        def trace(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], rates: view[f32], signals: mutable view[f32], decays: view[f32], gradients: mutable view[f32], layer_signals: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if decays.len == 0 or any decay in decays where not (decay >= 0.0 and decay <= 1.0)
+            catch lent(counts, cells, block):
+                own: Success if DenseLayer::trace_block(own.layers, own.models, inputs, rates, signals, gradients, decays, layer_signals, timing(counts, block, elapsed, elapsed[0:0])) else Shape
+                error reason: refused(reason)
+
+        def run_loop(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: mutable view[f32], elapsed: view[f32], partners: view[u32], filled: mutable view[u32], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not lasting(elapsed)
+            catch lent(counts, cells, block):
+                own:
+                    return Shape if not DenseLayer::run_loop(own.layers, own.models, inputs, DenseLayer::Loop{partners: partners, filled: filled}, rates, timing(counts, block, elapsed, elapsed[0:0]))
+                    own.taken[0] <- own.taken[0] + block.steps
+                    Success
+                error reason:
+                    refused(reason)
+
+        def reverse_loop(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], partners: view[u32], filled: mutable view[u32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch lent(counts, cells, block):
+                own: Success if DenseLayer::reverse_loop(own.layers, own.models, inputs, DenseLayer::Loop{partners: partners, filled: filled}, rates, signals, gradients, timing(counts, block, elapsed, elapsed[0:0])) else Shape
+                error reason: refused(reason)
+
+        def step(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, gradients: mutable view[f32], count: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::cells(counts):
+                size:
+                    return Shape if cells.len != size
+                    catch DenseNetworks::descend(network(counts, cells), rule_of(rule), gradients, count.usize()):
+                        _: Success
+                        error reason: refused(reason)
+                error reason:
+                    refused(reason)
+
+        def practise(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if completed.len != 1 or losses.len == 0 or practice.rows == 0
+            catch DenseNetworks::checked(network(counts, cells), rule_of(rule)):
+                _:
+                    aim = get goal(practice, precision) else return Setting
+                    own = DenseNetworks::lent(network(counts, cells))
+                    return Setting if practice.count > 0xffffffff or not (practice.margin >= 0.0) or any model in own.models where model.tau_m.len != 0 or model.tau_r.len != 0
+                    taken = get practised(TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}, inputs, targets, aim, DenseLayer::Practice{rows: shared(counts, inputs, practice).usize(), count: (practice.count if practice.count > 0 else counts[0]).usize(), shuffled: practice.shuffled != 0, seed: practice.seed.usize(), threads: practice.threads.usize() if practice.threads > 0 else 1}, DenseNetworks::lent_pace(network(counts, cells), rule_of(rule)), losses, practice.patience, practice.margin) else return Shape
+                    completed[0] <- taken.u64()
+                    counted(counts, taken.u64() * steps_of(examples(counts, inputs), shared(counts, inputs, practice)), rule.adam != 0)
+                    Success
+                error reason:
+                    refused(reason)
+
+        def follow(counts: mutable view[u64], cells: mutable view[f32], source_counts: mutable view[u64], source_cells: mutable view[f32], share: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not (share >= 0.0 and share <= 1.0)
+            catch same_shape(network(counts, cells), network(source_counts, source_cells)):
+                _:
+                    Success if TaughtNetworks::follow(DenseNetworks::lent_layers(network(counts, cells)), DenseNetworks::lent_layers(network(source_counts, source_cells)), share.f32()) else Shape
+                error reason:
+                    refused(reason)
+
+export fn elisa_learn_credit_sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 = CreditInterface::sizes
+export fn elisa_learn_credit_run(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: mutable view[f32]) -> i32 = CreditInterface::run
+export fn elisa_learn_credit_reverse(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], input_signals: mutable view[f32], gate_signals: mutable view[f32]) -> i32 = CreditInterface::reverse
+export fn elisa_learn_credit_trace(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], rates: view[f32], signals: mutable view[f32], decays: view[f32], gradients: mutable view[f32], layer_signals: mutable view[f32]) -> i32 = CreditInterface::trace
+export fn elisa_learn_credit_run_loop(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: mutable view[f32], elapsed: view[f32], partners: view[u32], filled: mutable view[u32], rates: mutable view[f32]) -> i32 = CreditInterface::run_loop
+export fn elisa_learn_credit_reverse_loop(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], partners: view[u32], filled: mutable view[u32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32]) -> i32 = CreditInterface::reverse_loop
+export fn elisa_learn_credit_step(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, gradients: mutable view[f32], count: u64) -> i32 = CreditInterface::step
+export fn elisa_learn_credit_practise(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 = CreditInterface::practise
+export fn elisa_learn_credit_follow(counts: mutable view[u64], cells: mutable view[f32], source_counts: mutable view[u64], source_cells: mutable view[f32], share: f64) -> i32 = CreditInterface::follow

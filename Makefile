@@ -238,6 +238,8 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/interface/rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
+	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
 	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
@@ -250,8 +252,8 @@ MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa $(wildcard src/exper
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
 	src/interface/searches.elisa src/interface/contexts.elisa $(wildcard src/prediction/*.elisa) $(wildcard src/credit/*.elisa) \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear square_root_ridge) $(NETWORK_SOURCES)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
-LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
+LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_credit.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
 	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
@@ -272,6 +274,10 @@ build/elisa_learn_networks.o: $(NETWORK_SOURCES)
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
 build/elisa_learn_policies.o: $(POLICY_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_credit.o: $(CREDIT_SOURCES)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
@@ -308,6 +314,10 @@ build/elisa_learn_predictions.h: $(PREDICTION_SOURCES)
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
 build/elisa_learn_policies.h: $(POLICY_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
+build/elisa_learn_credit.h: $(CREDIT_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
@@ -352,6 +362,9 @@ build/policy_consumer: tests/interface/policy_consumer.c build/libelisa_learn.a 
 build/actor_consumer: tests/interface/actor_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/credit_consumer: tests/interface/credit_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/quantile_consumer: tests/interface/quantile_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
@@ -390,6 +403,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/network_consumer \
 	build/observed_fit_consumer \
 	build/block_consumer \
+	build/credit_consumer \
 	build/policy_consumer \
 	build/actor_consumer \
 	build/quantile_consumer \
@@ -413,6 +427,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/network_consumer build/library_test/network
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
+	./build/credit_consumer
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor
 	./build/quantile_consumer

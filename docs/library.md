@@ -26,8 +26,8 @@ make test-library           # the Elisa and C callers, and the Python binding ag
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
-`build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`,
-`build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`,
+`build/elisa_learn_credit.h`, `build/elisa_learn_policies.h`,
+`build/elisa_learn_exploration.h`, `build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`,
 `build/elisa_learn_predictions.h`, `build/libelisa_learn.a` and the shared library
 that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
@@ -152,6 +152,32 @@ almost nothing, so keep a `step_bound`.
 
 A layer may have time constants of its own, but not learned ones, plasticity or
 backward weights.
+
+## Signals from C
+
+A network can learn from anything that says how much better a little more of each
+of its rates would have been, as [`SignalTrainer`](signals.md) does. Run a block,
+write the signals, add up the gradients, and step:
+
+```c
+#include "elisa_learn_credit.h"
+
+ElisaLearnCreditBlock block = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.2, .steps = 5, .fresh = 1};
+uint64_t lengths[3];                                     /* rates in a row, gradients, gates in a row */
+elisa_learn_credit_sizes(counts, 12, lengths, 3);
+elisa_learn_credit_run(counts, 12, cells, size, &block, inputs, input_count, NULL, 0, NULL, 0, rates, rate_count);
+/* The last layer's rates end the buffer. */
+elisa_learn_credit_reverse(counts, 12, cells, size, &block, inputs, input_count, NULL, 0, NULL, 0, rates, rate_count,
+                           signals, signal_count, gradients, lengths[1], NULL, 0, NULL, 0);
+elisa_learn_credit_step(counts, 12, cells, size, &rule, gradients, lengths[1], rows);
+```
+
+`_trace` gives credit by traces, `_run_loop` and `_reverse_loop` are for networks
+that read their own outputs back, `_practise` learns from many examples in one
+call, and `_follow` moves one network slowly toward another.
+[`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
+contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
+complete program.
 
 ## Policies from C
 

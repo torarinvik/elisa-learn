@@ -1,0 +1,227 @@
+/* Teaches networks from signals at their outputs, and compares the gradients with what small changes do, through the headers alone. */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_credit.h"
+#include "elisa_learn_networks.h"
+
+enum { INPUTS = 2, HIDDEN = 6, OUTPUTS = 2, LAYERS = 2, STEPS = 5, ROWS = 3, LENGTH = 5 + 3 * LAYERS + 1 };
+enum { NEURONS = HIDDEN + OUTPUTS, WEIGHTS = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS, GATES = INPUTS + HIDDEN };
+enum { FRAMES = STEPS * ROWS, EXAMPLES = 64, ROUNDS = 200 };
+enum { SHAPE = 1, SETTING = 11 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+typedef struct {
+    uint64_t counts[LENGTH];
+    float *cells;
+    size_t size;
+} Network;
+
+#define WHOLE(network) (network).counts, LENGTH, (network).cells, (network).size
+
+static uint32_t state = 11;
+
+/* Evenly from -1 to 1. */
+static float drawn(void) {
+    state = state * 1664525u + 1013904223u;
+    return (float)(state >> 8) / 8388608.0f - 1.0f;
+}
+
+static void fill(float *values, size_t count) {
+    for (size_t index = 0; index < count; index++) values[index] = drawn();
+}
+
+static Network begun(uint64_t batch, uint64_t seed) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
+    Network network;
+    REQUIRE(elisa_learn_network_describe(network.counts, LENGTH, batch, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 0) == 0);
+    network.size = (size_t)elisa_learn_network_cells(network.counts, LENGTH);
+    network.cells = calloc(network.size, sizeof *network.cells);
+    REQUIRE(network.cells != NULL && elisa_learn_network_begin(WHOLE(network), seed) == 0);
+    return network;
+}
+
+/* Where a weight or bias is that a gradient belongs to: every layer's weights and then its biases. */
+static float *parameter(Network *network, int number) {
+    for (uint64_t layer = 0; layer < LAYERS; layer++)
+        for (uint64_t part = 0; part < 2; part++) {
+            uint64_t place[2];
+            REQUIRE(elisa_learn_network_place(network->counts, LENGTH, layer, part, place, 2) == 0);
+            if (number < (int)place[1]) return network->cells + place[0] + number;
+            number -= (int)place[1];
+        }
+    return NULL;
+}
+
+static ElisaLearnCreditBlock block = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.2, .steps = STEPS, .fresh = 1};
+static float inputs[FRAMES * INPUTS], gates[FRAMES * GATES], spans[STEPS] = {0.1f, 0.2f, 0.1f, 0.15f, 0.1f};
+static float wanted[FRAMES * OUTPUTS], rates[FRAMES * NEURONS];
+
+/* The last layer's rates weighted by what is wanted of them. */
+static double worth(Network *network) {
+    double sum = 0;
+    REQUIRE(elisa_learn_credit_run(WHOLE(*network), &block, inputs, FRAMES * INPUTS, spans, STEPS, gates, FRAMES * GATES, rates,
+                                   FRAMES * NEURONS) == 0);
+    for (int index = 0; index < FRAMES * OUTPUTS; index++) sum += (double)wanted[index] * rates[FRAMES * HIDDEN + index];
+    return sum;
+}
+
+/* How fast the worth rises with one value. */
+static double slope(Network *network, float *value) {
+    const float kept = *value;
+    *value = kept + 0.01f;
+    double above = worth(network);
+    *value = kept - 0.01f;
+    double below = worth(network);
+    *value = kept;
+    return (above - below) / 0.02;
+}
+
+static int near(double found, double expected) { return fabs(found - expected) < 0.01 + 0.02 * fabs(expected); }
+
+static void exact(void) {
+    Network network = begun(ROWS, 3);
+    uint64_t lengths[3];
+    REQUIRE(elisa_learn_credit_sizes(network.counts, LENGTH, lengths, 3) == 0);
+    REQUIRE(lengths[0] == NEURONS && lengths[1] == WEIGHTS && lengths[2] == GATES);
+    fill(inputs, FRAMES * INPUTS);
+    fill(gates, FRAMES * GATES);
+    fill(wanted, FRAMES * OUTPUTS);
+    float gradients[WEIGHTS] = {0}, signals[FRAMES * OUTPUTS], below[FRAMES * INPUTS], opened[FRAMES * GATES];
+    const double before = worth(&network);
+    memcpy(signals, wanted, sizeof signals);
+    REQUIRE(elisa_learn_credit_reverse(WHOLE(network), &block, inputs, FRAMES * INPUTS, spans, STEPS, gates, FRAMES * GATES, rates,
+                                       FRAMES * NEURONS, signals, FRAMES * OUTPUTS, gradients, WEIGHTS, below, FRAMES * INPUTS, opened,
+                                       FRAMES * GATES) == 0);
+    for (int number = 0; number < WEIGHTS; number++)
+        REQUIRE(near(gradients[number], slope(&network, parameter(&network, number))));
+    for (int number = 0; number < FRAMES * INPUTS; number += 7) REQUIRE(near(below[number], slope(&network, inputs + number)));
+    for (int number = 0; number < FRAMES * GATES; number += 11) REQUIRE(near(opened[number], slope(&network, gates + number)));
+
+    /* A step along the gradients makes things better, and clears them. */
+    ElisaLearnCreditRule rule = {.eta = 0.01};
+    REQUIRE(elisa_learn_credit_step(WHOLE(network), &rule, gradients, WEIGHTS, 0) == SHAPE);
+    REQUIRE(elisa_learn_credit_step(WHOLE(network), &rule, gradients, WEIGHTS, ROWS) == 0 && gradients[0] == 0);
+    REQUIRE(worth(&network) > before);
+
+    /* What is refused changes nothing. */
+    const float weight = *parameter(&network, 0);
+    spans[1] = -1;
+    REQUIRE(elisa_learn_credit_run(WHOLE(network), &block, inputs, FRAMES * INPUTS, spans, STEPS, NULL, 0, rates, FRAMES * NEURONS) ==
+            SETTING);
+    spans[1] = 0.2f;
+    REQUIRE(elisa_learn_credit_run(WHOLE(network), &block, inputs, FRAMES * INPUTS, spans, STEPS, NULL, 0, rates, FRAMES * HIDDEN) ==
+            SHAPE);
+    block.tau_m = 0.05;
+    REQUIRE(elisa_learn_credit_run(WHOLE(network), &block, inputs, FRAMES * INPUTS, NULL, 0, NULL, 0, rates, FRAMES * NEURONS) == SETTING);
+    block.tau_m = 0.4;
+    REQUIRE(*parameter(&network, 0) == weight);
+    free(network.cells);
+}
+
+/* Traces that keep nothing give a network without memory the same credit as reversing it does. */
+static void traced(void) {
+    Network network = begun(ROWS, 4);
+    ElisaLearnCreditBlock instant = {.dt = 0.1, .tau_m = 0.1, .tau_r = 0.1, .steps = STEPS, .fresh = 1};
+    float reversed[WEIGHTS] = {0}, found[WEIGHTS] = {0}, asked[FRAMES * NEURONS], signals[FRAMES * OUTPUTS], decay = 0;
+    REQUIRE(elisa_learn_credit_run(WHOLE(network), &instant, inputs, FRAMES * INPUTS, NULL, 0, NULL, 0, rates, FRAMES * NEURONS) == 0);
+    memcpy(signals, wanted, sizeof signals);
+    REQUIRE(elisa_learn_credit_reverse(WHOLE(network), &instant, inputs, FRAMES * INPUTS, NULL, 0, NULL, 0, rates, FRAMES * NEURONS,
+                                       signals, FRAMES * OUTPUTS, reversed, WEIGHTS, NULL, 0, NULL, 0) == 0);
+#define TRACE()                                                                                                                       \
+    (memcpy(signals, wanted, sizeof signals),                                                                                         \
+     elisa_learn_credit_trace(WHOLE(network), &instant, inputs, FRAMES * INPUTS, NULL, 0, rates, FRAMES * NEURONS, signals,           \
+                              FRAMES * OUTPUTS, &decay, 1, found, WEIGHTS, asked, FRAMES * NEURONS))
+    REQUIRE(TRACE() == 0);
+    for (int number = 0; number < WEIGHTS; number++) REQUIRE(near(found[number], reversed[number]));
+    decay = 1.5f;
+    REQUIRE(TRACE() == SETTING);
+    free(network.cells);
+}
+
+/* A network that reads its first output back where its second input is missing. */
+static void looped(void) {
+    Network network = begun(ROWS, 5);
+    const uint32_t partners[INPUTS] = {0, 1};
+    uint32_t filled[FRAMES * INPUTS];
+    float gradients[WEIGHTS] = {0}, signals[FRAMES * OUTPUTS];
+    fill(inputs, FRAMES * INPUTS);
+    for (int row = ROWS; row < FRAMES; row++) inputs[row * INPUTS + 1] = NAN;
+    float shown[FRAMES * INPUTS];
+    memcpy(shown, inputs, sizeof shown);
+#define LOOP()                                                                                                                  \
+    (memcpy(inputs, shown, sizeof shown),                                                                                       \
+     elisa_learn_credit_run_loop(WHOLE(network), &block, inputs, FRAMES * INPUTS, NULL, 0, partners, INPUTS, filled,            \
+                                 FRAMES * INPUTS, rates, FRAMES * NEURONS))
+    REQUIRE(LOOP() == 0);
+    REQUIRE(filled[1] == 0 && filled[ROWS * INPUTS + 1] == 1 && inputs[ROWS * INPUTS + 1] == rates[FRAMES * HIDDEN]);
+    memcpy(signals, wanted, sizeof signals);
+    REQUIRE(elisa_learn_credit_reverse_loop(WHOLE(network), &block, inputs, FRAMES * INPUTS, NULL, 0, partners, INPUTS, filled,
+                                            FRAMES * INPUTS, rates, FRAMES * NEURONS, signals, FRAMES * OUTPUTS, gradients, WEIGHTS) == 0);
+    for (int number = 0; number < WEIGHTS; number += 3) {
+        float *value = parameter(&network, number), kept = *value;
+        double ends[2];
+        for (int end = 0; end < 2; end++) {
+            *value = kept + (end ? 0.01f : -0.01f);
+            REQUIRE(LOOP() == 0);
+            ends[end] = 0;
+            for (int index = 0; index < FRAMES * OUTPUTS; index++) ends[end] += (double)wanted[index] * rates[FRAMES * HIDDEN + index];
+        }
+        *value = kept;
+        REQUIRE(near(gradients[number], (ends[1] - ends[0]) / 0.02));
+    }
+    free(network.cells);
+}
+
+/* Many examples in one call, and a second network that follows the first. */
+static void practised(void) {
+    Network network = begun(8, 6), other = begun(1, 7);
+    const ElisaLearnCreditRule rule = {.eta = 0.05};
+    ElisaLearnPractice practice = {.rows = 8, .weight = 1, .shuffled = 1, .seed = 3};
+    float seen[EXAMPLES * INPUTS], targets[EXAMPLES * OUTPUTS];
+    double losses[ROUNDS];
+    uint64_t completed = 0;
+    fill(seen, EXAMPLES * INPUTS);
+    for (int row = 0; row < EXAMPLES; row++) {
+        targets[row * OUTPUTS] = seen[row * INPUTS] * seen[row * INPUTS + 1];
+        targets[row * OUTPUTS + 1] = seen[row * INPUTS] - seen[row * INPUTS + 1];
+    }
+#define PRACTISE(count)                                                                                                         \
+    elisa_learn_credit_practise(WHOLE(network), (ElisaLearnCreditRule *)&rule, &practice, NULL, 0, seen, EXAMPLES * INPUTS, targets, \
+                                EXAMPLES * OUTPUTS, losses, count, &completed, 1)
+    REQUIRE(PRACTISE(ROUNDS) == 0 && completed == ROUNDS && network.counts[2] == ROUNDS * EXAMPLES / 8);
+    REQUIRE(losses[ROUNDS - 1] < 0.1 * losses[0]);
+    /* No round can better the best by this much. */
+    practice.patience = 2;
+    practice.margin = 1000;
+    REQUIRE(PRACTISE(ROUNDS) == 0 && completed == 3);
+    practice.aim = 5;
+    REQUIRE(PRACTISE(ROUNDS) == SETTING);
+
+    const float start = *parameter(&other, 0), goal = *parameter(&network, 0);
+    REQUIRE(elisa_learn_credit_follow(WHOLE(other), WHOLE(network), 0.25) == 0);
+    REQUIRE(fabsf(*parameter(&other, 0) - (start + 0.25f * (goal - start))) < 1e-6f);
+    REQUIRE(elisa_learn_credit_follow(WHOLE(other), WHOLE(network), 1.5) == SETTING);
+    free(network.cells);
+    free(other.cells);
+}
+
+int main(void) {
+    REQUIRE(elisa_learn_abi_version() == 1);
+    exact();
+    traced();
+    looped();
+    practised();
+    return 0;
+}
