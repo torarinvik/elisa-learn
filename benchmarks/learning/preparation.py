@@ -20,15 +20,15 @@ if TYPE_CHECKING:
     from .._cpu_budget import Budget
 
 
-_FIT_ENTRIES = ("epoch_order_from_seed", "shuffled_chunk", "train_sequence")
+_FIT_ENTRIES = ("train_sequence",)
 
 
 class _FittedInPython(MultilayerGLE):
-    """A network whose passes `fit` takes in Python, as it does for every subclass."""
+    """A network that `fit` asks to train on every pass, as it does with every subclass."""
 
 
 def measure_fit(batch: int, widths: tuple[int, int, int], steps: int, budget: Budget, extension: ModuleType) -> None:
-    """Include preparation of both sides of every shuffled, repeated epoch, in the loop that Python runs."""
+    """Include preparation of both sides of every shuffled, repeated epoch, which counts as time outside the training."""
     from elisa_learn import _cpu
 
     random = Random(177)
@@ -51,7 +51,7 @@ def measure_fit(batch: int, widths: tuple[int, int, int], steps: int, budget: Bu
         durations.append(perf_counter_ns() - start)
     label = f"shuffled fit {batch=} {widths=} {steps=}"
     with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in _FIT_ENTRIES}):
-        # Each epoch generates one order, gathers the pair, and trains.
+        # Each epoch trains once, on frames that were put in order and repeated for it.
         budget.check(label, "train_sequence", lambda: results.append(run(measured)), len(expected),
                      expected_calls=dict.fromkeys(_FIT_ENTRIES, 2))
     if results != expected or measured.state_dict() != reference.state_dict():
