@@ -1,0 +1,210 @@
+"""
+A search for the plan that looks best: plans are drawn at random and then, round
+by round, like the best so far. The caller says how good each one looks. What the
+search has learned is one array of doubles: the cells below, then how to draw
+each step's action, and then the best plan so far. For an action chosen among
+several that is how likely each is, and for a vector the mean of every number
+and then how far it strays. The random numbers are those of Python's
+`random.Random`, and their state is an array of its own that lasts from search to
+search.
+"""
+include "../estimation/linear.elisa"
+include "../exploration/random_numbers.elisa"
+
+const module PlanCell:
+    Steps: usize = 0
+    # How many actions there are to choose from, or numbers in a vector, and 1 where actions are chosen.
+    Width: usize = 1
+    Choosing: usize = 2
+    # How many plans a round draws, and how many of the best the next ones are like.
+    Candidates: usize = 3
+    Elite: usize = 4
+    # How many rounds there were, and how good the best plan looks.
+    Rounds: usize = 5
+    Score: usize = 6
+    Fixed: usize = 7
+
+struct PlanRule:
+    steps: usize
+    width: usize
+    choosing: bool
+    candidates: usize
+    elite: usize
+
+# The plans of a round: the first action of each, then the second. A choice is one more than its number, and a vector takes `width` places.
+struct PlanRound:
+    choices: mutable view[u32]
+    vectors: mutable view[f64]
+
+module PlanSearches:
+    private:
+        # How likely a choice stays that no good plan took, over all choices, and how far a vector's numbers stray at least.
+        const Open: f64 = 0.1
+        const Stray: f64 = 0.05
+        const Largest: f64 = 4294967295.0
+
+        def places(rule: PlanRule) -> usize:
+            1 if rule.choosing else rule.width
+
+        # How to draw the action at a step.
+        def spread(state: mutable view[f64], rule: PlanRule, step: usize) -> mutable view[f64] can[Abort.Panic]:
+            each = rule.width if rule.choosing else 2 * rule.width
+            state[PlanCell::Fixed + step * each:PlanCell::Fixed + (step + 1) * each]
+
+        def best(state: mutable view[f64], rule: PlanRule) -> mutable view[f64] can[Abort.Panic]:
+            state[state.len - rule.steps * places(rule):state.len]
+
+        # A product that is rounded before it is added, whatever the compiler may fuse.
+        @inline(never)
+        def product(left: f64, right: f64) -> f64:
+            left * right
+
+        def fits(state: view[f64], rule: PlanRule, round: PlanRound) -> bool can[Abort.Panic]:
+            actions = rule.steps * rule.candidates
+            state.len == cells(rule) and round.choices.len == (actions if rule.choosing else 0) and round.vectors.len == (0 if rule.choosing else actions * rule.width)
+
+        # One of the choices, as likely as WEIGHTS say, as `random.choices` draws it.
+        def chosen(weights: view[f64], random: KeptRandom::KeptState) -> usize can[Abort.Panic]:
+            limit =
+                total = (sum + weight for weight in weights with sum: f64 = 0.0)
+                KeptRandom::fraction(random) * total
+            while choice + 1 < weights.len and reached <= limit |choice: mutable usize = 0, reached: mutable f64 = weights[0]| -> choice:
+                choice <- choice + 1
+                reached <- reached + weights[choice]
+
+        def drawn(state: mutable view[f64], rule: PlanRule, random: KeptRandom::KeptState, step: usize, place: usize, round: PlanRound) -> void can[Abort.Panic]:
+            how = spread(state, rule, step)
+            if rule.choosing:
+                round.choices[place] <- chosen(how, random).u32() + 1
+            else:
+                for number in 0..<rule.width:
+                    round.vectors[place * rule.width + number] <- how[number] + product(KeptRandom::normal(random), how[rule.width + number])
+
+        def drawn_round(state: mutable view[f64], rule: PlanRule, random: KeptRandom::KeptState, round: PlanRound) -> void can[Abort.Panic]:
+            for plan in 0..<rule.candidates:
+                for step in 0..<rule.steps:
+                    drawn(state, rule, random, step, step * rule.candidates + plan, round)
+            shown(rule, best(state, rule), 0, round) if state[PlanCell::Rounds] != 0.0
+
+        # Keep the first of the ELITE plans, and draw the next ones like them all.
+        def follow(state: mutable view[f64], rule: PlanRule, round: PlanRound, elite: view[usize]) -> void can[Abort.Panic]:
+            for step in 0..<rule.steps:
+                if rule.choosing:
+                    like_choices(rule, round, elite, step, spread(state, rule, step))
+                else:
+                    like_vectors(rule, round, elite, step, spread(state, rule, step))
+            taken(rule, round, elite[0], best(state, rule))
+
+        # What the plan at PLACE of a round does, in the order of its steps, and back again.
+        def taken(rule: PlanRule, round: PlanRound, plan: usize, own: mutable view[f64]) -> void can[Abort.Panic]:
+            for place in 0..<own.len |own, width: usize = places(rule)|:
+                first = place / width * rule.candidates + plan
+                own[place] <- round.choices[first].f64() if rule.choosing else round.vectors[first * width + place % width]
+
+        def shown(rule: PlanRule, own: view[f64], plan: usize, round: PlanRound) -> void can[Abort.Panic]:
+            for place, value in own.enumerate() |width: usize = places(rule)|:
+                first = place / width * rule.candidates + plan
+                if rule.choosing:
+                    round.choices[first] <- value.u32()
+                else:
+                    round.vectors[first * width + place % width] <- value
+
+        # The COUNT plans that look best, and equals in order.
+        def leading(scores: view[f64], count: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            for plan in 0..<scores.len |order: mutable darray[usize] = [0.usize() for _ in 0..<count], held: usize = 0| -> order:
+                if held < count or scores[plan] > scores[order[count - 1]]:
+                    order <- placed(order, scores, plan, held if held < count else count - 1)
+                    held <- held + 1 if held < count else held
+
+        # Put a plan behind those of the first LAST that look as good, and move the others back by one.
+        def placed(order: mutable darray[usize], scores: view[f64], plan: usize, last: usize) -> darray[usize] can[Abort.Panic]:
+            order[last] <- plan
+            while place != 0 and scores[plan] > scores[order[place - 1]] |place: mutable usize = last, order| -> order:
+                order[place] <- order[place - 1]
+                place <- place - 1
+                order[place] <- plan
+
+        # Draw a step's choices like those of the ELITE plans, without giving up on any.
+        def like_choices(rule: PlanRule, round: PlanRound, elite: view[usize], step: usize, how: mutable view[f64]) -> void can[Abort.Panic]:
+            for choice in 0..<how.len |how, share: f64 = (1.0 - Open) / elite.len.f64()|:
+                how[choice] <- Linear::quotient(Open, how.len.f64()) + product(share, (count + (1 if round.choices[step * rule.candidates + plan] == choice.u32() + 1 else 0) for plan in elite with count: usize = 0).f64())
+
+        def like_vectors(rule: PlanRule, round: PlanRound, elite: view[usize], step: usize, how: mutable view[f64]) -> void can[Abort.Panic]:
+            for number in 0..<rule.width |how|:
+                how[number] <- mean(rule, round, elite, step, number)
+                how[rule.width + number] <- sqrt(variance(rule, round, elite, step, number, how[number])) + Stray
+
+        # What the ELITE plans do on average with a number of a step's vector, and how far they are from that.
+        def mean(rule: PlanRule, round: PlanRound, elite: view[usize], step: usize, number: usize) -> f64 can[Abort.Panic]:
+            for plan in elite |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::quotient(Linear::settled(sum), elite.len.f64()):
+                sum <- Linear::accumulate(sum, round.vectors[(step * rule.candidates + plan) * rule.width + number])
+
+        def variance(rule: PlanRule, round: PlanRound, elite: view[usize], step: usize, number: usize, middle: f64) -> f64 can[Abort.Panic]:
+            for plan in elite |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::quotient(Linear::settled(sum), elite.len.f64()):
+                sum <- Linear::accumulate(sum, squared(round.vectors[(step * rule.candidates + plan) * rule.width + number] - middle))
+
+        # The system's pow(), as in Python's `**`: it rounds one square in a thousand unlike a product does.
+        def squared(value: f64) -> f64:
+            pow(value, 2.0)
+
+    public:
+        # How many doubles a search takes.
+        def cells(rule: PlanRule) -> usize:
+            PlanCell::Fixed + rule.steps * ((rule.width if rule.choosing else 2 * rule.width) + places(rule))
+
+        # The rule that `begin` gave a search.
+        def rule_of(state: view[f64]) -> PlanRule can[Abort.Panic]:
+            PlanRule{steps: state[PlanCell::Steps].usize(), width: state[PlanCell::Width].usize(), choosing: state[PlanCell::Choosing] != 0.0, candidates: state[PlanCell::Candidates].usize(), elite: state[PlanCell::Elite].usize()}
+
+        # Start a search in which every action is as likely as any other.
+        def begin(state: mutable view[f64], rule: PlanRule) -> bool can[Abort.Panic]:
+            return false if rule.steps == 0 or rule.width == 0 or rule.candidates == 0 or rule.elite == 0 or state.len != cells(rule)
+            state[PlanCell::Steps] <- rule.steps.f64()
+            state[PlanCell::Width] <- rule.width.f64()
+            state[PlanCell::Choosing] <- 1.0 if rule.choosing else 0.0
+            state[PlanCell::Candidates] <- rule.candidates.f64()
+            state[PlanCell::Elite] <- (rule.elite if rule.elite < rule.candidates else rule.candidates).f64()
+            state[PlanCell::Rounds] <- 0.0
+            state[PlanCell::Score] <- 0.0
+            for step in 0..<rule.steps:
+                for place in 0..<spread(state, rule, step).len |how: mutable view[f64] = spread(state, rule, step)|:
+                    how[place] <- 1.0 / rule.width.f64() if rule.choosing else (0.0 if place < rule.width else 1.0)
+            true
+
+        # Whether STATE is that of a search, and RANDOM the state of its random numbers.
+        def valid(state: view[f64], random: mutable view[f64]) -> bool can[Abort.Panic]:
+            shaped(state) and random.len == KeptRandom::Cells and KeptRandom::valid(KeptRandom::lent(random))
+
+        def shaped(state: view[f64]) -> bool can[Abort.Panic]:
+            return false if state.len <= PlanCell::Fixed
+            return false if not (all place in 0..<PlanCell::Rounds where state[place] >= (0.0 if place == PlanCell::Choosing else 1.0) and state[place] <= Largest)
+            state.len == cells(rule_of(state))
+
+        # Draw a round of plans. From the second round on the best so far is the first of them.
+        def draw(state: mutable view[f64], random: KeptRandom::KeptState, round: PlanRound) -> bool can[Abort.Panic]:
+            return false if not fits(state, rule_of(state), round)
+            drawn_round(state, rule_of(state), random, round)
+            true
+
+        # The same with the random state as one array of doubles.
+        def draw_kept(state: mutable view[f64], random: mutable view[f64], round: PlanRound) -> bool can[Abort.Panic]:
+            valid(state, random) and draw(state, KeptRandom::lent(random), round)
+
+        # Take in how good each plan of the round looks, and draw the next ones like the best.
+        def learn(state: mutable view[f64], round: PlanRound, scores: view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not fits(state, rule_of(state), round) or scores.len != rule_of(state).candidates or (any score in scores where score != score)
+            order = leading(scores, rule_of(state).elite)
+            follow(state, rule_of(state), round, order[:])
+            state[PlanCell::Score] <- scores[order[0]]
+            state[PlanCell::Rounds] <- state[PlanCell::Rounds] + 1.0
+            true
+
+        # Write the best plan so far, step by step, where a round has its plans.
+        def told(state: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64]) -> bool can[Abort.Panic]:
+            rule = rule_of(state)
+            return false if choices.len != (rule.steps if rule.choosing else 0) or vectors.len != (0 if rule.choosing else rule.steps * rule.width)
+            for place, value in best(state, rule).enumerate() |choices, vectors| -> true:
+                if rule.choosing:
+                    choices[place] <- value.u32()
+                else:
+                    vectors[place] <- value

@@ -1,0 +1,346 @@
+"""
+A model that learns how a world goes on from what is seen of it and what is
+done, as `WorldModel` has it, for callers that lend all memory. Its network is
+the caller's, and reads and says the rows of `world_frames.elisa`. What the
+model remembers besides is one array of doubles: the cells below, then the
+activity of the network in the one world that it follows, the row that it said
+last there, and what was observed since.
+"""
+include "./world_frames.elisa"
+include "../credit/loop.elisa"
+include "../networks/lending.elisa"
+
+const module WorldCell:
+    # The model's `WorldShape`.
+    Features: usize = 0
+    State: usize = 1
+    Actions: usize = 2
+    Parts: usize = 3
+    Timed: usize = 4
+    Floor: usize = 5
+    # How large a share of the observations lessons withhold, what draws them, and how many lessons there were.
+    Withhold: usize = 6
+    Seed: usize = 7
+    Learned: usize = 8
+    # Whether the model has said what comes next in the world it follows, and whether that was then observed.
+    Said: usize = 9
+    Observed: usize = 10
+    Fixed: usize = 11
+
+struct WorldRule:
+    shape: WorldShape
+    withhold: f64
+    seed: u64
+
+struct WorldModel:
+    network: DenseNetwork
+    memory: mutable view[f64]
+
+# A block of every row's experience: one observation more than there are steps, and what each step was, by row.
+struct WorldLesson:
+    observations: view[f32]
+    actions: WorldActions
+    # How long each step lasted, or none where all lasted one, and what they brought.
+    lengths: view[f64]
+    rewards: view[f32]
+    ended: view[f32]
+
+# What plans are expected to lead to: rows of features for every plan at the first step, then at the second.
+struct WorldForecast:
+    means: mutable view[f32]
+    variances: mutable view[f32]
+    rewards: mutable view[f32]
+    ended: mutable view[f32]
+
+error WorldError:
+    # The network, the memory or the arrays do not fit each other.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # A loss is not a number, and nothing was learned.
+    Nonfinite
+
+module WorldModels:
+    private:
+        const Largest: f64 = 4294967295.0
+
+        def neurons(counts: view[u64]) -> usize can[Abort.Panic]:
+            (total + NetworkLayout::width(counts, layer + 1).usize() for layer in 0..<NetworkLayout::layers(counts) with total: usize = 0)
+
+        def valid(shape: WorldShape) -> bool:
+            shape.features != 0 and shape.state != 0 and shape.actions != 0 and shape.floor.f32() > 0.0 and shape.floor < 1.0 / 0.0
+
+        # Whether the network is a plain one that reads and says the rows of such a model.
+        def fits(counts: view[u64], shape: WorldShape) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _:
+                    pass
+                error _:
+                    return false
+            layers = NetworkLayout::layers(counts)
+            return false if any layer in 0..<layers where NetworkLayout::extras(counts, layer) != 0
+            NetworkLayout::width(counts, 0) == WorldFrames::reads(shape).u64() and NetworkLayout::width(counts, layers) == WorldFrames::says(shape).u64()
+
+        def whole(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(network.counts):
+                size: network.cells.len == size
+                error _: false
+
+        def shape_of(memory: view[f64]) -> WorldShape can[Abort.Panic]:
+            WorldShape{features: memory[WorldCell::Features].usize(), state: memory[WorldCell::State].usize(), actions: memory[WorldCell::Actions].usize(), parts: memory[WorldCell::Parts].usize(), floor: memory[WorldCell::Floor], timed: memory[WorldCell::Timed] != 0.0}
+
+        # The membranes and then the rates of every neuron.
+        def activity(model: WorldModel) -> mutable view[f64] can[Abort.Panic]:
+            model.memory[WorldCell::Fixed:WorldCell::Fixed + 2 * neurons(model.network.counts)]
+
+        # The row the model said last.
+        def said(model: WorldModel, shape: WorldShape) -> mutable view[f64] can[Abort.Panic]:
+            first = WorldCell::Fixed + 2 * neurons(model.network.counts)
+            model.memory[first:first + WorldFrames::says(shape)]
+
+        def observed(model: WorldModel, shape: WorldShape) -> mutable view[f64] can[Abort.Panic]:
+            model.memory[model.memory.len - shape.features:model.memory.len]
+
+        def singles(values: view[f64]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [value.f32() for value in values]
+
+        # What was observed since the model spoke, or features that all are missing.
+        def pending(model: WorldModel, shape: WorldShape) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [value.f32() if model.memory[WorldCell::Observed] != 0.0 else (0.0 / 0.0).f32() for value in observed(model, shape)]
+
+        # For each input the output that fills it in where it is missing: the state, and the features that were expected.
+        def partners(shape: WorldShape) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            [(place.u32() + 1) if place < shape.state + shape.features else 0 for place in 0..<WorldFrames::reads(shape)]
+
+        def timing(rule: NetworkRule, rows: usize, steps: usize, elapsed: view[f32], fresh: bool) -> DenseLayer::BlockTiming can[Abort.Panic]:
+            DenseLayer::BlockTiming{batch: rows, steps: steps, dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), elapsed: elapsed, gates: elapsed[0:0], threads: (rule.threads if rule.threads > 0 else 1).usize(), fresh: fresh}
+
+        # How long steps are for the network.
+        def paced(lengths: view[f64], dt: f64) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [(length * dt).f32() for length in lengths]
+
+        def lasts(length: f64) -> bool:
+            length.f32() > 0.0 and length.f32() < 1.0 / 0.0
+
+        # A layer with the weights of LAYER and ROWS rows of activity of its own, in ROOM.
+        def own_layer(layer: DenseLayer::LayerBuffers, rows: usize, room: mutable view[f32]) -> DenseLayer::LayerBuffers can[Abort.Panic]:
+            size = rows * layer.bias.len
+            DenseLayer::LayerBuffers{..layer, soma: room[0:size], error_state: room[size:2 * size], rates: room[2 * size:3 * size], errors: room[3 * size:4 * size], feedback: room[4 * size:room.len]}
+
+        def room_of(layer: DenseLayer::LayerBuffers, rows: usize) -> usize:
+            rows * (4 * layer.bias.len + layer.weights.len / (layer.bias.len if layer.bias.len != 0 else 1))
+
+        # What a run through a block leaves behind.
+        struct WorldTape:
+            steps: usize
+            rates: darray[f32]
+            # Which output fills in each input that is missing, and where that was done.
+            partners: darray[u32]
+            filled: darray[u32]
+
+        # Room for a run of ROWS rows through as many values of frames.
+        def tape_of(model: WorldModel, values: usize, rows: usize) -> WorldTape can[Abort.Panic, Memory.Allocate]:
+            shape = shape_of(model.memory)
+            seen = values / WorldFrames::reads(shape)
+            WorldTape{steps: seen / rows, rates: [0.0.f32() for _ in 0..<seen * neurons(model.network.counts)], partners: partners(shape), filled: [0.u32() for _ in 0..<values]}
+
+        # Run the network through FRAMES from where it stands in the world that it follows, in ROWS copies, and give what
+        # HEARD receives each row it says. With `moving` it then stands where the first copy ended.
+        def followed(model: WorldModel, rule: NetworkRule, frames: mutable view[f32], rows: usize, elapsed: view[f32], moving: bool, heard: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            lent = DenseNetworks::lent(model.network)
+            room: mutable darray[f32] = [0.0.f32() for _ in 0..<(total + room_of(layer, rows) for layer in lent.layers with total: usize = 0)]
+            own: darray[DenseLayer::LayerBuffers] = for layer in lent.layers |own: mutable darray[DenseLayer::LayerBuffers] = [], first: usize = 0| -> own:
+                own <- own.push(own_layer(layer, rows, room[first:first + room_of(layer, rows)]))
+                first <- first + room_of(layer, rows)
+            installed(activity(model), own, rows)
+            _ = |heard|
+                tape: mutable WorldTape = tape_of(model, frames.len, rows)
+                return false if not DenseLayer::run_loop(own, lent.models, frames, DenseLayer::Loop{partners: tape.partners[:], filled: tape.filled[:]}, tape.rates[:], timing(rule, rows, tape.steps, elapsed, false))
+                Matrices::copy_row(tape.rates[tape.rates.count - heard.len:tape.rates.count], heard)
+            if moving:
+                kept(own, activity(model))
+            true
+
+        # Every copy starts from the activity that is kept.
+        def installed(activity: view[f64], layers: darray[DenseLayer::LayerBuffers]&, rows: usize) -> void can[Abort.Panic]:
+            for layer in layers |first: usize = 0|:
+                for place in 0..<layer.soma.len |width: usize = layer.bias.len|:
+                    layer.soma[place] <- activity[first + place % width].f32()
+                    layer.rates[place] <- activity[activity.len / 2 + first + place % width].f32()
+                first <- first + layer.soma.len / rows
+
+        def kept(layers: darray[DenseLayer::LayerBuffers]&, activity: mutable view[f64]) -> void can[Abort.Panic]:
+            for layer in layers |activity, first: usize = 0|:
+                for place in 0..<layer.bias.len |activity|:
+                    activity[first + place] <- layer.soma[place].f64()
+                    activity[activity.len / 2 + first + place] <- layer.rates[place].f64()
+                first <- first + layer.bias.len
+
+        # How many rows and steps a lesson has whose arrays fit the model, or no steps where they do not.
+        def measured(model: WorldModel, shape: WorldShape, lesson: WorldLesson) -> (rows: usize, steps: usize) can[Abort.Panic]:
+            rows = model.network.counts[0].usize()
+            frames = lesson.observations.len / (rows * shape.features)
+            fitting = frames > 1 and lesson.observations.len == frames * rows * shape.features and (lesson.lengths.len == 0 or lesson.lengths.len == frames - 1) and (all given in [lesson.rewards, lesson.ended] where given.len == 0 or given.len == rows * (frames - 1))
+            (rows: rows, steps: frames - 1 if fitting else 0)
+
+        # What a lesson's targets ask of a run, reversed into the GRADIENTS of every weight.
+        def reversed(model: WorldModel, rule: NetworkRule, lesson: WorldLesson, rows: usize, frames: mutable view[f32], losses: mutable view[f64], gradients: mutable view[f32]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            lent = DenseNetworks::lent(model.network)
+            tape: mutable WorldTape = tape_of(model, frames.len, rows)
+            elapsed = paced(lesson.lengths, rule.dt)
+            loop = DenseLayer::Loop{partners: tape.partners[:], filled: tape.filled[:]}
+            raise WorldError.Shape if not DenseLayer::run_loop(lent.layers, lent.models, frames, loop, tape.rates[:], timing(rule, rows, tape.steps, elapsed[:], true))
+            signals: mutable darray[f32] = try asked(shape_of(model.memory), lesson, rows, tape.steps, tape.rates[:], losses)
+            raise WorldError.Shape if not DenseLayer::reverse_loop(lent.layers, lent.models, frames, loop, tape.rates[:], signals[:], gradients, timing(rule, rows, tape.steps, elapsed[:], true))
+
+        def weights(network: DenseNetwork) -> usize can[Abort.Panic, Memory.Allocate]:
+            (total + layer.weights.len + layer.bias.len for layer in DenseNetworks::lent_layers(network) with total: usize = 0)
+
+        # What the targets of a lesson ask of the rows the network said, which are the last of RATES.
+        def asked(shape: WorldShape, lesson: WorldLesson, rows: usize, steps: usize, rates: view[f32], losses: mutable view[f64]) -> darray[f32] error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            signals: mutable darray[f32] = [0.0.f32() for _ in 0..<steps * rows * WorldFrames::says(shape)]
+            targets = WorldTargets{observations: lesson.observations[rows * shape.features:lesson.observations.len], rewards: lesson.rewards, ended: lesson.ended}
+            raise WorldError.Shape if not WorldFrames::teach(shape, steps, rates[rates.len - signals.count:rates.len], targets, signals[:], losses)
+            raise WorldError.Nonfinite if any loss in losses where loss != loss
+            signals
+
+        # How many rows and steps a lesson has that the model can learn from.
+        def lesson_of(model: WorldModel, rule: NetworkRule, lesson: WorldLesson, losses: usize) -> (rows: usize, steps: usize) error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if losses != WorldLoss::Count
+            size =
+                shape = try checked(model)
+                raise WorldError.Setting if not DenseNetworks::runs_at(model.network, rule.dt, rule.tau_m, rule.tau_r) or not DenseNetworks::rule_valid(model.network, rule)
+                raise WorldError.Setting if any length in lesson.lengths where not lasts(length)
+                measured(model, shape, lesson)
+            raise WorldError.Shape if size.steps == 0
+            size
+
+        # Fill in what the network reads of a lesson, which withholds some of it.
+        def shown(model: WorldModel, lesson: WorldLesson, rows: usize, frames: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            shape = shape_of(model.memory)
+            lengths = singles(lesson.lengths)
+            withheld = WorldWithholding{share: model.memory[WorldCell::Withhold], spared: rows, seed: model.memory[WorldCell::Seed].usize(), lesson: model.memory[WorldCell::Learned].usize()}
+            WorldFrames::fill(shape, lesson.observations[0:lesson.observations.len - rows * shape.features], lesson.actions, lengths[:], withheld, frames)
+
+        def moved(model: WorldModel, rule: NetworkRule, gradients: mutable view[f32], rows: usize) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::descend(model.network, rule, gradients, rows):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+            model.memory[WorldCell::Learned] <- model.memory[WorldCell::Learned] + 1.0
+
+        def refused(reason: NetworkError) -> WorldError:
+            match reason:
+                NetworkError.Shape: WorldError.Shape
+                NetworkError.Setting: WorldError.Setting
+
+        # Put in HEARD what the model says next in the world that it follows, after an action that takes LENGTH.
+        def spoken(model: WorldModel, shape: WorldShape, rule: NetworkRule, action: WorldActions, length: f64, heard: mutable view[f32]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Setting if not DenseNetworks::runs_at(model.network, rule.dt, rule.tau_m, rule.tau_r) or not lasts(length)
+            frames: mutable darray[f32] =
+                before = pending(model, shape)
+                told: f32[1] = [length.f32()]
+                try framed(shape, before[:], action, told[:])
+            elapsed: f32[1] = [(length * rule.dt).f32()]
+            raise WorldError.Shape if not followed(model, rule, frames[:], 1, elapsed[:], true, heard)
+
+        # Fill in what the network reads, with nothing withheld.
+        def framed(shape: WorldShape, observations: view[f32], actions: WorldActions, lengths: view[f32]) -> darray[f32] error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            frames: mutable darray[f32] = [0.0.f32() for _ in 0..<observations.len / shape.features * WorldFrames::reads(shape)]
+            raise WorldError.Shape if not WorldFrames::fill(shape, observations, actions, lengths, WorldWithholding{share: 0.0, spared: observations.len, seed: 0, lesson: 0}, frames[:])
+            frames
+
+    public:
+        # How many doubles a model with such a network remembers, or 0 where it cannot be that model's.
+        def memory(counts: view[u64], shape: WorldShape) -> usize can[Abort.Panic]:
+            return 0 if not valid(shape) or not fits(counts, shape)
+            WorldCell::Fixed + 2 * neurons(counts) + WorldFrames::says(shape) + shape.features
+
+        # The shape of a model that `begin` or a checkpoint has filled in.
+        def checked(model: WorldModel) -> WorldShape error[WorldError] can[Abort.Panic]:
+            raise WorldError.Shape if model.memory.len <= WorldCell::Fixed or not (all place in 0..<WorldCell::Floor where model.memory[place] >= 0.0 and model.memory[place] <= Largest)
+            shape = shape_of(model.memory)
+            raise WorldError.Shape if memory(model.network.counts, shape) != model.memory.len or not whole(model.network)
+            shape
+
+        def begin(model: WorldModel, rule: WorldRule) -> void error[WorldError] can[Abort.Panic]:
+            raise WorldError.Setting if not valid(rule.shape) or not (rule.withhold >= 0.0 and rule.withhold < 1.0)
+            raise WorldError.Shape if memory(model.network.counts, rule.shape) != model.memory.len
+            for place in 0..<model.memory.len:
+                model.memory[place] <- 0.0
+            model.memory[WorldCell::Features] <- rule.shape.features.f64()
+            model.memory[WorldCell::State] <- rule.shape.state.f64()
+            model.memory[WorldCell::Actions] <- rule.shape.actions.f64()
+            model.memory[WorldCell::Parts] <- rule.shape.parts.f64()
+            model.memory[WorldCell::Timed] <- 1.0 if rule.shape.timed else 0.0
+            model.memory[WorldCell::Floor] <- rule.shape.floor
+            model.memory[WorldCell::Withhold] <- rule.withhold
+            model.memory[WorldCell::Seed] <- rule.seed.f64()
+
+        # Learn from one block, and put the loss of each kind in LOSSES. The model stands where it did in the world it follows.
+        def learn(model: WorldModel, rule: NetworkRule, lesson: WorldLesson, losses: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            size = try lesson_of(model, rule, lesson, losses.len)
+            gradients: mutable darray[f32] = [0.0.f32() for _ in 0..<weights(model.network)]
+            _ =
+                frames: mutable darray[f32] = [0.0.f32() for _ in 0..<size.rows * size.steps * WorldFrames::reads(shape_of(model.memory))]
+                raise WorldError.Shape if not shown(model, lesson, size.rows, frames[:])
+                try reversed(model, rule, lesson, size.rows, frames[:], losses, gradients[:])
+            model.network.counts[2] <- model.network.counts[2] + size.steps.u64()
+            try moved(model, rule, gradients[:], size.rows)
+
+        # Start following a world that nothing is known of yet.
+        def reset(model: WorldModel) -> void error[WorldError] can[Abort.Panic]:
+            _ = try checked(model)
+            model.memory[WorldCell::Said] <- 0.0
+            model.memory[WorldCell::Observed] <- 0.0
+            for place in WorldCell::Fixed..<model.memory.len:
+                model.memory[place] <- 0.0
+
+        # Move on in the world by one action that takes LENGTH.
+        def predict(model: WorldModel, rule: NetworkRule, action: WorldActions, length: f64) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                shape = try checked(model)
+                heard: mutable darray[f32] = [0.0.f32() for _ in 0..<WorldFrames::says(shape)]
+                try spoken(model, shape, rule, action, length, heard[:])
+                for place, value in heard.enumerate() |row: mutable view[f64] = said(model, shape)|:
+                    row[place] <- value.f64()
+            model.memory[WorldCell::Said] <- 1.0
+            model.memory[WorldCell::Observed] <- 0.0
+
+        # Take in what was observed, and answer the logarithm of how likely the model held it, or 0 before it said anything.
+        def correct(model: WorldModel, observation: view[f32]) -> f64 error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            shape = try checked(model)
+            raise WorldError.Shape if observation.len != shape.features
+            for feature, value in observation.enumerate() |since: mutable view[f64] = observed(model, shape)|:
+                since[feature] <- value.f64()
+            model.memory[WorldCell::Observed] <- 1.0
+            return 0.0 if model.memory[WorldCell::Said] == 0.0
+            row = singles(said(model, shape))
+            WorldFrames::likelihood(shape, row[:], observation)
+
+        # What will be, or was just, observed. A feature that was is certain but for the floor.
+        def belief(model: WorldModel, means: mutable view[f64], variances: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            shape = try checked(model)
+            raise WorldError.Shape if means.len != shape.features or variances.len != shape.features
+            row = singles(said(model, shape))
+            since = singles(observed(model, shape))
+            WorldFrames::expect(shape, row[0:row.count if model.memory[WorldCell::Said] != 0.0 else 0], since[0:since.count if model.memory[WorldCell::Observed] != 0.0 else 0], means, variances)
+
+        # Follow PLANS plans of as many steps each from where the model stands, which stays there. ACTIONS holds the first of
+        # every plan, then the second.
+        def imagine(model: WorldModel, rule: NetworkRule, plans: usize, actions: WorldActions, forecast: WorldForecast) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            shape = try checked(model)
+            raise WorldError.Setting if not DenseNetworks::runs_at(model.network, rule.dt, rule.tau_m, rule.tau_r)
+            raise WorldError.Shape if plans == 0 or forecast.rewards.len == 0 or forecast.rewards.len % plans != 0
+            raise WorldError.Shape if forecast.ended.len != forecast.rewards.len or forecast.means.len != forecast.rewards.len * shape.features or forecast.variances.len != forecast.means.len
+            heard: mutable darray[f32] = [0.0.f32() for _ in 0..<forecast.rewards.len * WorldFrames::says(shape)]
+            _ =
+                frames: mutable darray[f32] =
+                    told: darray[f32] =
+                        before = pending(model, shape)
+                        [before[place % shape.features] if place < plans * shape.features else (0.0 / 0.0).f32() for place in 0..<forecast.means.len]
+                    try framed(shape, told[:], actions, told[0:0])
+                raise WorldError.Shape if not followed(model, rule, frames[:], plans, forecast.means[0:0], false, heard[:])
+            shares: mutable darray[f32] = [0.0.f32() for _ in 0..<shape.parts]
+            raise WorldError.Shape if not Outcomes::forecast(heard[:], WorldFrames::head_at(shape), shape.floor.f32(), shares[:], forecast.means, forecast.variances, forecast.rewards, forecast.ended)

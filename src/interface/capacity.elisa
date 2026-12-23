@@ -1,0 +1,132 @@
+"""
+The part of the C interface that gives a layer other neurons.
+`elisa_learn_networks.elisa` includes it and has the rules for all of it.
+
+`elisa_learn_network_resize` copies a network into other arrays, whose counts
+differ from its own in the width of one layer. There the copy has only the
+`neurons` listed, counted from 0, and then as many new ones as there is room for.
+A neuron listed more than once shares its weights above among its copies. New
+neurons of a hidden layer read what is below by weights that `seed` draws, and
+nothing above heeds them yet, so they leave the answers as they were. A layer
+that learns its time constants keeps its neurons, which is status 11.
+
+An array of doubles follows whether a hidden layer has the right width: as many
+as `elisa_learn_capacity_cells` answers for the most neurons it may ever have.
+`begin` takes the width it has. Give `observe` the errors of each lesson.
+`rates` holds rows of what the layer's neurons did in it, or is empty for what
+the network holds. `change` receives what to do and a number of neurons: 0, to go
+on; 1, to keep as many as are listed in `kept`, which has room for every neuron;
+or 2, to add as many. Then describe a network of the new width and call `change`,
+which moves everything over, lets the layer above have what the neurons taken out
+did on average, and starts to watch anew. `save` and `load` keep the array.
+"""
+include "../checkpoints/doubles.elisa"
+include "../networks/resizing.elisa"
+include "../plasticity/capacity.elisa"
+
+# When a layer grows and shrinks.
+struct ElisaLearnCapacityRule layout(c):
+    # The error at which a layer needs no more neurons.
+    good: f64
+    # Neurons worth less than this share of the average are taken out.
+    idle: f64
+    # New neurons have to lower the error by this share of it.
+    gain: f64
+    # How many lessons to wait at least before the error says anything.
+    settle: f64
+    least: u64
+    most: u64
+    # How many neurons to add at once.
+    grow: u64
+
+extend DenseNetworks:
+    public:
+        # What the neurons of a layer did last, and by which weights the layer above reads them.
+        def read_above(network: DenseNetwork, layer: usize) -> (rates: view[f32], weights: view[f32], bias: mutable view[f32]) can[Abort.Panic, Memory.Allocate]:
+            places = NetworkLayout::places(network.counts)
+            (rates: part(network, places[layer], NetworkPart::Rates), weights: part(network, places[layer + 1], NetworkPart::Weights), bias: part(network, places[layer + 1], NetworkPart::Bias))
+
+module CapacityInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Largest: u64 = 0xffffff
+
+        def magic() -> sview:
+            "ELCAPAC1"
+
+        def refused(reason: NetworkError) -> i32:
+            match reason:
+                NetworkError.Shape: Shape
+                NetworkError.Setting: Setting
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+        # Whether the state follows this hidden layer of this network.
+        def follows(state: view[f64], network: DenseNetwork, layer: u64) -> bool can[Abort.Panic]:
+            catch DenseNetworks::shaped(network):
+                _: layer < network.counts[1] - 1 and Capacity::valid(state) and state[CapacityCell::Width] == NetworkLayout::width(network.counts, layer.usize() + 1).f64()
+                error _: false
+
+        # Watch the changed network from now on, once it stands in for what it lost.
+        def settled(state: mutable view[f64], network: DenseNetwork, changed: DenseNetwork, layer: usize, neurons: view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            _ = Capacity::absorb(state, neurons, DenseNetworks::read_above(network, layer).weights, DenseNetworks::read_above(changed, layer).bias)
+            Success if Capacity::moved(state, NetworkLayout::width(changed.counts, layer + 1).usize()) else Shape
+
+    public:
+        def resize(counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], layer: u64, neurons: view[u32], seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if layer > Largest
+            catch DenseNetworks::resize(DenseNetwork{counts: counts, cells: cells}, DenseNetwork{counts: changed_counts, cells: changed_cells}, layer.usize(), neurons, seed):
+                _: Success
+                error reason: refused(reason)
+
+        def cells(room: u64) -> u64:
+            Capacity::cells(room.usize()).u64() if room <= Largest else 0
+
+        def begin(state: mutable view[f64], rule: ElisaLearnCapacityRule&, width: u64) -> i32 can[Abort.Panic]:
+            return Shape if width == 0 or width > Largest or state.len < Capacity::cells(width.usize())
+            return Setting if rule.most > Largest or rule.grow > Largest
+            Success if Capacity::begin(state, CapacityRule{good: rule.good, least: rule.least.usize(), most: rule.most.usize(), grow: rule.grow.usize(), idle: rule.idle, gain: rule.gain, settle: rule.settle}, width.usize()) else Setting
+
+        def observe(state: mutable view[f64], counts: mutable view[u64], cells: mutable view[f32], layer: u64, rates: view[f32], errors: view[f32], change: mutable view[u64], kept: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            return Shape if change.len != 2 or not follows(state, network, layer)
+            found = DenseNetworks::read_above(network, layer.usize())
+            if Capacity::observe(state, found.rates if rates.len == 0 else rates, errors, found.weights, kept) is wanted:
+                change[0] <- wanted.step.u64()
+                change[1] <- wanted.count.u64()
+                Success
+            else:
+                Shape
+
+        def change(state: mutable view[f64], counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], layer: u64, neurons: view[u32], seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            return Shape if not follows(state, network, layer)
+            status = resize(counts, cells, changed_counts, changed_cells, layer, neurons, seed)
+            settled(state, network, DenseNetwork{counts: changed_counts, cells: changed_cells}, layer.usize(), neurons) if status == Success else status
+
+        def save(state: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Format if not Capacity::valid(state)
+            catch DoubleFiles::save(state, magic(), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def resume(state: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Format if state.len == 0
+            catch DoubleFiles::load(state, magic(), path):
+                _: Success if Capacity::valid(state) else Format
+                error reason: keeping(reason)
+
+export fn elisa_learn_network_resize(counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], layer: u64, neurons: view[u32], seed: u64) -> i32 = CapacityInterface::resize
+export fn elisa_learn_capacity_cells(room: u64) -> u64 = CapacityInterface::cells
+export fn elisa_learn_capacity_begin(state: mutable view[f64], rule: ElisaLearnCapacityRule&, width: u64) -> i32 = CapacityInterface::begin
+export fn elisa_learn_capacity_observe(state: mutable view[f64], counts: mutable view[u64], cells: mutable view[f32], layer: u64, rates: view[f32], errors: view[f32], change: mutable view[u64], kept: mutable view[u32]) -> i32 = CapacityInterface::observe
+export fn elisa_learn_capacity_change(state: mutable view[f64], counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], layer: u64, neurons: view[u32], seed: u64) -> i32 = CapacityInterface::change
+export fn elisa_learn_capacity_save(state: mutable view[f64], path: cstr) -> i32 = CapacityInterface::save
+export fn elisa_learn_capacity_load(state: mutable view[f64], path: cstr) -> i32 = CapacityInterface::resume

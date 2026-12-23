@@ -1,0 +1,27 @@
+"""
+Making a copy of a network differ a little from it, with the random numbers of
+Python's `random.Random`.
+"""
+include "../estimation/linear.elisa"
+include "../exploration/random_numbers.elisa"
+
+module Nudges:
+    private:
+        # Not fused with a sum that takes it.
+        @inline(never)
+        def product(left: f64, right: f64) -> f64:
+            left * right
+
+        # The root of the mean of the squares.
+        def size(weights: view[f32]) -> f64 can[Abort.Panic]:
+            squares = for weight in weights |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, product(weight.f64(), weight.f64()))
+            sqrt(squares / weights.len.f64())
+
+    public:
+        # Add to every weight a draw from a normal distribution, SHARE of the weights' own size wide.
+        def nudge(weights: mutable view[f32], share: f64, state: KeptRandom::KeptState) -> void can[Abort.Panic]:
+            return if weights.len == 0
+            deviation = product(share, size(weights))
+            for place in 0..<weights.len |weights|:
+                weights[place] <- (weights[place].f64() + product(KeptRandom::normal(state), deviation)).f32()

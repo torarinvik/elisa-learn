@@ -1,0 +1,29 @@
+"""
+What a model of a world remembers besides its network, which has checkpoints of
+its own, in the format of `checkpoints/doubles.elisa`.
+"""
+include "../checkpoints/doubles.elisa"
+include "./world_model.elisa"
+
+module WorldCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELWORLD1"
+
+        def sound(model: WorldModel) -> void error[CheckpointError] can[Abort.Panic]:
+            catch WorldModels::checked(model):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+
+    public:
+        def save(model: WorldModel, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sound(model)
+            try DoubleFiles::save(model.memory, magic(), path)
+
+        # Fill in the memory of a model whose network has the checkpoint's shape. On failure its contents are not a model's.
+        def resume(model: WorldModel, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if model.memory.len == 0
+            try DoubleFiles::load(model.memory, magic(), path)
+            try sound(model)

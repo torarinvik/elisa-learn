@@ -1,0 +1,190 @@
+"""
+How freely each neuron of a network learns, and how far back its traces reach,
+followed from block to block over all its layers at once.
+"""
+include "std:elisacore_math.elisa"
+include "../matrices/rows.elisa"
+
+struct NeuronRule:
+    # How much the latest gradient counts in the averages, from the lesson on that has that share in a plain average.
+    rate: f64
+    # The least share of a step that a neuron takes, and the agreement at which it learns freely.
+    least: f64
+    full: f64
+
+# A layer whose steps are weighed: how many neurons it has, and the share of a step that each of its weights takes, and
+# then each of its biases.
+struct NeuronLayer:
+    neurons: usize
+    plasticity: mutable view[f32]
+
+# An average of the gradients, laid out as they are, and one of its squared length for each neuron.
+struct NeuronAverages:
+    means: mutable view[f32]
+    powers: mutable view[f32]
+
+# What is remembered of all lessons.
+const module NeuronTrack:
+    Lessons: usize = 0
+    # What an average of gradients that share nothing keeps of their size.
+    Noise: usize = 1
+    Count: usize = 2
+
+# What each decay has explained of the signals so far: a number for every neuron and candidate, the first neuron's first.
+struct DecayRecord:
+    products: mutable view[f64]
+    squares: mutable view[f64]
+
+module Neurons:
+    private:
+        # Nobody can tell from fewer lessons whether they agree.
+        const Few: f64 = 5.0
+
+        # The system's pow(), as in Python's `**`.
+        def squared(value: f64) -> f64:
+            pow(value, 2.0)
+
+        @inline(never)
+        def product(left: f64, right: f64) -> f64:
+            left * right
+
+        struct Agreement:
+            # How much the latest gradient counts in the averages.
+            rate: f32
+            # The share of their size that gradients of nothing but noise would keep.
+            floor: f32
+            # The least that a weight may move, and the share at which it may move wholly.
+            least: f32
+            full: f32
+
+        # Count one more lesson, and say how its gradient is weighed.
+        def counted(track: mutable view[f64], rule: NeuronRule) -> Agreement can[Abort.Panic]:
+            track[NeuronTrack::Lessons] <- track[NeuronTrack::Lessons] + 1.0
+            rate = 1.0 / track[NeuronTrack::Lessons] if 1.0 / track[NeuronTrack::Lessons] > rule.rate else rule.rate
+            track[NeuronTrack::Noise] <- product(squared(1.0 - rate), track[NeuronTrack::Noise]) + squared(rate)
+            Agreement{rate: rate.f32(), floor: (track[NeuronTrack::Noise] if track[NeuronTrack::Noise] < 0.99 else 0.99).f32(), least: 1.0 if track[NeuronTrack::Lessons] < Few else rule.least.f32(), full: rule.full.f32()}
+
+        """
+        Lets the weights into each of a layer's neurons move as freely as the
+        neuron's gradients agree from step to step, which is how much of their
+        size their average keeps. `means` holds that average, and `powers` each
+        neuron's average squared length.
+        """
+        def weigh_layer(gradient: view[f32], means: mutable view[f32], powers: mutable view[f32], plasticity: mutable view[f32], agreement: Agreement) -> bool:
+            return false if powers.len == 0 or gradient.len == 0 or gradient.len % powers.len != 0 or means.len != gradient.len or plasticity.len != gradient.len
+            for neuron in 0..<powers.len |width: usize = gradient.len / powers.len - 1|:
+                share: f32 = |powers|
+                    squares, kept = average_neuron(gradient, means, neuron, powers.len, agreement.rate)
+                    powers[neuron] <- powers[neuron] + agreement.rate * (squares - powers[neuron])
+                    agreed_share(kept, powers[neuron], agreement)
+                Matrices::fill(plasticity[neuron * width:(neuron + 1) * width], share)
+                plasticity[powers.len * width + neuron] <- share
+            true
+
+        # Takes a neuron's gradient into its average, and returns the squared lengths of the gradient and of the average.
+        def average_neuron(gradient: view[f32], means: mutable view[f32], neuron: usize, neurons: usize, rate: f32) -> (squares: f32, kept: f32):
+            squares, kept =
+                width: usize = gradient.len / neurons - 1
+                average_row(gradient[neuron * width:(neuron + 1) * width], means[neuron * width:(neuron + 1) * width], rate)
+            bias_squares, bias_kept =
+                bias: usize = gradient.len - neurons + neuron
+                average_row(gradient[bias:bias + 1], means[bias:bias + 1], rate)
+            (squares + bias_squares, kept + bias_kept)
+
+        def average_row(gradient: view[f32], means: mutable view[f32], rate: f32) -> (squares: f32, kept: f32):
+            requires gradient.len == means.len
+            for position in 0..<gradient.len |squares: f32 = 0.0, kept: f32 = 0.0, means| -> (squares, kept):
+                means[position] <- means[position] + rate * (gradient[position] - means[position])
+                squares <- squares + gradient[position] * gradient[position]
+                kept <- kept + means[position] * means[position]
+
+        def agreed_share(kept: f32, power: f32, agreement: Agreement) -> f32:
+            return 1.0 if not power > 0.0
+            beyond: f32 = (kept / power - agreement.floor) / (1.0 - agreement.floor)
+            agreement.least + (1.0 - agreement.least) * share_within(beyond / agreement.full)
+
+        def share_within(value: f32) -> f32:
+            0.0 if value < 0.0 else (1.0 if value > 1.0 else value)
+
+        """
+        Gathers how far each neuron's activity, let fade by each of some decays,
+        foretells the signals that reach it: after every block, `products` and
+        `squares` hold, for each neuron and decay, what a regression of the signals
+        on those traces has summed up, of which `kept` of what went before remains.
+        Both are measured from their means over the block. `decays` receives each
+        neuron's best, the first unless another explains the signals better.
+        """
+        def weigh_decays(rates: view[f32], signals: view[f32], batch: usize, candidates: view[f32], products: mutable view[f64], squares: mutable view[f64], kept: f64, decays: mutable view[f32]) -> bool:
+            return false if:
+                batch == 0 or decays.len == 0 or rates.len % (batch * decays.len) != 0 or signals.len != rates.len
+                products.len != decays.len * candidates.len or squares.len != products.len or candidates.len == 0
+            for neuron in 0..<decays.len:
+                for candidate in 0..<candidates.len |rate_mean: f64 = column_mean(rates, neuron, decays.len), signal_mean: f64 = column_mean(signals, neuron, decays.len)|:
+                    weigh_decay(rates, signals, DecayTrial{neuron: neuron, neurons: decays.len, batch: batch, rate_mean: rate_mean, signal_mean: signal_mean, decay: candidates[candidate].f64(), kept: kept}, products[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1], squares[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1])
+                decays[neuron] <- best_decay(candidates, products[neuron * candidates.len:(neuron + 1) * candidates.len], squares[neuron * candidates.len:(neuron + 1) * candidates.len])
+            true
+
+        struct DecayTrial:
+            neuron: usize
+            neurons: usize
+            batch: usize
+            rate_mean: f64
+            signal_mean: f64
+            decay: f64
+            kept: f64
+
+        def column_mean(values: view[f32], column: usize, columns: usize) -> f64:
+            requires columns > 0
+            for row in 0..<values.len / columns |mean: f64 = 0.0, rows: f64 = (values.len / columns).f64()| -> mean:
+                mean <- mean + values[row * columns + column].f64() / rows
+
+        def weigh_decay(rates: view[f32], signals: view[f32], trial: DecayTrial, product: mutable view[f64], square: mutable view[f64]) -> void:
+            found_product, found_square = for sample in 0..<trial.batch |found_product: f64 = 0.0, found_square: f64 = 0.0| -> (found_product, found_square):
+                for step in 0..<rates.len / (trial.batch * trial.neurons) |trace: f64 = 0.0|:
+                    found_product <- |trace|
+                        place: usize = (step * trial.batch + sample) * trial.neurons + trial.neuron
+                        trace <- trial.decay * trace + rates[place].f64() - trial.rate_mean
+                        found_product + trace * (signals[place].f64() - trial.signal_mean)
+                    found_square <- found_square + trace * trace
+            product[0] <- trial.kept * product[0] + found_product
+            square[0] <- trial.kept * square[0] + found_square
+
+        def best_decay(candidates: view[f32], products: view[f64], squares: view[f64]) -> f32:
+            best, _ = for candidate in 0..<candidates.len |best: usize = 0, highest: f64 = 0.0| -> (best, highest):
+                explained: f64 = products[candidate] * products[candidate] / squares[candidate] if squares[candidate] > 0.0 else 0.0
+                if explained > highest:
+                    best <- candidate
+                    highest <- explained
+            candidates[best]
+
+    public:
+        def valid(rule: NeuronRule) -> bool:
+            rule.rate > 0.0 and rule.rate < 1.0 and rule.least >= 0.0 and rule.least <= 1.0 and rule.full > 0.0 and rule.full <= 1.0
+
+        # Let every neuron take the share of a step that its gradients' agreement allows. GRADIENTS holds
+        # each layer's weights and then its biases, the first layer's first.
+        def weigh(layers: darray[NeuronLayer], gradients: view[f32], averages: NeuronAverages, track: mutable view[f64], rule: NeuronRule) -> bool can[Abort.Panic]:
+            return false if:
+                not valid(rule) or track.len != NeuronTrack::Count or not (track[NeuronTrack::Lessons] >= 0.0)
+                gradients.len != (count + layer.plasticity.len for layer in layers with count: usize = 0) or averages.means.len != gradients.len or averages.powers.len != (count + layer.neurons for layer in layers with count: usize = 0)
+                any layer in layers where layer.neurons == 0 or layer.plasticity.len == 0 or layer.plasticity.len % layer.neurons != 0
+            agreement = counted(track, rule)
+            for layer in layers |first: usize = 0, neuron: usize = 0, means: mutable view[f32] = averages.means, powers: mutable view[f32] = averages.powers| -> true:
+                first <- |means, powers|
+                    last = first + layer.plasticity.len
+                    _ = weigh_layer(gradients[first:last], means[first:last], powers[neuron:neuron + layer.neurons], layer.plasticity, agreement)
+                    last
+                neuron <- neuron + layer.neurons
+
+        # Take in a block, and give every neuron the decay whose traces have foretold its signals best. RATES and SIGNALS
+        # hold a layer's for the whole block after those of the layer below it, and WIDTHS how many neurons each has.
+        def choose_decays(rates: view[f32], signals: view[f32], widths: view[u64], batch: usize, candidates: view[f32], record: DecayRecord, kept: f64, decays: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if:
+                batch == 0 or decays.len == 0 or candidates.len == 0 or rates.len != signals.len or rates.len % (batch * decays.len) != 0
+                record.products.len != decays.len * candidates.len or record.squares.len != record.products.len
+                any width in widths where width == 0 or width > decays.len.u64()
+                (total + width.usize() for width in widths with total: usize = 0) != decays.len
+            for width in widths |first: usize = 0, frames: usize = rates.len / decays.len, products: mutable view[f64] = record.products, squares: mutable view[f64] = record.squares, decays| -> true:
+                last = first + width.usize()
+                _ = weigh_decays(rates[first * frames:last * frames], signals[first * frames:last * frames], batch, candidates, products[first * candidates.len:last * candidates.len], squares[first * candidates.len:last * candidates.len], kept, decays[first:last])
+                first <- last

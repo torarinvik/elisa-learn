@@ -3,58 +3,48 @@
 from __future__ import annotations
 
 from array import array
-from collections import Counter
-from operator import mul
 
-from .._credit._buffers import copied, zeros
+from .._credit._buffers import copied, flat, zeros
 from .._initialization import initial_weights
 from .._layers import _cpu_backend
 from .._network import MultilayerGLE
-from ..exploration import LearningProgress
 
-_NONE = 0xFFFFFFFF
+# How the native code marks a neuron that is new, and what it says is to be done with a layer.
+_NEW = 0xFFFFFFFF
+_STAY, _KEEP = 0, 1
 
 
-def _picked(values, width, rows, columns):
+def _picked(values, width, rows, columns, new=0.0):
+    """Some rows and columns of a matrix `width` wide, with `new` in those that it does not have."""
     picked = zeros(len(rows) * len(columns))
-    if not _cpu_backend().pick_values(copied(values), width, array("I", rows), array("I", columns), picked):
+    if not _cpu_backend().pick_values(copied(values), width, rows, columns, new, picked):
         raise ValueError("a checkpoint's values must fit its layers")
-    return list(picked)
+    return picked
 
 
 def _moved(entry, rows, columns):
-    """A layer's checkpoint with other outputs (rows of its weights) and inputs (columns). _NONE stands for new ones."""
+    """A layer's checkpoint with other outputs (rows of its weights) and inputs (columns). _NEW stands for new ones."""
     batch, inputs, outputs = entry["batch"], entry["inputs"], entry["outputs"]
-    own, samples = range(outputs), range(batch)
+    samples, one = _places(batch), _places(1)
+    layouts = dict.fromkeys(("soma", "error_state", "rates", "errors", "error_slope"), (outputs, samples, rows))
+    layouts.update(dict.fromkeys(("backward_weights", "aligned_weights"), (outputs, columns, rows)),
+                   weights=(inputs, rows, columns), bias=(1, rows, one), feedback=(inputs, samples, columns))
     moved = dict(entry, inputs=len(columns), outputs=len(rows))
-    for name in ("velocity", "second_moment", "plasticity"):
-        if name in entry:
-            first = inputs * outputs
-            moved[name] = (_picked(entry[name][:first], inputs, rows, columns)
-                           + _picked(entry[name][first:], 1, rows, (0,)))
-    moved["weights"] = _picked(entry["weights"], inputs, rows, columns)
-    for name in ("bias", "tau_m", "tau_r"):
-        if name in entry:
-            moved[name] = _picked(entry[name], 1, rows, (0,))
-    for name in ("backward_weights", "aligned_weights"):
-        if name in entry:
-            moved[name] = _picked(entry[name], outputs, columns, rows)
-    for name in ("soma", "error_state", "rates", "errors", "error_slope"):
-        if name in entry:
-            moved[name] = _picked(entry[name], outputs, samples, rows)
-    moved["feedback"] = _picked(entry["feedback"], inputs, samples, columns)
+    moved.update({name: _picked(entry[name], *layout).tolist() for name, layout in layouts.items() if name in entry})
     for name in ("tau_m", "tau_r"):
         if name in entry:
-            mean = sum(entry[name]) / len(own)
-            moved[name] = [mean if row == _NONE else value for row, value in zip(rows, moved[name])]
-    if "plasticity" in entry:
-        # Whatever is new may change freely.
-        shares, width = moved["plasticity"], len(columns)
-        for place in range(len(shares)):
-            row, column = divmod(place, width) if place < width * len(rows) else (place - width * len(rows), None)
-            if rows[row] == _NONE or (column is not None and columns[column] == _NONE):
-                shares[place] = 1.0
+            average = _cpu_backend().average_values(copied(entry[name]))
+            moved[name] = _picked(entry[name], 1, rows, one, average).tolist()
+    # Whatever is new may change freely.
+    for name, new in (("velocity", 0.0), ("second_moment", 0.0), ("plasticity", 1.0)):
+        if name in entry:
+            weights, biases = entry[name][:inputs * outputs], entry[name][inputs * outputs:]
+            moved[name] = (_picked(weights, inputs, rows, columns, new) + _picked(biases, 1, rows, one, new)).tolist()
     return moved
+
+
+def _places(count):
+    return array("I", range(count))
 
 
 def resized(network, layer, neurons, *, added=0, seed=None):
@@ -72,24 +62,22 @@ def resized(network, layer, neurons, *, added=0, seed=None):
         raise ValueError("neurons must list neurons of the layer, and some must be left")
     if any("time_state" in entry for entry in entries[position:position + 2]):
         raise ValueError("a layer that learns its time constants keeps its neurons")
-    rows = [*neurons, *(_NONE,) * added]
-    entries[position] = entry = _moved(entries[position], rows, range(entries[position]["inputs"]))
+    neurons = array("I", neurons)
+    rows = neurons + array("I", [_NEW]) * added
+    entries[position] = entry = _moved(entries[position], rows, _places(entries[position]["inputs"]))
     if position + 1 == len(entries):
         return MultilayerGLE.from_state_dict(checkpoint, device=network.device)
     if added:
         drawn = initial_weights(added, entry["inputs"], scheme="glorot", scale=None, seed=seed)
         entry["weights"][len(neurons) * entry["inputs"]:] = [weight for row in drawn for weight in row]
     above = entries[position + 1]
-    entries[position + 1] = above = _moved(above, range(above["outputs"]), rows)
-    copies = Counter(neurons)
-    if any(count > 1 for count in copies.values()):
-        shares = [1.0 / copies[row] if row in copies else 1.0 for row in rows]
-        for name in ("weights", "backward_weights", "aligned_weights"):
-            # Weights run along the neurons, and the feedback's across them.
-            if name in above:
-                wide = len(rows) if name == "weights" else above["outputs"]
-                above[name] = [value * shares[place % wide if name == "weights" else place // wide]
-                               for place, value in enumerate(above[name])]
+    entries[position + 1] = above = _moved(above, _places(above["outputs"]), rows)
+    for name in ("weights", "backward_weights", "aligned_weights"):
+        # Weights run along the neurons, and the feedback's across them.
+        if name in above:
+            shared, across = copied(above[name]), name != "weights"
+            _cpu_backend().share_copies(shared, above["outputs"] if across else len(rows), neurons, across)
+            above[name] = shared.tolist()
     return MultilayerGLE.from_state_dict(checkpoint, device=network.device)
 
 
@@ -109,9 +97,6 @@ class AdaptiveCapacity:
     follows its weights, such as a Protection, anew when observe() returns True.
     """
 
-    # How fast averages follow, and how far the error must rise before growing is worth another try.
-    _FOLLOW, _RISE = 0.05, 1.5
-
     def __init__(self, trainer, layer=0, *, good=0.0, least=1, most=256, grow=8, idle=0.02, gain=0.1, settle=100,
                  seed=0):
         layers = trainer.network._layers
@@ -119,18 +104,11 @@ class AdaptiveCapacity:
             raise ValueError("AdaptiveCapacity changes a hidden layer of a network on the CPU")
         if not 1 <= least <= most or grow < 1 or settle < 1:
             raise ValueError("AdaptiveCapacity needs 1 <= least <= most, and to grow and settle by at least one")
-        self.trainer, self.layer = trainer, layer
-        self._good, self._bounds, self._grow = good, (least, most), grow
-        self._idle, self._gain, self._settle = idle, gain, settle
-        self._seed, self._full = seed, None
-        # The error and the width before the latest growth, while it is on trial.
-        self._trial = None
-        self._start_over()
-
-    def _start_over(self):
-        self._progress = LearningProgress()
-        self._habits = dict(means=zeros(self.width), squares=zeros(self.width))
-        self._seen = 0
+        self.trainer, self.layer, self._seed = trainer, layer, seed
+        rule = {"good": good, "least": least, "most": most, "grow": grow, "idle": idle, "gain": gain, "settle": settle}
+        self._kept = array("I", bytes(4 * max(most, self.width)))
+        self._state = array("d", bytes(8 * _cpu_backend().capacity_cells(len(self._kept))))
+        _cpu_backend().capacity_begin(self._state, rule, self.width)
 
     @property
     def width(self):
@@ -141,68 +119,34 @@ class AdaptiveCapacity:
     def worth(self):
         """How much the layer above would miss each neuron."""
         worth = zeros(self.width)
-        above = self.trainer.network._layers[self.layer + 1]
-        _cpu_backend().weigh_neurons(self._habits, above.weights, worth)
+        _cpu_backend().capacity_weigh(self._state, self._above.weights, worth)
         return worth
+
+    @property
+    def _above(self):
+        return self.trainer.network._layers[self.layer + 1]
 
     def observe(self, error):
         """Take in the error of the lesson just learned from. Return whether the layer changed."""
         rates = self.trainer.rates(self.layer).cast("B").cast("f")
         rows = getattr(self.trainer, "_count", None)
         rates = rates if rows is None else rates[:rows * self.width]
-        self._seen += 1
-        _cpu_backend().follow_neurons(self._habits, rates, max(self._FOLLOW, 1.0 / self._seen))
-        self._progress.observe(error)
-        if self._progress.verdict(low=self._good, settle=self._settle) == "learn":
+        errors = array("f", [error]) if isinstance(error, (int, float)) else flat(error)
+        change = _cpu_backend().capacity_observe(self._state, rates, errors, self._above.weights, self._kept)
+        if change is None:
+            raise ValueError("the trainer's rates do not fit the layer")
+        if change["step"] == _STAY:
             return False
-        return self._reconsider(self._progress.error())
-
-    def _reconsider(self, error):
-        width = self.width
-        if self._trial is not None:
-            before, old = self._trial
-            self._trial = None
-            if error > (1.0 - self._gain) * before:
-                # What was added was no use.
-                self._full = before
-                self._take_out(sorted(sorted(range(width), key=self.worth.__getitem__)[old - width:]))
-                return True
-            self._full = None
-        if self._drop_idle():
-            return True
-        if self._full is not None and error > self._RISE * self._full:
-            self._full = None
-        if error > self._good and self._full is None and width < self._bounds[1]:
-            self._trial = error, width
-            added = min(self._grow, self._bounds[1] - width)
+        if change["step"] == _KEEP:
+            # The layer above has what the others did on average.
+            kept = self._kept[:change["count"]]
+            _cpu_backend().capacity_absorb(self._state, kept, self._above.weights, self._above.bias)
+            network = resized(self.trainer.network, self.layer, kept)
+        else:
             self._seed += 1
-            self._move_to(resized(self.trainer.network, self.layer, range(width), added=added, seed=self._seed))
-            return True
-        self._start_over()
-        return False
-
-    def _drop_idle(self):
-        worth, least = self.worth, self._bounds[0]
-        bar = self._idle * sum(worth) / len(worth)
-        ranked = sorted(range(len(worth)), key=worth.__getitem__, reverse=True)
-        kept = sorted(neuron for place, neuron in enumerate(ranked) if place < least or worth[neuron] > bar)
-        if len(kept) == len(worth):
-            return False
-        self._take_out(kept)
-        return True
-
-    def _take_out(self, kept):
-        """Keep only these neurons, and let the layer above have what the others did on average."""
-        above = self.trainer.network._layers[self.layer + 1]
-        gone = array("f", self._habits["means"])
-        for neuron in kept:
-            gone[neuron] = 0.0
-        for output in range(above.outputs):
-            own = above.weights[output * above.inputs:(output + 1) * above.inputs]
-            above.bias[output] += sum(map(mul, own, gone))
-        self._move_to(resized(self.trainer.network, self.layer, kept))
-
-    def _move_to(self, network):
+            network = resized(self.trainer.network, self.layer, range(self.width), added=change["count"],
+                              seed=self._seed)
         self.trainer.network._take_over(network)
         self.trainer.refit()
-        self._start_over()
+        _cpu_backend().capacity_moved(self._state, self.width)
+        return True

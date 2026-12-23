@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Mapping
-from math import isfinite, sqrt
-from random import Random
+from math import isfinite
 
 from .._credit._buffers import copied, flat, frames_view, zeros
 from .._layers import _cpu_backend
+from .._random_state import random_state
 
 
 class PredictiveHierarchy:
@@ -32,13 +32,10 @@ class PredictiveHierarchy:
             raise ValueError("a hierarchy needs at least two levels, and rounds to see in")
         if not all(isfinite(value) and value > 0.0 for value in (prior, variance, floor)):
             raise ValueError("prior, variance and floor must be positive")
-        generator = Random(seed)
         self._prior, self._rounds, self._floor = float(prior), int(rounds), float(floor)
-        self._levels = []
-        for below, above in zip(self.widths, self.widths[1:]):
-            weights = array("f", (generator.gauss(0.0, 1.0 / sqrt(above)) for _ in range(below * above)))
-            self._levels.append(dict(weights=weights, bias=zeros(below), variance=array("f", [variance]) * below,
-                                     values=zeros(0), misses=zeros(0)))
+        self._levels = [dict(weights=zeros(below * above), bias=zeros(below), variance=array("f", [variance]) * below,
+                             values=zeros(0), misses=zeros(0)) for below, above in zip(self.widths, self.widths[1:])]
+        _cpu_backend().draw_hierarchy(self._levels, random_state(seed))
         self._rows, self._top, self._surprise = 0, zeros(0), zeros(0)
 
     def see(self, observations, *, fresh=True):
@@ -101,22 +98,23 @@ class PredictiveHierarchy:
 
     def predict(self, activities, level=-1):
         """What the lowest level is predicted to be from activities of another."""
-        values = flat(activities, "activities")
-        for position in reversed(range(self._position(level))):
-            rows, rest = divmod(len(values), self.widths[position + 1])
-            if rest or not rows:
-                raise ValueError(f"activities must be rows of {self.widths[self._position(level)]} numbers")
-            predicted = zeros(rows * self.widths[position])
-            _cpu_backend().predict_level(self._levels[position], values, predicted)
+        values, position = flat(activities, "activities"), self._position(level)
+        rows, rest = divmod(len(values), self.widths[position])
+        if rest or not rows:
+            raise ValueError(f"activities must be rows of {self.widths[position]} numbers")
+        if position:
+            predicted = zeros(rows * self.widths[0])
+            _cpu_backend().predict_levels(self._levels[:position], values, predicted)
             values = predicted
-        return frames_view(values, (len(values) // self.widths[0], self.widths[0]))
+        return frames_view(values, (rows, self.widths[0]))
 
     def complete(self, observations):
         """The observations, with what was not seen as the rest of it suggests."""
         self.see(observations)
         seen = self._levels[0]["values"]
         expected = self.predict(self.activity(1), 1).cast("B").cast("f")
-        values = array("f", (own if own == own else other for own, other in zip(seen, expected)))
+        values = zeros(len(seen))
+        _cpu_backend().complete_rows(seen, expected, values)
         return frames_view(values, (self._rows, self.widths[0]))
 
     def state_dict(self):

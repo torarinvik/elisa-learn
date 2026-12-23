@@ -1,0 +1,162 @@
+"""
+Learners that take turns: which one acts, how long the others have slept, and
+what becomes of them meanwhile. The learners themselves are the caller's. What
+is remembered is one array of doubles: the cells below, how each learner sleeps
+and how often it acted, and then for every environment who acts there, how long
+each learner has slept and how many steps ago it last looked.
+"""
+include "std:elisacore_math.elisa"
+
+# What becomes of a learner's activity while it does not act.
+const module SleepWay:
+    # It wakes as it fell asleep, at rest, or with half of it left after every `HalfLife`.
+    Freeze: u32 = 0
+    Reset: u32 = 1
+    Decay: u32 = 2
+    # It watches on, at every `Slowdown`th step.
+    Slow: u32 = 3
+
+const module TurnCell:
+    Learners: usize = 0
+    Environments: usize = 1
+    HalfLife: usize = 2
+    Slowdown: usize = 3
+    Fixed: usize = 4
+
+# What a learner that sleeps is to do after a step, added up.
+const module SleepCall:
+    # Learn from the latest errors through its traces.
+    Learn: u32 = 1
+    # Look at the new observation.
+    Watch: u32 = 2
+
+struct TurnTaken:
+    # The share of its activity that the learner whose turn it is wakes with.
+    keep: f64
+    # Who acted before and goes to sleep now, or how many learners there are where nobody does.
+    resting: u32
+    # Whether it has yet to see the present observation.
+    waking: bool
+
+module Turns:
+    private:
+        # Traces weaker than this no longer teach.
+        const Faint: f64 = 1e-4
+        # How long a learner has slept that has not run in this episode, or runs now.
+        const Awake: f64 = -1.0
+
+        # What is left after so many steps that each leave a SHARE.
+        @inline(never)
+        def left(share: f64, steps: f64) -> f64:
+            pow(share, steps)
+
+        def learners(cells: view[f64]) -> usize can[Abort.Panic]:
+            cells[TurnCell::Learners].usize()
+
+        # One number for every learner: PART 0 for how it sleeps, and 1 for how often it acted.
+        def held(cells: mutable view[f64], number: usize) -> mutable view[f64] can[Abort.Panic]:
+            count = learners(cells)
+            cells[TurnCell::Fixed + number * count:TurnCell::Fixed + (number + 1) * count]
+
+        # What is remembered of an environment: one more than who acts, then how long each has slept, and since when it has not looked.
+        def place(cells: mutable view[f64], environment: usize) -> mutable view[f64] can[Abort.Panic]:
+            count = learners(cells)
+            first = TurnCell::Fixed + 2 * count + environment * (2 * count + 1)
+            cells[first:first + 2 * count + 1]
+
+        def forget(own: mutable view[f64]) -> void can[Abort.Panic]:
+            count = own.len / 2
+            own[0] <- 0.0
+            for learner in 0..<count:
+                own[1 + learner] <- Awake
+                own[1 + count + learner] <- 0.0
+
+        def kept(cells: mutable view[f64], learner: usize, slept: f64) -> f64 can[Abort.Panic]:
+            way = held(cells, 0)[learner].u32()
+            return 1.0 if slept < 0.0 or way == SleepWay::Freeze or way == SleepWay::Slow
+            0.0 if way == SleepWay::Reset else left(0.5, slept / cells[TurnCell::HalfLife])
+
+        # Whether a slow sleeper looks at this step.
+        def looks(cells: mutable view[f64], own: mutable view[f64], learner: usize) -> bool can[Abort.Panic]:
+            return false if held(cells, 0)[learner].u32() != SleepWay::Slow
+            unseen = own[1 + own.len / 2 + learner] + 1.0
+            own[1 + own.len / 2 + learner] <- 0.0 if unseen == cells[TurnCell::Slowdown] else unseen
+            unseen == cells[TurnCell::Slowdown]
+
+        # Let LEARNER act, and answer the share of its activity that it wakes with.
+        def woken(cells: mutable view[f64], environment: usize, learner: usize) -> f64 can[Abort.Panic]:
+            slept =
+                own = place(cells, environment)
+                own[0] <- learner.f64() + 1.0
+                own[1 + own.len / 2 + learner] <- 0.0
+                own[1 + learner]
+            place(cells, environment)[1 + learner] <- Awake
+            kept(cells, learner, slept)
+
+    public:
+        def cells(learners: usize, environments: usize) -> usize:
+            TurnCell::Fixed + 2 * learners + environments * (2 * learners + 1)
+
+        def begin(cells: mutable view[f64], ways: view[u32], environments: usize, half_life: f64, slowdown: f64) -> bool can[Abort.Panic]:
+            return false if ways.len == 0 or environments == 0 or cells.len != cells(ways.len, environments)
+            return false if not (half_life > 0.0) or not (slowdown >= 1.0) or (any way in ways where way > SleepWay::Slow)
+            cells[TurnCell::Learners] <- ways.len.f64()
+            cells[TurnCell::Environments] <- environments.f64()
+            cells[TurnCell::HalfLife] <- half_life
+            cells[TurnCell::Slowdown] <- slowdown
+            for learner, way in ways.enumerate() |own: mutable view[f64] = held(cells, 0), usage: mutable view[f64] = held(cells, 1)|:
+                own[learner] <- way.f64()
+                usage[learner] <- 0.0
+            for environment in 0..<environments:
+                forget(place(cells, environment))
+            true
+
+        # Whether CELLS are those of learners that take turns, and have such an environment.
+        def valid(cells: view[f64], environment: usize) -> bool can[Abort.Panic]:
+            return false if cells.len <= TurnCell::Fixed
+            return false if:
+                not (cells[TurnCell::Learners] >= 1.0 and cells[TurnCell::Learners] < cells.len.f64())
+                not (cells[TurnCell::Environments] >= 1.0 and cells[TurnCell::Environments] < cells.len.f64())
+            environment.f64() < cells[TurnCell::Environments] and cells.len == cells(learners(cells), cells[TurnCell::Environments].usize())
+
+        # Who acts in an environment, or how many learners there are between episodes.
+        def acting(cells: mutable view[f64], environment: usize) -> usize can[Abort.Panic]:
+            own = place(cells, environment)
+            learners(cells) if own[0] == 0.0 else own[0].usize() - 1
+
+        # Let LEARNER act now.
+        def take(cells: mutable view[f64], environment: usize, learner: usize) -> TurnTaken can[Abort.Panic]:
+            requires learner < cells[TurnCell::Learners].usize()
+            before = acting(cells, environment)
+            _ =
+                usage = held(cells, 1)
+                usage[learner] <- usage[learner] + 1.0
+            return TurnTaken{resting: learners(cells).u32(), keep: 1.0, waking: false} if before == learner
+            leave(cells, environment)
+            TurnTaken{resting: before.u32(), keep: woken(cells, environment, learner), waking: true}
+
+        # A step of ELAPSED went by, and with it the episode if ENDED. CALLS receives what each learner that sleeps
+        # is to do, by how much of its traces a step leaves: FADING.
+        def pass_by(cells: mutable view[f64], environment: usize, elapsed: f64, ended: bool, fading: view[f64], calls: mutable view[u32]) -> void can[Abort.Panic]:
+            requires fading.len == cells[TurnCell::Learners].usize() and calls.len == fading.len
+            own = place(cells, environment)
+            for learner, share in fading.enumerate() |calls|:
+                calls[learner] <- 0
+                continue if own[1 + learner] < 0.0
+                own[1 + learner] <- own[1 + learner] + elapsed
+                calls[learner] <- SleepCall::Learn if ended or left(share, own[1 + learner]) > Faint else 0
+                calls[learner] <- calls[learner] + SleepCall::Watch if not ended and looks(cells, own, learner)
+            forget(own) if ended
+
+        # A step went by in which another team acted. It has taught every learner already.
+        def pass_over(cells: mutable view[f64], environment: usize, elapsed: f64, ended: bool) -> void can[Abort.Panic]:
+            own = place(cells, environment)
+            for learner in 0..<learners(cells) |own|:
+                own[1 + learner] <- own[1 + learner] + elapsed if own[1 + learner] >= 0.0
+            forget(own) if ended
+
+        # Leave an episode to others for now: who acted there goes to sleep.
+        def leave(cells: mutable view[f64], environment: usize) -> void can[Abort.Panic]:
+            own = place(cells, environment)
+            own[own[0].usize()] <- 0.0 if own[0] != 0.0
+            own[0] <- 0.0

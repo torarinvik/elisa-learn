@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from array import array
-from math import sqrt
-from random import Random
 from typing import NamedTuple
 
 from .._credit._buffers import native_rows
 from .._layers import _cpu_backend
+from .._random_state import random_state
 from ..estimation._estimators import MixtureEstimator
+from ._world_model import WorldModel
+
+# Where the native search keeps how good its best plan looks.
+_SCORE = 6
 
 
 class Plan(NamedTuple):
@@ -37,7 +40,7 @@ class BeliefPlanner:
         self.models = list(models)
         self.belief = MixtureEstimator(self.models, switch=switch)
         self.gamma, self.caution, self.curiosity, self._score = gamma, caution, curiosity, score
-        self._random = Random(seed)
+        self._random = random_state(seed)
         self._discounts = array("d")
         self._empty = array("d")
         # The scoring rule as last passed to Elisa, rebuilt when a setting or the width changes.
@@ -53,21 +56,24 @@ class BeliefPlanner:
 
     def plan(self, steps, *, candidates=64, rounds=3, keep=0.15) -> Plan:
         """The best plan of so many steps that was found."""
-        kind = self.models[0].actions
-        spread = ([[1.0 / kind.width] * kind.width for _ in range(steps)] if kind.discrete else
-                  [([0.0] * kind.width, [1.0] * kind.width) for _ in range(steps)])
-        elite, best = max(1, round(candidates * keep)), None
-        for turn in range(rounds):
-            plans = [[self._draw(kind, spread[step]) for step in range(steps)] for _ in range(candidates)]
-            if best is not None:
-                plans[0] = best[1]
-            scores = self.scores(plans)
-            ranked = sorted(zip(scores, plans), key=lambda pair: -pair[0])
-            best = ranked[0]
-            spread = [self._like(kind, [plan[step] for _, plan in ranked[:elite]]) for step in range(steps)]
-        score, actions = best
+        kind, backend = self.models[0].actions, _cpu_backend()
+        if min(steps, candidates, rounds) < 1:
+            raise ValueError("a plan needs at least one step, one candidate and one round")
+        rule = {"steps": steps, "width": kind.width, "choosing": kind.discrete, "candidates": candidates,
+                "elite": max(1, round(candidates * keep))}
+        state, totals = array("d", bytes(8 * backend.plan_search_cells(rule))), array("d", bytes(8 * candidates))
+        drawn = _Drawn(kind, steps, candidates)
+        backend.plan_search_begin(state, rule)
+        for _ in range(rounds):
+            backend.plan_search_draw(state, self._random, drawn.round)
+            self._value([drawn.imagined(model) for model in self.models], totals)
+            if not backend.plan_search_learn(state, drawn.round, totals):
+                raise ValueError("a plan's score is not a number")
+        found = state[-steps * (1 if kind.discrete else kind.width):].tolist()
+        actions = [int(choice) - 1 for choice in found] if kind.discrete else [
+            found[first:first + kind.width] for first in range(0, len(found), kind.width)]
         expected = [[tuple(row[0]) for row in model.imagine([actions]).observations.tolist()] for model in self.models]
-        return Plan(actions, score, expected)
+        return Plan(actions, state[_SCORE], expected)
 
     def scores(self, plans) -> list[float]:
         """How good each plan looks."""
@@ -80,8 +86,11 @@ class BeliefPlanner:
         count = len(plans)
         if not count or not isinstance(totals, array) or totals.typecode != "d" or len(totals) != count:
             raise ValueError("provide a double array with one score per plan")
-        imagined = [model.imagine(plans) for model in self.models]
-        frames = imagined[0].observations.shape
+        self._value([model.imagine(plans) for model in self.models], totals)
+
+    def _value(self, imagined, totals):
+        """Score each plan by what every model expects of it."""
+        count, frames = len(totals), imagined[0].observations.shape
         steps, candidates, width = frames
         if candidates != count:
             raise ValueError("each candidate needs a forecast")
@@ -96,29 +105,39 @@ class BeliefPlanner:
                 values = array("d", score(model))
                 if len(values) != count:
                     raise ValueError("score must return one value per plan")
-            forecasts.append(dict(observations=native_rows(observations), variances=native_rows(variances),
-                                  rewards=native_rows(rewards), ended=native_rows(ended), values=values))
+            forecasts.append({"observations": native_rows(observations), "variances": native_rows(variances),
+                              "rewards": native_rows(rewards), "ended": native_rows(ended), "values": values})
         if len(self._discounts) != steps:
             self._discounts = array("d", [0.0]) * steps
         settings = (self.gamma, self.caution, self.curiosity, width)
         known, rule = self._rule
         if known != settings:
-            rule = dict(gamma=settings[0], caution=settings[1], curiosity=settings[2], width=width)
+            rule = {"gamma": settings[0], "caution": settings[1], "curiosity": settings[2], "width": width}
             self._rule = settings, rule
         if not _cpu_backend().plan_scores(forecasts, self.belief._trust, rule, self._discounts, totals):
             raise ValueError("forecast dimensions do not match the plans")
 
-    def _draw(self, kind, spread):
-        if kind.discrete:
-            return self._random.choices(range(kind.width), spread)[0]
-        return [self._random.gauss(mean, deviation) for mean, deviation in zip(*spread)]
 
-    @staticmethod
-    def _like(kind, chosen):
-        """How to draw more actions like the chosen ones, without giving up on any."""
-        if kind.discrete:
-            share = 0.9 / len(chosen)
-            return [0.1 / kind.width + share * chosen.count(action) for action in range(kind.width)]
-        means = [sum(column) / len(chosen) for column in zip(*chosen)]
-        return means, [sqrt(sum((value - mean) ** 2 for value in column) / len(chosen)) + 0.05
-                       for column, mean in zip(zip(*chosen), means)]
+class _Drawn:
+    """The plans of one round, as the native search draws them, and what models expect of them."""
+
+    def __init__(self, kind, steps, candidates):
+        self._kind, self._steps, self._candidates = kind, steps, candidates
+        size = steps * candidates
+        self.round = {"choices": array("I", bytes(4 * size if kind.discrete else 0)),
+                      "vectors": array("d", bytes(0 if kind.discrete else 8 * size * kind.width))}
+
+    def imagined(self, model):
+        """What a model expects: one of this library reads the plans as they are, and any other gets lists."""
+        if getattr(model.imagine, "__func__", None) is not WorldModel.imagine:
+            return model.imagine(self._lists())
+        taken = {"choices": self.round["choices"], "vectors": array("f", self.round["vectors"])}
+        return model._imagined(taken, self._candidates, self._steps)
+
+    def _lists(self):
+        if self._kind.discrete:
+            taken = [choice - 1 for choice in self.round["choices"]]
+        else:
+            values, width = self.round["vectors"].tolist(), self._kind.width
+            taken = [values[first:first + width] for first in range(0, len(values), width)]
+        return [taken[plan::self._candidates] for plan in range(self._candidates)]

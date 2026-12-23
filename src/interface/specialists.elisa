@@ -1,0 +1,60 @@
+"""
+When experts that compete should become more or fewer, as part of
+`elisa_learn_mixtures.elisa`.
+
+What is known of them is one array of doubles, which
+`elisa_learn_specialists_cells` sizes for the most experts there may be, and
+`begin` fills in. Copying the array copies all of it. After each lesson `follow`
+takes how much of the rows each expert got and missed by there, and `advice`
+receives what to do and with which expert: 0 for nothing, 1 to keep them all, 2 to
+take that one out and 3 to put a copy of it at the end that differs a little. After
+2 and 3 change the experts, and after anything but 0 call `restart` with how many
+there are now. `elisa_learn_mixture_compete` follows a mixture by itself.
+
+A new expert is on trial until the error stops falling again, and is taken out if
+that did not lower the error by `gain` of it. Every expert that had to go doubles
+how many lessons are waited for, until the error rises by half.
+"""
+include "../experts/specialists.elisa"
+
+struct ElisaLearnSpecialistRule layout(c):
+    # An error that is good enough to need no more experts.
+    good: f64
+    gain: f64
+    # An expert that gets less than this share of the rows is taken out.
+    idle: f64
+    # The most experts, or 0 to leave them as they are.
+    most: u64
+    # The fewest lessons between two changes, and the fewest experts.
+    settle: u64
+    least: u64
+
+module SpecialistInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+
+    public:
+        def cells(experts: u64) -> u64:
+            Specialists::cells(experts.usize()).u64() if experts < 0xffffffff else 0
+
+        def begin(state: mutable view[f64], experts: u64, rule: ElisaLearnSpecialistRule&) -> i32 can[Abort.Panic]:
+            return Shape if experts == 0 or experts > 0xffffffff or state.len < Specialists::cells(experts.usize())
+            Success if Specialists::begin(state, experts.usize(), SpecialistRule{good: rule.good, gain: rule.gain, idle: rule.idle, most: rule.most.f64(), settle: rule.settle.f64(), least: rule.least.f64()}) else Setting
+
+        def restart(state: mutable view[f64], experts: u64) -> i32 can[Abort.Panic]:
+            return Shape if experts == 0 or experts > 0xffffffff
+            Success if Specialists::restart(state, experts.usize()) else Shape
+
+        def follow(state: mutable view[f64], rows: mutable view[f32], misses: mutable view[f32], count: u64, outputs: u64, loss: f64, advice: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if advice.len != 2 or rows.len != misses.len
+            change = get Specialists::follow(state, Rivalry::Takings{rows: rows, misses: misses}, count.usize(), outputs.usize(), loss) else return Shape
+            advice[0] <- change.advice
+            advice[1] <- change.expert
+            Success
+
+export fn elisa_learn_specialists_cells(experts: u64) -> u64 = SpecialistInterface::cells
+export fn elisa_learn_specialists_begin(state: mutable view[f64], experts: u64, rule: ElisaLearnSpecialistRule&) -> i32 = SpecialistInterface::begin
+export fn elisa_learn_specialists_restart(state: mutable view[f64], experts: u64) -> i32 = SpecialistInterface::restart
+export fn elisa_learn_specialists_follow(state: mutable view[f64], rows: mutable view[f32], misses: mutable view[f32], count: u64, outputs: u64, loss: f64, advice: mutable view[u32]) -> i32 = SpecialistInterface::follow

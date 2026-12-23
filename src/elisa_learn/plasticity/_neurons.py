@@ -23,31 +23,23 @@ class NeuronPlasticity:
             raise ValueError("plasticity runs on the CPU")
         if not 0.0 < rate < 1.0 or not 0.0 <= least <= 1.0 or not 0.0 < full <= 1.0:
             raise ValueError("NeuronPlasticity needs rate in (0, 1), least in [0, 1] and full in (0, 1]")
-        self._trainer, self._rate, self._least, self._full = trainer, rate, least, full
-        layers = trainer.network._layers
-        self._means = [zeros((layer.inputs + 1) * layer.outputs) for layer in layers]
-        self._powers = [zeros(layer.outputs) for layer in layers]
-        self._seen, self._noise = 0, 0.0
+        self._trainer, self._rule = trainer, {"rate": rate, "least": least, "full": full}
+        # Averages of the gradients, one of their squares for each neuron, and what is remembered of all lessons.
+        parameters = sum((layer.inputs + 1) * layer.outputs for layer in trainer.network._layers)
+        self._averages = {"means": zeros(parameters), "powers": zeros(trainer._neurons)}
+        self._track = array("d", [0.0, 0.0])
 
     def step(self, eta):
         """Weigh the gradient that the trainer's backward() left, and take its step."""
-        trainer, backend = self._trainer, _cpu_backend()
+        trainer, layers = self._trainer, []
         if trainer._gradients is None:
             raise RuntimeError("run the trainer's backward() first")
-        self._seen += 1
-        rate = max(self._rate, 1.0 / self._seen)
-        # What an average of gradients that share nothing keeps of their size.
-        self._noise = (1.0 - rate) ** 2 * self._noise + rate ** 2
-        agreement = dict(rate=rate, floor=min(self._noise, 0.99), least=1.0 if self._seen < 5 else self._least,
-                         full=self._full)
-        gradients, first = memoryview(trainer._gradients), 0
         for position, layer in enumerate(trainer.network._layers):
-            size = len(self._means[position])
-            if len(layer.plasticity) != size:
+            if len(layer.plasticity) != (layer.inputs + 1) * layer.outputs:
                 trainer.network.set_plasticity(position, 1.0)
-            backend.weigh_agreement(gradients[first:first + size], self._means[position], self._powers[position],
-                                    layer.plasticity, agreement)
-            first += size
+            layers.append({"neurons": layer.outputs, "plasticity": layer.plasticity})
+        if not _cpu_backend().weigh_neurons(layers, trainer._gradients, self._averages, self._track, self._rule):
+            raise ValueError("the network's layers must keep the shape they had when NeuronPlasticity began")
         trainer.step(eta)
 
     def shares(self, layer):
@@ -74,18 +66,17 @@ class TraceTimescales:
         if not 0.0 <= memory < 1.0:
             raise ValueError("memory must be in [0, 1)")
         trainer.keeps_signals = True
-        size = trainer._neurons * len(self._candidates)
-        self._products, self._squares = array("d", bytes(8 * size)), array("d", bytes(8 * size))
+        room = bytes(8 * trainer._neurons * len(self._candidates))
+        self._explained = {"products": array("d", room), "squares": array("d", room)}
+        self._widths = array("Q", [layer.outputs for layer in trainer.network._layers])
 
     def update(self):
         """Take in the trainer's latest block, and choose every neuron's decay."""
-        trainer, decays = self._trainer, zeros(0)
-        products, squares, first = memoryview(self._products), memoryview(self._squares), 0
-        for position, layer in enumerate(trainer.network._layers):
-            own, last = zeros(layer.outputs), first + layer.outputs * len(self._candidates)
-            rates, asked = (view(position).cast("B").cast("f") for view in (trainer.rates, trainer.layer_signals))
-            _cpu_backend().weigh_decays(rates, asked, trainer._batch, self._candidates, products[first:last],
-                                        squares[first:last], self._memory, own)
-            decays.extend(own)
-            first = last
+        trainer, decays = self._trainer, zeros(sum(self._widths))
+        # These refuse unless a block has gone forward and backward.
+        trainer.rates(0)
+        trainer.layer_signals(0)
+        if not _cpu_backend().choose_decays(trainer._rates, trainer._asked, self._widths, trainer._shape[1],
+                                            self._candidates, self._explained, self._memory, decays):
+            raise ValueError("the network's layers must keep the shape they had when TraceTimescales began")
         trainer.trace_decays = decays

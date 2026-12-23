@@ -15,6 +15,25 @@ module Routing:
             places: mutable view[u32]
             starts: mutable view[u32]
 
+        # A choice that was made, to read. Its counts may then be those of a team, too.
+        struct Chosen:
+            chosen: view[u32]
+            shares: view[f32]
+            kept: usize
+            places: view[u32]
+            starts: view[u32]
+
+        def made(choice: Choice) -> Chosen:
+            Chosen{chosen: choice.chosen, shares: choice.shares, kept: choice.kept, places: choice.places, starts: choice.starts}
+
+        # The rows of every expert, after those of the expert before it. `worth` has one number for each place.
+        struct GroupedRows:
+            inputs: mutable view[f32]
+            answers: mutable view[f32]
+            signals: mutable view[f32]
+            below: mutable view[f32]
+            worth: mutable view[f32]
+
         # What a router is taught by.
         struct Lesson:
             # One where an expert is awake.
@@ -108,7 +127,7 @@ module Routing:
             true
 
         # Adds to the signals at the router's scores what the mixed answers ask of them.
-        def credit_shares(choice: Choice, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
+        def credit_shares(choice: Chosen, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
             return false if not valid_selection(signals.len, experts, choice)
             credit_selected(choice, worth, signals, experts)
 
@@ -117,7 +136,7 @@ module Routing:
         cost of the experts that ran, says of the choices drawn. Returns what the
         rows earned on average.
         """
-        def credit_rewards(scores: view[f32], choice: Choice, rewards: view[f32], lesson: Lesson, signals: mutable view[f32]) -> f64:
+        def credit_rewards(scores: view[f32], choice: Chosen, rewards: view[f32], lesson: Lesson, signals: mutable view[f32]) -> f64:
             experts: usize = lesson.awake.len
             return 0.0 / 0.0 if signals.len != scores.len or not valid_selection(scores.len, experts, choice)
             return 0.0 / 0.0 if lesson.costs.len != experts or rewards.len != scores.len / experts
@@ -129,7 +148,7 @@ module Routing:
         def ready(scores: view[f32], awake: view[u32], choice: Choice) -> bool:
             ensure not result or choice.kept > 0
             return false if:
-                choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
+                choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, made(choice))
                 choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
             enough_awake(awake, choice.kept)
 
@@ -154,17 +173,17 @@ module Routing:
                 rates <- rates + rows * width.usize()
             TeamSelection{active: count, nested: inner, rates: size}
 
-        def choice_fits(scores: usize, experts: usize, choice: Choice) -> bool:
+        def choice_fits(scores: usize, experts: usize, choice: Chosen) -> bool:
             return false if experts == 0 or scores == 0 or scores % experts != 0 or choice.kept > experts
             choice.chosen.len == scores / experts * choice.kept
 
         # Public credit calls may receive choices made outside the router.
-        def valid_selection(scores: usize, experts: usize, choice: Choice) -> bool:
+        def valid_selection(scores: usize, experts: usize, choice: Chosen) -> bool:
             return false if choice.kept == 0 or not choice_fits(scores, experts, choice)
             not (any expert in choice.chosen where expert.usize() >= experts)
 
         # Fused training already selected these indices from the active experts.
-        def credit_selected(choice: Choice, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
+        def credit_selected(choice: Chosen, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
             return false if worth.len != choice.shares.len or choice.shares.len != choice.chosen.len
             for row in 0..<signals.len / experts:
                 places: usize = row * choice.kept
@@ -289,7 +308,7 @@ module Routing:
                 total <- total + costs[expert.usize()]
 
         # Credits every row as `credit_rewards` does. `likely` has room for a chance of each expert.
-        def credit_rows(scores: view[f32], choice: Choice, rewards: view[f32], lesson: Lesson, likely: mutable view[f32], signals: mutable view[f32]) -> f64:
+        def credit_rows(scores: view[f32], choice: Chosen, rewards: view[f32], lesson: Lesson, likely: mutable view[f32], signals: mutable view[f32]) -> f64:
             for row in 0..<rewards.len |earned: f64 = 0.0, experts: usize = likely.len| -> earned:
                 gain: f32 = rewards[row] - cost_of(choice.chosen[row * choice.kept:(row + 1) * choice.kept], lesson.costs)
                 credit_row(scores[row * experts:(row + 1) * experts], choice.chosen[row * choice.kept:(row + 1) * choice.kept], lesson, gain - lesson.baseline, likely, signals[row * experts:(row + 1) * experts])

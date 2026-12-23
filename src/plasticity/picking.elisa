@@ -1,0 +1,37 @@
+"""
+Moving a layer's values over to one with other neurons. A row or a column that
+the old layer does not have stands for a new neuron.
+"""
+include "../estimation/linear.elisa"
+
+module Picking:
+    public:
+        # What stands for a neuron that is new.
+        const New: u32 = 0xffffffff
+
+        # Copy some rows and columns of a matrix WIDTH wide, and put FRESH where the matrix has no such row or column.
+        def pick(values: view[f32], width: usize, rows: view[u32], columns: view[u32], fresh: f32, picked: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if width == 0 or values.len % width != 0 or picked.len != rows.len * columns.len
+            for place, row in rows.enumerate() |picked| -> true:
+                for column, source in columns.enumerate() |picked|:
+                    picked[place * columns.len + column] <- values[row.usize() * width + source.usize()] if row.usize() < values.len / width and source.usize() < width else fresh
+
+        # Let the copies of a neuron share what the layer above gives it. NEURONS lists where each of the first neurons came
+        # from, and VALUES has a column for each neuron, or a row where they lie ACROSS.
+        def share(values: mutable view[f32], width: usize, neurons: view[u32], across: bool) -> bool can[Abort.Panic]:
+            return false if width == 0 or values.len % width != 0 or neurons.len > (values.len / width if across else width)
+            for place in 0..<values.len |values| -> true:
+                neuron = place / width if across else place % width
+                values[place] <- (values[place].f64() * share_of(neurons, neurons[neuron])).f32() if neuron < neurons.len and share_of(neurons, neurons[neuron]) != 1.0 else values[place]
+
+        # The average of a layer's time constants, which its new neurons start with.
+        def average(values: view[f32]) -> f32 can[Abort.Panic]:
+            requires values.len != 0
+            total = for value in values |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, value.f64())
+            (total / values.len.f64()).f32()
+
+    private:
+        # One over how often a neuron is listed.
+        def share_of(neurons: view[u32], neuron: u32) -> f64:
+            1.0 / (count + (1 if other == neuron else 0) for other in neurons with count: usize = 0).f64()

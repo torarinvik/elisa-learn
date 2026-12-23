@@ -1,5 +1,7 @@
 """Score a batch of candidate action sequences from independent forecasts."""
 
+include "std:elisacore_math.elisa"
+
 module Planning:
     public:
         struct Forecast:
@@ -26,6 +28,12 @@ module Planning:
             can Objective as Scoring:
                 can Objective with ForecastValue():
                     return scores_with(models, trust, rule, discounts, totals)
+
+        # The same for a caller that has no use for the discounts.
+        def values_of(models: darray[Forecast], trust: view[f64], rule: PlanScoring, totals: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if models.count == 0 or totals.len == 0
+            discounts: mutable darray[f64] = [0.0 for _ in 0..<models[0].rewards.len / totals.len]
+            scores(models, trust, rule, discounts[:], totals)
 
         def scores_with(models: darray[Forecast], trust: view[f64], rule: PlanScoring, discounts: mutable view[f64], totals: mutable view[f64]) -> bool can[Objective]:
             return false if discounts.len == 0 or totals.len == 0 or rule.width == 0 or trust.len == 0 or models.len != trust.len

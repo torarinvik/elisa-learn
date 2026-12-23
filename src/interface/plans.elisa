@@ -1,0 +1,101 @@
+"""
+The part of the C interface that searches for a plan whose every step the caller
+can score at once: plans are drawn at random and then, round by round, like the
+best so far. `elisa_learn_predictions.elisa` includes it and has the rules for all
+of it.
+
+A search is an array of as many doubles as `elisa_learn_plans_cells` answers, 0
+where the rule allows none, and its random numbers are another of
+ELISA_LEARN_PLANS_RANDOM = 627 that `seed` fills in and that can serve one search
+after another. `choosing` says whether an action is one of `width` choices, or a
+vector of `width` numbers. A round has `candidates` plans, and the next is drawn
+like its `elite` best.
+
+`draw` writes a round of plans, the first action of each before the second:
+`choices`, each counted from 1, or `vectors`; the other is empty. `learn` takes
+how good each plan of that round looks. `best` writes the best plan so far, in
+the same form, and its score. Status 2 says that a score is not a number.
+
+`score` rates plans by the forecasts of one or several models, each trusted as
+much as `trust` says. Every array holds one model's numbers after another's. A
+plan is worth its rewards, each step's discounted by `gamma` and by the chance
+that the episode is over, less `caution` times how unsure the models are, plus
+`curiosity` times how much they disagree. `values`, unless it is empty, has a
+number for each plan by each model that counts in place of the rewards.
+"""
+include "../estimation/planning.elisa"
+include "../prediction/plan_search.elisa"
+
+struct ElisaLearnPlanRule layout(c):
+    steps: u64
+    width: u64
+    candidates: u64
+    elite: u64
+    choosing: u32
+    reserved: u32
+
+struct ElisaLearnPlanWorth layout(c):
+    gamma: f64
+    caution: f64
+    curiosity: f64
+    # How many features an observation has.
+    features: u64
+
+module PlanInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Largest: u64 = 0xffffff
+
+        def rule_of(rule: ElisaLearnPlanRule&) -> PlanRule:
+            PlanRule{steps: rule.steps.usize(), width: rule.width.usize(), choosing: rule.choosing != 0, candidates: rule.candidates.usize(), elite: rule.elite.usize()}
+
+        def sized(rule: ElisaLearnPlanRule&) -> bool:
+            not (any size in [rule.steps, rule.width, rule.candidates, rule.elite] where size == 0 or size > Largest)
+
+        # One model's share of an array that holds several models' numbers.
+        def part(values: view[f32], model: usize, models: usize) -> view[f32] can[Abort.Panic]:
+            values[model * (values.len / models):(model + 1) * (values.len / models)]
+
+        def forecasts_of(models: usize, means: view[f32], variances: view[f32], rewards: view[f32], ended: view[f32], values: view[f64]) -> darray[Planning::Forecast] can[Abort.Panic, Memory.Allocate]:
+            [Planning::Forecast{observations: part(means, model, models), variances: part(variances, model, models), rewards: part(rewards, model, models), ended: part(ended, model, models), values: values[model * (values.len / models):(model + 1) * (values.len / models)]} for model in 0..<models]
+
+    public:
+        def cells(rule: ElisaLearnPlanRule&) -> u64:
+            PlanSearches::cells(rule_of(rule)).u64() if sized(rule) else 0
+
+        def seed(random: mutable view[f64], number: u64) -> i32 can[Abort.Panic]:
+            return Shape if random.len != KeptRandom::Cells
+            KeptRandom::begin(KeptRandom::lent(random), number)
+            Success
+
+        def begin(state: mutable view[f64], rule: ElisaLearnPlanRule&) -> i32 can[Abort.Panic]:
+            Success if sized(rule) and PlanSearches::begin(state, rule_of(rule)) else Shape
+
+        def draw(state: mutable view[f64], random: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64]) -> i32 can[Abort.Panic]:
+            Success if PlanSearches::draw_kept(state, random, PlanRound{choices: choices, vectors: vectors}) else Shape
+
+        def learn(state: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64], scores: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Nonfinite if any score in scores where score != score
+            Success if PlanSearches::learn(state, PlanRound{choices: choices, vectors: vectors}, scores) else Shape
+
+        def best(state: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if score.len != 1 or not PlanSearches::shaped(state)
+            return Shape if not PlanSearches::told(state, choices, vectors)
+            score[0] <- state[PlanCell::Score]
+            Success
+
+        def score(worth: ElisaLearnPlanWorth&, trust: view[f64], means: view[f32], variances: view[f32], rewards: view[f32], ended: view[f32], values: view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if trust.len == 0 or scores.len == 0 or rewards.len % (trust.len * scores.len) != 0 or worth.features > Largest
+            return Shape if values.len != 0 and values.len != trust.len * scores.len
+            return Shape if any given in [means, variances, ended] where given.len % trust.len != 0
+            Success if Planning::values_of(forecasts_of(trust.len, means, variances, rewards, ended, values), trust, Planning::PlanScoring{gamma: worth.gamma, caution: worth.caution, curiosity: worth.curiosity, width: worth.features.usize()}, scores) else Shape
+
+export fn elisa_learn_plans_cells(rule: ElisaLearnPlanRule&) -> u64 = PlanInterface::cells
+export fn elisa_learn_plans_seed(random: mutable view[f64], number: u64) -> i32 = PlanInterface::seed
+export fn elisa_learn_plans_begin(state: mutable view[f64], rule: ElisaLearnPlanRule&) -> i32 = PlanInterface::begin
+export fn elisa_learn_plans_draw(state: mutable view[f64], random: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64]) -> i32 = PlanInterface::draw
+export fn elisa_learn_plans_learn(state: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64], scores: view[f64]) -> i32 = PlanInterface::learn
+export fn elisa_learn_plans_best(state: mutable view[f64], choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64]) -> i32 = PlanInterface::best
+export fn elisa_learn_plans_score(worth: ElisaLearnPlanWorth&, trust: view[f64], means: view[f32], variances: view[f32], rewards: view[f32], ended: view[f32], values: view[f64], scores: mutable view[f64]) -> i32 = PlanInterface::score

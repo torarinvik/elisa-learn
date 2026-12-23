@@ -1,0 +1,229 @@
+/* Learns a world that it sees now and then, plans in it and finds ways to goals, through the headers alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_networks.h"
+#include "elisa_learn_predictions.h"
+
+enum { BATCH = 8, STEPS = 6, ROWS = BATCH * STEPS, FEATURES = 1, ACTIONS = 2, HIDDEN = 16, PLANS = 16, AHEAD = 3 };
+enum { SHAPE = 1, NONFINITE = 2, STORAGE = 6, FORMAT = 7, SETTING = 11 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+typedef struct {
+    uint64_t *counts;
+    float *cells;
+    double *memory;
+    size_t length, size, remembered;
+} World;
+
+#define WHOLE(world) (world).counts, (world).length, (world).cells, (world).size, (world).memory, (world).remembered
+#define NOTHING NULL, 0
+
+static ElisaLearnWorldShape shape = {.features = FEATURES, .state = 4, .actions = ACTIONS, .seed = 3, .floor = 1e-3,
+                                           .withhold = 0.2};
+static ElisaLearnWorldRule rule = {.dt = 1, .tau_m = 1, .tau_r = 1, .eta = 0.005, .momentum = 0.9,
+                                           .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
+
+static World begun(void) {
+    uint64_t widths[2];
+    World world = {.length = (size_t)elisa_learn_network_counts(2)};
+    REQUIRE(elisa_learn_world_widths(&shape, widths, 2) == 0);
+    world.counts = calloc(world.length, sizeof *world.counts);
+    REQUIRE(world.counts != NULL);
+    {
+        const uint64_t layers[3] = {widths[0], HIDDEN, widths[1]}, activations[2] = {1, 0}, extras[2] = {0, 0};
+        REQUIRE(elisa_learn_network_describe(world.counts, world.length, BATCH, layers, 3, activations, 2, extras, 2, 2) == 0);
+    }
+    world.size = (size_t)elisa_learn_network_cells(world.counts, world.length);
+    world.remembered = (size_t)elisa_learn_world_memory(world.counts, world.length, &shape);
+    REQUIRE(world.size != 0 && world.remembered != 0);
+    world.cells = calloc(world.size, sizeof *world.cells);
+    world.memory = calloc(world.remembered, sizeof *world.memory);
+    REQUIRE(world.cells != NULL && world.memory != NULL);
+    REQUIRE(elisa_learn_network_begin(world.counts, world.length, world.cells, world.size, 5) == 0);
+    REQUIRE(elisa_learn_world_begin(WHOLE(world), &shape) == 0);
+    return world;
+}
+
+static void ended(World world) {
+    free(world.counts);
+    free(world.cells);
+    free(world.memory);
+}
+
+/* Where an action moves to: halfway toward one end or the other. */
+static float moved(float place, uint32_t choice) { return 0.5f * place + (choice == 2 ? 0.5f : -0.5f); }
+
+static uint32_t drawn(uint32_t *state) {
+    *state = *state * 1664525u + 1013904223u;
+    return *state >> 16;
+}
+
+/* A block of random walks, whose reward is where they get to, and one in eight of whose observations is missing. */
+static void taught(World world, int lessons, double *losses) {
+    uint32_t state = 9;
+    for (int lesson = 0; lesson < lessons; ++lesson) {
+        float observations[ROWS + BATCH], places[ROWS + BATCH], rewards[ROWS], over[ROWS] = {0};
+        uint32_t choices[ROWS];
+        for (int row = 0; row < ROWS + BATCH; ++row) {
+            places[row] = row < BATCH ? (float)(drawn(&state) % 200) / 100.0f - 1.0f : moved(places[row - BATCH], choices[row - BATCH]);
+            observations[row] = drawn(&state) % 8 ? places[row] : NAN;
+            if (row < ROWS) choices[row] = drawn(&state) % ACTIONS + 1;
+            if (row >= BATCH) rewards[row - BATCH] = places[row];
+        }
+        REQUIRE(elisa_learn_world_learn(WHOLE(world), &rule, observations, ROWS + BATCH, choices, ROWS, NOTHING, NOTHING,
+                                        rewards, ROWS, over, ROWS, losses, 3) == 0);
+    }
+}
+
+static void followed(World world) {
+    double mean, variance, held;
+    float place = 0.4f;
+    REQUIRE(elisa_learn_world_reset(WHOLE(world)) == 0);
+    REQUIRE(elisa_learn_world_belief(WHOLE(world), &mean, 1, &variance, 1) == 0 && mean == 0 && isinf(variance));
+    REQUIRE(elisa_learn_world_correct(WHOLE(world), &place, 1, &held, 1) == 0 && held == 0);
+    for (uint32_t step = 0; step < 4; ++step) {
+        const uint32_t choice = step % 3 == 0 ? 2 : 1;
+        const float unseen = NAN;
+        place = moved(place, choice);
+        REQUIRE(elisa_learn_world_predict(WHOLE(world), &rule, &choice, 1, NOTHING, 1.0) == 0);
+        REQUIRE(elisa_learn_world_belief(WHOLE(world), &mean, 1, &variance, 1) == 0);
+        REQUIRE(fabs(mean - place) < 0.25 && variance > 0 && variance < 0.2);
+        /* Every second step goes unseen, and the model carries on by itself. */
+        REQUIRE(elisa_learn_world_correct(WHOLE(world), step % 2 ? &unseen : &place, 1, &held, 1) == 0);
+        REQUIRE(step % 2 ? held == 0 : held > 0);
+    }
+}
+
+/* The best plan goes to the right all the way, whether the library or the caller joins the parts. */
+static void planned(World world) {
+    ElisaLearnPlanRule search = {.steps = AHEAD, .width = ACTIONS, .candidates = PLANS, .elite = 3, .choosing = 1};
+    ElisaLearnPlanWorth worth = {.gamma = 0.9, .features = FEATURES};
+    const double trust = 1;
+    const size_t cells = (size_t)elisa_learn_plans_cells(&search);
+    double *state = calloc(2 * cells, sizeof *state), *random = calloc(2 * 627, sizeof *random), scores[PLANS], best[2];
+    double *stood = malloc(world.remembered * sizeof *stood);
+    uint32_t choices[AHEAD * PLANS], found[2][AHEAD];
+    float means[AHEAD * PLANS], variances[AHEAD * PLANS], rewards[AHEAD * PLANS], over[AHEAD * PLANS];
+    REQUIRE(state != NULL && random != NULL && stood != NULL && cells != 0);
+    memcpy(stood, world.memory, world.remembered * sizeof *stood);
+    for (int own = 0; own < 2; ++own)
+        REQUIRE(elisa_learn_plans_seed(random + own * 627, 627, 4) == 0 && elisa_learn_plans_begin(state + own * cells, cells, &search) == 0);
+    REQUIRE(elisa_learn_world_plan(WHOLE(world), &rule, state, cells, random, 627, 3, 0.9, 0) == 0);
+    for (int round = 0; round < 3; ++round) {
+        REQUIRE(elisa_learn_plans_draw(state + cells, cells, random + 627, 627, choices, AHEAD * PLANS, NOTHING) == 0);
+        REQUIRE(elisa_learn_world_imagine(WHOLE(world), &rule, PLANS, choices, AHEAD * PLANS, NOTHING, means, AHEAD * PLANS, variances,
+                                          AHEAD * PLANS, rewards, AHEAD * PLANS, over, AHEAD * PLANS) == 0);
+        REQUIRE(elisa_learn_plans_score(&worth, &trust, 1, means, AHEAD * PLANS, variances, AHEAD * PLANS, rewards, AHEAD * PLANS, over,
+                                        AHEAD * PLANS, NOTHING, scores, PLANS) == 0);
+        REQUIRE(elisa_learn_plans_learn(state + cells, cells, choices, AHEAD * PLANS, NOTHING, scores, PLANS) == 0);
+    }
+    REQUIRE(memcmp(stood, world.memory, world.remembered * sizeof *stood) == 0);
+    REQUIRE(memcmp(state, state + cells, cells * sizeof *state) == 0);
+    for (int own = 0; own < 2; ++own) {
+        REQUIRE(elisa_learn_plans_best(state + own * cells, cells, found[own], AHEAD, NOTHING, best + own, 1) == 0);
+        for (int step = 0; step < AHEAD; ++step) REQUIRE(found[own][step] == 2);
+    }
+    REQUIRE(best[0] == best[1]);
+    scores[0] = NAN;
+    REQUIRE(elisa_learn_plans_learn(state, cells, choices, AHEAD * PLANS, NOTHING, scores, PLANS) == NONFINITE);
+    REQUIRE(elisa_learn_plans_draw(state, cells, random, 626, choices, AHEAD * PLANS, NOTHING) == SHAPE);
+    free(state);
+    free(random);
+    free(stood);
+}
+
+/* Vectors: the caller scores each plan by how near its numbers come to a line. */
+static void aimed(void) {
+    ElisaLearnPlanRule search = {.steps = 2, .width = 2, .candidates = 40, .elite = 6};
+    double state[64], random[627], vectors[2 * 40 * 2], scores[40], best[4], score;
+    const size_t cells = (size_t)elisa_learn_plans_cells(&search);
+    REQUIRE(cells <= 64 && elisa_learn_plans_seed(random, 627, 1) == 0 && elisa_learn_plans_begin(state, cells, &search) == 0);
+    for (int round = 0; round < 12; ++round) {
+        REQUIRE(elisa_learn_plans_draw(state, cells, random, 627, NOTHING, vectors, 160) == 0);
+        for (int plan = 0; plan < 40; ++plan) {
+            scores[plan] = 0;
+            for (int number = 0; number < 4; ++number)
+                scores[plan] -= pow(vectors[(number / 2 * 40 + plan) * 2 + number % 2] - 0.5 * number, 2);
+        }
+        REQUIRE(elisa_learn_plans_learn(state, cells, NOTHING, vectors, 160, scores, 40) == 0);
+    }
+    REQUIRE(elisa_learn_plans_best(state, cells, NOTHING, best, 4, &score, 1) == 0 && score > -0.02);
+    for (int number = 0; number < 4; ++number) REQUIRE(fabs(best[number] - 0.5 * number) < 0.15);
+}
+
+static void ways(void) {
+    const float codes[8] = {0, 0, 1, 0, 1, 1, 2, 1}, goal[2] = {1, 1}, scores[6] = {0.2f, 0.5f, 0.5f, 3, 1, 2};
+    const uint32_t done[3] = {4, 5, 6}, wanted[6] = {4, 5, 6, 4, 5, 4};
+    double far[4];
+    uint32_t leaders[4], taken[6];
+    float pairs[24], asked[6] = {1, 2, 3, 4, 5, 6}, signals[4] = {10, 10, 10, 10};
+    REQUIRE(elisa_learn_goal_distances(codes, 8, goal, 2, far, 4) == 0 && far[0] == sqrt(2) && far[1] == 1 && far[2] == 0);
+    REQUIRE(elisa_learn_goal_choices(scores, 6, 3, leaders, 4) == 0);
+    REQUIRE(leaders[0] == 1 && leaders[1] == 2 && leaders[2] == 0 && leaders[3] == 2);
+    REQUIRE(elisa_learn_goal_pairs(3, 9) == 6 && elisa_learn_goal_pairs(3, 1) == 3 && elisa_learn_goal_pairs(3, 0) == 0);
+    REQUIRE(elisa_learn_goal_pair_choices(codes, 8, 2, done, 3, 9, pairs, 24, taken, 6) == 0);
+    REQUIRE(memcmp(taken, wanted, sizeof wanted) == 0);
+    /* The last pair goes from the first code to the last. */
+    REQUIRE(pairs[20] == 0 && pairs[21] == 0 && pairs[22] == 2 && pairs[23] == 1);
+    REQUIRE(elisa_learn_goal_pair_choices(codes, 6, 2, done, 3, 9, pairs, 24, taken, 6) == SHAPE);
+    REQUIRE(elisa_learn_goal_hand_back(asked, 6, 3, 1, 2, 0.5f, signals, 4) == 0);
+    REQUIRE(signals[0] == 11 && signals[1] == 11.5f && signals[2] == 12.5f && signals[3] == 13);
+}
+
+static void kept(World world, const char *path) {
+    World copy = begun();
+    char missing[512];
+    memcpy(copy.counts, world.counts, world.length * sizeof *copy.counts);
+    memcpy(copy.cells, world.cells, world.size * sizeof *copy.cells);
+    REQUIRE(elisa_learn_world_save(WHOLE(world), path) == 0 && elisa_learn_world_load(WHOLE(copy), path) == 0);
+    REQUIRE(memcmp(world.memory, copy.memory, world.remembered * sizeof *copy.memory) == 0);
+    snprintf(missing, sizeof missing, "%s_that_is_not_there", path);
+    REQUIRE(elisa_learn_world_load(WHOLE(copy), missing) == STORAGE);
+    copy.remembered -= 1;
+    REQUIRE(elisa_learn_world_load(WHOLE(copy), path) == FORMAT && elisa_learn_world_reset(WHOLE(copy)) == SHAPE);
+    ended(copy);
+}
+
+static void refused(World world) {
+    const uint32_t choice = 3;
+    const float observations[BATCH] = {0};
+    ElisaLearnWorldShape none = shape;
+    ElisaLearnWorldRule still = rule;
+    double losses[3];
+    still.dt = 0;
+    none.floor = 0;
+    REQUIRE(elisa_learn_world_begin(WHOLE(world), &none) == SETTING);
+    REQUIRE(elisa_learn_world_predict(WHOLE(world), &rule, &choice, 1, NOTHING, 1.0) == SHAPE);
+    REQUIRE(elisa_learn_world_predict(WHOLE(world), &still, &choice, 1, NOTHING, 1.0) == SETTING);
+    REQUIRE(elisa_learn_world_predict(WHOLE(world), &rule, &choice, 1, NOTHING, 0.0) == SETTING);
+    REQUIRE(elisa_learn_world_learn(WHOLE(world), &rule, observations, BATCH, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, losses, 3) == SHAPE);
+}
+
+int main(int count, char **arguments) {
+    double early[3], late[3];
+    World world = begun();
+    REQUIRE(count == 2);
+    taught(world, 1, early);
+    taught(world, 1500, late);
+    REQUIRE(late[0] < early[0] - 1 && late[1] < 0.2 * early[1] && late[2] < 0.1 * early[2]);
+    followed(world);
+    planned(world);
+    kept(world, arguments[1]);
+    refused(world);
+    ended(world);
+    aimed();
+    ways();
+    puts("worlds: ok");
+    return 0;
+}

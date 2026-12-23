@@ -1,0 +1,79 @@
+"""
+The part of the C interface that fits one network to several contexts, such as
+tasks, persons or places. `elisa_learn_predictions.elisa` includes it and has the
+rules for all of it.
+
+Each context has a gate for every value that the network's layers read, which
+multiplies it. Learning moves the gates of the contexts at hand and leaves the
+weights and the other contexts alone. `gates` has as many floats as
+`elisa_learn_adapter_cells` answers: the first layer's come first, a row for each
+context. Set them to one to begin with, and copy a row to start one context from
+what another learned.
+
+`layers` lists the layers that are gated, in order and counted from 0, and the
+others read everything as it is. `contexts` numbers each row's context from 0. A
+row stands alone, so the network may keep no time constants of its own, and after
+a call its trajectory starts anew.
+"""
+include "../plasticity/context_adapters.elisa"
+
+# What the outputs should have been.
+struct ElisaLearnGoal layout(c):
+    # 0 for the squared error, 1 for the likelihood of a normal distribution, whose spreads follow its means, 2 for that of
+    # a mixture of them, 3 for a choice among the outputs, whose right one has a target of one, and 4 for yes-or-no
+    # answers.
+    aim: u32
+    # Nonzero where any of several right choices will do.
+    any_right: u32
+    # How many distributions a mixture has.
+    parts: u64
+    weight: f64
+    # What every variance is above, and how evenly the features count, from 0 to 1, where some are easier to predict.
+    floor: f64
+    even: f64
+
+module AdapterInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Setting: i32 = 11
+        const Largest: u64 = 0xffffff
+
+        def refused(reason: AdapterError) -> i32:
+            match reason:
+                AdapterError.Shape: Shape
+                AdapterError.Setting: Setting
+                AdapterError.Nonfinite: Nonfinite
+
+        def aim_of(number: u32) -> DenseLayer::Aim:
+            match number:
+                1: DenseLayer::Aim.Normal
+                2: DenseLayer::Aim.Mixture
+                3: DenseLayer::Aim.Choice
+                4: DenseLayer::Aim.YesNo
+                _: DenseLayer::Aim.Squared
+
+        def goal_of(goal: ElisaLearnGoal&, precision: view[f32]) -> DenseLayer::Goal:
+            DenseLayer::Goal{aim: aim_of(goal.aim), weight: goal.weight.f32(), precision: precision, floor: goal.floor.f32(), even: goal.even.f32(), parts: goal.parts.usize(), any_right: goal.any_right != 0}
+
+    public:
+        def cells(counts: view[u64], contexts: u64) -> u64 can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _: ContextAdapters::cells(counts, contexts).u64()
+                error _: 0
+
+        def predict(counts: mutable view[u64], cells: mutable view[f32], gates: mutable view[f32], layers: view[u64], contexts: view[u32], inputs: view[f32], threads: u32, answers: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ContextAdapters::predict(DenseNetwork{counts: counts, cells: cells}, gates, layers, contexts, inputs, threads.usize(), answers):
+                _: Success
+                error reason: refused(reason)
+
+        def fit(counts: mutable view[u64], cells: mutable view[f32], gates: mutable view[f32], layers: view[u64], contexts: view[u32], goal: ElisaLearnGoal&, precision: view[f32], inputs: view[f32], targets: view[f32], rows: u64, eta: f64, threads: u32, losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Setting if goal.aim > 4 or goal.parts > Largest or rows > Largest
+            catch ContextAdapters::fit(DenseNetwork{counts: counts, cells: cells}, gates, layers, contexts, inputs, targets, AdapterPractice{goal: goal_of(goal, precision), rows: rows.usize(), eta: eta, threads: threads.usize()}, losses):
+                _: Success
+                error reason: refused(reason)
+
+export fn elisa_learn_adapter_cells(counts: view[u64], contexts: u64) -> u64 = AdapterInterface::cells
+export fn elisa_learn_adapter_predict(counts: mutable view[u64], cells: mutable view[f32], gates: mutable view[f32], layers: view[u64], contexts: view[u32], inputs: view[f32], threads: u32, answers: mutable view[f32]) -> i32 = AdapterInterface::predict
+export fn elisa_learn_adapter_fit(counts: mutable view[u64], cells: mutable view[f32], gates: mutable view[f32], layers: view[u64], contexts: view[u32], goal: ElisaLearnGoal&, precision: view[f32], inputs: view[f32], targets: view[f32], rows: u64, eta: f64, threads: u32, losses: mutable view[f64]) -> i32 = AdapterInterface::fit

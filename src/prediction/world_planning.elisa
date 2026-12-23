@@ -1,0 +1,43 @@
+"""
+Planning with a model of a world by itself: rounds of plans are drawn, followed in
+the model from where it stands, and scored by what they are expected to bring.
+"""
+include "../estimation/planning.elisa"
+include "./plan_search.elisa"
+include "./world_model.elisa"
+
+module WorldPlanning:
+    private:
+        # Put in SCORES how good a round of plans looks to the model.
+        def scored(model: WorldModel, rule: NetworkRule, search: PlanRule, aim: Planning::PlanScoring, round: PlanRound, scores: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            vectors: darray[f32] = [value.f32() for value in round.vectors]
+            values: mutable darray[f32] = [0.0.f32() for _ in 0..<2 * search.steps * search.candidates * (aim.width + 1)]
+            forecast = parted(values[:], search.steps * search.candidates, aim.width)
+            try WorldModels::imagine(model, rule, search.candidates, WorldActions{choices: round.choices, vectors: vectors[:]}, forecast)
+            raise WorldError.Shape if not valued(forecast, aim, scores)
+
+        # Room for a forecast of ROWS rows in VALUES.
+        def parted(values: mutable view[f32], rows: usize, width: usize) -> WorldForecast can[Abort.Panic]:
+            size = rows * width
+            WorldForecast{means: values[0:size], variances: values[size:2 * size], rewards: values[2 * size:2 * size + rows], ended: values[2 * size + rows:values.len]}
+
+        def valued(forecast: WorldForecast, aim: Planning::PlanScoring, scores: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            trust: f64[1] = [1.0]
+            models: darray[Planning::Forecast] = [Planning::Forecast{observations: forecast.means, variances: forecast.variances, rewards: forecast.rewards, ended: forecast.ended, values: trust[0:0]}]
+            Planning::values_of(models, trust[:], aim, scores)
+
+    public:
+        # Take ROUNDS rounds of a search that `PlanSearches::begin` or an earlier call left. The model stays where it stands.
+        def plan(model: WorldModel, rule: NetworkRule, state: mutable view[f64], random: mutable view[f64], rounds: usize, aim: Planning::PlanScoring) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if not PlanSearches::valid(state, random)
+            search = PlanSearches::rule_of(state)
+            _ =
+                shape = try WorldModels::checked(model)
+                raise WorldError.Shape if shape.features != aim.width or shape.actions != search.width
+            choices: mutable darray[u32] = [0.u32() for _ in 0..<(search.steps * search.candidates if search.choosing else 0)]
+            vectors: mutable darray[f64] = [0.0 for _ in 0..<(0 if search.choosing else search.steps * search.candidates * search.width)]
+            scores: mutable darray[f64] = [0.0 for _ in 0..<search.candidates]
+            for _ in 0..<rounds |round: PlanRound = PlanRound{choices: choices[:], vectors: vectors[:]}|:
+                raise WorldError.Shape if not PlanSearches::draw(state, KeptRandom::lent(random), round)
+                try scored(model, rule, search, aim, round, scores[:])
+                raise WorldError.Nonfinite if not PlanSearches::learn(state, round, scores[:])

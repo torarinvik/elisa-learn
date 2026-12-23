@@ -1,0 +1,185 @@
+"""
+The part of the C interface for models of a world that is seen in part and now
+and then. `elisa_learn_predictions.elisa` includes it and has the rules for all
+of it.
+
+Such a model is a network, held as `elisa_learn_networks.h` says, and an array of
+doubles, `memory`, that keeps its shape, how many lessons it had, and where it
+stands in the one world it follows. `elisa_learn_world_widths` answers how many
+inputs and outputs the network needs, and `elisa_learn_world_memory` how many
+doubles, or 0 where the network cannot be such a model's. Copying the three
+arrays copies the model. `save` and `load` keep the memory, and
+`elisa_learn_network_save` the network.
+
+`parts` is how many outcomes one step can have, and 0 where a single normal
+distribution describes it. Where `timed` is not 0 the model is told how long
+steps last. `withhold` is the share of the observations that lessons hide from
+it, so that it learns to go on without them, and `seed` draws them.
+
+An observation is a row of features, and one that is not a number was not seen.
+What is done is either `choices`, one for each row counted from 1, and 0 where
+nothing is known, or `vectors`, a row of numbers for each; the other is empty.
+
+`learn` takes a block of as many rows as the network's batch: one observation
+more than there are steps, the first step's of every row first, then what was
+done at each step and, unless they are empty, how long each step lasted, the
+rewards, and whether episodes ended. `losses` receives three numbers: those of
+the observations, the rewards and the ends.
+
+`reset` starts to follow a world that nothing is known of. `predict` moves on by
+one action, and `correct` takes in what was then observed: `likelihood` receives
+the logarithm of how likely the model held it, or 0 before the first `predict`.
+`belief` answers what the model expects to observe, or what was just observed.
+`imagine` follows `plans` plans of equal length from there, the first action of
+every plan before the second, and leaves the model where it stands: `means` and
+`variances` receive a row of features for each plan at each step, `rewards` and
+`ended`, the chance that the episode is over, a number.
+
+`plan` takes rounds of a search that `elisa_learn_plans_begin` started, and
+scores its plans as `elisa_learn_plans_score` does.
+"""
+include "../prediction/world_checkpoint.elisa"
+include "../prediction/world_planning.elisa"
+
+struct ElisaLearnWorldShape layout(c):
+    features: u64
+    # How wide the state is that the model keeps.
+    state: u64
+    # How many actions there are to choose from, or how many numbers one has.
+    actions: u64
+    parts: u64
+    seed: u64
+    # What every variance is above.
+    floor: f64
+    withhold: f64
+    timed: u32
+    reserved: u32
+
+# How the network integrates and learns. `momentum` is what Adam's first moments decay by, where `adam` is not 0.
+struct ElisaLearnWorldRule layout(c):
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    eta: f64
+    weight_decay: f64
+    momentum: f64
+    second_decay: f64
+    epsilon: f64
+    nesterov: u32
+    adam: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+    reserved: u32
+
+module WorldInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Largest: u64 = 0xffffff
+
+        def refused(reason: WorldError) -> i32:
+            match reason:
+                WorldError.Shape: Shape
+                WorldError.Setting: Setting
+                WorldError.Nonfinite: Nonfinite
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+        def ruled(rule: ElisaLearnWorldRule&) -> NetworkRule:
+            NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
+        def sized(shape: ElisaLearnWorldShape&) -> bool:
+            shape.features <= Largest and shape.state <= Largest and shape.actions <= Largest and shape.parts <= 0xffff
+
+        def shape_of(shape: ElisaLearnWorldShape&) -> WorldShape:
+            WorldShape{features: shape.features.usize(), state: shape.state.usize(), actions: shape.actions.usize(), parts: shape.parts.usize(), floor: shape.floor, timed: shape.timed != 0}
+
+        def model_of(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64]) -> WorldModel:
+            WorldModel{network: DenseNetwork{counts: counts, cells: cells}, memory: memory}
+
+    public:
+        def widths(shape: ElisaLearnWorldShape&, found: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if found.len != 2 or not sized(shape)
+            found[0] <- WorldFrames::reads(shape_of(shape)).u64()
+            found[1] <- WorldFrames::says(shape_of(shape)).u64()
+            Success
+
+        def memory(counts: view[u64], shape: ElisaLearnWorldShape&) -> u64 can[Abort.Panic]:
+            WorldModels::memory(counts, shape_of(shape)).u64() if sized(shape) else 0
+
+        def begin(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], shape: ElisaLearnWorldShape&) -> i32 can[Abort.Panic]:
+            return Shape if not sized(shape)
+            return Setting if shape.seed > 0x1fffffffffffff
+            catch WorldModels::begin(model_of(counts, cells, memory), WorldRule{shape: shape_of(shape), withhold: shape.withhold, seed: shape.seed}):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, observations: view[f32], choices: view[u32], vectors: view[f32], lengths: view[f64], rewards: view[f32], ended: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch WorldModels::learn(model_of(counts, cells, memory), ruled(rule), WorldLesson{observations: observations, actions: WorldActions{choices: choices, vectors: vectors}, lengths: lengths, rewards: rewards, ended: ended}, losses):
+                _: Success
+                error reason: refused(reason)
+
+        def reset(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch WorldModels::reset(model_of(counts, cells, memory)):
+                _: Success
+                error reason: refused(reason)
+
+        def predict(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, choices: view[u32], vectors: view[f32], length: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch WorldModels::predict(model_of(counts, cells, memory), ruled(rule), WorldActions{choices: choices, vectors: vectors}, length):
+                _: Success
+                error reason: refused(reason)
+
+        def correct(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], observation: view[f32], likelihood: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if likelihood.len != 1
+            catch WorldModels::correct(model_of(counts, cells, memory), observation):
+                held:
+                    likelihood[0] <- held
+                    Success
+                error reason:
+                    refused(reason)
+
+        def belief(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch WorldModels::belief(model_of(counts, cells, memory), means, variances):
+                _: Success
+                error reason: refused(reason)
+
+        def imagine(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, plans: u64, choices: view[u32], vectors: view[f32], means: mutable view[f32], variances: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch WorldModels::imagine(model_of(counts, cells, memory), ruled(rule), plans.usize(), WorldActions{choices: choices, vectors: vectors}, WorldForecast{means: means, variances: variances, rewards: rewards, ended: ended}):
+                _: Success
+                error reason: refused(reason)
+
+        def plan(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if memory.len <= WorldCell::Fixed
+            catch WorldPlanning::plan(model_of(counts, cells, memory), ruled(rule), state, random, rounds.usize(), Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: 0.0, width: memory[WorldCell::Features].usize()}):
+                _: Success
+                error reason: refused(reason)
+
+        def save(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch WorldCheckpoints::save(model_of(counts, cells, memory), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch WorldCheckpoints::resume(model_of(counts, cells, memory), path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_world_widths(shape: ElisaLearnWorldShape&, found: mutable view[u64]) -> i32 = WorldInterface::widths
+export fn elisa_learn_world_memory(counts: view[u64], shape: ElisaLearnWorldShape&) -> u64 = WorldInterface::memory
+export fn elisa_learn_world_begin(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], shape: ElisaLearnWorldShape&) -> i32 = WorldInterface::begin
+export fn elisa_learn_world_learn(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, observations: view[f32], choices: view[u32], vectors: view[f32], lengths: view[f64], rewards: view[f32], ended: view[f32], losses: mutable view[f64]) -> i32 = WorldInterface::learn
+export fn elisa_learn_world_reset(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64]) -> i32 = WorldInterface::reset
+export fn elisa_learn_world_predict(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, choices: view[u32], vectors: view[f32], length: f64) -> i32 = WorldInterface::predict
+export fn elisa_learn_world_correct(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], observation: view[f32], likelihood: mutable view[f64]) -> i32 = WorldInterface::correct
+export fn elisa_learn_world_belief(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> i32 = WorldInterface::belief
+export fn elisa_learn_world_imagine(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, plans: u64, choices: view[u32], vectors: view[f32], means: mutable view[f32], variances: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> i32 = WorldInterface::imagine
+export fn elisa_learn_world_plan(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64) -> i32 = WorldInterface::plan
+export fn elisa_learn_world_save(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 = WorldInterface::save
+export fn elisa_learn_world_load(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 = WorldInterface::load
