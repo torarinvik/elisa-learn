@@ -158,3 +158,11 @@ meanwhile:
 
 `wake={1: alarm}` gives expert 1 a function of what is seen. Where the
 function returns `True`, the router has to choose among those that did.
+
+`team.save(path)` writes who acts and how long the others have slept.
+Save the experts and the router by themselves. `team.restore(path)` goes on from
+there with as many experts and environments. If an episode was under way, give
+the next `select_action()` what was seen last.
+
+Elisa programs have [the same team](native_experts.md#learners-that-take-turns), and
+C programs have it [in the library](library.md#experts-from-c).

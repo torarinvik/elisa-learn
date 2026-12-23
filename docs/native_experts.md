@@ -323,6 +323,36 @@ optimizer buffers, and seed.
 `Routing::packed_route_suffix(schedule, completed_routes)` provides just the
 remaining schedule when only the views are needed.
 
+## Learners that take turns
+
+[`actor_teams.elisa`](../src/experts/actor_teams.elisa) has the native
+form of an [`ExpertTeam`](experts.md#learners-that-take-turns) whose experts and
+router are all actors. Its memory is one array that you own:
+
+```elisa
+cells: mutable darray[f64] = [0.0 for _ in 0..<Teams::cells(2, 1)]
+team = Team{cells: cells[:]}
+ways: darray[u32] = [SleepWay::Reset, SleepWay::Slow]
+prices: darray[f64] = [0.0, 0.0]
+try Teams::begin(team, ways[:], prices[:], 1, 10.0, 4.0)
+# `members` has the experts and then the router, whose actions are the experts.
+choice = try ActorTeams::choose(team, members[:], 0, TeamScene{seen: observation[:], called: nobody[:], amounts: nothing[:]}, nobody[:])
+found = try ActorTeams::reward(team, members[:], 0, TeamScene{seen: next[:], called: nobody[:], amounts: rewards[:]})
+```
+
+`called` names the experts that an observation wakes. Where it names any, the
+router chooses among those.
+
+Learners of other kinds take part through the effect `Learners` in
+[`teams.elisa`](../src/experts/teams.elisa): write a handler that says how each
+of them chooses, learns, looks and rests, and call `Teams::choose` and
+`Teams::reward` under it. A learner that refuses ends the call with
+`TeamError.Refused`. What the learners before it did in that call remains.
+
+`TeamCheckpoints` saves who acts and how long the others have slept. The actors
+and their networks have checkpoints of their own. Restore them all, and the team
+goes on as if it had never stopped.
+
 ## From Python
 
 In Python, use `ExpertNetwork.train_routes` for experts that are networks.

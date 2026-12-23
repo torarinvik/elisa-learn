@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from array import array
+from copy import deepcopy
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 
@@ -179,6 +181,42 @@ class LearningTests(unittest.TestCase):
         before = team.usage[0]
         self.play(team, 200, Random(4))
         self.assertLess(team.usage[0] - before, 40)
+
+    def test_a_saved_team_goes_on(self) -> None:
+        """In the middle of an episode, with the learners carried over as they are."""
+        team = ExpertTeam([learner(3, 2, seed=1), learner(3, 2, seed=2)], learner(3, 2, seed=3), sleep=["slow", "decay"], price=0.25)
+        generator = Random(5)
+        seen = [frame(*(generator.random() for _ in range(3))) for _ in range(40)]
+        team.select_action(seen[0])
+        for place in range(1, 20):
+            team.report_reward(generator.random(), seen[place])
+            team.select_action()
+        team.report_reward(1.0, seen[20])
+        learners = deepcopy((team.experts, team.router))
+        again = ExpertTeam(*learners)
+        with TemporaryDirectory() as folder:
+            path = f"{folder}/team"
+            team.save(path)
+            again.restore(path)
+            with self.assertRaisesRegex(ValueError, "number of experts"):
+                ExpertTeam(learners[0][:1], learner(3, 1)).restore(path)
+        self.assertEqual((again.acting(), again.usage), (team.acting(), team.usage))
+        with self.assertRaisesRegex(ValueError, "inputs"):
+            again.select_action()
+        self.assertEqual(again.select_action(seen[20]).action, team.select_action().action)
+        for place in range(21, 40):
+            self.assertEqual(again.report_reward(0.5, seen[place]), team.report_reward(0.5, seen[place]))
+            self.assertEqual(again.select_action(), team.select_action())
+        self.assertEqual(again.usage, team.usage)
+
+    def test_what_a_learner_raises_reaches_the_caller(self) -> None:
+        experts = [learner(3, 2, seed=1), learner(3, 2, seed=2)]
+        team = ExpertTeam(experts, learner(3, 2, seed=3), wake={0: lambda seen: seen[0][0][0] / 0.0})
+        with self.assertRaises(ZeroDivisionError):
+            team.select_action(frame(1, 0, 0))
+        team = ExpertTeam(experts, Forced([5]))
+        with self.assertRaisesRegex(ValueError, "does not have"):
+            team.select_action(frame(1, 0, 0))
 
     def test_bad_teams_are_refused(self) -> None:
         experts = [learner(3, 2), learner(3, 2)]

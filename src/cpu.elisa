@@ -480,12 +480,6 @@ export pymodule _cpu:
     fn learn_gates = DenseLayer::learn_gates
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle
-    fn begin_turns = Turns::begin
-    fn acting_learner = Turns::acting
-    fn take_turn = ExpertCalls::take_turn
-    fn pass_turn_by = Turns::pass_by
-    fn pass_turn_over = Turns::pass_over
-    fn leave_turn = Turns::leave
     fn seed_random = ExpertCalls::seed
     fn share_out = Rivalry::share_out
     fn pick_values = Picking::pick
