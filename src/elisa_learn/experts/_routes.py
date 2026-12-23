@@ -126,13 +126,13 @@ def restore_cleared_moments(team, moments):
     buffers = team._moment_buffers
     # _parts follows the packed layer order and excludes nested teams.
     places = tuple(team._parts)
+    starts = [start for _, _, start in team._parts.values()]
     stop = 0
     for index in compress(range(len(buffers)), map(not_, buffers)):
         layer = index // len(moments)
         if layer < stop:
             continue
-        owner = bisect_right(places, layer, key=lambda place: team._parts[place][2]) - 1
-        place = places[owner]
+        place = places[bisect_right(starts, layer) - 1]
         records, _, start = team._parts[place]
         stop = start + len(records)
         team._networks[place]._start_moments(moments)
