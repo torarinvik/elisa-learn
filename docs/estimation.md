@@ -463,6 +463,19 @@ an inflated probability from one can underestimate its complement.
 Mismatched lengths return an empty distribution or the conservative
 tail bound one.
 
+For the hyperbolic tangent of a whole row of binary64 numbers, include
+`matrices/hyperbolic_tangent.elisa` and compile with `-fstrict-fp`.
+`HyperbolicTangent::apply(row)` replaces every number of the row, and
+`HyperbolicTangent::of(number)` gives the same bits for one. Neither calls
+the C library. A result lies within four units in the last place of the true
+value for every input. The furthest one found was 2.4 units from it, and two
+units from what the macOS library returns. Zeros keep their sign, infinities
+give one with theirs, and NaN gives NaN. The bits do not depend on where a
+number stands or how long the row is. They can differ between ARM64, which
+rounds a product and a sum once, and other processors. Rounding can put
+the results of two neighbouring numbers in the wrong order.
+Run `make test-native-matrices` to compare with the C library.
+
 For finite binary64 vectors of equal length, include `estimation/similarity.elisa`
 and compile with `-fstrict-fp`. Pass `Similarity::cosine(left, right, left_norm, right_norm)`
 the results of `Similarity::norm_hint` on the corresponding vectors. Reuse a hint
