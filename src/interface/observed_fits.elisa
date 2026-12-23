@@ -1,21 +1,12 @@
 """
 Fits of `elisa_learn_networks.elisa`'s C interface that score the networks, keep
-files and call back between their passes. The measures come from
-`elisa_learn.elisa`, the other half of the library.
+files and call back between their passes.
 """
 include "../networks/fit_checkpoint.elisa"
 include "../networks/network_checkpoint.elisa"
 include "../networks/network_text.elisa"
+include "../networks/held_out_score.elisa"
 include "./device_fits.elisa"
-
-extern elisa_learn_top_f32(rates: view[f32], classes: u64, labels: view[i64], kept: u64, share: mutable view[f64]) -> i32
-extern elisa_learn_confusion_f32(rates: view[f32], classes: u64, labels: view[i64], counts: mutable view[u64]) -> i32
-extern elisa_learn_balanced_accuracy(counts: view[u64], classes: u64, share: mutable view[f64]) -> i32
-extern elisa_learn_cross_entropy_f32(rates: view[f32], classes: u64, labels: view[i64], floor: f64, mean: mutable view[f64]) -> i32
-extern elisa_learn_roc_area_f32(rates: view[f32], classes: u64, labels: view[i64], area: mutable view[f64]) -> i32
-extern elisa_learn_squared_error_f32(predictions: view[f32], targets: view[f64], mean: mutable view[f64]) -> i32
-extern elisa_learn_absolute_error_f32(predictions: view[f32], targets: view[f64], mean: mutable view[f64]) -> i32
-extern elisa_learn_determination_f32(predictions: view[f32], targets: view[f64], width: u64, score: mutable view[f64]) -> i32
 
 # What happens between the passes of a fit. All zeros for nothing.
 struct ElisaLearnFitObserver layout(c):
@@ -52,6 +43,8 @@ module ObservedFits:
         const Cancelled: i32 = 5
         const Storage: i32 = 6
         const Format: i32 = 7
+        const Label: i32 = 8
+        const OneSided: i32 = 9
         const Setting: i32 = 11
 
         const module Stage:
@@ -75,42 +68,28 @@ module ObservedFits:
             return observer.watch(observer.context, pass_number.u64(), stage, null, 0) if values.len == 0
             observer.watch(observer.context, pass_number.u64(), stage, &values[0], values.len.u64())
 
-        def balanced(rates: view[f32], classes: u64, labels: view[i64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            counts: mutable darray[u64] = [0 for _ in 0..<(classes * classes).usize()]
-            status = elisa_learn_confusion_f32(rates, classes, labels, counts[:])
-            elisa_learn_balanced_accuracy(counts[:], classes, score) if status == Success else status
+        def scoring(reason: ScoreError) -> i32:
+            match reason:
+                ScoreError.Shape: Shape
+                ScoreError.Label: Label
+                ScoreError.OneSided: OneSided
 
-        # A measure of errors as a score, for which higher is better.
-        def turned(status: i32, score: mutable view[f64]) -> i32 can[Abort.Panic]:
-            score[0] <- -score[0]
-            status
-
-        # Score rows of WIDTH rates, of which only the first may have a label or an answer.
-        def measured(observer: ElisaLearnFitObserver&, rates: view[f32], width: usize, labels: view[i64], answers: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            return Setting if observer.measure > 7
-            rows =
-                count = labels.len * width if observer.measure <= 4 else answers.len
-                return Shape if count == 0 or count > rates.len
-                rates[0:count]
+        def measure_of(observer: ElisaLearnFitObserver&) -> Measure?:
             match observer.measure:
-                1: elisa_learn_top_f32(rows, width.u64(), labels, observer.kept, score)
-                2: balanced(rows, width.u64(), labels, score)
-                3: turned(elisa_learn_cross_entropy_f32(rows, width.u64(), labels, observer.floor, score), score)
-                4: elisa_learn_roc_area_f32(rows, width.u64(), labels, score)
-                5: turned(elisa_learn_squared_error_f32(rows, answers, score), score)
-                6: turned(elisa_learn_absolute_error_f32(rows, answers, score), score)
-                7: elisa_learn_determination_f32(rows, answers, width.u64(), score)
-                _: Setting
-
-        # The part of VALUES that the network at INDEX of COUNT has.
-        def share_of[Value](values: view[Value], count: usize, index: usize) -> view[Value] can[Abort.Panic]:
-            size = values.len / count
-            values[index * size:(index + 1) * size]
+                1: Measure.Top(observer.kept.usize())
+                2: Measure.Balanced
+                3: Measure.CrossEntropy(observer.floor)
+                4: Measure.RocArea
+                5: Measure.SquaredError
+                6: Measure.AbsoluteError
+                7: Measure.Determination
+                _: null
 
         def examined(observer: ElisaLearnFitObserver&, solutions: Solutions, rates: view[f32], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            return Shape if solutions.labels.len % scores.len != 0 or solutions.answers.len % scores.len != 0
-            for index in 0..<scores.len |scores, status: mutable i32 = Success| -> status:
-                status <- status if status != Success else measured(observer, share_of[f32](rates, scores.len, index), solutions.width, share_of[i64](solutions.labels, scores.len, index), share_of[f64](solutions.answers, scores.len, index), scores[index:index + 1])
+            measure = get measure_of(observer) else return Setting
+            catch HeldOutScores::of_all(HeldOutScore{measure: measure, inputs: rates[0:0], hold: observer.hold.usize(), labels: solutions.labels, answers: solutions.answers}, rates, solutions.width, scores):
+                _: Success
+                error reason: scoring(reason)
 
         # Why a network was not kept. One that cannot be written holds a number that is infinite or none.
         def unkept(reason: CheckpointError) -> i32:

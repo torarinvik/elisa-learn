@@ -69,6 +69,13 @@ is the contract, and
 program. [`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c)
 scores, keeps, resumes and watches a fit.
 
+In Elisa a `HeldOutScore` of
+[`held_out_score.elisa`](../src/networks/held_out_score.elisa) names the measure, the
+frames and the labels or numbers they should give. `HeldOutScores::of_networks`
+scores networks by themselves, and the handler `ScoresHeldOut` lets
+`NetworkFitting::observed` do so after each pass.
+[`scored_fit.elisa`](../tests/networks/scored_fit.elisa) is a complete program.
+
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
 and so has a whole fit.
