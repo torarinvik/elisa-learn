@@ -1,0 +1,70 @@
+"""
+Checkpoints of records of progress and of curiosity, in the format of
+`checkpoints/words.elisa`. What is resumed goes on as if it had never stopped. A
+curiosity's file does not hold the record of errors that it shares with others.
+"""
+include "../checkpoints/words.elisa"
+include "./contextual_curiosity.elisa"
+
+module ProgressCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELPROGR1"
+
+    public:
+        def with_progress(words: mutable darray[u64], progress: ContextualProgress&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            rule: f64[3] = [progress.rule.quick, progress.rule.slow, progress.rule.confidence]
+            WordFiles::with_numbers(WordFiles::with_words(WordFiles::with_numbers(words, rule[:]), progress.contexts.keys[:]), progress.tracks[:])
+
+        def taken(left: mutable WordsLeft&) -> ContextualProgress error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            rates = try WordFiles::numbers(left, 3)
+            contexts: darray[u64] =
+                count = try WordFiles::one(left)
+                (try WordFiles::take(left, count)).clone()
+            # The words left bound the count, so the product is small.
+            tracks = try WordFiles::numbers(left, contexts.count.u64() * Progress::SIZE.u64())
+            catch ContextProgress::restored(ProgressRule{quick: rates[0], slow: rates[1], confidence: rates[2]}, contexts[:], tracks[:]):
+                progress: return move progress
+                error _: raise CheckpointError.Format
+
+        def save(progress: ContextualProgress&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] = with_progress([], progress)
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> ContextualProgress error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            progress = try taken(&left)
+            try WordFiles::finish(&left)
+            move progress
+
+module CuriosityCheckpoints:
+    private:
+        const Sources: usize = 6
+
+        def magic() -> sview:
+            "ELCURIO1"
+
+        def numbers_of(parts: Progress::Contributions) -> f64[6]:
+            [parts.learning, parts.competence, parts.information, parts.novelty, parts.controllability, parts.transfer]
+
+        def parts_of(numbers: view[f64]) -> Progress::Contributions can[Abort.Panic]:
+            Progress::Contributions{learning: numbers[0], competence: numbers[1], information: numbers[2], novelty: numbers[3], controllability: numbers[4], transfer: numbers[5]}
+
+    public:
+        def save(curiosity: ContextualCuriosity&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                started = for parts in [curiosity.weights, curiosity.latest, curiosity.totals] |words: darray[u64] = []| -> words:
+                    numbers: f64[6] = numbers_of(parts)
+                    words <- WordFiles::with_numbers(words, numbers[:])
+                WordFiles::with_numbers(ProgressCheckpoints::with_progress(started, &curiosity.failures), curiosity.visits[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> ContextualCuriosity error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            parts = try WordFiles::numbers(&left, 3 * Sources.u64())
+            failures: ContextualProgress = try ProgressCheckpoints::taken(&left)
+            visits = try WordFiles::numbers(&left, ContextProgress::count(&failures).u64() * ContextCell::Count.u64())
+            try WordFiles::finish(&left)
+            catch ContextualCuriosities::restored(parts_of(parts[0:Sources]), move failures, visits[:], parts_of(parts[Sources:2 * Sources]), parts_of(parts[2 * Sources:3 * Sources])):
+                curiosity: return move curiosity
+                error _: raise CheckpointError.Format

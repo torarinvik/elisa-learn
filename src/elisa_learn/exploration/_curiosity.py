@@ -12,7 +12,9 @@ from ._progress import LearningProgress
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
 
-    from typing_extensions import Buffer
+    from typing_extensions import Buffer, Self
+
+    from .._types import FilePath
 
 _NOTHING: Final = array("d")
 # How failures are followed: the rates of the quick and the slow average, and the confidence.
@@ -61,17 +63,32 @@ class IntrinsicReward:
         unknown = [name for name in weights if name not in self.SOURCES]
         if unknown or not weights:
             raise ValueError(f"weigh some of the sources {', '.join(self.SOURCES)}")
-        self._names = tuple(weights)
         self.progress: LearningProgress = LearningProgress() if progress is None else progress
         self._handle = Handle("curious", *lend(array("d", (weights.get(name, 0.0) for name in self.SOURCES))),
                               *lend(array("d", _FAILURES)))
         self._one = array("d", (0.0,))
 
-    def _parts(self, first: int) -> dict[str, float]:
-        found = array("d", bytes(8 * 2 * len(self.SOURCES)))
+    @classmethod
+    def load(cls, path: FilePath, *, progress: LearningProgress) -> Self:
+        """The rewards that a file holds. `progress`, which has a file of its own, is the record they learned from."""
+        curious = cls.__new__(cls)
+        curious._handle, curious.progress, curious._one = Handle.load("curious", path), progress, array("d", (0.0,))
+        return curious
+
+    def save(self, path: FilePath) -> None:
+        """Keep the rewards in a file, for load(). Save `progress` too."""
+        self._handle.save(path)
+
+    def _parts(self, number: int) -> dict[str, float]:
+        size = len(self.SOURCES)
+        found = array("d", bytes(8 * 3 * size))
         done(quick("curious_parts")(self._handle.number, *lend(found)))
-        by_name = dict(zip(self.SOURCES, found[first:]))
-        return {name: by_name[name] for name in self._names}
+        return dict(zip(self.SOURCES, found[number * size:]))
+
+    @property
+    def weights(self) -> dict[str, float]:
+        """How much each source counts."""
+        return self._parts(2)
 
     @property
     def latest(self) -> dict[str, float]:
@@ -81,7 +98,7 @@ class IntrinsicReward:
     @property
     def totals(self) -> dict[str, float]:
         """What each source gave in all."""
-        return self._parts(len(self.SOURCES))
+        return self._parts(1)
 
     def reward(self, context: Hashable = None, *, error: float | None = None, success: float | None = None,
                entropy: tuple[float, float] | None = None, blind_error: float | None = None) -> float:

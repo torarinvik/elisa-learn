@@ -53,6 +53,10 @@ module RehearsalStores:
             rows: mutable darray[f32] @memory = [0.0.f32() for _ in 0..<capacity * total(widths)]
             RehearsalStore{memory: move memory, capacity: capacity, widths: move own, rows: move rows, seed: seed.usize(), seen: 0, drawn: 0}
 
+        # The rows of one part that hold examples.
+        def filled(store: mutable RehearsalStore&, part: usize) -> mutable view[f32] can[Abort.Panic]:
+            held(store, part)[0:count(store) * store.widths[part]]
+
         # How many examples are kept.
         def count(store: RehearsalStore&) -> usize:
             store.seen if store.seen < store.capacity else store.capacity

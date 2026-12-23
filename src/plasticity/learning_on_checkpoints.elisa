@@ -1,0 +1,105 @@
+"""
+Checkpoints of what learns how freely to learn, and of examples kept for rehearsal, in
+the format of `checkpoints/words.elisa`. What is resumed goes on as if it had never
+stopped. The record of errors that a regulator and a chooser learn from has a checkpoint
+of its own. A regulator knows its contexts by their places there, so save both together.
+"""
+include "../checkpoints/words.elisa"
+include "./contextual_plasticity.elisa"
+include "./rehearsal_store.elisa"
+
+module RegulatorCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELREGUL1"
+
+        def taken(left: mutable WordsLeft&) -> PlasticityRegulator error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            settle = try WordFiles::one(left)
+            rule = try WordFiles::numbers(left, 4)
+            shares = try WordFiles::counted(left)
+            catch PlasticityRegulators::restored(RegulatorRule{low: rule[0], preserve: rule[1], doubt: rule[2], speed: rule[3], settle: settle.usize()}, shares[:]):
+                regulator: return move regulator
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(regulator: PlasticityRegulator&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                rule: f64[4] = [regulator.rule.low, regulator.rule.preserve, regulator.rule.doubt, regulator.rule.speed]
+                WordFiles::with_counted(WordFiles::with_numbers([regulator.rule.settle.u64()], rule[:]), regulator.shares[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> PlasticityRegulator error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            regulator = try taken(&left)
+            try WordFiles::finish(&left)
+            move regulator
+
+module ChooserCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELCHOOS1"
+
+        def taken(left: mutable WordsLeft&) -> PlasticityChooser error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            shares = try WordFiles::counted(left)
+            cells = try WordFiles::counted(left)
+            catch PlasticityChoices::restored(shares[:], cells[:]):
+                chooser: return move chooser
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(chooser: PlasticityChooser&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] = WordFiles::with_counted(WordFiles::with_counted([], chooser.shares[:]), chooser.bandit[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> PlasticityChooser error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            chooser = try taken(&left)
+            try WordFiles::finish(&left)
+            move chooser
+
+module RehearsalCheckpoints:
+    private:
+        # Far more numbers than any memory holds, which only a wrong file asks for.
+        const Most: u64 = 0x10000000000
+
+        def magic() -> sview:
+            "ELREHEA1"
+
+        def fits(capacity: u64, widths: view[u64]) -> bool:
+            for width in widths |numbers: u64 = 0| -> numbers > 0 and capacity <= Most / numbers:
+                return false if width > Most - numbers
+                numbers <- numbers + width
+
+        def begun(capacity: u64, widths: view[u64], seed: u64) -> RehearsalStore error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            raise CheckpointError.Format if seed > 0xffffffff or not fits(capacity, widths)
+            sizes: darray[usize] = [width.usize() for width in widths]
+            catch RehearsalStores::begin(capacity.usize(), sizes[:], seed.u32()):
+                store: return move store
+                error _: raise CheckpointError.Format
+
+    public:
+        # The rows that hold no example yet are left out.
+        def save(store: mutable RehearsalStore&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                widths: darray[u64] = [width.u64() for width in store.widths]
+                started = WordFiles::with_words([store.capacity.u64(), store.seed.u64(), store.seen.u64(), store.drawn.u64()], widths[:])
+                for part in 0..<store.widths.count |words: darray[u64] = started, store| -> words:
+                    numbers: darray[f64] = [value.f64() for value in RehearsalStores::filled(store, part)]
+                    words <- WordFiles::with_numbers(words, numbers[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> RehearsalStore error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            header: darray[u64] = (try WordFiles::take(&left, 4)).clone()
+            widths: darray[u64] =
+                count = try WordFiles::one(&left)
+                (try WordFiles::take(&left, count)).clone()
+            store: mutable RehearsalStore = try begun(header[0], widths[:], header[1])
+            store.seen <- header[2].usize()
+            store.drawn <- header[3].usize()
+            for part in 0..<store.widths.count |left, store|:
+                rows = RehearsalStores::filled(&store, part)
+                for place, number in (try WordFiles::numbers(&left, rows.len.u64())).enumerate() |rows|:
+                    rows[place] <- number.f32()
+            try WordFiles::finish(&left)
+            move store

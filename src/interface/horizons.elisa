@@ -1,0 +1,120 @@
+"""
+Finding out which of a learner's critics had better teach it, as part of
+`elisa_learn_exploration.elisa`. The library owns the learner, for which a program holds a
+number that `open` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_horizon_open` begins a choice among so many `critics`, by draws that `seed`
+picks. `discount` says what a reward one step later is worth in the return that scores
+every episode, whichever critic teaches. `over` chooses by a copy of a bandit's `cells`
+instead, which has an option for each critic and takes no context.
+
+`start` begins an episode, and writes its critic and how much each critic counts in what
+teaches the policy: that one alone. `reward` takes in a reward that took `elapsed` steps.
+`finish` ends the episode, scores the critic and writes the return. `critics` answers how
+many there are, `best` writes the one whose episodes brought the most on average, and
+`results` how many episodes each taught, older ones counting less, and what they brought
+on average. `save` keeps the learner in a file, and `load` opens the one a file holds,
+which goes on as if it had never stopped, also in the middle of an episode.
+
+Status 2 says that a reward or its time is not finite or the time is negative, 33 that an
+episode has begun already or none has, and 40 that a setting is outside its range.
+"""
+include "./owned_learners.elisa"
+include "../exploration/horizon_checkpoint.elisa"
+
+module HorizonInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Infinite: i32 = 2
+        const Turn: i32 = 33
+        const Setting: i32 = 40
+
+        def choosing(reason: HorizonError) -> i32:
+            match reason:
+                HorizonError.Setting: Setting
+                HorizonError.Turn: Turn
+                HorizonError.Reward: Infinite
+
+    public:
+        def open(critics: u64, discount: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch HorizonChoices::begin(critics.usize(), discount, seed):
+                choice: return OwnedLearners::keep[HorizonChoice](move choice, handle)
+                error reason: choosing(reason)
+
+        def over(cells: view[f64], discount: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch HorizonChoices::over(cells, discount):
+                choice: return OwnedLearners::keep[HorizonChoice](move choice, handle)
+                error reason: choosing(reason)
+
+        def critics(horizon: u64) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if horizon == 0
+            HorizonChoices::critics(Handles::at[HorizonChoice](horizon)).u64()
+
+        def start(horizon: u64, critic: mutable view[u32], weights: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if horizon == 0 or critic.len != 1 or weights.len.u64() != critics(horizon)
+            catch HorizonChoices::start(Handles::at[HorizonChoice](horizon), weights):
+                chosen:
+                    critic[0] <- chosen
+                    Success
+                error reason:
+                    choosing(reason)
+
+        def reward(horizon: u64, reward: f64, elapsed: f64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if horizon == 0
+            catch HorizonChoices::reward(Handles::at[HorizonChoice](horizon), reward, elapsed):
+                _: Success
+                error reason: choosing(reason)
+
+        def finish(horizon: u64, earned: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if horizon == 0 or earned.len != 1
+            catch HorizonChoices::finish(Handles::at[HorizonChoice](horizon)):
+                total:
+                    earned[0] <- total
+                    Success
+                error reason:
+                    choosing(reason)
+
+        def best(horizon: u64, critic: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if horizon == 0 or critic.len != 1
+            catch HorizonChoices::best(Handles::at[HorizonChoice](horizon)):
+                found:
+                    critic[0] <- found
+                    Success
+                error reason:
+                    choosing(reason)
+
+        def results(horizon: u64, episodes: mutable view[f64], returns: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if horizon == 0 or episodes.len.u64() != critics(horizon) or returns.len != episodes.len
+            catch HorizonChoices::results(Handles::at[HorizonChoice](horizon), episodes, returns):
+                _: Success
+                error reason: choosing(reason)
+
+        def save(horizon: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if horizon == 0
+            catch HorizonCheckpoints::save(Handles::at[HorizonChoice](horizon), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch HorizonCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[HorizonChoice](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(horizon: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[HorizonChoice](horizon)
+
+export fn elisa_learn_horizon_open(critics: u64, discount: f64, seed: u64, handle: mutable view[u64]) -> i32 = HorizonInterface::open
+export fn elisa_learn_horizon_over(cells: view[f64], discount: f64, handle: mutable view[u64]) -> i32 = HorizonInterface::over
+export fn elisa_learn_horizon_critics(horizon: u64) -> u64 = HorizonInterface::critics
+export fn elisa_learn_horizon_start(horizon: u64, critic: mutable view[u32], weights: mutable view[f64]) -> i32 = HorizonInterface::start
+export fn elisa_learn_horizon_reward(horizon: u64, reward: f64, elapsed: f64) -> i32 = HorizonInterface::reward
+export fn elisa_learn_horizon_finish(horizon: u64, earned: mutable view[f64]) -> i32 = HorizonInterface::finish
+export fn elisa_learn_horizon_best(horizon: u64, critic: mutable view[u32]) -> i32 = HorizonInterface::best
+export fn elisa_learn_horizon_results(horizon: u64, episodes: mutable view[f64], returns: mutable view[f64]) -> i32 = HorizonInterface::results
+export fn elisa_learn_horizon_save(horizon: u64, path: cstr) -> i32 = HorizonInterface::save
+export fn elisa_learn_horizon_load(path: cstr, handle: mutable view[u64]) -> i32 = HorizonInterface::load
+export fn elisa_learn_horizon_close(horizon: u64) -> i32 = HorizonInterface::close

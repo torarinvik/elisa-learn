@@ -75,7 +75,7 @@ def measure_fit() -> None:
                 return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
                                  epochs=2, shuffle=True, hold=2, seed=177, repeat=3, chunk_steps=chunk)
 
-            reference, measured = population(), population()
+            reference = population()
             expected: list[object] = []
             results: list[object] = []
             durations: list[float] = []
@@ -85,6 +85,7 @@ def measure_fit() -> None:
                 durations.append(perf_counter() - start)
             label = f"population fit {count=} {batch=} {widths=} {steps=} {chunk=}"
             with _library_budget.timed(clocks):
+                measured = population()
                 budget.check(label, "network_fit", lambda: results.append(run(measured)), len(expected),
                              own_thread=True)
             if results != expected or measured.state_dicts() != reference.state_dicts():

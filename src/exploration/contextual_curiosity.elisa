@@ -70,6 +70,14 @@ module ContextualCuriosities:
             visits: mutable darray[f64] @memory = []
             ContextualCuriosity{memory: move memory, weights: weights, failures: move failures, visits: move visits, latest: Nothing, totals: Nothing}
 
+        # Curiosity that goes on where another was. VISITS has `ContextCell::Count` numbers for each context of FAILURES.
+        def restored(weights: Progress::Contributions, failures: ContextualProgress, visits: view[f64], latest: Progress::Contributions, totals: Progress::Contributions) -> ContextualCuriosity error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
+            raise CuriosityError.Setting if total(weights) - total(weights) != 0.0 or visits.len != ContextProgress::count(&failures) * ContextCell::Count
+            raise CuriosityError.Setting if any place, number in visits.enumerate() where place % ContextCell::Count <= ContextCell::Seen and not ContextProgress::whole(number)
+            region memory(4096)
+            own: mutable darray[f64] @memory = visits.clone()
+            ContextualCuriosity{memory: move memory, weights: weights, failures: move failures, visits: move own, latest: latest, totals: totals}
+
         """
         The reward for what was just done in a context. FOUND says what was seen there, and
         what is not a number was not seen; its `transfer` is worked out here instead, from

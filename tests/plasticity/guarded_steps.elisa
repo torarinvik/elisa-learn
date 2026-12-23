@@ -1,6 +1,6 @@
 """A guard on a trainer's steps: left alone, with a limit, with weights to hold on to, and by what it recorded."""
 include "../../src/dense.elisa"
-include "../../src/plasticity/guarded_steps.elisa"
+include "../../src/plasticity/guard_checkpoint.elisa"
 include "../../src/networks/owned_network.elisa"
 
 module GuardTests:
@@ -83,7 +83,30 @@ module GuardTests:
                 squared = pow(gradients[place].f64() / Rows.f64(), 2.0)
                 return false if fabs(value.f64() - Eta * squared / (Eta * Eta * squared + 0.1)) > 1e-5
             try GuardedLearning::hold_gained(&guard, network, 0.1, 1.0)
-            guard.anchors.count == gradients.count and not any gain in guard.path where gain != 0.0
+            guard.holds and guard.anchors.count == gradients.count and not any gain in guard.path where gain != 0.0
+
+        def path() -> cstr:
+            "build/guard_checkpoint".cast[cstr]
+
+        # A guard kept in a file, before or after it held on, guards a twin of the network as the first does.
+        def goes_on(own: DenseNetwork, twin: DenseNetwork, holds: bool) -> bool error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            guard: mutable GuardedSteps = try GuardedLearning::begin(own, 0.5, 0.2, true)
+            _ = |guard|
+                trainer: mutable SignalTrainer = try ready(own, 1.0)
+                _ = try GuardedLearning::step(&guard, &trainer, own, Eta)
+            _ =
+                follower: mutable GuardedSteps = try GuardedLearning::begin(twin, 0.5, 0.2, true)
+                trainer: mutable SignalTrainer = try ready(twin, 1.0)
+                _ = try GuardedLearning::step(&follower, &trainer, twin, Eta)
+            if holds:
+                try GuardedLearning::hold_gained(&guard, own, 0.1, 1.0)
+            try GuardCheckpoints::save(&guard, path())
+            other: mutable GuardedSteps = try GuardCheckpoints::load(path())
+            for _ in 0..<5 |guard, other, same: bool = other.holds == holds| -> same and distance(guard.path[:], other.path[:]) == 0.0 and distance(guard.path[:], guard.start[:]) > 0.0:
+                trainer: mutable SignalTrainer = try ready(own, 1.0)
+                plain: mutable SignalTrainer = try ready(twin, 1.0)
+                moved = try GuardedLearning::step(&guard, &trainer, own, Eta)
+                same <- same and moved == (try GuardedLearning::step(&other, &plain, twin, Eta)) and distance(parameters(own)[:], parameters(twin)[:]) == 0.0
 
         def begin_refused(network: DenseNetwork, strength: f64, limit: f64) -> bool can[Abort.Panic, Memory.Allocate]:
             catch GuardedLearning::begin(network, strength, limit, false):
@@ -105,32 +128,34 @@ module GuardTests:
             guard: mutable GuardedSteps = try GuardedLearning::begin(network, 1.0, 1.0, false)
             wrong: mutable darray[f32] = [1.0 for _ in guard.importance]
             wrong[3] <- -1.0
-            hold_refused(&guard, network, wrong[:], SignalError.Setting) and hold_refused(&guard, network, wrong[4:], SignalError.Shape) and guard.anchors.count == 0 and gained_refused(&guard, network)
+            hold_refused(&guard, network, wrong[:], SignalError.Setting) and hold_refused(&guard, network, wrong[4:], SignalError.Shape) and not guard.holds and gained_refused(&guard, network)
 
-        def held(number: i32, own: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+        def held(number: i32, own: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             match number:
                 1: try leaves_alone(own, twin)
                 2: try limits(own)
                 3: try draws_back(own)
                 4: try records(own)
+                5: try goes_on(own, twin, true)
+                6: try goes_on(own, twin, false)
                 _: try refuses(own)
 
-        def tried(number: i32) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+        def tried(number: i32) -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             own: mutable OwnedNetwork = try made()
             twin: mutable OwnedNetwork = try made()
             try held(number, DenseNetworks::views(&own), DenseNetworks::views(&twin))
 
-        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate]:
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch tried(number):
                 good: good
                 error _: false
 
     public:
         # The number of the first test that fails, or 0.
-        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
-            for number in 1..<6:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<8:
                 return number if not passes(number)
             0
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     GuardTests::run()

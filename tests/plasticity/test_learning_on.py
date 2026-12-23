@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from array import array
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer, _cpu
+from elisa_learn.exploration import LearningProgress
 from elisa_learn.objectives import SquaredError
 from elisa_learn.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
                                                  PlasticityRegulator, Protection, TraceTimescales)
@@ -117,6 +120,27 @@ class RegulatorTests(unittest.TestCase):
         regulator = PlasticityRegulator(low=0.1, preserve=0.0, speed=0.25)
         self.assertEqual(regulator.observe([0.05] * 60), 0.75)
         self.assertEqual(regulator.observe(0.05), 0.5625)
+
+    def test_what_was_learned_goes_on_from_a_file(self) -> None:
+        generator, progress = Random(4), LearningProgress()
+        regulator, learned = PlasticityRegulator(low=0.2, progress=progress), LearnedPlasticity(progress=progress)
+
+        def lesson(regulator: PlasticityRegulator, learned: LearnedPlasticity, key: str, error: float) -> tuple[object, ...]:
+            share = regulator.observe(error, key), regulator.verdict(key), learned.choose(key)
+            learned.report(share[2] - error)
+            return share
+
+        for step in range(200):
+            lesson(regulator, learned, "ab"[step % 2], generator.random() * (step % 2))
+        with TemporaryDirectory() as folder:
+            for name, part in (("progress", progress), ("regulator", regulator), ("learned", learned)):
+                part.save(Path(folder, name))
+            other = LearningProgress.load(Path(folder, "progress"), progress.keys)
+            again = (PlasticityRegulator.load(Path(folder, "regulator"), progress=other),
+                     LearnedPlasticity.load(Path(folder, "learned"), progress=other))
+        for step in range(200):
+            key, error = "abc"[step % 3], generator.random() * (step % 2)
+            self.assertEqual(lesson(*again, key, error), lesson(regulator, learned, key, error))
 
     def test_trajectory_rejects_bad_output_before_registering_a_context(self) -> None:
         regulator = PlasticityRegulator(low=0.1)

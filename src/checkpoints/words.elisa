@@ -1,0 +1,66 @@
+"""
+Checkpoints of values made of several arrays, in the format of `files.elisa`: how many
+words of 64 bits there are, and then the words. A float is kept by its bits.
+"""
+include "./files.elisa"
+include "std:elisacore_fmt_float.elisa"
+
+# Words read back, from the first that was not taken yet.
+struct WordsLeft:
+    words: darray[u64]
+    next: mutable usize
+
+module WordFiles:
+    private:
+        const HeaderBytes: usize = CheckpointFiles::MagicBytes + 8
+
+    public:
+        def with_numbers(words: mutable darray[u64], values: view[f64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            for value in values |words| -> words:
+                words <- words.push(f64_to_bits(value))
+
+        # The same after how many there are, for `counted`.
+        def with_counted(words: mutable darray[u64], values: view[f64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            words <- words.push(values.len.u64())
+            with_numbers(words, values)
+
+        def with_words(words: mutable darray[u64], values: view[u64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            words <- words.push(values.len.u64())
+            for value in values |words| -> words:
+                words <- words.push(value)
+
+        def save(words: view[u64], magic: sview, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires words.len > 0
+            bytes =
+                count: u64[1] = [words.len.u64()]
+                CheckpointFiles::sealed(magic, count[:], (&words[0]).cast[void&], 8 * words.len)
+            try CheckpointFiles::replace(bytes[:], path)
+
+        def load(magic: sview, path: cstr) -> WordsLeft error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            raise CheckpointError.Format if bytes.count < HeaderBytes + 8 + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes[:], magic)
+            count = (bytes.count - HeaderBytes - CheckpointFiles::DigestBytes) / 8
+            raise CheckpointError.Format if CheckpointFiles::word(bytes[:], CheckpointFiles::MagicBytes) != count.u64() or bytes.count != HeaderBytes + 8 * count + CheckpointFiles::DigestBytes
+            WordsLeft{words: [CheckpointFiles::word(bytes[:], HeaderBytes + 8 * index) for index in 0..<count], next: 0}
+
+        # The next words, of which there have to be so many.
+        def take(left: mutable WordsLeft&, count: u64) -> view[u64] error[CheckpointError] can[Abort.Panic]:
+            raise CheckpointError.Format if count > (left.words.count - left.next).u64()
+            left.next <- left.next + count.usize()
+            left.words[left.next - count.usize():left.next]
+
+        def one(left: mutable WordsLeft&) -> u64 error[CheckpointError] can[Abort.Panic]:
+            (try take(left, 1))[0]
+
+        # The next numbers, of which there have to be so many.
+        def numbers(left: mutable WordsLeft&, count: u64) -> darray[f64] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            words = try take(left, count)
+            [f64_from_bits(word) for word in words]
+
+        def counted(left: mutable WordsLeft&) -> darray[f64] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            count = try one(left)
+            try numbers(left, count)
+
+        # Refuse a file that holds more than was taken.
+        def finish(left: WordsLeft&) -> void error[CheckpointError]:
+            raise CheckpointError.Format if left.next != left.words.count

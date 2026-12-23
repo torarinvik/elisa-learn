@@ -1,0 +1,168 @@
+include "../../src/exploration/contextual_checkpoints.elisa"
+include "../../src/plasticity/learning_on_checkpoints.elisa"
+
+"""
+Half a run, a checkpoint, and the other half twice: once by what was saved and once by
+what was loaded. Both have to agree to the last bit.
+"""
+module LearningOnCheckpointTests:
+    private:
+        def path() -> cstr:
+            "build/learning_on_checkpoint".cast[cstr]
+
+        def progressed() -> ContextualProgress error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            try ContextProgress::begin(ProgressRule{quick: 0.3, slow: 0.05, confidence: 0.5})
+
+        def curious() -> ContextualCuriosity error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            try ContextualCuriosities::begin(Progress::Contributions{learning: 1.0, competence: 0.5, information: 2.0, novelty: 0.25, controllability: 3.0, transfer: 0.5}, try progressed())
+
+        def found(step: usize) -> Discovery:
+            Discovery{error_seen: 1.0 / (1 + step).f64(), success: (step % 3).f64() / 2.0, before: 0.7, after: 0.1 * (step % 5).f64(), blind_error: 1.5, transfer: 0.0}
+
+        def rewarded(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, step: usize) -> f64 can[Abort.Panic, Memory.Allocate]:
+            ContextualCuriosities::reward(curiosity, progress, (step % 7).u64() << 60, found(step))
+
+        def curiosity_resumes() -> bool error[CuriosityError, ProgressError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            curiosity: mutable ContextualCuriosity = try curious()
+            progress: mutable ContextualProgress = try progressed()
+            for step in 0..<50 |curiosity, progress|:
+                _ = rewarded(&curiosity, &progress, step)
+            try CuriosityCheckpoints::save(&curiosity, path())
+            other: mutable ContextualCuriosity = try CuriosityCheckpoints::load(path())
+            try ProgressCheckpoints::save(&progress, path())
+            record: mutable ContextualProgress = try ProgressCheckpoints::load(path())
+            for step in 50..<120 |curiosity, progress, other, record| -> other.totals.transfer == curiosity.totals.transfer and ContextualCuriosities::visits(&other, 3.u64() << 60) == 17:
+                return false if rewarded(&other, &record, step) != rewarded(&curiosity, &progress, step)
+
+        def plasticity_resumes() -> bool error[PlasticityError, ProgressError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(RegulatorRule{low: 0.1, preserve: 0.05, doubt: 0.3, speed: 0.2, settle: 20})
+            chooser: mutable PlasticityChooser = try PlasticityChoices::begin([0.0, 0.3, 1.0][:], 1.0, 7)
+            progress: mutable ContextualProgress = try progressed()
+            # A context that nobody regulates comes first, so the regulator has one without a share.
+            ContextProgress::observe(&progress, 99, [1.0.f32()][:])
+            for step in 0..<60 |regulator, chooser, progress|:
+                _ = try advanced(&regulator, &chooser, &progress, step)
+            try RegulatorCheckpoints::save(&regulator, path())
+            other: mutable PlasticityRegulator = try RegulatorCheckpoints::load(path())
+            try ChooserCheckpoints::save(&chooser, path())
+            double: mutable PlasticityChooser = try ChooserCheckpoints::load(path())
+            try ProgressCheckpoints::save(&progress, path())
+            record: mutable ContextualProgress = try ProgressCheckpoints::load(path())
+            return false if PlasticityRegulators::share(&other, &record, 99) != 1.0
+            for step in 60..<160 |regulator, chooser, progress, other, double, record| -> true:
+                return false if (try advanced(&other, &double, &record, step)) != (try advanced(&regulator, &chooser, &progress, step))
+
+        # One lesson: the share by the rule plus ten times the one chosen by trial.
+        def advanced(regulator: mutable PlasticityRegulator&, chooser: mutable PlasticityChooser&, progress: mutable ContextualProgress&, step: usize) -> f64 error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            share = PlasticityRegulators::lesson(regulator, progress, (step % 3).u64(), [(0.02 * (step % 7).f64()).f32()][:])
+            choice = try PlasticityChoices::choose(chooser, progress, (step % 3).u64(), step % 2 == 0)
+            try PlasticityChoices::report(chooser, choice, choice.share * (step % 5).f64() - 1.0)
+            share + 10.0 * choice.share
+
+        def example(number: usize) -> f32[3]:
+            [number.f32(), number.f32() + 0.1, -number.f32()]
+
+        def added(store: mutable RehearsalStore&, first: usize, last: usize) -> void error[RehearsalError] can[Abort.Panic]:
+            for number in first..<last |store|:
+                row: f32[3] = example(number)
+                try RehearsalStores::add(store, [row[0:2], row[2:3]][:])
+
+        def sampled(store: mutable RehearsalStore&) -> f32[12] error[RehearsalError] can[Abort.Panic]:
+            rows: mutable f32[12] = []
+            try RehearsalStores::sample(store, [rows[0:8], rows[8:12]][:])
+            rows
+
+        # Four examples drawn once so many more were seen.
+        def drawn(store: mutable RehearsalStore&, seen: usize) -> f32[12] error[RehearsalError] can[Abort.Panic]:
+            try added(store, seen, seen + 20)
+            try sampled(store)
+
+        # Whether the store that a checkpoint holds goes on as this one does.
+        def continues(store: mutable RehearsalStore&, seen: usize) -> bool error[RehearsalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try RehearsalCheckpoints::save(store, path())
+            wanted: f32[12] = try drawn(store, seen)
+            other: mutable RehearsalStore = try RehearsalCheckpoints::load(path())
+            all place, value in (try drawn(&other, seen)).enumerate() where wanted[place] == value
+
+        # SEEN is fewer than the store holds, or more.
+        def rehearsal_resumes(seen: usize) -> bool error[RehearsalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            store: mutable RehearsalStore = try RehearsalStores::begin(8, [2.usize(), 1][:], 5)
+            try added(&store, 0, seen)
+            # What was drawn before counts too.
+            if seen > 0:
+                _ = try sampled(&store)
+            try continues(&store, seen)
+
+        def refuses_progress() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch ProgressCheckpoints::load(path()):
+                _: false
+                error reason: reason == CheckpointError.Format
+
+        def refuses_rehearsal() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RehearsalCheckpoints::load(path()):
+                _: false
+                error reason: reason == CheckpointError.Format
+
+        # Whether a record of these contexts, all with COUNT errors, is refused, with so many words left over.
+        def refuses_record(contexts: view[u64], count: f64, more: usize) -> bool error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words =
+                tracks: darray[f64] = [count for _ in 0..<contexts.len * Progress::SIZE + more]
+                WordFiles::with_numbers(WordFiles::with_words(WordFiles::with_numbers([], [0.3, 0.05, 0.5][:]), contexts), tracks[:])
+            try refuses_words(words[:])
+
+        def refuses_words(words: view[u64]) -> bool error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try WordFiles::save(words, "ELPROGR1", path())
+            refuses_progress()
+
+        def refuses_other_kind() -> bool error[CheckpointError, RehearsalError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                store: mutable RehearsalStore = try RehearsalStores::begin(8, [2.usize()][:], 5)
+                try RehearsalCheckpoints::save(&store, path())
+            refuses_progress()
+
+        # A count of contexts that no file has room for.
+        def refuses_endless() -> bool error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words = WordFiles::with_numbers([], [0.3, 0.05, 0.5][:]).push(0xffffffffffffffff)
+            try refuses_words(words[:])
+
+        # A store larger than any memory.
+        def refuses_vast() -> bool error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try WordFiles::save([0xffffffffff.u64(), 0, 0, 0, 1, 0xffffffffff][:], "ELREHEA1", path())
+            refuses_rehearsal()
+
+        # Files whose digest is right but whose words cannot be.
+        def refuses_nonsense() -> bool error[CheckpointError, RehearsalError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return false if try refuses_record([4.u64(), 5][:], 1.0, 0)
+            return false if not try refuses_record([4.u64(), 4][:], 1.0, 0)
+            return false if not try refuses_record([4.u64(), 5][:], 0.5, 0)
+            return false if not try refuses_record([4.u64(), 5][:], 1.0, 1)
+            (try refuses_other_kind()) and (try refuses_endless()) and (try refuses_vast())
+
+        def curiosity_holds() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch curiosity_resumes():
+                good: good
+                error _: false
+
+        def plasticity_holds() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch plasticity_resumes():
+                good: good
+                error _: false
+
+        def rehearsal_holds(seen: usize) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch rehearsal_resumes(seen):
+                good: good
+                error _: false
+
+        def nonsense_refused() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch refuses_nonsense():
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[6] = [curiosity_holds(), plasticity_holds(), rehearsal_holds(0), rehearsal_holds(5), rehearsal_holds(30), nonsense_refused()]| -> 0:
+                return place.i32() + 1 if not good
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    LearningOnCheckpointTests::run()
