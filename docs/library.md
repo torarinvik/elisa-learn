@@ -388,7 +388,9 @@ and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
 a file that `elisa_learn_correction_load` reads. With one correction for each
 context an agent may be in, `elisa_learn_context_observe` works out which holds,
-and `elisa_learn_context_spread` which action would tell, as
+and `elisa_learn_context_spread` which action would tell.
+`elisa_learn_context_follow` and `elisa_learn_context_probe` ask the corrections
+themselves, for a whole stretch of steps at once, as
 [`SuccessorContextFilter`](context_recognition.md) does.
 
 A [`WorldModel`](world_models.md) learns how a world goes on that is seen in
@@ -433,6 +435,7 @@ fills in what was not seen.
 [`searches.elisa`](../src/interface/searches.elisa),
 [`corrections.elisa`](../src/interface/corrections.elisa),
 [`contexts.elisa`](../src/interface/contexts.elisa),
+[`context_filters.elisa`](../src/interface/context_filters.elisa),
 [`worlds.elisa`](../src/interface/worlds.elisa),
 [`plans.elisa`](../src/interface/plans.elisa),
 [`world_plans.elisa`](../src/interface/world_plans.elisa),

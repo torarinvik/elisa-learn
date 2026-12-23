@@ -1,4 +1,4 @@
-"""Learn models of a world, follow it and plan in it: the time of each and what of it is Python's."""
+"""Learn models of a world, follow it, plan in it and recognize contexts: the time of each and what of it is Python's."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from time import perf_counter_ns
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from benchmarks import _cpu_budget, _library_budget
+from elisa_learn import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
 from elisa_learn.models import BeliefPlanner, WorldModel
 
 if TYPE_CHECKING:
@@ -65,7 +66,21 @@ def controls(size: Size) -> dict[str, Control]:
     rewards, stretch = noise(steps * batch, 3), noise(batch * steps * features, 4)
     planner, plans = BeliefPlanner([model, other], curiosity=0.1), [choices(8, seed) for seed in range(candidates)]
     scores = array("d", bytes(8 * candidates))
+    predictor = SuccessorPredictor(1, features, (hidden,), ACTIONS, 4, dt=0.5, tau_m=1.0, tau_r=1.0)
+    adapter = SuccessorAdapter(predictor, hidden_indices=range(4))
+    contexts = {}
+    for name in range(4):
+        predictor.observe([noise(features, 10 + name)])
+        adapter.update(adapter.capture(), 0, noise(4, 20 + name))
+        contexts[name] = adapter.state_dict()
+    known, moment, length = SuccessorContextFilter(adapter, contexts, switch_probability=0.05), adapter.capture(), steps * batch
+    activity, said, outcomes = noise(length * hidden, 30), noise(length * ACTIONS * 4, 31), noise(length * 4, 32)
+    done = array("Q", choices(length, 2))
     return {
+        "contexts, following a stretch": Control("context_read", lambda: known.follow(activity, said, done, outcomes), crossings={
+            "context_follow": 1, "context_read": 1}),
+        "contexts, one probe": Control("context_probe", lambda: known.probe_scores(moment, actions=range(ACTIONS)),
+                                       ("single step", "contexts, following a stretch")),
         "world, learning a block": Control("world_learn", lambda: model.learn(shown, taken, rewards=rewards, eta=1e-4)),
         "world, following a stretch": Control("world_follow", lambda: model.follow(stretch, taken)),
         "world, planning four rounds": Control("world_imagine", lambda: planner.plan(8, candidates=candidates, rounds=4), crossings={

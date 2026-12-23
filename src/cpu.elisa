@@ -22,7 +22,6 @@ include "./estimation/progress.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./interface/corrections.elisa"
-include "./interface/contexts.elisa"
 include "./interface/successors.elisa"
 include "./prediction/goal_routes.elisa"
 include "./prediction/goal_search.elisa"
@@ -402,15 +401,6 @@ export pymodule _cpu:
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
     fn imagine = Imagination::advance
-    fn context_length = ContextInterface::length
-    fn context_begin = ContextInterface::begin
-    fn context_restart = ContextInterface::restart
-    fn context_read = ContextInterface::read
-    fn context_expect = ContextInterface::expect
-    fn context_observe = ContextInterface::observe
-    fn context_spread = ContextInterface::spread
-    fn context_distances = ContextInterface::distances
-    fn context_weigh = ContextInterface::weigh
     fn successor_effects = SuccessorInterface::compose
     fn successor_read = SuccessorInterface::read
     fn successor_chances = SuccessorInterface::chances

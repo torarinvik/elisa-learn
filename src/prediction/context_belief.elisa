@@ -149,6 +149,10 @@ module ContextBeliefs:
             return 0 if contexts == 0 or contexts > 576460752303423487
             ContextSetting::Count.u64() + 2 * (contexts + 1)
 
+        # How many pairs of candidates `distances` tells of.
+        def pairs(belief: view[f64]) -> usize can[Abort.Panic]:
+            compared(belief) * (compared(belief) - 1) / 2
+
         def begin(belief: mutable view[f64], rule: ContextRule, weights: view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
             try checked(belief)
             raise ContextError.Setting if:
@@ -206,7 +210,7 @@ module ContextBeliefs:
         def distances(belief: view[f64], forecasts: ContextForecasts, found: mutable view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
             try fitting(belief, forecasts)
             count = compared(belief)
-            raise ContextError.Shape if found.len != count * (count - 1) / 2
+            raise ContextError.Shape if found.len != pairs(belief)
             deviations: darray[f64] = [deviation(belief, forecasts, candidate) for candidate in 0..<count]
             _ =
                 for first in 0..<count |found, place: usize = 0|:
@@ -217,7 +221,7 @@ module ContextBeliefs:
         # What `spread` answers, from the distances between forecasts that stay the same.
         def weighed(belief: view[f64], distances: view[f64]) -> f64 error[ContextError] can[Abort.Panic, Memory.Allocate]:
             try checked(belief)
-            raise ContextError.Shape if distances.len != compared(belief) * (compared(belief) - 1) / 2
+            raise ContextError.Shape if distances.len != pairs(belief)
             terms: darray[f64] =
                 chances: darray[f64] = [expected(belief, candidate) for candidate in 0..<compared(belief)]
                 for first, chance in chances.enumerate() |terms: mutable darray[f64] = []| -> terms:
