@@ -1,3 +1,13 @@
+# What a route of a schedule asks for besides its answers, added up.
+const module RouteFlag:
+    # A step from all gradients since the one before.
+    Update: u8 = 1
+    # Experts drawn by their scores.
+    Explore: u8 = 2
+    # What the signals ask of the inputs.
+    InputSignals: u8 = 4
+    All: u8 = 7
+
 extend Routing:
     public:
         # An indexed catalogue of equally sized batches and a sequence of route flags.
@@ -110,11 +120,11 @@ extend Routing:
 
         def packed_route_prefix(schedule: PackedRouteSchedule, completed: usize) -> RoutePrefix? can[Abort.Panic]:
             shape: RouteSequence = get packed_route_sequence(schedule) else return null
-            return null if completed >= shape.count or (completed != 0 and (schedule.flags[completed - 1] & RouteUpdate) == 0)
+            return null if completed >= shape.count or (completed != 0 and (schedule.flags[completed - 1] & RouteFlag::Update) == 0)
             updates, requests =
                 for flags in schedule.flags[:completed] |updates: usize = 0, requests: usize = 0| -> (updates, requests):
-                    updates <- updates + (1 if (flags & RouteUpdate) != 0 else 0)
-                    requests <- requests + (1 if (flags & RouteInputSignals) != 0 else 0)
+                    updates <- updates + (1 if (flags & RouteFlag::Update) != 0 else 0)
+                    requests <- requests + (1 if (flags & RouteFlag::InputSignals) != 0 else 0)
             RoutePrefix{updates: updates, total_updates: shape.updates, first_signal: requests * schedule.input_size}
 
         def packed_suffix_at(schedule: PackedRouteSchedule, completed: usize, first_signal: usize) -> PackedRouteSchedule can[Abort.Panic]:
@@ -133,10 +143,6 @@ extend Routing:
             models: darray[DenseLayer::LayerModel] = get DenseLayer::checked_activation_models(layers, activations) else return RouteStatus.Rejected
             train_packed_route_source(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
 
-        const RouteUpdate: u8 = 1
-        const RouteExplore: u8 = 2
-        const RouteInputSignals: u8 = 4
-
         def packed_route_sequence(schedule: PackedRouteSchedule&) -> RouteSequence? can[Abort.Panic]:
             input_size = schedule.input_size
             answer_size = schedule.answer_size
@@ -146,27 +152,27 @@ extend Routing:
                 schedule.inputs.len % input_size != 0 or schedule.signals.len % answer_size != 0
                 schedule.inputs.len / input_size != schedule.signals.len / answer_size
                 schedule.answers.len % answer_size != 0 or schedule.answers.len / answer_size != schedule.flags.len
-                schedule.below.len % input_size != 0 or (schedule.flags[schedule.flags.len - 1] & RouteUpdate) == 0
+                schedule.below.len % input_size != 0 or (schedule.flags[schedule.flags.len - 1] & RouteFlag::Update) == 0
             updates, requests =
                 batches = schedule.inputs.len / input_size
                 for position, flags in schedule.flags.enumerate() |updates: mutable usize = 0, requests: mutable usize = 0| -> (updates, requests):
                     return null if:
                         schedule.batches[position].usize() >= batches
-                        flags > (RouteUpdate | RouteExplore | RouteInputSignals)
-                    updates <- updates + (1 if (flags & RouteUpdate) != 0 else 0)
-                    requests <- requests + (1 if (flags & RouteInputSignals) != 0 else 0)
+                        flags > RouteFlag::All
+                    updates <- updates + (1 if (flags & RouteFlag::Update) != 0 else 0)
+                    requests <- requests + (1 if (flags & RouteFlag::InputSignals) != 0 else 0)
             return null if requests != schedule.below.len / input_size
             RouteSequence{count: schedule.flags.len, inputs: input_size, answers: answer_size, below_requested: schedule.below.len != 0, updates: updates}
 
         handler static PackedRoutes(schedule: PackedRouteSchedule&) for RouteSource:
             def batch(position: usize, below_start: usize) -> Routing::TrainingRoute:
                 flags = schedule.flags[position]
-                below_end = below_start + (schedule.input_size if (flags & RouteInputSignals) != 0 else 0)
+                below_end = below_start + (schedule.input_size if (flags & RouteFlag::InputSignals) != 0 else 0)
                 first = schedule.batches[position].usize()
                 TrainingRoute{
                     inputs: schedule.inputs[first * schedule.input_size:(first + 1) * schedule.input_size],
                     signals: schedule.signals[first * schedule.answer_size:(first + 1) * schedule.answer_size],
                     answers: schedule.answers[position * schedule.answer_size:(position + 1) * schedule.answer_size],
                     below: schedule.below[below_start:below_end],
-                    explore: (flags & RouteExplore) != 0,
-                    update: (flags & RouteUpdate) != 0}
+                    explore: (flags & RouteFlag::Explore) != 0,
+                    update: (flags & RouteFlag::Update) != 0}

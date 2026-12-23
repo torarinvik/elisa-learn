@@ -280,7 +280,7 @@ follow each other in the same order.
 The contract is [`elisa_learn_mixtures.elisa`](../src/interface/elisa_learn_mixtures.elisa),
 and [`mixture_consumer.c`](../tests/interface/mixture_consumer.c) is a complete
 program. From Python, `elisa_learn.networks.MixtureLearner` does the same with
-the same results as `ExpertNetwork`, which also takes mixtures as experts:
+the same results as [`ExpertNetwork`](experts.md), which also takes mixtures as experts:
 
 ```python
 from elisa_learn.networks import DenseNetwork, DensePopulation, MixtureLearner
@@ -303,6 +303,16 @@ one. What it goes by is one array, from `elisa_learn_specialists_begin`.
 described for that many experts. `elisa_learn_mixture_contend` goes through many
 examples and returns whenever there is a change to make. `CompetingMixture` does all from Python, with
 the same results as [`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities).
+
+An expert may be a mixture itself. The functions that begin with
+`elisa_learn_mixtures_` take a list of them, the whole first, and
+`elisa_learn_mixtures_nest` writes what stands for an inner one among the experts.
+They also take a step of learning apart: `_answer`, `_credit` and `_reward` as often as
+wanted, whose gradients add up until `_step`. `elisa_learn_mixtures_follow` trains one
+mixture on many batches whose signals are known beforehand.
+[`expert_networks.elisa`](../src/interface/expert_networks.elisa) is their contract,
+and [`expert_consumer.c`](../tests/interface/expert_consumer.c) is a complete program.
+Python's `ExpertNetwork` is made of these calls.
 
 `elisa_learn_turns_begin` and the functions beside it follow
 [learners that take turns](experts.md#learners-that-take-turns): who acts, how

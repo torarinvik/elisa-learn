@@ -1,0 +1,219 @@
+"""
+Mixtures whose experts may be mixtures themselves, a step of learning at a time.
+They come as a list. The first one is the whole, and the counts of an expert that
+is a mixture say how many places behind the one it belongs to it is.
+
+Each mixture follows its own answers and gradients, so that credit from several
+answers can add up before one step takes it, and no expert learns from rows that
+it has answered other rows since.
+"""
+include "./learner.elisa"
+
+extend ExpertMixtures:
+    private:
+        # A mixture of the list and its shape.
+        struct Member:
+            mixture: ExpertMixture
+            shape: MixtureShape
+
+        def member_at(mixtures: view[ExpertMixture], number: usize) -> Member error[MixtureError] can[Abort.Panic]:
+            raise MixtureError.Shape if number >= mixtures.len
+            Member{mixture: mixtures[number], shape: try member(mixtures[number])}
+
+        # Where in the list the EXPERTth expert of a mixture at NUMBER is, or 0 for one that is a network.
+        def place_of(own: Member, number: usize, expert: usize) -> usize error[MixtureError] can[Abort.Panic]:
+            requires expert < own.shape.experts
+            for other in 0..<own.shape.experts |first: usize = 0| -> 0:
+                counts = MixtureLayout::one_set(own.mixture.experts.counts, first)
+                if other == expert:
+                    return 0 if not MixtureLayout::nested(counts)
+                    return try inner_place(number, counts)
+                first <- first + counts.len if counts.len != own.mixture.experts.counts.len
+
+        # The place of the mixture with these counts that belongs to the one at NUMBER.
+        def inner_place(number: usize, counts: view[u64]) -> usize error[MixtureError] can[Abort.Panic]:
+            raise MixtureError.Shape if counts[NestedCount::Behind] == 0 or counts[NestedCount::Behind] > 0xffffffff
+            number + counts[NestedCount::Behind].usize()
+
+        # The experts that are mixtures themselves and have rows by STARTS, with their places in the list.
+        def nested_with(own: Member, number: usize, starts: view[u32]) -> darray[(expert: usize, place: usize)] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            for expert in 0..<own.shape.experts |found: darray[(expert: usize, place: usize)] = []| -> found:
+                break if own.shape.nested == 0
+                place = try place_of(own, number, expert) if starts[expert + 1] != starts[expert] else 0
+                found <- found.push((expert: expert, place: place)) if place != 0
+
+        # One expert's part of values that every place has its share of.
+        def part_of(own: Member, values: mutable view[f32], expert: usize) -> mutable view[f32] can[Abort.Panic]:
+            requires expert < own.shape.experts and own.shape.rows > 0 and own.shape.kept > 0
+            starts = choice(own.mixture, own.shape, MixtureChoice::Starts)
+            width = values.len / (own.shape.rows * own.shape.kept)
+            values[starts[expert].usize() * width:starts[expert + 1].usize() * width]
+
+        def answer_at(mixtures: view[ExpertMixture], number: usize, threads: u32, inputs: view[f32], exploring: bool, answers: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Shape if number >= mixtures.len
+            own =
+                mixture = mixtures[number]
+                Member{mixture: mixture, shape: try answer_by(mixture, rows_in(mixture, inputs))}
+            raise MixtureError.Shape if answers.len != own.shape.rows * own.shape.outputs
+            try route_rows(own.mixture, own.shape, threads, inputs, exploring)
+            try answer_nested(mixtures, own, number, threads, inputs, exploring, answers)
+            own.mixture.state[MixtureCell::Answered] <- 1.0
+
+        # Let the chosen experts answer, those that are mixtures themselves after the networks, and mix what they said.
+        def answer_nested(mixtures: view[ExpertMixture], own: Member, number: usize, threads: u32, inputs: view[f32], exploring: bool, answers: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                nested = try nested_with(own, number, choice(own.mixture, own.shape, MixtureChoice::Starts))
+                try run_experts(own.mixture, own.shape, threads, inputs, answers if nested.count == 0 else answers[0:0])
+                return if nested.count == 0
+                for inner in nested:
+                    try answer_at(mixtures, inner.place, threads, part_of(own, space(own.mixture, own.shape, MixtureSpace::OwnInputs), inner.expert), exploring, part_of(own, space(own.mixture, own.shape, MixtureSpace::OwnAnswers), inner.expert))
+                    MixtureLayout::part(own.mixture.state, MixturePart::Steps)[inner.expert] <- mixtures[inner.place].state[MixtureCell::Answers]
+            raise MixtureError.Shape if not ExpertPasses::mix(Routing::made(routed(own.mixture, own.shape)), space(own.mixture, own.shape, MixtureSpace::OwnAnswers), answers)
+
+        # How many rows INPUTS has for a mixture, or none where they are not whole.
+        def rows_in(mixture: ExpertMixture, inputs: view[f32]) -> u64 can[Abort.Panic]:
+            return 0 if mixture.router.counts.len <= NetworkLayout::Fixed
+            width = mixture.router.counts[NetworkLayout::Fixed]
+            return 0 if width == 0 or inputs.len.u64() % width != 0
+            inputs.len.u64() / width
+
+        # Whether the latest answer is still that of every mixture that took part in it.
+        def answered_at(mixtures: view[ExpertMixture], number: usize) -> Member error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try member_at(mixtures, number)
+            raise MixtureError.Unanswered if own.mixture.state[MixtureCell::Answered] == 0.0
+            for inner in try nested_with(own, number, choice(own.mixture, own.shape, MixtureChoice::Starts)):
+                _ = try answered_at(mixtures, inner.place)
+                raise MixtureError.Unanswered if mixtures[inner.place].state[MixtureCell::Answers] != MixtureLayout::part(own.mixture.state, MixturePart::Steps)[inner.expert]
+            own
+
+        def credit_at(mixtures: view[ExpertMixture], number: usize, threads: u32, over: f64, signals: view[f32], below: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try member_at(mixtures, number)
+            mixture, shape = (own.mixture, own.shape)
+            raise MixtureError.Shape if signals.len != shape.rows * shape.outputs or (below.len != 0 and below.len != shape.rows * shape.inputs)
+            room: mutable darray[f32] = [0.0 for _ in 0..<below.len * shape.kept]
+            route = Routing::made(routed(mixture, shape))
+            rows = grouped(mixture, shape, room[:])
+            raise MixtureError.Shape if not ExpertPasses::credit(route, signals, rows)
+            # The reversal overwrites the signals of the networks alone.
+            for inner in try nested_with(own, number, route.starts):
+                try credit_at(mixtures, inner.place, threads, over, part_of(own, rows.signals, inner.expert), part_of(own, rows.below, inner.expert))
+            try teach_experts(mixture, shape, threads, try share_out(mixture, shape, over), rows.below)
+            raise MixtureError.Shape if not ExpertPasses::settle(route, rows, below, space(mixture, shape, MixtureSpace::Asked)[0:shape.rows * shape.experts if shape.kept > 1 else 0], shape.experts)
+            return if shape.kept == 1
+            wanted: mutable darray[f32] = [0.0 for _ in 0..<below.len]
+            try teach_router(mixture, shape, threads, wanted[:], (1.0 / (mixture.router.counts[0].f64() / over)).f32())
+            for place, value in wanted[:].enumerate() |below|:
+                below[place] <- below[place] + value
+
+        def reward_at(mixtures: view[ExpertMixture], number: usize, threads: u32, over: f64, rewards: view[f32]) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try member_at(mixtures, number)
+            raise MixtureError.Shape if rewards.len != own.shape.rows
+            if space(own.mixture, own.shape, MixtureSpace::RouterShare)[0] == 0.0:
+                _ = try share_out(own.mixture, own.shape, over)
+            try reward_nested(mixtures, own, number, threads, over, rewards)
+            try teach_choices(own.mixture, own.shape, threads, rewards)
+
+        # Hand the rewards of their rows on to the experts that are mixtures themselves.
+        def reward_nested(mixtures: view[ExpertMixture], own: Member, number: usize, threads: u32, over: f64, rewards: view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                nested = try nested_with(own, number, choice(own.mixture, own.shape, MixtureChoice::Starts))
+                return if nested.count == 0
+                for inner in nested:
+                    row_places =
+                        starts = choice(own.mixture, own.shape, MixtureChoice::Starts)
+                        choice(own.mixture, own.shape, MixtureChoice::Places)[starts[inner.expert].usize():starts[inner.expert + 1].usize()]
+                    handed: mutable darray[f32] = [0.0 for _ in 0..<row_places.len]
+                    raise MixtureError.Shape if not Routing::gather(rewards, row_places, own.shape.kept, handed[:])
+                    _ = try reward_at(mixtures, inner.place, threads, over, handed[:])
+            note_waiting(own.mixture, own.shape, true)
+
+        # The rule of the mixture at NUMBER, which has it to itself or shares it with all.
+        def rule_at(rules: view[NetworkRule], number: usize) -> NetworkRule can[Abort.Panic]:
+            rules[number if rules.len > 1 else 0]
+
+        # Whether there is a rule for every mixture, by which it can learn.
+        def ruled(mixtures: view[ExpertMixture], rules: view[NetworkRule]) -> bool can[Abort.Panic]:
+            return false if rules.len != 1 and rules.len != mixtures.len
+            all number in 0..<mixtures.len where rule_fits(mixtures[number], rule_at(rules, number))
+
+        def step_at(mixtures: view[ExpertMixture], number: usize, rules: view[NetworkRule]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try member_at(mixtures, number)
+            return if not waits(own.mixture, own.shape)
+            own.mixture.state[MixtureCell::Answered] <- 0.0
+            try step_networks(own.mixture, own.shape, rule_at(rules, number))
+            for inner in try nested_with(own, number, choice(own.mixture, own.shape, MixtureChoice::Waiting)):
+                try step_at(mixtures, inner.place, rules)
+            settled(own.mixture, own.shape)
+
+        def work_at(mixtures: view[ExpertMixture], number: usize) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try member_at(mixtures, number)
+            works: mutable darray[f64] = [0.0 for _ in 0..<own.shape.experts]
+            try works_at(mixtures, number, works[:])
+            weights_of(own.mixture.router.counts) + own.shape.kept.f64() * (total + work for work in works with total: f64 = 0.0) / own.shape.experts.f64()
+
+        # How many weights an answer of each expert of the mixture at NUMBER takes.
+        def works_at(mixtures: view[ExpertMixture], number: usize, works: mutable view[f64]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            sets = mixtures[number].experts.counts
+            raise MixtureError.Shape if not whole_sets(sets)
+            for expert in 0..<works.len |works, first: usize = 0|:
+                counts = MixtureLayout::one_set(sets, first)
+                works[expert] <- try work_at(mixtures, try inner_place(number, counts)) if MixtureLayout::nested(counts) else weights_of(counts)
+                first <- first + counts.len if counts.len != sets.len
+
+        def weights_of(counts: view[u64]) -> f64 can[Abort.Panic]:
+            (total + NetworkLayout::width(counts, layer).f64() * NetworkLayout::width(counts, layer + 1).f64() for layer in 0..<NetworkLayout::layers(counts) with total: f64 = 0.0)
+
+    public:
+        # Answer however many rows INPUTS has, as far as the arrays have room for them. With `exploring` the routers draw the
+        # experts, as learning from rewards needs.
+        def answer_all(mixtures: view[ExpertMixture], threads: u32, inputs: view[f32], exploring: bool, answers: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            try answer_at(mixtures, 0, threads, inputs, exploring, answers)
+
+        # Add the gradient for SIGNALS at the latest answers, summed over the rows and divided by OVER, or by how many rows
+        # there are without it. BELOW receives what the signals ask of the inputs, unless it is empty.
+        def credit(mixtures: view[ExpertMixture], threads: u32, over: f64?, signals: view[f32], below: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try answered_at(mixtures, 0)
+            divisor = get over else own.shape.rows.f64()
+            raise MixtureError.Setting if not finite(divisor) or divisor == 0.0
+            try credit_at(mixtures, 0, threads, divisor, signals, below)
+
+        # Teach the routers by what each row of the latest answer earned, and answer what they earned on average. The gradient
+        # is divided as that of `credit` was, or by how many rows there are.
+        def reward(mixtures: view[ExpertMixture], threads: u32, rewards: view[f32]) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try answered_at(mixtures, 0)
+            raise MixtureError.Setting if any value in rewards where value != value
+            try reward_at(mixtures, 0, threads, own.shape.rows.f64(), rewards)
+
+        # Move every network along the gradients that wait for it, once. Nothing happens where none does. There is one rule
+        # for all mixtures, or one for each.
+        def step(mixtures: view[ExpertMixture], rules: view[NetworkRule]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Setting if not ruled(mixtures, rules)
+            try step_at(mixtures, 0, rules)
+
+        # `credit`, then `reward` unless there are none, and `step`.
+        def learn_all(mixtures: view[ExpertMixture], rules: view[NetworkRule], signals: view[f32], rewards: view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Setting if not ruled(mixtures, rules) or (any value in rewards where value != value)
+            _ =
+                own = try answered_at(mixtures, 0)
+                raise MixtureError.Shape if rewards.len != 0 and rewards.len != own.shape.rows
+            _ =
+                unasked: mutable f32[1] = []
+                try credit(mixtures, rule_at(rules, 0).threads, null, signals, unasked[0:0])
+            if rewards.len != 0:
+                _ = try reward(mixtures, rule_at(rules, 0).threads, rewards)
+            try step(mixtures, rules)
+
+        # How many weights an answer to one row takes: the router's, and those of as many experts as answer it on average.
+        def work(mixtures: view[ExpertMixture]) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            try work_at(mixtures, 0)
+
+        # Take PRICE off a reward for the first mixture's costliest expert, by the weights that an answer takes, and off each
+        # other's as large a share of it as its own weights are of that one's.
+        def price_experts(mixtures: view[ExpertMixture], price: f64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own = try member_at(mixtures, 0)
+            raise MixtureError.Setting if not finite(price)
+            works: mutable darray[f64] = [0.0 for _ in 0..<own.shape.experts]
+            try works_at(mixtures, 0, works[:])
+            most = (largest if largest > work else work for work in works with largest: f64 = 0.0)
+            for expert, work in works.enumerate() |costs: mutable view[f64] = MixtureLayout::part(own.mixture.state, MixturePart::Costs)|:
+                costs[expert] <- price * (work / most)

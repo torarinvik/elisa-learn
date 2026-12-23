@@ -1,0 +1,159 @@
+"""
+Mixtures a step of learning at a time, whose experts may be mixtures themselves,
+as part of `elisa_learn_mixtures.elisa`.
+
+`ElisaLearnMixture` holds the seven arrays of one, and a list of them is a mixture
+followed by all that are in it. In place of a network's counts, an expert that is a
+mixture has the ELISA_LEARN_MIXTURE_NESTED = 6 that `nest` writes: what it reads and
+answers, how many places `behind` the mixture that it belongs to it comes in the
+list, and how many moments the networks there were described with. It has no cells
+there. Where one expert is a mixture, every expert has a set of counts of its own.
+
+`answer` answers however many rows there are, as far as the arrays have room, which
+`room` measures for so many rows and choices. `credit` adds the gradient for the
+signals at the latest answers, divided by `over`, or with 0 by the number of rows, and
+`below` receives what they ask of the inputs, unless it is empty. `reward` then
+teaches the routers which experts to choose. An answer can be credited more than once,
+and gradients of several answers add up until `step` moves the networks that have any,
+each once. `learn` does all three. `rules` has one rule for all mixtures or one for
+each. An answer is over after its step, and also once a mixture in it has answered
+something else: status 30. Where gradients still wait for a step, functions that go
+through many batches or change the experts refuse with 51.
+
+`follow` teaches one mixture of networks by many batches whose signals are known
+beforehand. Each route has the number of a batch and flags that add up: 1 to step after
+it, which the last one must, 2 to draw the experts, and 4 to say what its signals ask of
+its inputs. `rates` may have a learning rate for each step. What learns must not overlap
+what is read.
+
+`widen` goes on with the same networks and state in longer choices and cells. `arrange`
+says how many rows, and experts for each, `practise`, `compete` and `contend` take from
+now on. `work` answers how many weights an answer takes on average, and `price` lets each
+expert cost by its own.
+"""
+include "../experts/mixtures/tree.elisa"
+include "../experts/mixtures/routes.elisa"
+
+# The arrays of a network, or of the experts of a mixture. The caller keeps them during a call.
+struct ElisaLearnLentNetwork layout(c):
+    counts: mutable u64&?
+    count_length: u64
+    cells: mutable f32&?
+    cell_length: u64
+
+# The seven arrays of a mixture.
+struct ElisaLearnMixture layout(c):
+    router: ElisaLearnLentNetwork
+    experts: ElisaLearnLentNetwork
+    state: mutable f64&?
+    state_length: u64
+    choices: mutable u32&?
+    choice_length: u64
+    cells: mutable f32&?
+    cell_length: u64
+
+module ExpertNetworkInterface:
+    private:
+        def somewhere[Number](place: mutable Number&?) -> bool:
+            _: mutable Number& = get place else return false
+            true
+
+        # The numbers at PLACE, or none where it is nowhere.
+        def lent[Number](place: mutable Number&?, length: u64) -> mutable view[Number] can[Unsafe.PointerCast]:
+            view_from_parts[Number](place.cast[void&?], length.usize() if somewhere(place) else 0) can Unsafe.PointerCast
+
+        def network(lent_one: ElisaLearnLentNetwork) -> DenseNetwork can[Unsafe.PointerCast]:
+            DenseNetwork{counts: lent[u64](lent_one.counts, lent_one.count_length), cells: lent[f32](lent_one.cells, lent_one.cell_length)}
+
+        def listed(mixtures: view[ElisaLearnMixture]) -> darray[ExpertMixture] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            [ExpertMixture{router: network(one.router), experts: network(one.experts), state: lent[f64](one.state, one.state_length), choices: lent[u32](one.choices, one.choice_length), cells: lent[f32](one.cells, one.cell_length)} for one in mixtures]
+
+        def ruled(rules: view[ElisaLearnMixtureStep]) -> darray[NetworkRule] can[Abort.Panic, Memory.Allocate]:
+            [MixtureInterface::rule_of(&rules[number]) for number in 0..<rules.len]
+
+        def at_least_one(threads: u32) -> u32:
+            threads if threads > 0 else 1
+
+        def refused(reason: MixtureError) -> i32:
+            MixtureInterface::refused(reason)
+
+    public:
+        def nest(counts: mutable view[u64], behind: u64, inputs: u64, outputs: u64, moments: u64) -> i32 can[Abort.Panic]:
+            return refused(MixtureError.Shape) if counts.len != NestedCount::Count
+            for place, count in MixtureLayout::nested_counts(behind, inputs, outputs, moments).enumerate() |counts|:
+                counts[place] <- count
+            0 if behind > 0 and MixtureLayout::fits_within(counts) else refused(MixtureError.Shape)
+
+        def answer(mixtures: view[ElisaLearnMixture], threads: u32, inputs: view[f32], exploring: u32, answers: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ExpertMixtures::answer_all(listed(mixtures)[:], at_least_one(threads), inputs, exploring != 0, answers):
+                _: 0
+                error reason: refused(reason)
+
+        def credit(mixtures: view[ElisaLearnMixture], threads: u32, over: f64, signals: view[f32], below: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ExpertMixtures::credit(listed(mixtures)[:], at_least_one(threads), null if over == 0.0 else over, signals, below):
+                _: 0
+                error reason: refused(reason)
+
+        def reward(mixtures: view[ElisaLearnMixture], threads: u32, rewards: view[f32], earned: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return refused(MixtureError.Shape) if earned.len != 1
+            catch ExpertMixtures::reward(listed(mixtures)[:], at_least_one(threads), rewards):
+                mean:
+                    earned[0] <- mean
+                    0
+                error reason:
+                    refused(reason)
+
+        def step(mixtures: view[ElisaLearnMixture], rules: view[ElisaLearnMixtureStep]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ExpertMixtures::step(listed(mixtures)[:], ruled(rules)[:]):
+                _: 0
+                error reason: refused(reason)
+
+        def learn(mixtures: view[ElisaLearnMixture], rules: view[ElisaLearnMixtureStep], signals: view[f32], rewards: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ExpertMixtures::learn_all(listed(mixtures)[:], ruled(rules)[:], signals, rewards):
+                _: 0
+                error reason: refused(reason)
+
+        def work(mixtures: view[ElisaLearnMixture], taken: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return refused(MixtureError.Shape) if taken.len != 1
+            catch ExpertMixtures::work(listed(mixtures)[:]):
+                weights:
+                    taken[0] <- weights
+                    0
+                error reason:
+                    refused(reason)
+
+        def price(mixtures: view[ElisaLearnMixture], price: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ExpertMixtures::price_experts(listed(mixtures)[:], price):
+                _: 0
+                error reason: refused(reason)
+
+        def follow(mixtures: view[ElisaLearnMixture], rule: ElisaLearnMixtureStep&, rows: u64, inputs: view[f32], signals: view[f32], batches: view[u32], flags: view[u8], rates: view[f32], answers: mutable view[f32], below: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return refused(MixtureError.Shape) if mixtures.len != 1
+            catch ExpertMixtures::follow_routes(listed(mixtures)[0], MixtureInterface::rule_of(rule), MixtureSchedule{inputs: inputs, signals: signals, rows: rows, batches: batches, flags: flags, rates: rates}, answers, below):
+                _: 0
+                error reason: refused(reason)
+
+        def widen(source: view[ElisaLearnMixture], target: view[ElisaLearnMixture]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return refused(MixtureError.Shape) if source.len != 1 or target.len != 1
+            catch ExpertMixtures::widen(listed(source)[0], listed(target)[0]):
+                _: 0
+                error reason: refused(reason)
+
+        def arrange(mixtures: view[ElisaLearnMixture], rows: u64, kept: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return refused(MixtureError.Shape) if mixtures.len != 1
+            catch ExpertMixtures::arrange(listed(mixtures)[0], rows, kept):
+                _: 0
+                error reason: refused(reason)
+
+export fn elisa_learn_mixtures_nest(counts: mutable view[u64], behind: u64, inputs: u64, outputs: u64, moments: u64) -> i32 = ExpertNetworkInterface::nest
+export fn elisa_learn_mixtures_answer(mixtures: view[ElisaLearnMixture], threads: u32, inputs: view[f32], exploring: u32, answers: mutable view[f32]) -> i32 = ExpertNetworkInterface::answer
+export fn elisa_learn_mixtures_credit(mixtures: view[ElisaLearnMixture], threads: u32, over: f64, signals: view[f32], below: mutable view[f32]) -> i32 = ExpertNetworkInterface::credit
+export fn elisa_learn_mixtures_reward(mixtures: view[ElisaLearnMixture], threads: u32, rewards: view[f32], earned: mutable view[f64]) -> i32 = ExpertNetworkInterface::reward
+export fn elisa_learn_mixtures_step(mixtures: view[ElisaLearnMixture], rules: view[ElisaLearnMixtureStep]) -> i32 = ExpertNetworkInterface::step
+export fn elisa_learn_mixtures_learn(mixtures: view[ElisaLearnMixture], rules: view[ElisaLearnMixtureStep], signals: view[f32], rewards: view[f32]) -> i32 = ExpertNetworkInterface::learn
+export fn elisa_learn_mixtures_follow(mixtures: view[ElisaLearnMixture], rule: ElisaLearnMixtureStep&, rows: u64, inputs: view[f32], signals: view[f32], batches: view[u32], flags: view[u8], rates: view[f32], answers: mutable view[f32], below: mutable view[f32]) -> i32 = ExpertNetworkInterface::follow
+export fn elisa_learn_mixtures_work(mixtures: view[ElisaLearnMixture], taken: mutable view[f64]) -> i32 = ExpertNetworkInterface::work
+export fn elisa_learn_mixtures_price(mixtures: view[ElisaLearnMixture], price: f64) -> i32 = ExpertNetworkInterface::price
+export fn elisa_learn_mixtures_arrange(mixtures: view[ElisaLearnMixture], rows: u64, kept: u64) -> i32 = ExpertNetworkInterface::arrange
+export fn elisa_learn_mixtures_widen(source: view[ElisaLearnMixture], target: view[ElisaLearnMixture]) -> i32 = ExpertNetworkInterface::widen
+export fn elisa_learn_mixtures_room(router_counts: view[u64], expert_counts: view[u64], kept: u64, rows: u64, lengths: mutable view[u64]) -> i32 = MixtureInterface::room

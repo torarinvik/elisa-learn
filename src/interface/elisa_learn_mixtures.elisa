@@ -10,7 +10,7 @@ from `elisa_learn_networks.h` and stay usable as such. The router reads the rows
 of its batch and has one output for each expert. The experts' cells lie one after
 another. `expert_counts` is the one set of counts that they share as a population,
 or where they differ in depth or width, a set for each expert in turn. No layer has
-time constants, feedback or marks of its own.
+time constants of its own.
 
 A mixture is three arrays, whose lengths `elisa_learn_mixture_sizes` writes: its
 state, choices and cells. The state alone is what `save` keeps; it holds, from
@@ -51,10 +51,13 @@ says and call it again, with the same arrays beside those of the mixture. `next`
 the round and the batch that come next, both 0 at first, and `order` has a number for
 each example, 0 at first too. To answer with fewer experts than
 compete, begin another mixture over the same networks.
+
+The functions of `expert_networks.elisa` take a lesson apart, and mixtures whose
+experts are mixtures themselves. Everything here holds for each mixture there too.
 """
-include "../experts/mixture_checkpoint.elisa"
-include "../experts/mixture_growth.elisa"
-include "../experts/mixture_practice.elisa"
+include "../experts/mixtures/checkpoint.elisa"
+include "../experts/mixtures/growth.elisa"
+include "../experts/mixtures/practice.elisa"
 include "./flag.elisa"
 include "./specialists.elisa"
 include "./turns.elisa"
@@ -115,15 +118,7 @@ module MixtureInterface:
         const Setting: i32 = 11
         const Unanswered: i32 = 30
         const Asleep: i32 = 50
-
-        def refused(reason: MixtureError) -> i32:
-            match reason:
-                MixtureError.Shape: Shape
-                MixtureError.Setting: Setting
-                MixtureError.Unanswered: Unanswered
-                MixtureError.Asleep: Asleep
-                MixtureError.Undecided: 12
-                MixtureError.Cancelled: 5
+        const Waiting: i32 = 51
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -133,18 +128,32 @@ module MixtureInterface:
         def mixed(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32]) -> ExpertMixture:
             ExpertMixture{router: DenseNetwork{counts: router_counts, cells: router_cells}, experts: DenseNetwork{counts: expert_counts, cells: expert_cells}, state: state, choices: choices, cells: cells}
 
-        def rule_of(rule: ElisaLearnMixtureStep&) -> NetworkRule:
-            NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
-
         def goal(practice: ElisaLearnMixturePractice&, precision: view[f32]) -> DenseLayer::Goal? can[Abort.Panic]:
             return null if practice.aim > 4
             aims: DenseLayer::Aim[5] = [DenseLayer::Aim.Squared, DenseLayer::Aim.Normal, DenseLayer::Aim.Mixture, DenseLayer::Aim.Choice, DenseLayer::Aim.YesNo]
             DenseLayer::Goal{aim: aims[practice.aim.usize()], weight: practice.weight, precision: precision, floor: practice.floor, even: practice.even, parts: practice.parts.usize(), any_right: practice.any_right != 0}
 
     public:
+        def refused(reason: MixtureError) -> i32:
+            match reason:
+                MixtureError.Shape: Shape
+                MixtureError.Setting: Setting
+                MixtureError.Unanswered: Unanswered
+                MixtureError.Asleep: Asleep
+                MixtureError.Waiting: Waiting
+                MixtureError.Undecided: 12
+                MixtureError.Cancelled: 5
+
+        def rule_of(rule: ElisaLearnMixtureStep&) -> NetworkRule:
+            NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
         def sizes(router_counts: view[u64], expert_counts: view[u64], kept: u64, lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if router_counts.len == 0
+            room(router_counts, expert_counts, kept, router_counts[0], lengths)
+
+        def room(router_counts: view[u64], expert_counts: view[u64], kept: u64, rows: u64, lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if lengths.len != 3
-            catch ExpertMixtures::sizes(router_counts, expert_counts, kept):
+            catch ExpertMixtures::sizes(router_counts, expert_counts, rows, kept):
                 sizes:
                     lengths[0] <- sizes.state.u64()
                     lengths[1] <- sizes.choices.u64()
@@ -237,3 +246,5 @@ export fn elisa_learn_mixture_load(router_counts: mutable view[u64], router_cell
 export fn elisa_learn_mixture_compete(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, specialists: mutable view[f64], inputs: view[f32], targets: view[f32], loss: mutable view[f64], advice: mutable view[u32]) -> i32 = MixtureInterface::compete
 export fn elisa_learn_mixture_contend(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, contest: ElisaLearnMixtureContest&, specialists: mutable view[f64], inputs: view[f32], targets: view[f32], order: mutable view[u32], next: mutable view[u64], losses: mutable view[f64], advice: mutable view[u32], cancelled: u32&?) -> i32 = MixtureInterface::contend
 export fn elisa_learn_mixture_regroup(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], new_router_counts: mutable view[u64], new_router_cells: mutable view[f32], new_expert_counts: mutable view[u64], new_expert_cells: mutable view[f32], new_state: mutable view[f64], new_choices: mutable view[u32], new_cells: mutable view[f32], kept: u64, members: view[u32], nudge: f64, seed: u64) -> i32 = MixtureInterface::regroup
+
+include "./expert_networks.elisa"
