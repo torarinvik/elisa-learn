@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import SuccessorPredictor
-from elisa_learn.estimation import (Calibration, CategoricalFilter, ChangeDetector, KalmanFilter, NoiseEstimate, ParticleFilter, ParticleWalk,
-                                    UncertaintyReport, disagreement)
+from elisa_learn.estimation import (Calibration, CategoricalFilter, ChangeDetector, KalmanFilter, MixtureEstimator, NoiseEstimate,
+                                    ParticleFilter, ParticleWalk, UncertaintyReport, disagreement)
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 if TYPE_CHECKING:
@@ -140,6 +140,32 @@ class CheckpointTests(unittest.TestCase):
         plain = CategoricalFilter([[1.0, 0.0], [0.0, 1.0]], [[0.9, 0.1], [0.2, 0.8]])
         with self.assertRaisesRegex(ValueError, "other tables"):
             plain.restore(self.path)
+
+    def test_the_trust_of_a_mixture(self) -> None:
+        def mixture(count: int = 2) -> MixtureEstimator:
+            return MixtureEstimator([KalmanFilter([[1.0]], [[1.0]], mean=[float(place)], covariance=[1.0], noise=[0.01],
+                                                  observation_noise=[0.25]) for place in range(count)], switch=0.125)
+
+        followed, again = mixture(), mixture()
+        followed.predict()
+        followed.correct([1.5])
+        followed.save_trust(self.path)
+        again.restore_trust(self.path)
+        self.assertEqual(again.trust, followed.trust)
+        self.assertNotEqual(again.trust, (0.5, 0.5))
+        other = mixture(3)
+        with self.assertRaisesRegex(ValueError, "2 estimators"):
+            other.restore_trust(self.path)
+        self.assertEqual(other.trust, (1 / 3,) * 3)
+        # With the estimators saved too, the whole mixture goes on as if it had never stopped.
+        for estimator, copy in zip(followed.estimators, again.estimators):
+            assert isinstance(estimator, KalmanFilter) and isinstance(copy, KalmanFilter)
+            estimator.save(self.path)
+            copy.restore(self.path)
+        for one in (followed, again):
+            one.predict()
+        self.assertEqual((again.correct([1.0]), again.trust, again.belief()),
+                         (followed.correct([1.0]), followed.trust, followed.belief()))
 
     def test_guesses(self) -> None:
         def cloud(count: int = 4) -> ParticleFilter:

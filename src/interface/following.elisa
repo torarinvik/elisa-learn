@@ -41,6 +41,7 @@ guesses, and says how many of them there are.
 Trust. Several estimators of one thing are trusted by how well each expected what
 came: `elisa_learn_trust_combine` takes one row of log likelihoods for each
 estimator. `switching` is the chance at each step that another becomes the right one.
+`elisa_learn_trust_save` writes the trust, and `load` fills as many cells as `saved` answers.
 
 `elisa_learn_belief_pool` averages rows of means by weights, and writes the variance
 around that; `variances` are the rows' own, or nothing for guesses.
@@ -241,6 +242,25 @@ module FollowingInterface:
                 error reason:
                     keeping(reason)
 
+        def save_trust(trust: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::save_trust(trust, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved_trust(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch BeliefCheckpoints::trust_cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load_trust(trust: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::load_trust(trust, path):
+                _: Success
+                error reason: keeping(reason)
+
         def save_situation(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch BeliefCheckpoints::save_situation(SituationBelief{cells: cells}, path):
                 _: Success
@@ -296,6 +316,9 @@ export fn elisa_learn_particle_walk(guesses: mutable view[f64], weights: mutable
 export fn elisa_learn_particle_weigh(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32], outcome: mutable view[f64]) -> i32 = FollowingInterface::weigh_guesses
 export fn elisa_learn_trust_combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 = FollowingInterface::combine
 export fn elisa_learn_belief_pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 = FollowingInterface::pool
+export fn elisa_learn_trust_save(trust: mutable view[f64], path: cstr) -> i32 = FollowingInterface::save_trust
+export fn elisa_learn_trust_saved(path: cstr, count: mutable view[u64]) -> i32 = FollowingInterface::saved_trust
+export fn elisa_learn_trust_load(trust: mutable view[f64], path: cstr) -> i32 = FollowingInterface::load_trust
 export fn elisa_learn_situations_save(cells: mutable view[f64], path: cstr) -> i32 = FollowingInterface::save_situation
 export fn elisa_learn_situations_saved(path: cstr, count: mutable view[u64]) -> i32 = FollowingInterface::saved_situation
 export fn elisa_learn_situations_load(cells: mutable view[f64], path: cstr) -> i32 = FollowingInterface::load_situation

@@ -423,6 +423,18 @@ class MixtureEstimator(Estimator):
         """How likely each estimator is to be the right one."""
         return tuple(self._trust)
 
+    def save_trust(self, path: FilePath) -> None:
+        """Write the trust to `path`, replacing the file only once it is complete. Save the estimators by themselves."""
+        settled(quick("trust_save")(*lend(self._trust), named(path)))
+
+    def restore_trust(self, path: FilePath) -> None:
+        """Trust the estimators as `save_trust` wrote it of as many, in the same order."""
+        trust = room_for("trust", path)
+        settled(quick("trust_load")(*lend(trust), named(path)))
+        if len(trust) != len(self.estimators):
+            raise ValueError(f"the file is about {len(trust)} estimators, and these are {len(self.estimators)}")
+        self._trust = trust
+
     def predict(self, action: object = None, dt: float = 1.0) -> None:
         if self._switch and len(self._trust) > 1:
             _cpu_backend().switch_trust(self._trust, self._switch)

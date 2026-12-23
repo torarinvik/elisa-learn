@@ -232,6 +232,12 @@ static void keeping(void) {
     REQUIRE(elisa_learn_situations_load(another, 3, SAVED) == 0 && memcmp(another, situation, sizeof situation) == 0);
     situation[1] = -0.25;
     REQUIRE(elisa_learn_situations_save(situation, 3, SAVED) == FORMAT && elisa_learn_situations_load(another, 2, SAVED) == FORMAT);
+
+    double trust[] = {0.75, 0.25}, trusted[2];
+    REQUIRE(elisa_learn_trust_save(trust, 2, SAVED) == 0 && elisa_learn_trust_saved(SAVED, &count, 1) == 0 && count == 2);
+    REQUIRE(elisa_learn_trust_load(trusted, 2, SAVED) == 0 && memcmp(trusted, trust, sizeof trust) == 0);
+    trust[0] = trust[1] = 0;
+    REQUIRE(elisa_learn_trust_save(trust, 2, SAVED) == FORMAT && elisa_learn_situations_saved(SAVED, &count, 1) == FORMAT);
 }
 
 static void watching(void) {
