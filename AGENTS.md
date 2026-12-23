@@ -7,11 +7,17 @@
 - Do not commit temporary scripts or temporary documentation.
 - All documentation should strive to be as easy to understand as possible for people that are unfamiliar with the codebase and domain
 
+## Native computation
+
+- Everything is native Elisa: algorithms, training loops, lasting state, and also what runs once or seldom, such as reading files, data sets, histories, configuration and command line tools. That something runs rarely is no reason to write it in Python.
+- Python only calls this through the public API and its bindings. A binding may check and convert arguments, call, build the result, hold a handle and pass on a function that the caller wrote. It holds no algorithm, no loop over the work and no state of its own. Without the native code it says what to build and computes nothing itself.
+- Python under `src` that does more is unfinished work: replace it, and do not add to it. Tests, examples and benchmarks may be Python programs that use the API. Reference implementations in Python belong to the tests.
+
 ## Training computation
 
-- Python must account for no more than 1% of computation on training paths: calls that train on many steps, examples or environments at once, such as grouped sequences, encoded logs, checked replay schedules and batched environments. Elisa owns the training kernels and computational work, including target preparation, forward and reverse passes, and parameter updates. Use Python for the public interface and lightweight orchestration.
+- Python must account for no more than 1% of computation on training paths: calls that train on many steps, examples or environments at once, such as grouped sequences, encoded logs, checked replay schedules and batched environments. Elisa owns the training kernels and computational work, including target preparation, forward and reverse passes, and parameter updates.
 - Calls that handle one decision or one small step at a time, for interaction, inference or debugging, are outside the budget, because one crossing from Python costs more than their native work. Keep their Python cost low, give each a training form that meets the budget, and point training code and documentation to that form.
-- Profile representative training workloads when changing a training path. Include recurring input packing, validation, target construction, and dispatch. Attribute CPU computation separately from GPU execution and synchronization. Move recurring computation into Elisa when Python exceeds the budget.
+- Profile representative training workloads when changing a training path. Include recurring input packing, validation, target construction, and dispatch. Attribute CPU computation separately from GPU execution and synchronization. A path within the budget still has to be native.
 
 * Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first see if the built in query language will suffice, if it doesn't use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
 
