@@ -7,7 +7,6 @@ from collections.abc import Callable, Sequence
 from math import inf, log, sqrt
 from random import Random
 
-from elisa_learn import _cpu_backend
 
 
 class Reference:
