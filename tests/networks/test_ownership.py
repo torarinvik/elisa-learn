@@ -8,6 +8,7 @@ import gc
 import json
 from pathlib import Path
 import pickle
+from typing import Any
 import unittest
 from weakref import ref
 
@@ -148,6 +149,29 @@ class OwnershipTests(unittest.TestCase):
                 self.assertEqual(model.state_dict(), before)
                 learn(model, momentum=0.9)
         self.assertIsNot(other.layers[0], model.layers[0])
+
+    def test_a_fit_learns_where_the_network_lies(self) -> None:
+        model = network()
+        learn(model, momentum=0.9)
+        view, owned = model.layers[0].weights, model._owned
+        seen: list[list[float]] = []
+        saved = model.state_dict()
+
+        def between(epoch: int, _loss: float) -> None:
+            seen.append(list(view))
+            if epoch == 1:
+                # The network gets other memory for a moment, and the fit goes on from what it holds.
+                model.load_state_dict(saved)
+
+        reference = MultilayerGLE.from_state_dict(saved)
+        settings: dict[str, Any] = {"eta": 0.1, "momentum": 0.9, "reset_each_epoch": False, **TIMING}
+        frames = [values(6, 1)] * 3, [values(4, 2)] * 3
+        losses = list(model.fit(*frames, epochs=4, callback=between, **settings))
+        expected = list(reference.fit(*frames, epochs=2, **settings))
+        self.assertEqual(losses, expected * 2)
+        self.assertNotEqual(seen[0], seen[1])
+        self.assertIs(model._owned, owned)
+        self.assertEqual(model.state_dict()["layers"], reference.state_dict()["layers"])
 
     def test_a_part_and_moments_gained_together_lie_apart(self) -> None:
         for names in (("velocity",), ("velocity", "second_moment")):

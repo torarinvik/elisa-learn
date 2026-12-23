@@ -126,8 +126,10 @@ class LibraryFit(ABC):
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
         if best_epoch is None or not len(arrays.best_cells):
             return None
-        self._native._counts[:], self._native._cells[:] = arrays.best_counts, arrays.best_cells
-        return [network.state_dict() for network in networks_of(self._native)]
+        best = type(self._native).__new__(type(self._native))
+        best._places = {}
+        best._keep_in(arrays.best_counts, arrays.best_cells)
+        return [network.state_dict() for network in networks_of(best)]
 
 
 class NativeFit(LibraryFit):
@@ -196,6 +198,38 @@ class NativeFit(LibraryFit):
         for one in (*self._members(), self._owner):
             one._steps, one._adam_steps = self._native._counts[2:4]
             one._block_learner.continues = False
+        self._current = True
+
+
+class OwnedFit(NativeFit):
+    """The fit of one CPU network in the memory that the library keeps it in, so that nothing is copied."""
+
+    def lend(self) -> None:
+        network, = self._members()
+        if self._seen is None:
+            network._start_moments(self._moments)
+            self._home = network._owned
+        elif self._seen == _latest_change[0] and network._owned is self._home:
+            self._current = False
+            return
+        home = self._home
+        assert home is not None  # native_fit() has looked
+        if network._owned is not home or not home.holds():
+            # Code of the caller's gave the network other memory, as a checkpoint that it loads does.
+            home.take_back(network)
+            network._owned = home
+        self._native = native = home.arrays()
+        self._scales = [(layer, native._part(0, position, "eta_scale")) for position, layer in enumerate(network._layers)]
+        self._seen, self._current = _latest_change[0], False
+
+    def give_back(self) -> None:
+        if self._current:
+            return
+        for layer, scale in self._scales:
+            if layer.eta_scale != scale[0]:
+                layer.eta_scale = scale[0]
+        network, = self._members()
+        network._block_learner.continues = False
         self._current = True
 
 
@@ -311,6 +345,7 @@ def settled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: C
         rule["eta_tau"] = _eta_scale(settings.get("eta_tau", 0.0), "eta_tau")
         rule["pal_noise"], rule["pal_rate"] = alignment["deviation"], alignment["rate"]
         rule["pal_decay"], rule["pal_seed"] = alignment["decay"], alignment["seed"]
+        rule["adam"] = adam["stepping"]
         if adam["stepping"]:
             rule["second_decay"], rule["epsilon"] = adam["second_decay"], adam["epsilon"]
         return rates, rule, _wanted_moments(momentum, adam)
@@ -353,7 +388,9 @@ def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], e
                                  activations, extras, len(moments))
     except (TypeError, ValueError, OverflowError):
         return None
-    return NativeFit(owner, current, native, moments, rates, rule)
+    owned = None if population else members[0]._owned
+    kind_of_fit = NativeFit if owned is None or not owned.holds() else OwnedFit
+    return kind_of_fit(owner, current, native, moments, rates, rule)
 
 
 def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetwork:
