@@ -50,8 +50,8 @@ histories. See [CPU block training](predictive_learning.md#train-several-cpu-blo
 For lists and tuples of integer actions and immutable schema events, Elisa
 matches objects against the action's catalog and writes both code arrays.
 Every call reads the current rows. Equal but distinct events, custom indices,
-and iterators retain Python's value lookup and conversion semantics. Elisa
-checks the resulting codes against the events allowed for each action.
+and iterators are packed first, and Elisa then finds each event among those
+allowed for its action by value.
 Rows can be iterators that reuse their current item. When the same log
 trains more than once, encode it once and pass the result in place of the
 actions and events:

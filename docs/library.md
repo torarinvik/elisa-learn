@@ -378,7 +378,9 @@ elisa_learn_successor_learn(counts, 12, cells, size, &rule, &plan, seen, 64, act
 ```
 
 In place of features, `learn` takes events: which one of several things came
-true. `elisa_learn_successor_chances` then turns a forecast into probabilities,
+true. `elisa_learn_outcomes_index` numbers those events, each a next observation
+with its reward and whether it ended the episode, and `elisa_learn_outcomes_encode`
+finds the numbers of what followed. `elisa_learn_successor_chances` then turns a forecast into probabilities,
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
 
@@ -450,15 +452,17 @@ fills in what was not seen.
 [`plans.elisa`](../src/interface/plans.elisa),
 [`world_plans.elisa`](../src/interface/world_plans.elisa),
 [`goals.elisa`](../src/interface/goals.elisa),
-[`hierarchies.elisa`](../src/interface/hierarchies.elisa) and
-[`contingencies.elisa`](../src/interface/contingencies.elisa) are the contracts,
+[`hierarchies.elisa`](../src/interface/hierarchies.elisa),
+[`contingencies.elisa`](../src/interface/contingencies.elisa) and
+[`outcomes.elisa`](../src/interface/outcomes.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
 [`search_consumer.c`](../tests/interface/search_consumer.c),
 [`correction_consumer.c`](../tests/interface/correction_consumer.c),
 [`context_consumer.c`](../tests/interface/context_consumer.c),
 [`world_consumer.c`](../tests/interface/world_consumer.c),
-[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c) and
-[`contingency_consumer.c`](../tests/interface/contingency_consumer.c) complete
+[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c),
+[`contingency_consumer.c`](../tests/interface/contingency_consumer.c) and
+[`outcome_consumer.c`](../tests/interface/outcome_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 

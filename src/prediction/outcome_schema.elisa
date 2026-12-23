@@ -1,0 +1,150 @@
+"""
+What each action can lead to: a finite set of events, and codes for the events that
+really followed.
+
+An event is what is seen next together with its reward and whether anything comes after
+it, so that what belongs together is never forecast apart. Equal events are one, whichever
+action leads to them, and are counted in the order they are first offered. A predictor
+then has one feature for each event.
+"""
+include "./sights.elisa"
+include "./successor_forecast.elisa"
+include "std:collections_array_algorithms.elisa"
+
+# Events one after another.
+struct EventRows:
+    # What each one shows, one event's values after another's, and how many each has.
+    observations: view[f64]
+    widths: view[u64]
+    rewards: view[f64]
+    # Nonzero where nothing comes after it.
+    terminals: view[u32]
+
+error OutcomeError:
+    # The arrays do not have the sizes the call needs.
+    Shape
+    # An observation or a reward is infinite or not a number.
+    Nonfinite
+    # An action leads to nothing, or to the same event twice.
+    Offer
+    # There is no such action.
+    Action
+    # The action does not lead to this event.
+    Event
+
+struct OutcomeSchema:
+    sights: mutable Sights
+    # By what is seen, the reward's bits and whether it is the end.
+    events: mutable KeyTable
+    # By action and event.
+    offers: mutable KeyTable
+    # The events of action A lie from offsets[A] up to offsets[A + 1].
+    offsets: mutable darray[u64]
+    # Its events in the order they were offered, counted from 0.
+    columns: mutable darray[u32]
+    # The same in ascending order and counted from 1, as training takes them.
+    allowed: mutable darray[u32]
+
+module OutcomeSchemas:
+    private:
+        const Most: usize = 0xfffffffe
+
+        def ascending(first: u32, second: u32) -> bool:
+            first < second
+
+        # Where each event's observation starts, and last where they end.
+        def starts(widths: view[u64]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            for width in widths |at: usize = 0, found: mutable darray[usize] = [0]| -> found:
+                at <- at + width.usize()
+                found <- found.push(at)
+
+        def shaped(events: EventRows) -> bool can[Abort.Panic]:
+            return false if events.rewards.len != events.widths.len or events.terminals.len != events.widths.len or (any width in events.widths where width > events.observations.len.u64())
+            (sum + width.usize() for width in events.widths with sum: usize = 0) == events.observations.len
+
+        def finite(events: EventRows) -> bool can[Abort.Panic]:
+            SightNumbers::all_finite(events.observations) and SightNumbers::all_finite(events.rewards)
+
+        def key(sight: u64, events: EventRows, row: usize) -> u64[3] can[Abort.Panic]:
+            [sight, SightNumbers::bits(events.rewards[row]), 1 if events.terminals[row] != 0 else 0]
+
+        # Whether an action leads to the event of that number.
+        def leads_to(schema: OutcomeSchema&, action: u64, event: u64) -> bool can[Abort.Panic]:
+            pair: u64[2] = [action, event]
+            KeyTables::find(&schema.offers, pair[:]) is not null
+
+        # The number of one more event that an action leads to, which another one may lead to as well.
+        def numbered(schema: mutable OutcomeSchema&, seen: view[f64], events: EventRows, row: usize) -> u64 can[Abort.Panic, Memory.Allocate]:
+            event = key(SightNumbers::number(&schema.sights, seen), events, row)
+            found = KeyTables::find(&schema.events, event[:])
+            (known if found is known else KeyTables::add(&schema.events, event[:])).u64()
+
+        # Let the next action lead to the next COUNT events.
+        def offer(schema: mutable OutcomeSchema&, events: EventRows, starts: view[usize], count: usize) -> void error[OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            _ = |schema|
+                sorted: mutable darray[u32] = |schema|
+                    first = schema.columns.count
+                    for row in first..<first + count |schema, action: u64 = schema.offsets.count.u64() - 1|:
+                        pair: u64[2] = [action, numbered(schema, events.observations[starts[row]:starts[row + 1]], events, row)]
+                        raise OutcomeError.Offer if leads_to(schema, pair[0], pair[1])
+                        _ = KeyTables::add(&schema.offers, pair[:])
+                        schema.columns <- schema.columns.push(pair[1].u32())
+                    [column + 1 for column in schema.columns[first:]]
+                sort(sorted, ascending)
+                for code in sorted |schema|:
+                    schema.allowed <- schema.allowed.push(code)
+            schema.offsets <- schema.offsets.push(schema.columns.count.u64())
+
+        # The code of what followed ACTION, which is counted from 1.
+        def code(schema: OutcomeSchema&, action: u32, seen: view[f64], events: EventRows, row: usize) -> u32 error[OutcomeError] can[Abort.Panic]:
+            raise OutcomeError.Action if action.usize() > actions(schema)
+            number: usize =
+                event =
+                    sight: u64 = get SightNumbers::known(&schema.sights, seen) else raise OutcomeError.Event
+                    key(sight, events, row)
+                get KeyTables::find(&schema.events, event[:]) else raise OutcomeError.Event
+            raise OutcomeError.Event if not leads_to(schema, action.u64() - 1, number.u64())
+            number.u32() + 1
+
+    public:
+        # How many actions there are.
+        def actions(schema: OutcomeSchema&) -> usize:
+            schema.offsets.count - 1
+
+        # How many different events there are, which is how many features a predictor needs.
+        def distinct(schema: OutcomeSchema&) -> usize:
+            schema.events.before.count
+
+        # The schema in which each action leads to as many of the events, in their order, as OFFERED says.
+        def of(events: EventRows, offered: view[u64]) -> OutcomeSchema error[OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            raise OutcomeError.Shape if not shaped(events) or events.widths.len > Most or (any count in offered where count > events.widths.len.u64())
+            raise OutcomeError.Shape if (sum + count.usize() for count in offered with sum: usize = 0) != events.widths.len
+            raise OutcomeError.Offer if offered.len == 0 or (any count in offered where count == 0)
+            raise OutcomeError.Nonfinite if not finite(events)
+            schema: mutable OutcomeSchema = OutcomeSchema{sights: SightNumbers::empty(), events: KeyTables::empty(3), offers: KeyTables::empty(2), offsets: [0], columns: [], allowed: []}
+            _ = |schema|
+                places = starts(events.widths)
+                for count in offered |schema|:
+                    try offer(&schema, events, places[:], count.usize())
+            schema
+
+        """
+        The codes of the events that followed the actions of some rows. Actions are counted
+        from 1 and are 0 where none was taken; a row without one gets the code 0, and its
+        event is not looked at.
+        """
+        def codes(schema: OutcomeSchema&, taken: view[u32], events: EventRows) -> darray[u32] error[OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            raise OutcomeError.Shape if events.widths.len != taken.len or not shaped(events)
+            raise OutcomeError.Nonfinite if not finite(events)
+            for row, action in taken.enumerate() |found: mutable darray[u32] = [], places: darray[usize] = starts(events.widths)| -> found:
+                found <- found.push(0 if action == 0 else try code(schema, action, events.observations[places[row]:places[row + 1]], events, row))
+
+        # How likely each event of an action is, in the order they were offered, by a forecast of all of them.
+        def chances(schema: OutcomeSchema&, action: usize, forecast: view[f64]) -> darray[f64] error[OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            raise OutcomeError.Action if action >= actions(schema)
+            raise OutcomeError.Shape if forecast.len != distinct(schema)
+            columns = schema.columns[schema.offsets[action].usize():schema.offsets[action + 1].usize()]
+            found: mutable darray[f64] = [0.0 for _ in columns]
+            catch SuccessorForecasts::probabilities(forecast, columns, found[:]):
+                _: found
+                error reason: raise (OutcomeError.Nonfinite if reason == SuccessorError.Nonfinite else OutcomeError.Shape)

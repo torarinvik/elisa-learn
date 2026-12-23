@@ -282,7 +282,7 @@ MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert
 	$(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies outcomes) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
@@ -405,7 +405,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/hierarchy_consumer \
 	build/neuron_consumer \
 	build/adapter_consumer \
-	build/contingency_consumer
+	build/contingency_consumer \
+	build/outcome_consumer
 # The GPU backend built here, if any, and its folder: the C callers train on it too.
 BUILT_GPU = $(patsubst %,% src/elisa_learn,$(firstword $(foreach gpu,metal cuda rocm,$(if $(wildcard src/elisa_learn/_$(gpu).dylib src/elisa_learn/_$(gpu).so),$(gpu)))))
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
@@ -444,6 +445,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/neuron_consumer
 	./build/adapter_consumer
 	./build/contingency_consumer
+	./build/outcome_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \
