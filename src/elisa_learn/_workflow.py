@@ -13,10 +13,11 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, SupportsIndex, Union, cast
 
-from ._arguments import _eta_scale, _plasticity, _thread_count
+from ._arguments import _check_time_constants, _eta_scale, _plasticity, _step_parameters, _thread_count
 from ._held_out_score import HeldOutScore
 from ._history import FitHistory, _fit_history, _min_delta, _progress, _sets_best, _waited
 from ._layers import _cpu_backend, _model_options, _shuffle_words
+from ._owned import at_home
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -27,9 +28,10 @@ if TYPE_CHECKING:
     from ._layers import DenseGLE
     from ._network import MultilayerGLE
     from ._types import (Activation, Checkpoint, Device, Dynamics, FilePath, FitPlan, Initialization, LayerOptions,
-                         NetworkFrames, NetworkStep, Floats, PopulationStep, RunSettings, Schedule, Timing,
+                         LibraryRule, NetworkFrames, NetworkStep, Floats, PopulationStep, RunSettings, Schedule, Timing,
                          TrainingSettings)
     from .networks._between_passes import BetweenPasses
+    from .networks._dense_network import DenseNetwork
 
     # What a fit has between its passes: the passes, the schedule, the callback, the score, the paths of the checkpoint and
     # of the whole fit, and whether it prints a line for each pass.
@@ -39,6 +41,8 @@ if TYPE_CHECKING:
 # The methods of a network or a population that a fit goes by.
 _FITTED_BY = frozenset({"train", "evaluate", "reset_state", "save", "state_dict", "state_dicts", "load_state_dict",
                         "load_state_dicts"})
+# Those that a network answers by where it does not learn.
+_RUN_BY = frozenset({"run", "train", "copy"})
 
 
 def _frames(values: NetworkFrames, batch: int, width: int, name: str) -> tuple[Floats, int]:
@@ -329,6 +333,10 @@ class NetworkWorkflow:
         batch, input_width, output_width = _edges(self)
         packed, steps = _frames(inputs, batch, input_width, "inputs")
         repeat = _repeat(repeat)
+        native = self._arrays() if steps else None
+        if native is not None:
+            rates = native.answers(packed, not from_rest, repeat, **self._trial(dt, tau_m, tau_r, threads))
+            return rates.cast("B").cast("f", (steps * repeat, batch, output_width)).toreadonly()
         steps *= repeat
         trial = self.copy()
         if from_rest:
@@ -348,18 +356,35 @@ class NetworkWorkflow:
         targets lasts `repeat` steps.
         """
         repeat = _repeat(repeat)
+        batch, input_width, output_width = _edges(self)
+        packed_inputs, steps = _frames(inputs, batch, input_width, "inputs")
+        packed_targets, target_steps = _frames(targets, batch, output_width, "targets")
+        if steps != target_steps:
+            raise ValueError("inputs and targets must contain the same number of frames")
+        native = self._arrays() if steps else None
+        if native is not None:
+            return native.judged(packed_inputs, packed_targets, not from_rest, repeat, **self._trial(dt, tau_m, tau_r, threads))
         if repeat > 1:
-            batch, input_width, output_width = _edges(self)
-            packed_inputs, steps = _frames(inputs, batch, input_width, "inputs")
-            packed_targets, target_steps = _frames(targets, batch, output_width, "targets")
-            if steps != target_steps:
-                raise ValueError("inputs and targets must contain the same number of frames")
             inputs = _chunk(packed_inputs, 0, steps * repeat, batch, input_width, repeat)
             targets = _chunk(packed_targets, 0, steps * repeat, batch, output_width, repeat)
         trial = self.copy()
         if from_rest:
             trial.reset_state()
         return trial.train(inputs, targets, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=0.0, threads=threads)
+
+    def _arrays(self) -> DenseNetwork | None:
+        """The library's own network behind this one, or None where another device or a method of the caller's runs it."""
+        from . import MultilayerGLE
+        if type(self) is not MultilayerGLE or self._gpu is not None or not _RUN_BY.isdisjoint(vars(self)):
+            return None
+        return at_home(self).arrays()
+
+    def _trial(self, dt: float, tau_m: float, tau_r: float, threads: SupportsIndex | None) -> LibraryRule:
+        """How the library runs the network where it does not learn."""
+        _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
+        for layer in self._layers:
+            _check_time_constants(layer, dt)
+        return {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "threads": _thread_count(threads)}
 
     def fit(self, inputs: NetworkFrames, targets: NetworkFrames, *, epochs: SupportsIndex, dt: float, tau_m: float,
             tau_r: float, eta: float, chunk_steps: SupportsIndex | None = None, schedule: Schedule | None = None,

@@ -72,6 +72,12 @@ class Plan(Structure):
                 *((name, c_uint32) for name in ("shuffled", "rested", "restored", "below"))]
 
 
+class Trial(Structure):
+    """`ElisaLearnNetworkTrial`."""
+
+    _fields_ = [("onward", c_uint32), ("reserved", c_uint32), ("copies", c_uint64)]
+
+
 class FitPlace(Structure):
     """`ElisaLearnFitPlace`: a trainer on a GPU whose networks a fit teaches, and what a fit's rule and plan cannot say."""
 
@@ -99,6 +105,8 @@ SIGNATURES: Final = {
     "fit_observed_on": (*_OBSERVED, POINTER(FitPlace), POINTER(c_uint32), c_size_t, c_char_p, c_size_t, POINTER(c_uint32)),
     "evaluate": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS, *_REALS),
     "predict": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS),
+    "answer": (*_NETWORK, POINTER(Rule), POINTER(Trial), *_CELLS, *_CELLS),
+    "judge": (*_NETWORK, POINTER(Rule), POINTER(Trial), *_CELLS, *_CELLS, *_REALS),
     "save": (*_NETWORK, c_char_p),
     "saved": (c_char_p, *_COUNTS, *_COUNTS),
     "load": (*_NETWORK, c_char_p),
@@ -336,10 +344,14 @@ class NetworkArrays(Generic[Loss]):
         """Start a new trajectory with the weights as they are."""
         _call("rest", *self._network)
 
-    def _measured(self, name: str, inputs: Buffer, targets: Buffer, rule: LibraryRule) -> Loss:
+    def _measured(self, name: str, inputs: Buffer, targets: Buffer, rule: LibraryRule, *trial: _CArgObject) -> Loss:
         losses = array("d", bytes(8 * self._networks))
-        _call(name, *self._network, self._rule(**rule), *_frames(inputs), *_frames(targets), *_reals(losses))
+        _call(name, *self._network, self._rule(**rule), *trial, *_frames(inputs), *_frames(targets), *_reals(losses))
         return self._entries(losses, self._networks)[0]
+
+    def judged(self, inputs: Buffer, targets: Buffer, onward: bool, repeat: int, **rule: Unpack[LibraryRule]) -> Loss:
+        """The mean squared error from rest or `onward` from here, with frames that last `repeat` steps. Nothing changes."""
+        return self._measured("judge", inputs, targets, rule, byref(Trial(onward, 0, repeat)))
 
     def train(self, inputs: Buffer, targets: Buffer, **rule: Unpack[LibraryRule]) -> Loss:
         """Learn from every step in turn and return the mean squared error before each step's update.
@@ -353,13 +365,14 @@ class NetworkArrays(Generic[Loss]):
         """The mean squared error from rest. Nothing changes."""
         return self._measured("evaluate", inputs, targets, rule)
 
-    def _predicted(self, inputs: Buffer, rule: LibraryRule) -> memoryview[float]:
-        """The last layer's rates from rest, of shape (networks, steps, batch, outputs)."""
+    def answers(self, inputs: Buffer, onward: bool = False, repeat: int = 1,
+                **rule: Unpack[LibraryRule]) -> memoryview[float]:
+        """The last layer's rates, of shape (networks, steps, batch, outputs), as `judged` runs the networks."""
         lent, count = _frames(inputs)
         networks, widths = self._networks, self.widths
-        steps = count // (networks * self.batch * widths[0])
+        steps = count // (networks * self.batch * widths[0]) * repeat
         rates = array("f", bytes(4 * networks * steps * self.batch * widths[-1]))
-        _call("predict", *self._network, self._rule(**rule), lent, count, *_frames(rates))
+        _call("answer", *self._network, self._rule(**rule), byref(Trial(onward, 0, repeat)), lent, count, *_frames(rates))
         return memoryview(rates).cast("B").cast("f", (networks, steps, self.batch, widths[-1]))
 
     def fit(self, inputs: Buffer, targets: Buffer, *, rates: Sequence[float],
@@ -472,7 +485,7 @@ class DenseNetwork(NetworkArrays[float]):
 
     def predict(self, inputs: Buffer, **rule: Unpack[LibraryRule]) -> memoryview[float]:
         """The last layer's rates from rest, of shape (steps, batch, outputs). The network stays as it is."""
-        rates = self._predicted(inputs, rule)
+        rates = self.answers(inputs, **rule)
         return rates.cast("B").cast("f", rates.shape[1:])  # type: ignore[index]  # every view has a shape
 
     def _entries(self, losses: array[float], networks: int) -> Sequence[float]:
@@ -514,7 +527,7 @@ class DensePopulation(NetworkArrays[tuple[float, ...]]):
 
     def predict(self, inputs: Buffer, **rule: Unpack[LibraryRule]) -> memoryview[float]:
         """The last layers' rates from rest, of shape (networks, steps, batch, outputs). Nothing changes."""
-        return self._predicted(inputs, rule)
+        return self.answers(inputs, **rule)
 
     def _entries(self, losses: array[float], networks: int) -> Sequence[tuple[float, ...]]:
         return [tuple(losses[first:first + networks]) for first in range(0, len(losses), networks)]

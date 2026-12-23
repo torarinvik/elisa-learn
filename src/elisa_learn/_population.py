@@ -513,13 +513,13 @@ class GLEPopulation(PopulationFitting):
         given = len(sources[0]) // (batch * width)
         if any(len(source) != given * batch * width for source in sources):
             raise ValueError("every network's inputs must hold the same number of frames")
+        if self._gpu is None:
+            return [member.predict(_chunk(source, 0, given, batch, width), dt=dt, tau_m=tau_m, tau_r=tau_r, from_rest=from_rest,
+                                   threads=threads, repeat=repeat) for member, source in zip(self._members, sources)]
         sequences = [_chunk(source, 0, given * repeat, batch, width, repeat) for source in sources]
         trial = self.copy()
         if from_rest:
             trial.reset_state()
-        if trial._gpu is None:
-            return [member.predict(sequence, dt=dt, tau_m=tau_m, tau_r=tau_r, threads=threads)
-                    for member, sequence in zip(trial._members, sequences)]
         return trial._predict_on_gpu(sequences, given * repeat, dt, tau_m, tau_r)
 
     def _predict_on_gpu(self, sequences: Sequence[Floats], steps: int, dt: float, tau_m: float,

@@ -30,6 +30,14 @@ elisa_learn_network_save(counts, 12, cells, size, "network.dense");
 A call may hold any number of steps, and the network carries on where the last
 one ended; `elisa_learn_network_rest` starts it from rest again.
 
+`elisa_learn_network_predict` and `evaluate` run a copy from rest and leave the
+network as it is. `elisa_learn_network_answer` and `judge` do the same with an
+`ElisaLearnNetworkTrial`: `.onward = 1` starts from where the network is, and with
+`.copies = 3` every frame lasts three steps. In Elisa they are
+`DenseNetworks::answer` and `judge` of
+[`trials.elisa`](../src/networks/trials.elisa). Python's `predict()` and
+`evaluate()` of a network on the CPU are these calls.
+
 The library can also own the network. A program then holds a number for it and
 asks where the arrays are:
 

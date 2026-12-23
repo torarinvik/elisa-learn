@@ -81,14 +81,6 @@ extend DenseNetworks:
                     try carried_over(source, views(&owned), index, layer, own)
             move owned
 
-        # The last layer's rates at every step from where one network stands, which stays there.
-        def predict_onward(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            try checked(network, without_learning(rule))
-            raise NetworkError.Shape if (try networks(network)) != 1 or rates.len != (try steps_of(network, 1, inputs)) * output_frame(network)
-            _ =
-                copy: mutable OwnedNetwork = try cloned(network)
-                try followed(views(&copy), without_learning(rule), inputs, rates)
-
     private:
         def alike(left: view[u64], right: view[u64]) -> bool:
             left.len == right.len and not any index, count in left.enumerate() where count != right[index]
