@@ -191,7 +191,8 @@ regulator = PlasticityRegulator.load("regulator", progress=progress)
 changing their mind is following noise. `TraceTimescales` sets how long
 each neuron's traces last, for [learning by
 traces](signals.md#learn-without-looking-back). `save(path)` and
-`TraceTimescales.load(path, trainer)` keep what it found out.
+`TraceTimescales.load(path, trainer)` keep what it found out, and so do those of
+`NeuronPlasticity`, whose shares are kept with the network.
 
 ## Give a network the size it needs
 

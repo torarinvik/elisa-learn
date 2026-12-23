@@ -44,7 +44,6 @@ include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
 include "./plasticity/capacity.elisa"
 include "./plasticity/picking.elisa"
-include "./plasticity/neurons.elisa"
 include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
 include "./python_signals.elisa"
@@ -457,7 +456,6 @@ export pymodule _cpu:
     fn guarded_shares = DenseLayer::guarded_shares
     fn settle_gates = DenseLayer::settle_gates
     fn regulated_share = Progress::regulated
-    fn weigh_neurons = Neurons::weigh
     fn weigh_parameters = DenseLayer::weigh_parameters
     fn draw_signals = DenseLayer::draw_signals
     fn keep_examples = Rehearsal::keep

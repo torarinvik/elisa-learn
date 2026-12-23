@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "elisa_learn_credit.h"
 #include "elisa_learn_networks.h"
@@ -114,6 +115,37 @@ static void remembered(const uint64_t *counts, const char *path) {
     REQUIRE(elisa_learn_reach_close(reach) == 0 && elisa_learn_reach_close(0) == 0);
 }
 
+/* The library's own pace sets the same shares as arrays of this program, also after it went through a file. */
+static void paced(const uint64_t *counts, float *cells, size_t size, const char *path) {
+    const ElisaLearnNeuronRule rule = {.rate = 0.1, .least = 0.1, .full = 0.3};
+    float averages[PARAMETERS + NEURONS] = {0}, gradients[PARAMETERS], shares[PARAMETERS];
+    double track[2] = {0};
+    uint64_t place[2], pace = 0;
+    uint32_t state = 21;
+    REQUIRE(elisa_learn_network_place(counts, COUNTS, 0, 14, place, 2) == 0);
+    REQUIRE(elisa_learn_pace_open(NEURONS, PARAMETERS, 1.0, 0.1, 0.3, &pace, 1) == OWN_SETTING);
+    REQUIRE(elisa_learn_pace_open(0, PARAMETERS, 0.1, 0.1, 0.3, &pace, 1) == SHAPE && pace == 0);
+    REQUIRE(elisa_learn_pace_open(NEURONS, PARAMETERS, 0.1, 0.1, 0.3, &pace, 1) == 0);
+    REQUIRE(elisa_learn_pace_neurons(pace) == NEURONS && elisa_learn_pace_parameters(pace) == PARAMETERS);
+    for (int lesson = 0; lesson < 60; ++lesson) {
+        for (int index = 0; index < PARAMETERS; ++index) gradients[index] = 0.3f + drawn(&state);
+        REQUIRE(elisa_learn_neurons_weigh((uint64_t *)counts, COUNTS, cells, size, averages, PARAMETERS + NEURONS, track, 2,
+                                          &rule, gradients, PARAMETERS) == 0);
+        memcpy(shares, cells + place[0], sizeof shares);
+        REQUIRE(elisa_learn_pace_weigh(pace, (uint64_t *)counts, COUNTS, cells, size, gradients, PARAMETERS) == 0);
+        REQUIRE(memcmp(shares, cells + place[0], sizeof shares) == 0);
+        if (lesson == 30) {
+            uint64_t kept = 0;
+            REQUIRE(elisa_learn_pace_save(pace, path) == 0 && elisa_learn_pace_load(path, &kept, 1) == 0);
+            REQUIRE(elisa_learn_pace_close(pace) == 0);
+            pace = kept;
+        }
+    }
+    REQUIRE(elisa_learn_pace_weigh(pace, (uint64_t *)counts, COUNTS, cells, size, gradients, PARAMETERS - 1) == SHAPE);
+    REQUIRE(elisa_learn_reach_load(path, &pace, 1) == FORMAT);
+    REQUIRE(elisa_learn_pace_close(pace) == 0 && elisa_learn_pace_close(0) == 0 && elisa_learn_pace_neurons(0) == 0);
+}
+
 int main(int count, char **arguments) {
     const uint64_t widths[2] = {INPUTS, NEURONS}, activations[1] = {0}, extras[1] = {PLASTIC};
     uint64_t counts[COUNTS];
@@ -128,6 +160,7 @@ int main(int count, char **arguments) {
     timed(counts);
     REQUIRE(count == 2);
     remembered(counts, arguments[1]);
+    paced(counts, cells, size, arguments[1]);
     free(cells);
     puts("neurons: ok");
     return 0;

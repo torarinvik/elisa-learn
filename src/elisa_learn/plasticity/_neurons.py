@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 
 from .._credit._buffers import zeros
 from .._handles import Handle, done
-from .._layers import _cpu_backend
 from .._library_calls import lend, quick, real, sizing, whole
+from .._owned import at_home
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from .._credit._signal_trainer import SignalTrainer
-    from .._types import FilePath, Floats, LentRecord
+    from .._types import FilePath, Floats
 
 
 class NeuronPlasticity:
@@ -30,29 +30,48 @@ class NeuronPlasticity:
     """
 
     def __init__(self, trainer: SignalTrainer, *, rate: float = 0.1, least: float = 0.1, full: float = 0.3) -> None:
+        self._on(trainer)
+        try:
+            self._handle = Handle("pace", whole(trainer._neurons), whole(self._parameters()), real(rate), real(least), real(full))
+        except ValueError as error:
+            raise ValueError("NeuronPlasticity needs rate in (0, 1), least in [0, 1] and full in (0, 1]") from error
+
+    def _on(self, trainer: SignalTrainer) -> None:
         if trainer.network.device != "cpu":
             raise ValueError("plasticity runs on the CPU")
-        if not 0.0 < rate < 1.0 or not 0.0 <= least <= 1.0 or not 0.0 < full <= 1.0:
-            raise ValueError("NeuronPlasticity needs rate in (0, 1), least in [0, 1] and full in (0, 1]")
         self._trainer = trainer
-        self._rule: LentRecord = {"rate": rate, "least": least, "full": full}
-        # Averages of the gradients, one of their squares for each neuron, and what is remembered of all lessons.
-        parameters = sum((layer.inputs + 1) * layer.outputs for layer in trainer.network._layers)
-        self._averages: LentRecord = {"means": zeros(parameters), "powers": zeros(trainer._neurons)}
-        self._track = array("d", [0.0, 0.0])
+
+    def _parameters(self) -> int:
+        return sum((layer.inputs + 1) * layer.outputs for layer in self._trainer.network._layers)
+
+    @classmethod
+    def load(cls, path: FilePath, trainer: SignalTrainer) -> Self:
+        """The plasticity that a file holds, for a trainer of the same network, which keeps the shares itself."""
+        plasticity = cls.__new__(cls)
+        plasticity._on(trainer)
+        plasticity._handle = Handle.load("pace", path)
+        number = plasticity._handle.number
+        if (sizing("pace_neurons")(number), sizing("pace_parameters")(number)) != (trainer._neurons, plasticity._parameters()):
+            raise ValueError("the file is of the plasticity of a network with other layers")
+        return plasticity
+
+    def save(self, path: FilePath) -> None:
+        """Keep what is remembered of all lessons in a file, for load(). Keep the network too."""
+        self._handle.save(path)
 
     def step(self, eta: float) -> None:
         """Weigh the gradient that the trainer's backward() left, and take its step."""
         trainer = self._trainer
-        layers: LentRecord = []
         if trainer._gradients is None:
             raise RuntimeError("run the trainer's backward() first")
         for position, layer in enumerate(trainer.network._layers):
             if len(layer.plasticity) != (layer.inputs + 1) * layer.outputs:
                 trainer.network.set_plasticity(position, 1.0)
-            layers.append({"neurons": layer.outputs, "plasticity": layer.plasticity})
-        if not _cpu_backend().weigh_neurons(layers, trainer._gradients, self._averages, self._track, self._rule):
-            raise ValueError("the network's layers must keep the shape they had when NeuronPlasticity began")
+        own = at_home(trainer.network).arrays()
+        try:
+            done(quick("pace_weigh")(self._handle.number, *lend(own._counts), *lend(own._cells), *lend(trainer._gradients)))
+        except ValueError as error:
+            raise ValueError("the network's layers must keep the shape they had when NeuronPlasticity began") from error
         trainer.step(eta)
 
     def shares(self, layer: int) -> Floats:
