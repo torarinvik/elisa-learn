@@ -47,6 +47,10 @@ readable until `former` is disowned. Ask again too after the network has learned
 on a device: `lend` brings back what it learned there. In Elisa an `OwnedNetwork`
 of [`owned_network.elisa`](../src/networks/owned_network.elisa) owns the arrays
 itself, and is freed with the block that holds it.
+[`owned_copies.elisa`](../src/networks/owned_copies.elisa) makes such networks from
+others: a population of new networks or of copies, one network of it by itself, the
+same networks for another batch or with other time constants, and those that a
+checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
 
 `elisa_learn_network_fit` takes many passes over the same frames in one call,
 each with its own learning rate. It can shuffle the frames, hold each for

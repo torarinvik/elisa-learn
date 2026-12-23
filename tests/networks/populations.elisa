@@ -1,0 +1,150 @@
+"""A population made, trained, taken apart, changed, saved and trained on, all in one program."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+
+const PATH: cstr = "build/test_populations.checkpoint"
+const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
+const TARGETS: f32[3] = [1.0, -1.0, 0.5]
+const NETWORKS: usize = 3
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same(left: view[f32], right: view[f32]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+def rule() -> NetworkRule:
+    DenseNetworks::rule_for_rows(0.05, Descent.Adam(0.9, 0.999, 1e-8))
+
+# Learn from the same rows in every network for so many steps, and answer the last losses.
+def taught(network: DenseNetwork, steps: usize) -> darray[f64] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<try DenseNetworks::networks(network)]
+    inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<losses.count * 6]
+    targets: darray[f32] = [TARGETS[place % 3] for place in 0..<losses.count * 3]
+    for _ in 0..<steps |losses| -> losses:
+        try DenseNetworks::train(network, rule(), inputs[:], targets[:], losses[:])
+
+def learns(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first = try taught(population, 1)
+    last = try taught(population, 200)
+    try require(first[0] != first[1] and first[1] != first[2], 1)
+    try require(not any index, loss in last.enumerate() where not (loss < 0.1 * first[index]), 2)
+
+# One network of it, copied out, learns on as it does among the others.
+def alone(population: DenseNetwork) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try DenseNetworks::cloned(try DenseNetworks::nth(population, 1))
+    _ = try taught(DenseNetworks::views(&owned), 5)
+    owned.cells.clone()
+
+# So does a population gathered from two of them.
+def together(population: DenseNetwork) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork =
+        both: DenseNetwork[2] = [try DenseNetworks::nth(population, 0), try DenseNetworks::nth(population, 1)]
+        try DenseNetworks::gathered(both[:])
+    _ = try taught(DenseNetworks::views(&owned), 5)
+    owned.cells.clone()
+
+def taken_apart(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    one = try alone(population)
+    two = try together(population)
+    _ = try taught(population, 5)
+    try require(same(one[:], (try DenseNetworks::nth(population, 1)).cells) and same(two[:], population.cells[0:two.count]), 3)
+
+def goes_on_from_a_file(population: DenseNetwork) -> void error[Failure, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try NetworkCheckpoints::save(population, PATH)
+    again: mutable OwnedNetwork = try NetworkCheckpoints::loaded(PATH)
+    try require((try DenseNetworks::networks(DenseNetworks::views(&again))) == NETWORKS, 4)
+    _ = try taught(DenseNetworks::views(&again), 3)
+    _ = try taught(population, 3)
+    try require(same(again.cells[:], population.cells), 5)
+
+def answers(network: DenseNetwork, inputs: view[f32]) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rates: mutable darray[f32] = [0.0 for _ in 0..<inputs.len / 2]
+    try DenseNetworks::predict(network, rule(), inputs, rates[:])
+    rates
+
+# One row at a time gets the answers that three at a time get.
+def in_other_batches(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    single: mutable OwnedNetwork = try DenseNetworks::with_batch(population, 1)
+    whole = try answers(try DenseNetworks::nth(population, 2), INPUTS[:])
+    for row in 0..<3:
+        away = |single|
+            one = try answers(try DenseNetworks::nth(DenseNetworks::views(&single), 2), INPUTS[row * 2:row * 2 + 2])
+            one[0] - whole[row]
+        try require(away < 0.00001 and away > -0.00001, 6)
+
+# The first network of a population whose lower layer keeps this time constant, and so what it answers from rest.
+def timed(population: DenseNetwork, membrane: f32) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    slow: darray[f32] = [membrane, membrane, membrane, membrane]
+    prospective: darray[f32] = [1.0, 1.0, 1.0, 1.0]
+    times: LayerTimes[2] = [LayerTimes{membrane: slow[:], prospective: prospective[:]}, LayerTimes{membrane: slow[0:0], prospective: slow[0:0]}]
+    try DenseNetworks::with_times(population, times[:])
+
+def timed_answers(population: DenseNetwork, membrane: f32) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rates: mutable darray[f32] = [0.0, 0.0, 0.0]
+    _ = |rates|
+        owned: mutable OwnedNetwork = try timed(population, membrane)
+        try DenseNetworks::predict(try DenseNetworks::nth(DenseNetworks::views(&owned), 0), rule(), INPUTS[:], rates[:])
+    rates
+
+# Slower neurons answer otherwise after one step. Those as fast as the rule says answer the same.
+def with_other_times(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    before = try answers(try DenseNetworks::nth(population, 0), INPUTS[:])
+    try require(same(before[:], (try timed_answers(population, 1.0))[:]), 7)
+    try require(not same(before[:], (try timed_answers(population, 4.0))[:]), 8)
+
+# A network that gives its own time constants back is the one it was.
+def without_times(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    plain: mutable OwnedNetwork =
+        owned: mutable OwnedNetwork = try timed(population, 4.0)
+        none = LayerTimes{membrane: INPUTS[0:0], prospective: INPUTS[0:0]}
+        times: LayerTimes[2] = [none, none]
+        try DenseNetworks::with_times(DenseNetworks::views(&owned), times[:])
+    try require(same(plain.cells[:], population.cells), 9)
+
+# Whether two more steps change the weights of a layer.
+def learned_in(population: DenseNetwork, layer: usize) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    before: darray[f32] = (try DenseNetworks::values(population, 1, layer, NetworkPart::Weights)).clone()
+    _ = try taught(population, 2)
+    not same(before[:], try DenseNetworks::values(population, 1, layer, NetworkPart::Weights))
+
+# A layer that is not to learn stays as it is, and the other moves.
+def held_still(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try DenseNetworks::scale_learning(population, 0, 0.0)
+    try require(not (try learned_in(population, 0)), 10)
+    try require(try learned_in(population, 1), 11)
+
+# What a network answers from where it stands is not what it answers from rest, and it stays there.
+def onward(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    network = try DenseNetworks::nth(population, 0)
+    before: darray[f32] = network.cells.clone()
+    rates: mutable darray[f32] = [0.0, 0.0, 0.0]
+    rested: mutable darray[f32] = [0.0, 0.0, 0.0]
+    _ = |rates, rested|
+        slow =
+            plain = rule()
+            NetworkRule{..plain, tau_m: 5.0, tau_r: 5.0}
+        try DenseNetworks::predict_onward(network, slow, INPUTS[:], rates[:])
+        try DenseNetworks::predict(network, slow, INPUTS[:], rested[:])
+    try require(not same(rates[:], rested[:]) and same(before[:], network.cells), 12)
+
+def run() -> void error[Failure, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    _ =
+        owned: mutable OwnedNetwork = try DenseNetworks::made_together(NETWORKS, 3, 2, layers[:], Descent.Adam(0.9, 0.999, 1e-8), 7)
+        try learns(DenseNetworks::views(&owned))
+        try taken_apart(DenseNetworks::views(&owned))
+        try goes_on_from_a_file(DenseNetworks::views(&owned))
+        try in_other_batches(DenseNetworks::views(&owned))
+        try with_other_times(DenseNetworks::views(&owned))
+        try without_times(DenseNetworks::views(&owned))
+        try onward(DenseNetworks::views(&owned))
+        try held_still(DenseNetworks::views(&owned))
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error _: 1
