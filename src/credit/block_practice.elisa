@@ -4,6 +4,7 @@ the aims that `practice.elisa` judges rows by.
 """
 include "./rows.elisa"
 include "./taught_network.elisa"
+include "./loop.elisa"
 
 extend DenseLayer:
     public:
@@ -15,6 +16,8 @@ extend DenseLayer:
             timing: BlockTiming
             # What traces keep from step to step, one for all neurons or one for each, or nothing to reverse the blocks.
             decays: view[f32]
+            # Which outputs the network reads back, as `Loop` has them, or nothing where it reads none.
+            partners: view[u32]
 
         # The frames to learn from, and what each row's outputs should have been.
         struct BlockLessons:
@@ -25,21 +28,26 @@ extend DenseLayer:
         Go through all the lessons once for each of `losses`, which receives the round's
         mean loss, and stop before that where a handler of `EpochControl` asks for it.
         The last block of a round takes the steps that are left. Answers how many rounds
-        there were, or nothing where something does not fit or a loss is no number.
+        there were, or nothing where something does not fit, a loss is no number or a
+        handler of `Cancellation`, asked before every block, gives the learning up.
         """
-        def practise_blocks(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, losses: mutable view[f64]) -> usize? can[EpochControl, Memory.Allocate, Abort.Panic]:
+        def practise_blocks(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, losses: mutable view[f64]) -> usize? can[EpochControl, Cancellation, Memory.Allocate, Abort.Panic]:
             steps = get lesson_steps(network, practice.timing, lessons) else return null
             rates: mutable darray[f32] = [0.0 for _ in 0..<min(practice.timing.steps, steps) * practice.timing.batch * neuron_count(network.layers)]
             signals: mutable darray[f32] = [0.0 for _ in 0..<min(practice.timing.steps, steps) * practice.timing.batch * outputs(network)]
             gradients: mutable darray[f32] = [0.0 for _ in 0..<parameter_count(network.layers)]
-            room = BlockRoom{rates: rates[:], signals: signals[:], gradients: gradients[:]}
+            frames: mutable darray[f32] =
+                read_back: usize = 0 if practice.partners.len == 0 else lessons.inputs.len / steps * min(practice.timing.steps, steps)
+                [0.0 for _ in 0..<read_back]
+            filled: mutable darray[u32] = [0 for _ in frames]
+            room = BlockRoom{rates: rates[:], signals: signals[:], gradients: gradients[:], frames: frames[:], filled: filled[:]}
             for index in 0..<losses.len |losses| -> losses.len:
                 losses[index] <- round_of_blocks(network, practice, lessons, room, steps)
                 return null if losses[index] != losses[index]
                 return index + 1 if not EpochControl.proceed(index + 1, losses[index])
 
         # The same until `patience` rounds bring no loss that is lower by more than `margin`, or through all of them where it is 0.
-        def practise_blocks_until(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, losses: mutable view[f64], patience: usize, margin: f64) -> usize? can[Memory.Allocate, Abort.Panic]:
+        def practise_blocks_until(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, losses: mutable view[f64], patience: usize, margin: f64) -> usize? can[Cancellation, Memory.Allocate, Abort.Panic]:
             if patience == 0:
                 can EpochControl with AllEpochs():
                     return practise_blocks(network, practice, lessons, losses)
@@ -49,11 +57,14 @@ extend DenseLayer:
                 return practise_blocks(network, practice, lessons, losses)
 
     private:
-        # Every layer's rates over a block, what is asked of the last layer's, and the gradient.
+        # Every layer's rates over a block, what is asked of the last layer's, the gradient,
+        # and a looping network's own inputs with the outputs that filled them in.
         struct BlockRoom:
             rates: mutable view[f32]
             signals: mutable view[f32]
             gradients: mutable view[f32]
+            frames: mutable view[f32]
+            filled: mutable view[u32]
 
         def outputs(network: TaughtNetwork) -> usize can[Abort.Panic]:
             network.layers[network.layers.count - 1].bias.len
@@ -69,8 +80,9 @@ extend DenseLayer:
             0 if layer.bias.len == 0 else layer.weights.len / layer.bias.len
 
         # Go through all the steps once, and return their mean loss, or no number where a block failed.
-        def round_of_blocks(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, room: BlockRoom, steps: usize) -> f64 can[Abort.Panic, Memory.Allocate]:
+        def round_of_blocks(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, room: BlockRoom, steps: usize) -> f64 can[Cancellation, Abort.Panic, Memory.Allocate]:
             for block in 0..<1 + (steps - 1) / practice.timing.steps |total: f64 = 0.0| -> total:
+                return 0.0 / 0.0 if Cancellation.requested()
                 total <-
                     first = block * practice.timing.steps
                     taken = min(practice.timing.steps, steps - first)
@@ -86,10 +98,22 @@ extend DenseLayer:
         # Learn from one block, and return its loss, or no number where something does not fit.
         def learned_block(network: TaughtNetwork, practice: BlockPractice, lessons: BlockLessons, timing: BlockTiming, room: BlockRoom) -> f64 can[Abort.Panic, Memory.Allocate]:
             rates: mutable view[f32] = room.rates[0:timing.steps * timing.batch * neuron_count(network.layers)]
-            return 0.0 / 0.0 if not TaughtNetworks::run(network, lessons.inputs, rates, timing)
+            return 0.0 / 0.0 if not block_run(network, practice.partners, lessons.inputs, rates, timing, room)
             signals: mutable view[f32] = room.signals[0:timing.steps * timing.batch * outputs(network)]
             Matrices::fill(signals, 0.0)
             loss = judged(practice.goal, rates[rates.len - signals.len:rates.len], lessons.targets, outputs(network), signals)
             return loss if loss != loss
-            return 0.0 / 0.0 if not TaughtNetworks::reverse(network, lessons.inputs, rates, signals, room.gradients, practice.decays, timing)
-            loss if TaughtNetworks::descend(network, practice.pace, room.gradients, timing.batch) else 0.0 / 0.0
+            learned = block_reversed(network, practice, lessons.inputs, rates, signals, timing, room) and TaughtNetworks::descend(network, practice.pace, room.gradients, timing.batch)
+            loss if learned else 0.0 / 0.0
+
+        def block_run(network: TaughtNetwork, partners: view[u32], inputs: view[f32], rates: mutable view[f32], timing: BlockTiming, room: BlockRoom) -> bool can[Abort.Panic, Memory.Allocate]:
+            return TaughtNetworks::run(network, inputs, rates, timing) if partners.len == 0
+            frames: mutable view[f32] = room.frames[0:inputs.len]
+            Matrices::copy_row(inputs, frames)
+            return false if not run_loop(network.layers, network.models, frames, Loop{partners: partners, filled: room.filled[0:inputs.len]}, rates, timing)
+            network.taken[0] <- network.taken[0] + timing.steps.u64()
+            true
+
+        def block_reversed(network: TaughtNetwork, practice: BlockPractice, inputs: view[f32], rates: view[f32], signals: mutable view[f32], timing: BlockTiming, room: BlockRoom) -> bool can[Abort.Panic, Memory.Allocate]:
+            return TaughtNetworks::reverse(network, inputs, rates, signals, room.gradients, practice.decays, timing) if practice.partners.len == 0
+            practice.decays.len == 0 and reverse_loop(network.layers, network.models, room.frames[0:inputs.len], Loop{partners: practice.partners, filled: room.filled[0:inputs.len]}, rates, signals, room.gradients, timing)

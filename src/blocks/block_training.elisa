@@ -189,7 +189,9 @@ module BlockTraining:
 
         # Take every sequence, or the one trajectory, of a pass.
         def one_pass(learner: BlockLearner, rule: BlockRule, steps: usize, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, Cancellation]:
-            return try follow(learner, rule, Stretch{first: 0, steps: steps}, eta, losses) if rule.sequence == 0
+            if rule.sequence == 0:
+                try follow(learner, rule, Stretch{first: 0, steps: steps}, eta, losses)
+                return
             match BlockDevice.sequences(steps, eta, losses):
                 0: pass
                 1: return

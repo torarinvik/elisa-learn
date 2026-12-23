@@ -88,8 +88,8 @@ class PracticeTests(unittest.TestCase):
         def train(layers, models, pace, count, threads, steps, inputs):
             losses = array("d", [0.0]) * steps
             practice = dict(rows=EXAMPLES, count=count, threads=threads, shuffled=False, seed=0)
-            if not _cpu_backend().practise(layers, models, inputs, targets, objective._goal(),
-                                           practice, pace, losses):
+            if not _cpu_backend().practise_rows(layers, models, inputs, targets, objective._goal(),
+                                                practice, pace, losses, 0, 0.0, array("Q", [0])):
                 raise ValueError("bad examples")
             return losses
 
@@ -114,7 +114,7 @@ class PracticeTests(unittest.TestCase):
                 args = self.inputs, targets, SquaredError()
                 settings = dict(eta=0.001, batch=6, seed=19)
                 expected = fixed.fit(*args, epochs=4, **settings)
-                with patch.object(_cpu, "practise_until", wraps=_cpu.practise_until) as train:
+                with patch.object(_cpu, "practise_rows", wraps=_cpu.practise_rows) as train:
                     actual = stopped.fit(*args, epochs=15, patience=3, min_delta=100, **settings)
                     train.assert_called_once()
                 self.assertEqual(actual, expected)

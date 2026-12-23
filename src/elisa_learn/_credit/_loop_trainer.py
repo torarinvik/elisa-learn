@@ -29,7 +29,8 @@ class LoopTrainer(SignalTrainer):
             if not 0 <= place < self._inputs or not 0 <= output < self._outputs:
                 raise ValueError("feedback maps inputs of the network to its outputs")
             partners[place] = output + 1
-        self._loop = dict(partners=array("I", partners), filled=array("I"))
+        self._partners = array("I", partners)
+        self._loop = dict(partners=self._partners, filled=array("I"))
 
     def _start_over(self):
         super()._start_over()

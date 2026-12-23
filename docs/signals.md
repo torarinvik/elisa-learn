@@ -114,15 +114,19 @@ entry always continues after successful updates.
 Run `make test-native-rows` for a standalone example.
 
 `SignalTrainer.fit(inputs, targets, objective, eta=, block=)` does the same for
-networks with a memory, on the CPU: it runs, compares, reverses and steps one
+networks with a memory: it runs, compares, reverses and steps one
 block of steps after another, just as `forward()`, `objective.add()` and
 `learn()` would, and returns each epoch's mean loss. The blocks keep their
-order. With `fresh=False` each goes on where the one before it ended.
+order. With `fresh=False` each goes on where the one before it ended, which
+only the CPU can do: on a GPU every block starts from rest.
+Ctrl-C ends the call between two blocks, and `RowTrainer.fit()` between two
+epochs. What was learned by then stays.
 
 `LoopTrainer(network, feedback, ...)` takes a mapping from inputs to
 outputs. An input that is not a number is filled in with the output it is
 mapped to, as it was one step before. Give the network NaN for an input
-that is always fed back, and for one that was not seen this time.
+that is always fed back, and for one that was not seen this time. Its
+`fit()` learns from many blocks in one call too.
 
 `SlowCopy(network)` is a copy whose weights follow the network's a little
 at a time, each time you call `follow()`. Its outputs make steady targets

@@ -250,6 +250,24 @@ static void practised_blocks(void) {
     REQUIRE(memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
     REQUIRE(network.counts[2] == PASSES * TAKEN && other.counts[2] == PASSES * TAKEN);
 
+    /* The same through a network that reads none of its outputs, and one that gives up before its first block. */
+    Network third = begun(ROWS, 8);
+    uint32_t cancelled = 0;
+#define PRACTISE_LOOP(partners, count)                                                                                                    \
+    elisa_learn_credit_practise_loop(WHOLE(third), (ElisaLearnCreditRule *)&rule, &block, &practice, NULL, 0, partners, count, seen,      \
+                                     TAKEN * ROWS * INPUTS, targets, TAKEN * ROWS * OUTPUTS, losses, PASSES, &completed, 1, &cancelled)
+    REQUIRE(PRACTISE_LOOP(NULL, 0) == 0 && completed == PASSES);
+    REQUIRE(memcmp(network.cells, third.cells, network.size * sizeof *network.cells) == 0);
+    cancelled = 1;
+    REQUIRE(PRACTISE_LOOP(NULL, 0) == 5 && third.counts[2] == PASSES * TAKEN);
+    cancelled = 0;
+    /* An input that never comes is read from the first output. */
+    const uint32_t reads[INPUTS] = {0, 1}, beyond[INPUTS] = {0, OUTPUTS + 1};
+    for (int row = 0; row < TAKEN * ROWS; row++) seen[row * INPUTS + 1] = NAN;
+    REQUIRE(PRACTISE_LOOP(beyond, INPUTS) == SHAPE);
+    REQUIRE(PRACTISE_LOOP(reads, INPUTS) == 0 && completed == PASSES && isfinite(losses[PASSES - 1]) && isnan(seen[1]));
+    fill(seen, TAKEN * ROWS * INPUTS);
+
     /* Credit by traces, a round that betters nothing by so much, and examples that would have to be shuffled. */
     const float keeps = 0.5f, wrong = 1.5f;
     REQUIRE(PRACTISE_BLOCKS(&wrong, 1) == SETTING);
@@ -260,14 +278,54 @@ static void practised_blocks(void) {
     REQUIRE(PRACTISE_BLOCKS(NULL, 0) == SETTING);
     free(network.cells);
     free(other.cells);
+    free(third.cells);
 }
 
-int main(void) {
+/* On a GPU of the backend `kind` in `folder`: blocks learned from as on the processor, up to the device's rounding. */
+static void practised_on_a_device(const char *kind, const char *folder) {
+    enum { TAKEN = 3 * STEPS - 2, PASSES = 4 };
+    const ElisaLearnCreditRule rule = {.eta = 0.05};
+    const ElisaLearnPractice practice = {.weight = 1};
+    ElisaLearnCreditBlock block = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.2, .steps = STEPS, .fresh = 1};
+    Network network = begun(ROWS, 8), other = begun(ROWS, 8);
+    float seen[TAKEN * ROWS * INPUTS], targets[TAKEN * ROWS * OUTPUTS];
+    double losses[PASSES], expected[PASSES];
+    uint64_t completed = 0, device = 0;
+    uint32_t cancelled = 0;
+    uint8_t message[256] = "";
+    fill(seen, TAKEN * ROWS * INPUTS);
+    for (int place = 0; place < TAKEN * ROWS * OUTPUTS; place++) targets[place] = 0.5f * seen[place];
+#define PRACTISE_ON(device)                                                                                                       \
+    elisa_learn_credit_practise_device(WHOLE(network), (ElisaLearnCreditRule *)&rule, &block, (ElisaLearnPractice *)&practice,    \
+                                       NULL, 0, seen, TAKEN * ROWS * INPUTS, targets, TAKEN * ROWS * OUTPUTS, losses, PASSES,     \
+                                       &completed, 1, device, message, sizeof message, &cancelled)
+    REQUIRE(PRACTISE_ON(0) == SHAPE);
+    if (kind != NULL) {
+        REQUIRE(elisa_learn_device_open(kind, folder, &device, 1, message, sizeof message) == 0);
+        REQUIRE(elisa_learn_credit_practise_blocks(WHOLE(other), (ElisaLearnCreditRule *)&rule, &block, (ElisaLearnPractice *)&practice,
+                                                   NULL, 0, NULL, 0, seen, TAKEN * ROWS * INPUTS, targets, TAKEN * ROWS * OUTPUTS,
+                                                   expected, PASSES, &completed, 1) == 0);
+        REQUIRE(PRACTISE_ON(device) == 0 && completed == PASSES && message[0] == 0);
+        for (int pass = 0; pass < PASSES; pass++) REQUIRE(fabs(losses[pass] - expected[pass]) < 1e-5 * expected[pass]);
+        REQUIRE(network.counts[2] == PASSES * TAKEN);
+        cancelled = 1;
+        REQUIRE(PRACTISE_ON(device) == 5 && network.counts[2] == PASSES * TAKEN);
+        cancelled = 0;
+        block.fresh = 0;
+        REQUIRE(PRACTISE_ON(device) == SETTING);
+        elisa_learn_device_close(device);
+    }
+    free(network.cells);
+    free(other.cells);
+}
+
+int main(int count, char **arguments) {
     REQUIRE(elisa_learn_abi_version() == 1);
     exact();
     traced();
     looped();
     practised();
     practised_blocks();
+    practised_on_a_device(count == 3 ? arguments[1] : NULL, count == 3 ? arguments[2] : NULL);
     return 0;
 }

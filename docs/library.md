@@ -88,8 +88,10 @@ elisa_learn_credit_step(counts, 12, cells, size, &rule, gradients, lengths[1], r
 
 `_trace` gives credit by traces, `_run_loop` and `_reverse_loop` are for networks
 that read their own outputs back, `_practise` learns from many examples in one
-call and `_practise_blocks` from many blocks of steps, and `_follow` moves one
-network slowly toward another.
+call, `_practise_blocks` from many blocks of steps and `_practise_loop` from those
+of a network that reads its own outputs, until a flag cancels it, and
+`_follow` moves one network slowly toward another. `_practise_device` takes the
+blocks on a GPU that `elisa_learn_device_open` opened, each from rest.
 [`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
 contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
 complete program.

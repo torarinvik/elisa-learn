@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 # What a native step takes from `_pace`, in its order.
 PACE = "eta", "weight_keep", "momentum", "nesterov", "adam"
 CREDITS = ("reverse", "traces")
-_OPEN, _NOTHING = array("f", [1.0]), array("f")
+_OPEN, _NOTHING, _UNREAD = array("f", [1.0]), array("f"), array("I")
 
 
 def _frames_of(values, rows, columns, name):
@@ -64,6 +64,8 @@ class SignalTrainer:
     """
 
     _gateable = True
+    # What the native loop takes as its partners: this trainer's network reads none of its outputs.
+    _partners = _UNREAD
 
     def __init__(self, network, *, dt, tau_m, tau_r, optimizer="sgd", momentum=0.0, nesterov=False, betas=None,
                  epsilon=None, weight_decay=0.0, credit="reverse", trace_decay=0.9, threads=None):
@@ -384,32 +386,48 @@ class SignalTrainer:
         ended. objective is one of elisa_learn.objectives that compares
         outputs with what they should have been. Stop after `patience`
         epochs without improving the best loss by more than `min_delta`.
-        CPU only.
+        Ctrl-C ends it between two blocks, and what was learned by then
+        stays. On a GPU every block starts from rest.
         """
-        network, goal = self.network, objective._goal()
-        if network.device != "cpu" or not self._gateable:
-            raise ValueError("fit() takes blocks on the CPU that read nothing back")
-        epochs, block, patience, min_delta = index(epochs), index(block), _patience(patience), _min_delta(min_delta)
+        goal, epochs, block = objective._goal(), index(epochs), index(block)
+        patience, min_delta = _patience(patience) or 0, _min_delta(min_delta)
         if min(epochs, block) < 1:
             raise ValueError("epochs and block must be at least 1")
+        frames, wanted = _frames_of(inputs, self._batch, self._inputs, "inputs"), flat(targets, "targets")
+        on_cpu = self.network.device == "cpu"
+        if not on_cpu and not fresh:
+            raise ValueError("on a GPU every block starts from rest")
         # The moments that the optimizer needs are there once the pace is known.
-        pace = dict(zip(PACE, self._pace(eta)))
+        eta, keep, *descent = self._pace(eta)
+        if on_cpu:
+            taught = self._practise(frames, wanted, epochs, dict(zip(PACE, (eta, keep, *descent))), block=block, goal=goal,
+                                    fresh=fresh, patience=patience, margin=min_delta)
+        else:
+            from .._gpu_training._live_signals import Practice, practise
+            taught = practise(self.network, Practice(block, goal, self._timing, eta, self._weight_decay, *descent, patience,
+                                                     min_delta), frames, wanted, epochs)
+        if taught is None:
+            raise ValueError("inputs and targets must be whole steps that match the network and the objective, and every "
+                             "loss a number")
+        return taught
+
+    def _practise(self, frames, wanted, epochs, pace, *, block, goal, fresh, patience, margin):
+        """Take the blocks of fit() on the CPU, and return the losses, or None where something does not fit."""
+        network = self.network
         layers, models = network._cpu_bindings(self._timing["dt"])
         taken, losses = array("Q", (network._steps, network._adam_steps)), array("d", bytes(8 * epochs))
         practice = {"goal": goal, "pace": pace,
                     "timing": dict(self._timing, batch=self._batch, steps=block, elapsed=_NOTHING, gates=_NOTHING,
                                    threads=self._threads, fresh=fresh and self._remembers),
-                    "decays": self._trace_decays if self._credit == "traces" else _NOTHING}
-        lessons = {"inputs": _frames_of(inputs, self._batch, self._inputs, "inputs"), "targets": flat(targets, "targets")}
-        completed = _cpu_backend().practise_blocks({"layers": layers, "models": models, "taken": taken}, practice, lessons,
-                                                   losses, patience or 0, min_delta)
-        network._steps, network._adam_steps = taken
-        network._block_learner.continues = False
-        if completed is None:
-            raise ValueError("inputs and targets must be whole steps that match the network and the objective, and every "
-                             "loss a number")
-        del losses[completed:]
-        return losses
+                    "decays": self._trace_decays if self._credit == "traces" else _NOTHING,
+                    "partners": self._partners}
+        try:
+            completed = _cpu_backend().practise_blocks({"layers": layers, "models": models, "taken": taken}, practice,
+                                                       {"inputs": frames, "targets": wanted}, losses, patience, margin)
+        finally:
+            network._steps, network._adam_steps = taken
+            network._block_learner.continues = False
+        return None if completed is None else losses[:completed]
 
     def learn(self, eta, signals=None):
         """Move every weight by its share of the block's signals, the trainer's own by default."""
@@ -417,8 +435,7 @@ class SignalTrainer:
             self.backward(signals)
             self.step(eta)
             return
-        asked = self._taken(signals)
-        targets = self._rates[:]
+        asked, targets = self._taken(signals), array("f", self._rates)
         add = getattr(_cpu_backend(), "add_signals")
         add(targets, asked)
         self.network.reset_state()

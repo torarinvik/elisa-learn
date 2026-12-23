@@ -91,6 +91,7 @@ class RowTrainer(SignalTrainer):
         what they should have been, which `targets` gives for every row.
         Stop after `patience` epochs without improving the best training
         loss by more than `min_delta`. Keep the last completed epoch.
+        Ctrl-C ends it between two epochs.
         """
         goal, inputs, targets = objective._goal(), flat(inputs, "inputs"), flat(targets, "targets")
         examples, left = divmod(len(inputs), self._inputs)
@@ -106,17 +107,18 @@ class RowTrainer(SignalTrainer):
         if left:
             raise ValueError("inputs must be whole rows")
         backend = _cpu_backend()
-        args = (*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal, practice, dict(zip(PACE, pace)), losses)
-        if patience is None or patience >= epochs:
-            completed = epochs if backend.practise(*args) else None
-        else:
-            completed = backend.practise_until(*args, patience, min_delta)
-        if completed is None:
+        completed = array("Q", [0])
+        until = 0 if patience is None or patience >= epochs else patience
+        try:
+            fits = backend.practise_rows(*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal, practice,
+                                         dict(zip(PACE, pace)), losses, until, min_delta, completed)
+        finally:
+            steps = completed[0] and completed[0] * -(-examples // practice["rows"])
+            network._steps += steps
+            network._adam_steps += steps * pace[-1]["stepping"]
+        if not fits:
             raise ValueError("inputs and targets must be whole rows that match the network and the objective")
-        del losses[completed:]
-        steps = completed * -(-examples // practice["rows"])
-        network._steps += steps
-        network._adam_steps += steps * pace[-1]["stepping"]
+        del losses[completed[0]:]
         return losses
 
     def rows_native(self, predict, *args):

@@ -57,6 +57,17 @@ extend DenseLayer:
         effect EpochControl:
             def proceed(completed: usize, loss: f64) -> bool
 
+        # The epoch with the least loss so far, and none before the first.
+        struct BestEpoch:
+            completed: usize
+            loss: f64
+
+        # Whether fewer than PATIENCE epochs have passed since one whose loss was lower than the best before it by more than MIN_DELTA.
+        def improves(best: mutable BestEpoch&, patience: usize, min_delta: f64, completed: usize, loss: f64) -> bool:
+            if best[0].completed == 0 or loss < best[0].loss - min_delta:
+                best[0] <- BestEpoch{completed: completed, loss: loss}
+            completed - best[0].completed < patience
+
         def practise_until(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64], patience: usize, min_delta: f64) -> usize?:
             return null if patience == 0 or not (min_delta >= 0.0 and min_delta < 1.0 / 0.0)
             best: mutable BestEpoch = BestEpoch{completed: 0, loss: 0.0}
@@ -145,15 +156,9 @@ extend DenseLayer:
             def proceed(completed: usize, loss: f64) -> bool:
                 true
 
-        struct BestEpoch:
-            completed: usize
-            loss: f64
-
         handler static StopOnPlateau(best: mutable BestEpoch&, patience: usize, min_delta: f64) for EpochControl:
             def proceed(completed: usize, loss: f64) -> bool:
-                if best[0].completed == 0 or loss < best[0].loss - min_delta:
-                    best[0] <- BestEpoch{completed: completed, loss: loss}
-                completed - best[0].completed < patience
+                improves(best, patience, min_delta, completed, loss)
 
         struct Examples:
             inputs: view[f32]
@@ -328,6 +333,7 @@ extend DenseLayer:
                 Matrices::copy_row(source, destination)
             room[0:places.len * (values.len / rows)]
 
+    public:
         # Adds to `signals` what the goal asks of the rates, and returns its loss.
         def judged(goal: Goal, rates: view[f32], targets: view[f32], width: usize, signals: mutable view[f32]) -> f64:
             match goal.aim:
@@ -338,6 +344,7 @@ extend DenseLayer:
                 Aim.YesNo: Outcomes::yes_no(rates, targets, width, goal.weight, signals)
                 _: 0.0 / 0.0
 
+    private:
         # How many features a mixture of `parts` guesses at with so many outputs.
         def features_of(width: usize, parts: usize) -> usize:
             return 0 if parts == 0 or width < parts

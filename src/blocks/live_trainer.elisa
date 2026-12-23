@@ -1,0 +1,51 @@
+"""
+A GPU trainer that its caller made and keeps, as Python's networks on a GPU do,
+lent for one call. The caller describes it by four numbers: what `dlopen` answered
+for the backend, what the backend's `elisa_gpu_create` answered, the address of the
+network's layers as `Layout::LayerLayout` says, and how many numbers the network's
+state has. It also says which of those a trajectory keeps between steps, as pairs of
+a first number and a count.
+"""
+include "./gpu_device.elisa"
+
+module LiveTrainers:
+    private:
+        const Library: usize = 0
+        const Trainer: usize = 1
+        const Layers: usize = 2
+        const Cells: usize = 3
+
+        # The caller's layers, which the backend may read but no one else may move.
+        def layers_at(address: u64, count: usize) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first: Layout::LayerLayout& = address.uintptr().cast[Layout::LayerLayout&] can Unsafe.PointerCast
+            [first[index] for index in 0..<count]
+
+    public:
+        def fits(live: view[u64], ranges: view[u32]) -> bool can[Abort.Panic]:
+            live.len == 4 and (all number in live where number != 0) and Views::ranges_fit(ranges, live[Cells].u32())
+
+        def trainer(live: view[u64]) -> uintptr can[Abort.Panic]:
+            live[Trainer].uintptr()
+
+        def device(live: view[u64]) -> GpuDevice can[Abort.Panic, Unsafe.PointerCast]:
+            GpuDevice{library: SharedLibraryHandle{handle: live[Library].uintptr().cast[mutable heap void&]}, compiled: 0, training_kernels: 0, block_kernels: 0} can Unsafe.PointerCast
+
+        # Room for the blocks of one network of COUNTS that no curvature divides.
+        def room(live: view[u64], counts: view[u64], ranges: view[u32]) -> GpuRoom can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            GpuRoom{shapes: [], layout: layers_at(live[Layers], NetworkLayout::layers(counts)), ranges: [place for place in ranges], losses: [0.0], inputs: [], targets: [], held: [], settled: [0]}
+
+module DeviceNetworks:
+    public:
+        # Blocks of up to LENGTH steps that take their credit from their own steps alone, and no curvature.
+        def rule(length: usize, dt: f64) -> BlockRule:
+            BlockRule{length: length, sequence: 0, boundary: BlockLayout::Boundary.Zero, forgetting: 1.0, whitening: BlockLayout::Whitening{strength: 0.0, cut: dt.f32(), band: 0.0}, curvature: CurvatureRule{source: CurvatureSource.Plain, damping: 0.0, floor: 0.0, decay: 0.0, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 0, trust: false}, halves: false}
+
+        # A learner that keeps nothing besides its network. PROGRESS has `BlockProgress::Count` zeros.
+        def learner(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], nothing: mutable view[f64]) -> BlockLearner:
+            BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: nothing}
+
+        # Whether a device can take the blocks of one network with these counts, by its forward weights alone.
+        def fits(counts: view[u64]) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _: NetworkLayout::learns_weights_alone(counts)
+                error _: false

@@ -1,0 +1,100 @@
+"""
+Learning on a GPU from what a judge on the processor makes of a network's outputs:
+from any signal, where `block_training.elisa` compares the outputs with targets.
+
+The device runs a block from rest, the judge says how much more of every output it
+wants, and the device runs the block again toward the outputs with that much added,
+which gives every weight its exact share of those signals.
+"""
+include "./gpu_device.elisa"
+include "../credit/block_practice.elisa"
+
+effect Judgement:
+    # Add to SIGNALS, which are zero, what is asked of a block's outputs, and answer their loss, or no number where they cannot be judged.
+    def judged(block: Stretch, rates: view[f32], signals: mutable view[f32]) -> f64
+
+extend GpuBlocks:
+    private:
+        # Learn from a block that was run, by asking its outputs RATES for SIGNALS more, and count its steps. Answers LOSS.
+        def asked(work: GpuWork, block: Stretch, eta: f64, rates: view[f32], signals: mutable view[f32], loss: f64) -> f64 error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            Matrices::add_row(rates, signals)
+            raise BlockError.Device if not rest(work) or not descend(GpuWork{..work, lessons: BlockLessons{rates: work.lessons.rates, inputs: frame(work, work.lessons.inputs, input_frame(work), block, work.inputs), targets: signals}}, Stretch{first: 0, steps: block.steps}, eta, work.learner.values[0:0])
+            counted(work.learner.network.counts, block.steps, work.network_rule.adam)
+            loss
+
+        def counted(taken: mutable view[u64], steps: usize, adam: bool) -> void can[Abort.Panic]:
+            taken[2] <- taken[2] + steps.u64()
+            taken[3] <- taken[3] + 1 if adam
+
+        # The mean loss of all the lessons, a block at a time.
+        def judged_round(work: GpuWork, steps: usize, eta: f64, room: SignalRoom) -> f64 error[BlockError] can[Judgement, Cancellation, Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            for number in 0..<1 + (steps - 1) / work.rule.length |total: f64 = 0.0| -> total:
+                raise BlockError.Cancelled if Cancellation.requested()
+                block =
+                    first = number * work.rule.length
+                    Stretch{first: first, steps: min(work.rule.length, steps - first)}
+                total <- total + (try judged_block(work, block, eta, room)) * block.steps.f64() / steps.f64()
+
+    public:
+        # The outputs of the longest block, and what is asked of them.
+        struct SignalRoom:
+            rates: mutable view[f32]
+            signals: mutable view[f32]
+
+        # How many numbers the outputs of STEPS steps are.
+        def signal_room(work: GpuWork, steps: usize) -> usize can[Abort.Panic]:
+            steps * target_frame(work)
+
+        # Run a block without learning from it, and receive the last layer's rates. SILENCE has a zero for each of them.
+        def recorded(work: GpuWork, block: Stretch, silence: view[f32], rates: mutable view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            plan: mutable BlockHost::Plan = BlockHost::Plan{..work.settings, length: block.steps.u32(), phases: BlockPhases::TAPES, continues: 0, supervised: 0, record_layer: layer_count(work) - 1}
+            inputs = frame(work, work.lessons.inputs, input_frame(work), block, work.inputs)
+            started = now()
+            can Unsafe.PointerCast:
+                noted(work, started, GpuLibrary::entry(device_of(work), "elisa_gpu_run_blocks").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), 1, Views::address(inputs), Views::address(silence), batch(work), block.steps.u32(), work.network_rule.dt.f32(), work.network_rule.tau_m.f32(), work.network_rule.tau_r.f32(), 0.0, 1.0, (&plan).cast[uintptr], (&work.losses[0]).cast[uintptr], Views::address(rates), (&work.settled[0]).cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
+
+        # Learn from one block, from rest, and answer its loss before the step.
+        def judged_block(work: GpuWork, block: Stretch, eta: f64, room: SignalRoom) -> f64 error[BlockError] can[Judgement, Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            requires work.networks == 1
+            rates: mutable view[f32] = room.rates[0:signal_room(work, block.steps)]
+            signals: mutable view[f32] = room.signals[0:rates.len]
+            Matrices::fill(signals, 0.0)
+            raise BlockError.Device if not rest(work) or not recorded(work, block, signals, rates)
+            loss = Judgement.judged(block, rates, signals)
+            raise BlockError.Diverged if not (loss - loss == 0.0)
+            try asked(work, block, eta, rates, signals, loss)
+
+        # Go through all STEPS steps of the lessons once for each of LOSSES, as `DenseLayer::practise_blocks` does on the processor. Answers how many rounds there were.
+        def practise(work: GpuWork, steps: usize, eta: f64, room: SignalRoom, losses: mutable view[f64]) -> usize error[BlockError] can[DenseLayer::EpochControl, Judgement, Cancellation, Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            for round in 0..<losses.len |losses| -> losses.len:
+                losses[round] <- try judged_round(work, steps, eta, room)
+                return round + 1 if not DenseLayer::EpochControl.proceed(round + 1, losses[round])
+
+# Compare a block's outputs, WIDTH to a row, with TARGETS, of which every step has as many.
+handler static ByGoal(goal: DenseLayer::Goal, targets: view[f32], per_step: usize, width: usize) for Judgement:
+    def judged(block: Stretch, rates: view[f32], signals: mutable view[f32]) -> f64:
+        DenseLayer::judged(goal, rates, targets[block.first * per_step:(block.first + block.steps) * per_step], width, signals)
+
+extend DenseLayer:
+    public:
+        # When a practice on a device ends before the last of its rounds: after ROUNDS of them that bring no loss lower by more than MARGIN, unless that is 0.
+        struct DevicePatience:
+            rounds: usize
+            margin: f64
+
+        # As `practise_blocks_until`, on the device of WORK, whose lessons have STEPS steps and every block of which starts from rest.
+        def practise_on(work: GpuWork, goal: Goal, steps: usize, eta: f64, losses: mutable view[f64], patience: DevicePatience) -> usize error[BlockError] can[Cancellation, Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            counts = work.learner.network.counts
+            can Judgement with ByGoal(goal, work.lessons.targets, work.lessons.targets.len / steps, NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()):
+                rates: mutable darray[f32] = [0.0 for _ in 0..<GpuBlocks::signal_room(work, min(work.rule.length, steps))]
+                signals: mutable darray[f32] = [0.0 for _ in rates]
+                return try rounds_on(work, steps, eta, GpuBlocks::SignalRoom{rates: rates[:], signals: signals[:]}, losses, patience)
+
+    private:
+        def rounds_on(work: GpuWork, steps: usize, eta: f64, room: GpuBlocks::SignalRoom, losses: mutable view[f64], patience: DevicePatience) -> usize error[BlockError] can[Judgement, Cancellation, Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if patience.rounds == 0:
+                can EpochControl with AllEpochs():
+                    return try GpuBlocks::practise(work, steps, eta, room, losses)
+            best: mutable BestEpoch = BestEpoch{completed: 0, loss: 0.0}
+            can EpochControl with StopOnPlateau(&best, patience.rounds, patience.margin):
+                return try GpuBlocks::practise(work, steps, eta, room, losses)

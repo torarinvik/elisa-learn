@@ -61,6 +61,7 @@ include "./plasticity/picking.elisa"
 include "./plasticity/neurons.elisa"
 include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
+include "./python_signals.elisa"
 
 # The binding may batch exact lists and tuples. Other rows can run user
 # code and must be consumed individually before their producer advances.
@@ -376,9 +377,8 @@ export pymodule _cpu:
     fn adapt_contexts = DenseLayer::adapt_contexts
     fn step_block = DenseLayer::step_block
     fn fit_contexts = DenseLayer::fit_contexts
-    fn practise = DenseLayer::practise
-    fn practise_until = DenseLayer::practise_until
-    fn practise_blocks = DenseLayer::practise_blocks_until
+    fn practise_rows
+    fn practise_blocks
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
     fn snapshot_replay = Grouping::snapshot_replay

@@ -2,7 +2,7 @@
 8 80 src/elisa_learn/_arguments.py
 4 14 src/elisa_learn/_build.py
 2 10 src/elisa_learn/_credit/_buffers.py
-1 10 src/elisa_learn/_credit/_loop_trainer.py
+1 11 src/elisa_learn/_credit/_loop_trainer.py
 1 2 src/elisa_learn/_credit/_row_trainer.py
 15 99 src/elisa_learn/_credit/_signal_trainer.py
 34 91 src/elisa_learn/_data/_datasets.py
@@ -17,6 +17,7 @@
 15 67 src/elisa_learn/_gpu_training/_fits.py
 14 122 src/elisa_learn/_gpu_training/_gpu.py
 2 33 src/elisa_learn/_gpu_training/_live_blocks.py
+2 25 src/elisa_learn/_gpu_training/_live_signals.py
 3 20 src/elisa_learn/_gpu_training/_pause.py
 3 93 src/elisa_learn/_gpu_training/_prediction_replay.py
 10 32 src/elisa_learn/_gpu_training/_processor.py

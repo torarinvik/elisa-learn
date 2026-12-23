@@ -1,0 +1,98 @@
+"""
+Learning from an aim of a network's outputs on a GPU. `elisa_learn_credit.elisa`
+includes it and has the rules for all of it.
+
+`practise_device` does there what `elisa_learn_credit_practise_blocks` does on the
+processor, except that every block starts from rest, so it refuses blocks that go on.
+`device` is what `elisa_learn_device_open` answered. The network is copied to it and,
+however the call ends, back. `message` receives what a device that fails says.
+
+`practise_live` does the same with a trainer that its caller made and keeps, as Python's
+networks on a GPU do, and copies nothing but the lessons. `live` and `ranges` describe it
+as `live_trainer.elisa` says, and `counts` its network, whose steps they go on counting.
+
+The status is 5 once `cancelled` was set, which is looked at before every block, 12 after a
+loss that is no number, before the step that it would have led to, and 21 where the device
+refused.
+"""
+include "../blocks/signal_practice.elisa"
+include "../blocks/live_trainer.elisa"
+
+extend CreditInterface:
+    private:
+        const Diverged: i32 = 12
+        const Device: i32 = 21
+
+        def stopped_by(reason: BlockError) -> i32:
+            match reason:
+                BlockError.Shape: Shape
+                BlockError.Setting: Setting
+                BlockError.Cancelled: Cancelled
+                BlockError.Diverged: Diverged
+                _: Device
+
+        def timed_rule(rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&) -> NetworkRule:
+            untimed = rule_of(rule)
+            NetworkRule{..untimed, dt: block.dt, tau_m: block.tau_m, tau_r: block.tau_r}
+
+        # Bring the network back from the device, however its practice ended, unless the device failed.
+        def finished(work: GpuWork, status: i32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            Device if status != Device and not GpuBlocks::finish(work) else status
+
+        # What the caller asks of a practice, once it is known to make sense.
+        def device_goal(counts: view[u64], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32]) -> DenseLayer::Goal? can[Abort.Panic]:
+            return null if practice.shuffled != 0 or not (practice.margin >= 0.0) or block.fresh == 0 or (block.rows != 0 and block.rows != counts[0]) or block.steps > 0xffffffff
+            return null if not (block.dt > 0.0 and block.tau_m >= block.dt and block.tau_r >= 0.0 and rule.eta - rule.eta == 0.0)
+            goal(practice, precision)
+
+        # How many steps the lessons have, or none where they are not whole or something else does not fit.
+        def device_steps(counts: view[u64], block: ElisaLearnCreditBlock&, lessons: BlockLessons, losses: view[f64], completed: view[u64]) -> usize can[Abort.Panic]:
+            return 0 if completed.len != 1 or losses.len == 0 or block.steps == 0 or not DeviceNetworks::fits(counts)
+            steps =
+                frame = counts[0].usize() * NetworkLayout::width(counts, 0).usize()
+                lessons.inputs.len / frame if lessons.inputs.len % frame == 0 else 0
+            steps if steps != 0 and lessons.targets.len != 0 and lessons.targets.len % (steps * counts[0].usize()) == 0 else 0
+
+        def practised_on(work: GpuWork, aim: DenseLayer::Goal, steps: usize, practice: ElisaLearnPractice&, losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can Cancellation with Flagged(cancelled):
+                catch DenseLayer::practise_on(work, aim, steps, work.network_rule.eta, losses, DenseLayer::DevicePatience{rounds: practice.patience.usize(), margin: practice.margin}):
+                    rounds:
+                        completed[0] <- rounds.u64()
+                        Success
+                    error reason:
+                        stopped_by(reason)
+
+    public:
+        def practise_device(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            rates: f64[1] = [rule.eta]
+            lessons = BlockLessons{rates: rates[:], inputs: inputs, targets: targets}
+            steps = device_steps(counts, block, lessons, losses, completed)
+            return Shape if steps == 0 or device == 0
+            aim = get device_goal(counts, rule, block, practice, precision) else return Setting
+            catch DenseNetworks::checked(network(counts, cells), timed_rule(rule, block)):
+                _: pass
+                error reason: return refused(reason)
+            trainer = GpuBlocks::trainer(device.uintptr(), cells, message)
+            return Device if trainer == 0
+            defer block:
+                GpuBlocks::release(device.uintptr(), trainer)
+            progress: mutable u64[8] = []
+            seconds: mutable f64[2] = []
+            learner = DeviceNetworks::learner(counts, cells, progress[:], losses[0:0])
+            room: mutable GpuRoom = GpuBlocks::room(learner, DeviceNetworks::rule(block.steps.usize(), block.dt), 1)
+            work = GpuBlocks::over(&room, learner, timed_rule(rule, block), DeviceNetworks::rule(block.steps.usize(), block.dt), lessons, 1, device.uintptr(), trainer, seconds[:], message)
+            finished(work, practised_on(work, aim, steps, practice, losses, completed, cancelled))
+
+        def practise_live(live: view[u64], counts: mutable view[u64], ranges: view[u32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            rates: f64[1] = [rule.eta]
+            lessons = BlockLessons{rates: rates[:], inputs: inputs, targets: targets}
+            steps = device_steps(counts, block, lessons, losses, completed)
+            return Shape if steps == 0 or not LiveTrainers::fits(live, ranges)
+            aim = get device_goal(counts, rule, block, practice, precision) else return Setting
+            unseen: mutable f32[1] = []
+            progress: mutable u64[8] = []
+            seconds: mutable f64[2] = []
+            learner = DeviceNetworks::learner(counts, unseen[0:0], progress[:], losses[0:0])
+            library: mutable GpuDevice = LiveTrainers::device(live)
+            room: mutable GpuRoom = LiveTrainers::room(live, counts, ranges)
+            practised_on(GpuBlocks::over(&room, learner, timed_rule(rule, block), DeviceNetworks::rule(block.steps.usize(), block.dt), lessons, 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message), aim, steps, practice, losses, completed, cancelled)

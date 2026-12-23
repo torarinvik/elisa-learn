@@ -142,7 +142,7 @@ def main():
         return
     from benchmarks import _cpu_budget
     entries = ("add_objectives", "add_sampled_objectives", "add_configured_objectives",
-               "add_marked_objectives", "decorrelate_blocks", "practise", "practise_until")
+               "add_marked_objectives", "decorrelate_blocks", "practise_rows")
     with TemporaryDirectory() as directory:
         source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", entries)
@@ -160,15 +160,15 @@ def row_epochs(repeats, budget):
     targets = array("f", ((i % 11) / 11 for i in range(512)))
     objective = SquaredError()
     reference = None
-    for entry, options in (("practise", dict(epochs=24)),
-                           ("practise_until", dict(epochs=32, patience=23, min_delta=100.0))):
+    for name, options in (("all epochs", dict(epochs=24)),
+                          ("early stopping", dict(epochs=32, patience=23, min_delta=100.0))):
         trainer = RowTrainer(MultilayerGLE.from_widths(8, [3, 10, 1], seed=1), optimizer="adam", threads=1)
         history = []
 
         def run():
             history.append(trainer.fit(inputs, targets, objective, eta=0.001, batch=6, seed=3, **options))
 
-        budget.check("row training " + entry, entry, run, repeats)
+        budget.check("row training, " + name, "practise_rows", run, repeats)
         if any(len(losses) != 24 for losses in history) or trainer.network._adam_steps != repeats * 24 * 86:
             raise RuntimeError("unexpected number of completed epochs or Adam steps")
         result = history, trainer.network.state_dict()
