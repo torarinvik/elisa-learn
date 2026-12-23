@@ -89,7 +89,7 @@ class Workload:
         for answers in self.taken:
             found.update(answers)
         for trainer in (*self.team.experts, self.team.router):
-            for layer in trainer.network.layers:
+            for layer in trainer.network.layers:  # type: ignore[union-attr]  # no expert here is a mixture
                 for values in (layer.weights, layer.bias, layer.velocity, layer.second_moment):
                     found.update(values)
         return found.hexdigest()

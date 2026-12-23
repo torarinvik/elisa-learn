@@ -210,9 +210,9 @@ module ExpertMixtures:
 
         # What a gradient over OVER rows counts for the experts, and by the router's own batch for the router.
         def share_out(mixture: ExpertMixture, shape: MixtureShape, over: f64) -> f32 error[MixtureError] can[Abort.Panic]:
-            share = (1.0 / over).f32()
+            share = Amounts::ratio(1.0, over)
             raise MixtureError.Setting if share == 0.0 or not finite(share.f64())
-            space(mixture, shape, MixtureSpace::RouterShare)[0] <- (mixture.router.counts[0].f64() / over).f32()
+            space(mixture, shape, MixtureSpace::RouterShare)[0] <- Amounts::ratio(mixture.router.counts[0].f64(), over)
             share
 
         # Add what the experts' own signals ask of those that are networks to their gradients.

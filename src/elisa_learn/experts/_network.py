@@ -117,7 +117,7 @@ class ExpertNetwork(MixtureCalls):
         for native in natives:
             if native is not None:
                 past = first + len(native._cells)
-                native._keep_in(native._counts, memoryview(whole)[first:past])
+                native._keep_in(native._counts, memoryview(whole)[first:past])  # type: ignore[arg-type]  # a view of floats
                 first = past
         # One set of counts stands for networks of one shape.
         alike = None not in natives and sets.count(sets[0]) == len(sets)

@@ -65,7 +65,7 @@ class SpecialisingExperts:
     @property
     def shares(self) -> list[float]:
         """The recent share of the rows won by each expert."""
-        return self._followed("shares").tolist()
+        return list(self._followed("shares"))
 
     @shares.setter
     def shares(self, values: Iterable[float]) -> None:
@@ -74,7 +74,7 @@ class SpecialisingExperts:
     @property
     def errors(self) -> list[float]:
         """Each expert's contribution to the recent error."""
-        return self._followed("errors").tolist()
+        return list(self._followed("errors"))
 
     @errors.setter
     def errors(self, values: Iterable[float]) -> None:
