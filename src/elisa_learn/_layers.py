@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 _STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
 _STATE = attrgetter(*_STATE_FIELDS)
+# The parts that no layer can do without, and those that are zero until a network descends with them.
+_REQUIRED, _MOMENTS_KEPT = (*_STATE_FIELDS, "error_slope", "aligned_weights", "time_state", "time_moments"), ("velocity", "second_moment")
 # The activations a layer can use, in the order the CPU backend numbers them.
 _ACTIVATIONS = ("linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus")
 
@@ -125,10 +127,9 @@ class DenseGLE(InitializedLayer):
     time_state: Floats | None
     time_moments: Floats | None
     _revision: int
-    _layout_revision: int
     _binding_owners: tuple[ReferenceType[MultilayerGLE], ...]
 
-    __slots__ = ("_revision", "_layout_revision", "_binding_owners")
+    __slots__ = ("_revision", "_binding_owners")
 
     def __init__(self, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, weights: Matrix, *,
                  bias: Iterable[float] | None = None, activation: Activation = "linear",
@@ -164,26 +165,58 @@ class DenseGLE(InitializedLayer):
             soma=_ZERO * size, error_state=_ZERO * size, rates=_ZERO * size, errors=_ZERO * size,
             feedback=_ZERO * (batch * inputs), velocity=array("f"), second_moment=array("f"),
             plasticity=_plasticity(plasticity, outputs, inputs))
-        self._changed()
+        self._bindings_changed()
 
     def __setattr__(self, name: str, value: object) -> None:
         views = self.__dict__.get("_packed_views")
-        if views is not None and views.get(name) is not value:
-            views.pop(name, None)
+        view = None if views is None else views.get(name)
+        if view is not None and view is not value:
+            if self._written(name, view, value):
+                return
+            del views[name]  # type: ignore[union-attr]  # it holds the view
         object.__setattr__(self, name, value)
-        self._changed()
-
-    def _changed(self) -> None:
         self._bindings_changed()
-        object.__setattr__(self, "_layout_revision", self._revision)
+
+    def _written(self, name: str, view: memoryview[float], value: object) -> bool:
+        """Copy an assigned buffer into the memory of the layer's network. False means that the layer gives up the part."""
+        if value is None or (type(value) in (array, memoryview) and not len(value)):  # type: ignore[arg-type]  # both have one
+            if name in _MOMENTS_KEPT:
+                view[:] = _ZERO * len(view)
+                return True
+            if name in _REQUIRED:
+                raise ValueError(f"{name} belongs to every layer and cannot be empty")
+            return False
+        try:
+            given = memoryview(value)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        except TypeError:
+            raise ValueError(f"{name} takes a buffer of FP32 values, such as array('f', values)") from None
+        if given.format != "f" or not given.c_contiguous:
+            raise ValueError(f"{name} takes contiguous FP32 values, not a buffer of format {given.format!r}")
+        flat = given.cast("B").cast("f") if given.ndim != 1 else given
+        if len(flat) != len(view):
+            raise ValueError(f"{name} expects {len(view)} values, received {len(flat)}: a layer keeps its shape, "
+                             "so make a new DenseGLE for another one")
+        view[:] = flat
+        return True
 
     def _install_packed_views(self, views: dict[str, memoryview[float]]) -> None:
         self.__dict__.update(views, _packed_views={**self.__dict__.get("_packed_views", {}), **views})
-        self._changed()
+        self._bindings_changed()
 
     def _owns_packed_view(self, name: str, value: object) -> bool:
         views = self.__dict__.get("_packed_views")
         return type(value) is memoryview and views is not None and views.get(name) is value
+
+    def _home_network(self) -> MultilayerGLE | None:
+        """The network that the layer belongs to, if it is still there."""
+        home = self.__dict__.get("_home")
+        return None if home is None else home()
+
+    def _lies_in_memory(self) -> bool:
+        """Whether all the layer's buffers are views of a native owner's memory, which keeps its size."""
+        views = self.__dict__.get("_packed_views", {})
+        return all(name in views for name in (*_STATE_FIELDS, *_MODEL_PARTS)
+                   if (part := getattr(self, name)) is not None and len(part))
 
     def _slot_values(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in DenseGLE.__slots__ if hasattr(self, name)}
@@ -192,6 +225,9 @@ class DenseGLE(InitializedLayer):
         """A layer that shares this one's buffers."""
         layer = type(self).__new__(type(self))
         layer.__dict__.update(self.__dict__)
+        if "_packed_views" in layer.__dict__:
+            layer.__dict__["_packed_views"] = dict(self.__dict__["_packed_views"])
+        layer.__dict__.pop("_home", None)
         for name, value in self._slot_values().items():
             object.__setattr__(layer, name, value)
         return layer
@@ -199,29 +235,9 @@ class DenseGLE(InitializedLayer):
     def __getstate__(self) -> tuple[dict[str, object], dict[str, object]]:
         """What a deep or pickled copy keeps. Buffers lent by a native owner become arrays of the copy's own."""
         state = dict(self.__dict__)
+        state.pop("_home", None)
         state.update((name, array("f", view)) for name, view in state.pop("_packed_views", {}).items())
         return state, self._slot_values()
-
-    def _moment_buffers(self, size: int, velocity: bool, second: bool) -> tuple[Floats, Floats]:
-        """Keep existing moments and prepare zero storage for the missing ones."""
-        zeros = _ZERO * size
-        if velocity and second:
-            return zeros, zeros[:]
-        return (zeros if velocity else self.velocity, zeros if second else self.second_moment)
-
-    def _install_moments(self, velocity: Floats, second: Floats) -> None:
-        # Fresh arrays cannot alias state. Invalidate native records while
-        # retaining the constructor's checks on dimensions and state storage.
-        views = self.__dict__.get("_packed_views")
-        if views is not None:
-            for name, value in (("velocity", velocity), ("second_moment", second)):
-                if views.get(name) is not value:
-                    views.pop(name, None)
-        self.__dict__["velocity"], self.__dict__["second_moment"] = velocity, second
-        self._bindings_changed()
-
-    def _allocate_moments(self, size: int, velocity: bool, second: bool) -> None:
-        self._install_moments(*self._moment_buffers(size, velocity, second))
 
     def _watch_network_bindings(self, network: MultilayerGLE) -> None:
         owner = ref(network)

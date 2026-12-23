@@ -162,6 +162,34 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
             self.assertEqual(others, [first] * 2)
         self.assertIs(agents[2]._models[0].layers[0].weights, agents[2]._models[1].layers[0].weights)
 
+    def test_the_network_of_a_second_environment_follows_what_the_first_learns(self) -> None:
+        def begun() -> ActorCritic:
+            return ActorCritic(MultilayerGLE.from_widths(1, (1, 4, 2), seed=47), 3, **TIMING, actor_learning_rate=0.3,
+                               critic_learning_rate=0.2, hidden_learning_rate=0.5, lambda_hidden=0.6, environments=2, seed=4)
+
+        def moved(agent: ActorCritic) -> None:
+            # The memory of the first network moves with its first moments.
+            agent._models[0]._start_moments(("velocity",))
+
+        for name, change in (("made", lambda agent: agent), ("copied", deepcopy),
+                             ("pickled", lambda agent: pickle.loads(pickle.dumps(agent))),
+                             ("moved", lambda agent: moved(agent) or agent)):
+            with self.subTest(name):
+                agent = change(begun())
+                first, second = (model.layers[0] for model in agent._models)
+                start = list(first.weights)
+                for _ in range(5):
+                    agent.select_action(CHOICE)
+                    agent.report_reward(1.0, terminated=True)
+                self.assertNotEqual(list(first.weights), start)
+                agent.select_action(CHOICE, environment=1)
+                self.assertEqual(list(second.weights), list(first.weights))
+                expected = agent._models[0].with_batch(1)
+                expected.reset_state()
+                shown = expected.run(CHOICE, [[0.0, 0.0]] * len(CHOICE), eta=0.0, record_layer=0, **TIMING)
+                for seen, rate in zip(agent.decision_features(environment=1), shown.cast("B").cast("f")[-4:]):
+                    self.assertAlmostEqual(seen, rate, places=6)
+
     def test_fused_actor_observes_replaced_weights_and_validates_edited_timings(self) -> None:
         hidden = DenseGLE(1, 1, 1, [1.0], tau_m=(0.125,))
         model = MultilayerGLE([hidden, DenseGLE(1, 1, 1, [1.0])])

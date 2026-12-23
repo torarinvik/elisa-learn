@@ -1,0 +1,166 @@
+"""Networks that Elisa Learn's library owns, and the live views of their memory that Python holds."""
+
+from __future__ import annotations
+
+from array import array
+from ctypes import c_float, c_uint64
+from functools import lru_cache
+from operator import attrgetter
+from typing import TYPE_CHECKING, Any, NamedTuple
+from weakref import ref
+
+from ._library_binding import explained
+from ._library_calls import lend, quick, whole
+from .networks._dense_network import PARTS, DenseNetwork
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from ._layers import DenseGLE
+    from ._network import MultilayerGLE
+
+# Where a network's counts say how many steps it has taken, and Adam, and how many moments it keeps.
+STEPS, ADAM_STEPS, MOMENTS = 2, 3, 4
+_NO_MEMORY = 52
+_NAMES = tuple(name for name in PARTS if name != "eta_scale")
+_BUFFERS = attrgetter(*_NAMES)
+
+
+class Layout(NamedTuple):
+    """The counts of a network of one shape, how many cells it has, and which of them each layer's parts are."""
+
+    counts: bytes
+    cells: int
+    parts: tuple[tuple[tuple[str, slice], ...], ...]
+    scales: tuple[int, ...]
+
+
+@lru_cache(maxsize=128)
+def _layout(batch: int, widths: tuple[int, ...], activations: tuple[str, ...], extras: tuple[tuple[str, ...], ...],
+            moments: int) -> Layout:
+    network = DenseNetwork._described(1, batch, widths, activations, extras, moments)
+    places = [[(name, network._place(position, name)) for name in _NAMES] for position in range(len(activations))]
+    return Layout(network._counts.tobytes(), len(network._cells),
+                  tuple(tuple((name, slice(first, first + length)) for name, (first, length) in layer if length) for layer in places),
+                  tuple(network._place(position, "eta_scale")[0] for position in range(len(activations))))
+
+
+@lru_cache(maxsize=1)
+def _calls() -> tuple[Callable[..., int], ...]:
+    return tuple(quick(f"network_{name}") for name in ("own", "lend", "remember", "disown"))
+
+
+def _done(status: int) -> None:
+    if status:
+        raise MemoryError(explained(status)) if status == _NO_MEMORY else RuntimeError(explained(status))
+
+
+def _extras(layer: DenseGLE) -> tuple[str, ...]:
+    """What the layer has besides its weights, by the library's names."""
+    return tuple(name for name, has in (("tau_m", layer.tau_m is not None), ("tau_r", layer.tau_r is not None),
+                                        ("backward_weights", layer.backward_weights is not None),
+                                        ("plasticity", len(layer.plasticity)),
+                                        ("learns_time_constants", layer.time_state is not None)) if has)
+
+
+class _Room:
+    """Memory of the library by its number, freed when neither the network nor a view of it is left."""
+
+    __slots__ = ("number", "_free")
+
+    def __init__(self, number: int) -> None:
+        self.number, self._free = number, _calls()[3]
+
+    def __del__(self) -> None:
+        self._free(whole(self.number))
+
+
+class OwnedNetwork:
+    """The library's network that holds these layers, whose buffers are live views of it from then on."""
+
+    __slots__ = ("counts", "_cells", "_layers", "_owner", "_room", "_shape", "_shown")
+
+    counts: memoryview[int]
+
+    def __init__(self, owner: MultilayerGLE, layers: Sequence[DenseGLE], steps: tuple[int, int] = (0, 0), moments: int = 0) -> None:
+        kept = max(moments, *(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers))
+        self._owner, self._layers = ref(owner), tuple(layers)
+        self._shape = (layers[0].batch, (layers[0].inputs, *(layer.outputs for layer in layers)),
+                       tuple(layer.activation for layer in layers), tuple(map(_extras, layers)))
+        layout = _layout(*self._shape, kept)
+        counts, cells = array("Q", layout.counts), array("f", bytes(4 * layout.cells))
+        counts[STEPS], counts[ADAM_STEPS] = steps
+        room = memoryview(cells)
+        for position, (layer, parts, scale) in enumerate(zip(layers, layout.parts, layout.scales)):
+            cells[scale] = layer.eta_scale
+            given = dict(zip(_NAMES, _BUFFERS(layer)))
+            for name, place in parts:
+                if len(given[name]):
+                    room[place] = self._fitting(given[name], place, position, name)
+        self._own(counts, cells, layout)
+
+    def duplicate(self, owner: MultilayerGLE) -> OwnedNetwork:
+        """Memory of its own for `owner`, which goes on where this network is and whose layers are copies of this one's."""
+        other = OwnedNetwork.__new__(OwnedNetwork)
+        other._owner, other._layers, other._shape = ref(owner), owner._layers, self._shape
+        layout = _layout(*self._shape, self.counts[MOMENTS])
+        for layer, scale in zip(self._layers, layout.scales):
+            self._cells[scale] = layer.eta_scale
+        other._own(self.counts, self._cells, layout)
+        return other
+
+    def _own(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float], layout: Layout) -> None:
+        """Let the library copy these arrays into memory of its own."""
+        number = array("Q", (0,))
+        _done(_calls()[0](*lend(counts), *lend(cells), *lend(number)))
+        self._room = _Room(number[0])
+        self._show(layout)
+
+    def move_to(self, owner: MultilayerGLE) -> None:
+        """Belong to another network from now on, layers and all."""
+        self._owner = ref(owner)
+        for layer in self._layers:
+            layer.__dict__["_home"] = self._owner
+
+    def holds(self) -> bool:
+        """Whether every buffer of the layers lies here. Another owner may have taken them in, or a layer gained a part."""
+        return all(layer._lies_in_memory() for layer in self._layers) and all(
+            getattr(layer, name) is view for layer, views in zip(self._layers, self._shown) for name, view in views.items())
+
+    def remember(self, moments: int) -> None:
+        """Keep at least so many moments. Views taken before stay readable, and see nothing that is learned later."""
+        if self.counts[MOMENTS] >= moments:
+            return
+        former = array("Q", (0,))
+        _done(_calls()[2](whole(self._room.number), whole(moments), *lend(former)))
+        number, self._room.number = self._room.number, former[0]
+        self._room = _Room(number)
+        self._show(_layout(*self._shape, moments))
+
+    @staticmethod
+    def _fitting(values: Any, place: slice, position: int, name: str) -> memoryview[float]:  # noqa: ANN401 - any buffer
+        view, wanted = memoryview(values), place.stop - place.start
+        if view.format != "f" or len(view) != wanted:
+            raise ValueError(f"layers[{position}].{name} expects {wanted} FP32 values, received {len(view)} "
+                             f"of format {view.format!r}")
+        return view
+
+    def _show(self, layout: Layout) -> None:
+        """Lend the network's memory to its layers."""
+        found = array("Q", bytes(32))
+        _done(_calls()[1](whole(self._room.number), *lend(found)))
+        self.counts, self._cells = self._view(found[0], found[1], c_uint64, "Q"), self._view(found[2], found[3], c_float, "f")
+        # A view beyond the memory would be a fault that no test of numbers shows.
+        if self.counts[:STEPS].tobytes() + self.counts[MOMENTS:].tobytes() != (
+                layout.counts[:8 * STEPS] + layout.counts[8 * MOMENTS:]) or len(self._cells) != layout.cells:
+            raise RuntimeError("the library's network has another shape than its layers")
+        self._shown = [{name: self._cells[place] for name, place in parts} for parts in layout.parts]
+        for layer, views in zip(self._layers, self._shown):
+            layer._install_packed_views(views)
+            layer.__dict__["_home"] = self._owner
+
+    def _view(self, place: int, length: int, kind: type[Any], letter: str) -> memoryview[Any]:
+        lent = (kind * length).from_address(place)
+        # A view keeps its exporter, which keeps the room: the memory stays for as long as anybody can reach it.
+        lent.room = self._room
+        return memoryview(lent).cast("B").cast(letter)  # type: ignore[call-overload]  # one of the letters of a view

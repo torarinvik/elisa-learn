@@ -1,0 +1,38 @@
+# Moving to networks that the library owns
+
+What a Python program may have to change now that the library owns the
+algorithms and the memory. Each line says what is different and what to write
+instead.
+
+## Networks
+
+The memory of a CPU network belongs to the library. Its layers show live views of
+it. A `DenseGLE` that is in no network yet still has arrays of its own.
+
+| Before | Now |
+| --- | --- |
+| `layer.weights` and the other buffers of a network's layers were arrays | They are `memoryview`s of FP32 values. Write `array("f", layer.weights)` for a copy, also before `*` or `+`. |
+| `layer.weights = values` kept that very array | It copies the values into the network. To change them later, write to `layer.weights`, not to `values`. |
+| `layer.weights = values` of another size or type was refused by the next call | It is refused at once, and nothing changes. Give FP32 values of the same number; make a new `DenseGLE` for another shape. |
+| `layer.weights.append(...)`, `.pop()` and `del layer.velocity[:]` | A layer keeps its size. Write `layer.velocity = array("f")` to start a moment again from zero. |
+| `other.weights = layer.weights` let two layers share one buffer | It copies. Put the same layers into both networks with `MultilayerGLE(network.layers)`. |
+| `MultilayerGLE(network.layers[:1])`, or layers of several networks | Refused while those networks are there. Copy the layers first: `copy.deepcopy(layer)`. |
+| An array taken from a layer before it joined a network showed what the layer learned | It keeps the first values. Read `layer.weights` again after making the network. |
+| A buffer taken before the first step with momentum or Adam showed what was learned after it | It stays readable and keeps the values from before that step. Read `layer.weights` again. |
+| `velocity` and `second_moment` were kept for each layer apart | All layers of a network have them once one has. They are zero where nothing was learned. |
+
+Checkpoints and pickles from before can be read, and go on with the same numbers.
+
+## Experts
+
+| Before | Now |
+| --- | --- |
+| A router with `credit="traces"` | Refused: a mixture answers each row on its own. Leave out `credit`, or pass `"reverse"`. |
+| `backward(signals, over=0)` raised `ZeroDivisionError` | It raises `ValueError`. Leave out `over` for the mean over the rows, or pass the number of rows to divide by. |
+| Experts whose layers are a subclass of `DenseGLE` | Refused. Use `DenseGLE` layers, and do what the subclass did before `rows()` or after `step()`. |
+| One network in two places of a mixture | Refused. Give each place a network of its own, for example a `deepcopy`. |
+| `reward()` without `backward()` before it added up the rows | It takes their mean, as after `backward()`. For steps of the old size, multiply `eta` by the number of rows. |
+| `prepare_flat_routes(experts)` | Gone. Delete the call: the networks always lie side by side. |
+| `with retain_route_parameters(experts):` | Gone. Delete the line and keep its body: nothing is packed for a call. |
+| `split(..., seed=)` with a seed that is negative, beyond 64 bits or no whole number | It gives other random numbers than before. Seeds from 0 up to 2^64 give the same. |
+| `mixture.experts` was a list | It is a tuple. Use `split`, `remove` or a new `ExpertNetwork` to change the experts. |

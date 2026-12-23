@@ -256,7 +256,7 @@ class WorldModel(Estimator):
         """What so many plans are expected to lead to, given every plan's first action, then the second."""
         own, trainer = self._actor(), self._planner(rows)
         for layer, source in zip(trainer.network._layers, own.network._layers):
-            layer.soma[:], layer.rates[:] = source.soma * rows, source.rates * rows  # type: ignore  # own arrays alone
+            layer.soma[:], layer.rates[:] = array("f", source.soma) * rows, array("f", source.rates) * rows  # type: ignore  # own arrays alone
         features = self.observation_width
         size = steps * rows
         observed = self._pending(rows) + array("f", [MISSING]) * ((steps - 1) * rows * features)
