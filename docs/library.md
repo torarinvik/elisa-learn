@@ -98,7 +98,8 @@ that read their own outputs back, `_practise` learns from many examples in one
 call, `_practise_blocks` from many blocks of steps and `_practise_loop` from those
 of a network that reads its own outputs, until a flag cancels it, and
 `_follow` moves one network slowly toward another. `_practise_device` takes the
-blocks on a GPU that `elisa_learn_device_open` opened, each from rest.
+blocks on a GPU that `elisa_learn_device_open` opened, each from rest, and
+`elisa_learn_device_network_practise` on a copy that is there already.
 [`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
 contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
 complete program.

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "elisa_learn.h"
+#include "elisa_learn_credit.h"
 #include "elisa_learn_networks.h"
 
 enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, NETWORKS = 2, PROGRESS = 8 };
@@ -320,6 +321,43 @@ static void fits(void) {
     REQUIRE(elisa_learn_network_disown(other) == 0);
 }
 
+static int32_t practised(uint64_t copy, ElisaLearnCreditBlock *block, size_t steps, double *losses, uint64_t *rounds, uint32_t *cancelled) {
+    ElisaLearnCreditRule descent = {.eta = rule.eta};
+    ElisaLearnPractice practice = {.weight = 1};
+    return elisa_learn_device_network_practise(copy, &descent, block, &practice, NULL, 0, inputs, steps * BATCH * INPUTS, targets,
+                                               FRAMES * OUTPUTS, losses, 3, rounds, 1, message, sizeof message, cancelled);
+}
+
+/* Practice for an aim teaches the copy what it teaches the network here, and one that is given up or refused teaches nothing. */
+static void practises(void) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network);
+    const Lent host = lent(other);
+    ElisaLearnCreditRule descent = {.eta = rule.eta};
+    ElisaLearnPractice practice = {.weight = 1};
+    ElisaLearnCreditBlock block = {.dt = rule.dt, .tau_m = rule.tau_m, .tau_r = rule.tau_r, .steps = 7, .fresh = 1}, going = block;
+    double losses[3], expected[3];
+    uint64_t rounds = 0, wanted = 0;
+    uint32_t cancelled = 1;
+    REQUIRE(practised(0, &block, STEPS, losses, &rounds, NULL) == SHAPE);
+    REQUIRE(practised(copy, &block, STEPS - 1, losses, &rounds, NULL) == SHAPE);
+    going.fresh = 0;
+    REQUIRE(practised(copy, &going, STEPS, losses, &rounds, NULL) == SETTING);
+    REQUIRE(practised(copy, &block, STEPS, losses, &rounds, &cancelled) == CANCELLED && rounds == 0);
+    REQUIRE(furthest(lent(network).cells, host.cells, host.size) == 0 && lent(network).counts[2] == 0);
+    REQUIRE(practised(copy, &block, STEPS, losses, &rounds, NULL) == 0 && rounds == 3);
+    REQUIRE(elisa_learn_credit_practise_blocks(host.counts, LENGTH, host.cells, host.size, &descent, &block, &practice, NULL, 0, NULL, 0, inputs,
+                                               FRAMES * INPUTS, targets, FRAMES * OUTPUTS, expected, 3, &wanted, 1) == 0 && wanted == 3);
+    for (size_t round = 0; round < 3; round++) REQUIRE(fabs(losses[round] - expected[round]) < 1e-5);
+    REQUIRE(lent(network).counts[2] == 3 * STEPS && host.counts[2] == 3 * STEPS);
+    /* The two leave other activity behind their last step, of which the next practice reads nothing. */
+    const Lent learned = lent(network);
+    elisa_learn_network_rest(learned.counts, LENGTH, learned.cells, learned.size);
+    elisa_learn_network_rest(host.counts, LENGTH, host.cells, host.size);
+    REQUIRE(furthest(learned.cells, host.cells, host.size) < 1e-4);
+    close_both(copy, network);
+    REQUIRE(elisa_learn_network_disown(other) == 0);
+}
+
 /* Cells that the program changes reach the copy with `send`, and a network has one copy at a time. */
 static void is_written_to(void) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -363,6 +401,7 @@ int main(int count, char **values) {
     picks_examples(0);
     picks_examples(1);
     fits();
+    practises();
     is_written_to();
     elisa_learn_device_close(device);
     return 0;
