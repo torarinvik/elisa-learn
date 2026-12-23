@@ -84,6 +84,10 @@ test-native-devices:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_networks tests/training/device_networks.elisa
 	./build/test_device_networks $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_replay tests/training/device_replay.elisa
+	./build/test_device_replay $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_practice tests/training/device_practice.elisa
+	./build/test_device_practice $(BUILT_GPU)
 
 .PHONY: test-native-rows
 test-native-rows:

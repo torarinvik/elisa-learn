@@ -1,0 +1,62 @@
+"""
+Learning on a network's copy on a GPU from what a judge on the processor makes of its
+outputs, as `signal_practice.elisa` does it. The copy has one network, every block
+starts from rest, and no curvature divides the gradients.
+"""
+include "./device_learning.elisa"
+include "./signal_practice.elisa"
+
+extend DeviceNetworks:
+    private:
+        # Whether the copy can learn at the rule's rate from blocks of LENGTH steps that a judge looks at.
+        def judgeable(held: mutable DeviceNetwork&, network_rule: NetworkRule, length: usize, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable_blocks(held, message)
+            rates: f64[1] = [network_rule.eta]
+            network = network_of(held)
+            raise BlockError.Shape if length == 0 or length.u64() > 0xffffffff or (try count_of(network)) != 1
+            try followable(network, network_rule, BlockRules::plain(length, network_rule.dt), rates[:], message)
+            try suits(held, network, network_rule, message)
+
+        def judged_room(held: mutable DeviceNetwork&, length: usize) -> GpuRoom can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            GpuBlocks::room(learner_of(held), BlockRules::plain(length, 1.0), 1)
+
+        # What the blocks go through, from rest and with everything in place to be read or learned from. The copy is ahead of its
+        # network from now on.
+        def judged_work(held: mutable DeviceNetwork&, room: mutable GpuRoom&, network_rule: NetworkRule, length: usize, lessons: BlockLessons, seconds: mutable view[f64], message: mutable view[u8]) -> GpuWork can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            held.learning.progress[BlockProgress::Continues] <- 0
+            NetworkHandles::mark(held.network, true)
+            GpuBlocks::over(room, learner_of(held), network_rule, BlockRules::plain(length, network_rule.dt), lessons, 1, held.device, held.trainer, seconds, message)
+
+        def noted_work(held: mutable DeviceNetwork&, work: GpuWork, failed: bool) -> void can[Abort.Panic]:
+            held.report <- DeviceReport{failed: failed, seconds: work.seconds[0], phases: [0.0, 0.0, 0.0], passes: work.settled[0]}
+
+        # How many steps the lessons have, once they are whole.
+        def judged_steps(network: DenseNetwork, inputs: view[f32], targets: view[f32]) -> usize error[BlockError] can[Abort.Panic]:
+            steps = inputs.len / input_frame(network)
+            raise BlockError.Shape if steps == 0 or steps.u64() > 0xffffffff or inputs.len != steps * input_frame(network)
+            raise BlockError.Shape if targets.len == 0 or targets.len % (steps * network.counts[0].usize()) != 0
+            steps
+
+    public:
+        """
+        Go through all the lessons once for each of LOSSES, in blocks of LENGTH steps,
+        and bring the outputs nearer to GOAL, as `DenseLayer::practise_blocks_until` does
+        on the processor with blocks from rest. Answers how many rounds there were. Every
+        block takes one step at the rule's rate. The training ends as `Diverged` where a
+        block's loss is no number, before the step that it would have led to.
+        """
+        def practised(held: mutable DeviceNetwork&, network_rule: NetworkRule, length: usize, goal: DenseLayer::Goal, inputs: view[f32], targets: view[f32], patience: DenseLayer::DevicePatience, losses: mutable view[f64], message: mutable view[u8]) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            try judgeable(held, network_rule, length, message)
+            raise BlockError.Setting if not (patience.margin >= 0.0)
+            steps = try judged_steps(network_of(held), inputs, targets)
+            rates: f64[1] = [network_rule.eta]
+            seconds: mutable f64[2] = []
+            room: mutable GpuRoom = judged_room(held, length)
+            work = judged_work(held, &room, network_rule, length, BlockLessons{rates: rates[:], inputs: inputs, targets: targets}, seconds[:], message)
+            catch DenseLayer::practise_on(work, goal, steps, network_rule.eta, losses, patience):
+                rounds:
+                    noted_work(held, work, false)
+                    rounds
+                error reason:
+                    noted_work(held, work, reason == BlockError.Device)
+                    raise reason

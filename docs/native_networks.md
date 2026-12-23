@@ -188,3 +188,44 @@ fit's seed above the lowest 64, and `vectorized` for a fit on the processor.
 the contract, and
 [`device_fit_consumer.c`](../tests/interface/device_fit_consumer.c) a program that
 compares both devices and resumes a fit on each.
+
+## A network that stays on a GPU
+
+A network that the library owns can be lent to a device, where it runs and learns
+from call to call without being copied back and forth. An Elisa program lends an
+`OwnedNetwork` that it has handed to `NetworkHandles`:
+
+```elisa
+include "src/blocks/device_examples.elisa"
+
+def improved(network: u64, device: uintptr, rule: NetworkRule, blocks: BlockRule, lessons: BlockLessons, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    copy = try DeviceNetworks::lent(network, device, message)
+    defer block:
+        DeviceNetworks::released(copy)
+    can Cancellation with Uncancelled():
+        can BlockPauses with Unwatched():
+            try DeviceNetworks::trained(DeviceNetworks::lying_at(copy), rule, blocks, lessons, losses, message)
+    try DeviceNetworks::brought_back(DeviceNetworks::lying_at(copy), message)
+```
+
+`GpuLibrary::open` opens the device. The network's own cells stay as they were until
+`brought_back`, or until somebody asks for them by `NetworkHandles::current`.
+Whoever writes to them calls `sent`. The curvature and the calibrated boundary stay
+with the copy. What else a copy can do is spread over these files:
+
+| File | What the copy does |
+| --- | --- |
+| [`device_network.elisa`](../src/blocks/device_network.elisa) | runs chunks of steps, learning or not |
+| [`device_frames.elisa`](../src/blocks/device_frames.elisa) | keeps frames on the device to use them again |
+| [`device_learning.elisa`](../src/blocks/device_learning.elisa) | learns in blocks, or from sequences with a rate each |
+| [`device_examples.elisa`](../src/blocks/device_examples.elisa) | gathers sequences from examples by their numbers |
+| [`device_fitting.elisa`](../src/blocks/device_fitting.elisa) | takes a whole fit, scored and watched |
+| [`device_practice.elisa`](../src/blocks/device_practice.elisa) | brings its outputs nearer to any aim that the processor judges |
+| [`device_replay.elisa`](../src/prediction/device_replay.elisa) | learns to predict what actions lead to, from a history kept on the device |
+| [`copy_rollouts.elisa`](../src/reward/copy_rollouts.elisa) | acts in an environment and learns from the rewards |
+
+From C, `elisa_learn_device_network_open` answers a number for the copy, which the
+functions of the same prefix take. They cover the first five files;
+[`device_networks.elisa`](../src/interface/device_networks.elisa) is their contract, and
+[`device_network_consumer.c`](../tests/interface/device_network_consumer.c) a complete
+program.

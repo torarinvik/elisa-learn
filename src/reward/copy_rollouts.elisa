@@ -1,0 +1,56 @@
+"""
+Acting and learning from rollouts with a network's copy on a GPU, as `device_rollouts.elisa`
+does it. The record, the choices and what they were worth stay on the processor.
+"""
+include "./device_rollouts.elisa"
+include "../blocks/device_practice.elisa"
+
+extend DeviceNetworks:
+    private:
+        def rollout_refused(reason: BlockError) -> RolloutError:
+            match reason:
+                BlockError.Shape: RolloutError.Shape
+                BlockError.Setting: RolloutError.Setting
+                _: RolloutError.Device
+
+        def rollout_ready(held: mutable DeviceNetwork&, network_rule: NetworkRule, length: usize, message: mutable view[u8]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch judgeable(held, network_rule, length, message):
+                _: pass
+                error reason: raise rollout_refused(reason)
+
+        # What there is to learn from comes from the rollout itself.
+        def unread(rates: view[f64], cells: view[f32]) -> BlockLessons can[Abort.Panic]:
+            BlockLessons{rates: rates, inputs: cells[0:0], targets: cells[0:0]}
+
+    public:
+        # Learn PASSES times from the whole rollout, as `RolloutLearners::learn` does on the processor.
+        def learned_rollout(held: mutable DeviceNetwork&, network_rule: NetworkRule, learner: RolloutLearner, passes: u64, report: mutable view[f64], message: mutable view[u8]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try RolloutLearners::checked(learner)
+            raise RolloutError.Unstarted if learner.counts[RolloutCount::Frames] < 2
+            try rollout_ready(held, network_rule, learner.counts[RolloutCount::Frames].usize(), message)
+            rates: f64[1] = [network_rule.eta]
+            seconds: mutable f64[2] = []
+            room: mutable GpuRoom = judged_room(held, learner.counts[RolloutCount::Frames].usize())
+            work = judged_work(held, &room, network_rule, learner.counts[RolloutCount::Frames].usize(), unread(rates[:], learner.cells), seconds[:], message)
+            catch RolloutLearners::learn_there(work, learner, passes, report):
+                _: noted_work(held, work, false)
+                error reason:
+                    noted_work(held, work, reason == RolloutError.Device)
+                    raise reason
+
+        # Act in ENVIRONMENT for STEPS steps and learn from them, over and over, as `RolloutLearners::practise` does on the
+        # processor. Answers whether that went on to its end.
+        def practised_rollouts(held: mutable DeviceNetwork&, network_rule: NetworkRule, learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            raise RolloutError.Shape if steps >= 0xffffffff
+            try rollout_ready(held, network_rule, steps.usize() + 1, message)
+            rates: f64[1] = [network_rule.eta]
+            seconds: mutable f64[2] = []
+            room: mutable GpuRoom = judged_room(held, steps.usize() + 1)
+            work = judged_work(held, &room, network_rule, steps.usize() + 1, unread(rates[:], learner.cells), seconds[:], message)
+            catch RolloutLearners::practise_there(work, learner, environment, steps, passes, reports, completed):
+                whole:
+                    noted_work(held, work, false)
+                    whole
+                error reason:
+                    noted_work(held, work, reason == RolloutError.Device)
+                    raise reason

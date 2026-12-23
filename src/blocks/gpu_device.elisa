@@ -29,6 +29,22 @@ struct GpuRoom:
     held: darray[f32]
     settled: darray[u32]
 
+# How the targets of kept examples say what the last layer should have answered.
+enum KeptTargets:
+    # A row of all outputs for every sample and step.
+    Rows
+    # The action taken at every sample and step, counted from one, or 0 for none, and the so many features that it led to.
+    # The outputs are a group of features for each action, and only the group of the action taken learns.
+    Taken(features: u32)
+    # The features that the action led to, and its coefficients, or zeros for none. The outputs are a group of features for
+    # each coefficient, and their weighted sum learns.
+    Composed(features: u32)
+
+struct PickedExamples:
+    # Where the examples are, and which each sequence takes. No batches for lessons of the host's.
+    kept: Sequences::Kept
+    targets: KeptTargets
+
 struct GpuWork:
     device: uintptr
     trainer: uintptr
@@ -38,8 +54,8 @@ struct GpuWork:
     settings: BlockHost::Plan
     network_rule: NetworkRule
     lessons: BlockLessons
-    # The examples that the device gathers sequences from in place of the lessons, or none where no batches are named.
-    kept: Sequences::Kept
+    # What the device gathers sequences from in place of the lessons.
+    examples: PickedExamples
     networks: usize
     # Whether the device keeps the curvature.
     curves: bool
@@ -269,12 +285,20 @@ module GpuBlocks:
             sequence_run(work, frame(work, work.lessons.inputs, input_frame(work), stretch, inputs[:]), frame(work, work.lessons.targets, target_frame(work), stretch, targets[:]), shares, dampings[:], steps, eta, schedule, losses, outcome)
 
         def gathers(work: GpuWork) -> bool:
-            work.kept.batches.len > 0
+            work.examples.kept.batches.len > 0
+
+        # The backend's number for what the signals are.
+        def supervision(targets: KeptTargets) -> u32:
+            match targets:
+                KeptTargets.Rows: 1
+                KeptTargets.Taken(_): 2
+                KeptTargets.Composed(features): 2 + features
 
         # The examples of the last COUNT sequences.
         def last_batches(work: GpuWork, count: usize) -> view[u32] can[Abort.Panic]:
-            return work.kept.batches if not gathers(work)
-            work.kept.batches[work.kept.batches.len - count * batch(work).usize():work.kept.batches.len]
+            batches = work.examples.kept.batches
+            return batches if not gathers(work)
+            batches[batches.len - count * batch(work).usize():batches.len]
 
         # How many steps have to be copied together: what follows a stop, where there are several networks.
         def copied_steps(work: GpuWork, steps: usize) -> usize can[Abort.Panic]:
@@ -282,12 +306,15 @@ module GpuBlocks:
             work.networks * steps
 
         def sequence_run(work: GpuWork, inputs: view[f32], targets: view[f32], shares: view[f32], dampings: view[f32], steps: usize, eta: f64, schedule: Sequences::Schedule, losses: mutable view[f32], outcome: mutable Sequences::Outcome&) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            given: mutable Sequences::Given = Sequences::Given{inputs: inputs, signals: targets, shares: shares, ranges: work.ranges, dampings: dampings, kept: Sequences::Kept{..work.kept, batches: last_batches(work, shares.len)}}
+            given: mutable Sequences::Given = Sequences::Given{inputs: inputs, signals: targets, shares: shares, ranges: work.ranges, dampings: dampings, kept: Sequences::Kept{..work.examples.kept, batches: last_batches(work, shares.len)}}
             time: mutable Sequences::Time = Sequences::Time{dt: work.network_rule.dt.f32(), tau_m: work.network_rule.tau_m.f32(), tau_r: work.network_rule.tau_r.f32(), eta: eta.f32(), weight_keep: weight_keep(work, eta)}
             plan: mutable BlockHost::Plan = plan_of(work, credit_phases(work.rule) | (BlockPhases::STEP if descends(work.rule) else 0), false)
             asked: mutable Sequences::Schedule = schedule
             found: mutable Sequences::Found = Sequences::Found{losses: losses, outcome: outcome[0]}
-            succeeded = noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_sequences").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
+            succeeded =
+                match work.examples.targets:
+                    KeptTargets.Taken(features): noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_prediction_replay").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, u32, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], features, GpuLibrary::text_address(work.message), work.message.len))
+                    _: noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_sequences").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
             outcome[0] <- found.outcome
             succeeded
 
@@ -366,11 +393,15 @@ module GpuBlocks:
 
         # SECONDS counts those in calls to the device, and then the device's own.
         def over(room: mutable GpuRoom&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize, handle: uintptr, trainer: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> GpuWork can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, kept: no_examples(room.ranges[:]), networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
+            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, examples: no_examples(room.ranges[:]), networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
+
+        # The same work on sequences that the device gathers from EXAMPLES.
+        def picking(work: GpuWork, examples: PickedExamples) -> GpuWork:
+            GpuWork{..work, examples: examples, settings: BlockHost::Plan{..work.settings, supervised: supervision(examples.targets)}}
 
         # No examples, with an empty view of NUMBERS, which must outlive the work.
-        def no_examples(numbers: view[u32]) -> Sequences::Kept can[Abort.Panic]:
-            Sequences::Kept{inputs: 0, targets: 0, examples: 0, batches: numbers[0:0]}
+        def no_examples(numbers: view[u32]) -> PickedExamples can[Abort.Panic]:
+            PickedExamples{kept: Sequences::Kept{inputs: 0, targets: 0, examples: 0, batches: numbers[0:0]}, targets: KeptTargets.Rows}
 
         # What the device is told of every block that follows RULE.
         def settings_of(rule: BlockRule) -> BlockHost::Plan can[Abort.Panic]:

@@ -1,0 +1,229 @@
+"""
+Learning from a history that a GPU keeps: batches of its examples teach a successor
+predictor there what they teach it on the processor. The arguments are the
+device's name and the folder of its backend. Without them there is nothing to test.
+"""
+include "../../src/prediction/device_replay.elisa"
+include "../../src/prediction/successor_learner.elisa"
+include "std:elisacore_program.elisa"
+
+const Batch: usize = 3
+const Inputs: usize = 4
+const Hidden: usize = 10
+const Features: usize = 2
+const Actions: usize = 3
+const Coefficients: usize = 2
+const Steps: usize = 5
+const Examples: usize = 7
+const Batches: usize = 4
+const Near: f64 = 0.0001
+
+# Anything that a test runs into besides a wrong number.
+error Mishap:
+    Refused
+
+# How a history tells what its actions led to.
+const enum Telling of u32:
+    Dense = 0
+    Events = 1
+    Listed = 2
+
+# What a test teaches: a group of outputs for each coefficient or for each action, by Adam or by plain descent.
+struct Lesson:
+    composed: bool
+    adam: bool
+    telling: Telling
+
+struct Seen:
+    inputs: darray[f32]
+    actions: darray[u32]
+    features: darray[f32]
+    events: darray[u32]
+
+# Every step of every example. Now and then nobody sees what an action led to.
+def seen() -> Seen can[Abort.Panic, Memory.Allocate]:
+    Seen{inputs: scattered(Examples * Steps * Inputs, 7919), actions: [(index % (Actions + 1)).u32() for index in 0..<Examples * Steps], features: scattered(Examples * Steps * Features, 6007), events: [event_after((index % (Actions + 1)).u32(), index) for index in 0..<Examples * Steps]}
+
+# The second action leads to the first event alone.
+def event_after(action: u32, index: usize) -> u32:
+    0 if action == 0 else 1 if action == 2 else (index / 3 % Features).u32() + 1
+
+# Which events each action may lead to: both, the first, both.
+def offsets() -> darray[u64] can[Memory.Allocate]:
+    [(0 if action == 0 else 2 * action.u64() - (1 if action > 1 else 0)) for action in 0..=Actions]
+
+def allowed() -> darray[u32] can[Memory.Allocate]:
+    [2 if place == 1 or place == 4 else 1 for place in 0..<5]
+
+def scattered(count: usize, pace: usize) -> darray[f32] can[Memory.Allocate]:
+    [(((index * pace + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<count]
+
+def catalog(composed: bool) -> darray[f32] can[Memory.Allocate]:
+    [0.25 * (index + 1).f32() for index in 0..<(Actions * Coefficients if composed else 0)]
+
+def picks() -> darray[u32] can[Memory.Allocate]:
+    [((index * 5 + 2) % Examples).u32() for index in 0..<Batches * Batch]
+
+def pace(adam: bool) -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(0.01, Descent.Adam(0.9, 0.999, 0.00000001) if adam else Descent.Plain)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.1}
+
+def described(lesson: Lesson) -> darray[u64] error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    widths: u64[2] = [Inputs.u64(), Hidden.u64()]
+    counts: mutable darray[u64] = [0 for _ in 0..<DenseNetworks::counts(2)]
+    catch SuccessorLearning::describe(counts[:], Batch.u64(), widths[:], (Features * (Coefficients if lesson.composed else Actions)).u64(), 2 if lesson.adam else 0):
+        _: counts
+        error _: raise Mishap.Refused
+
+def cells(counts: view[u64]) -> usize error[Mishap] can[Abort.Panic]:
+    catch DenseNetworks::cells(counts):
+        size: size
+        error _: raise Mishap.Refused
+
+def predictor(lesson: Lesson) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    made: mutable OwnedNetwork =
+        counts: darray[u64] = try described(lesson)
+        DenseNetworks::holding(counts[:], try cells(counts[:]))
+    catch SuccessorLearning::begin(DenseNetworks::views(&made), 0.1, 5):
+        _: pass
+        error _: raise Mishap.Refused
+    move made
+
+# What BATCH takes from VALUES of so many WIDTH, a step of every sample after another.
+def gathered[Value](values: view[Value], batch: view[u32], width: usize) -> darray[Value] can[Abort.Panic, Memory.Allocate]:
+    [values[(batch[place / width % Batch].usize() * Steps + place / width / Batch) * width + place % width] for place in 0..<Steps * Batch * width]
+
+# What a batch teaches, told in one of three ways.
+def targets_of(telling: Telling, actions: view[u32], features: view[f32], events: view[u32], coefficients: view[f32], begins: view[u64], lists: view[u32]) -> DenseLayer::IndexedTargets:
+    dense = DenseLayer::IndexedTargets{actions: actions, events: events[0:0], features: features, catalog: coefficients, precision: features[0:0], event_offsets: begins[0:0], allowed_events: lists[0:0]}
+    match telling:
+        Telling.Dense: dense
+        Telling.Events: DenseLayer::IndexedTargets{..dense, events: events, features: features[0:0]}
+        Telling.Listed: DenseLayer::IndexedTargets{..dense, events: events, features: features[0:0], event_offsets: begins, allowed_events: lists}
+
+# Learn from the batches on the processor, one call each.
+def expected(network: DenseNetwork, lesson: Lesson, losses: mutable view[f64]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    history = seen()
+    coefficients = catalog(lesson.composed)
+    numbers = picks()
+    begins = offsets()
+    lists = allowed()
+    plan = SuccessorPlan{features: Features, actions: Actions, block: Steps, checkpoint: 0, start: true, reset: false, forward: false, passes: 1}
+    for index in 0..<Batches |losses|:
+        batch = numbers[index * Batch:(index + 1) * Batch]
+        inputs = gathered[f32](history.inputs[:], batch, Inputs)
+        actions = gathered[u32](history.actions[:], batch, 1)
+        features = gathered[f32](history.features[:], batch, Features)
+        events = gathered[u32](history.events[:], batch, 1)
+        targets = targets_of(lesson.telling, actions[:], features[:], events[:], coefficients[:], begins[:], lists[:])
+        losses[index] <-
+            catch SuccessorLearning::learn(network, pace(lesson.adam), plan, inputs[:], targets):
+                loss: loss
+                error _: raise Mishap.Refused
+
+def held(network: OwnedNetwork) -> u64 error[Mishap] can[Unsafe.PointerCast]:
+    catch NetworkHandles::held(move network):
+        number: number
+        error _: raise Mishap.Refused
+
+def outcomes(telling: Telling, history: Seen&, begins: view[u64], lists: view[u32]) -> Outcomes:
+    match telling:
+        Telling.Dense: Outcomes.Dense(history.features[:])
+        Telling.Events: Outcomes.Events(history.events[:])
+        Telling.Listed: Outcomes.Listed(history.events[:], begins, lists)
+
+def kept(device: uintptr, lesson: Lesson, message: mutable view[u8]) -> DeviceReplay error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    history = seen()
+    coefficients = catalog(lesson.composed)
+    begins = offsets()
+    lists = allowed()
+    catch DeviceReplays::kept(device, SuccessorForm{features: Features, actions: Actions, catalog: coefficients[:]}, SuccessorHistory{steps: Steps, inputs: history.inputs[:], actions: history.actions[:], outcomes: outcomes(lesson.telling, &history, begins[:], lists[:])}, message):
+        made: move made
+        error _: raise Mishap.Refused
+
+# Learn from the batches on the device, so many MOST in a call.
+def there(device: uintptr, network: u64, lesson: Lesson, most: usize, losses: mutable view[f64], message: mutable view[u8]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    copy =
+        catch DeviceNetworks::lent(network, device, message):
+            copy: copy
+            error _: raise Mishap.Refused
+    defer block:
+        DeviceNetworks::released(copy)
+    replay: mutable DeviceReplay = try kept(device, lesson, message)
+    defer block:
+        DeviceReplays::released(&replay)
+    numbers = picks()
+    can Cancellation with Uncancelled():
+        catch DeviceReplays::trained(DeviceNetworks::lying_at(copy), pace(lesson.adam), BlockRules::fastest(), &replay, numbers[:], most, losses, message):
+            _: pass
+            error _: raise Mishap.Refused
+    catch NetworkHandles::current(network):
+        _: pass
+        error _: raise Mishap.Refused
+
+def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+    left.len == right.len and all index in 0..<left.len where fabs(left[index].f64() - right[index].f64()) < Near
+
+# The parts that learning moves: all but the activity that the last step left, which the processor keeps in its own way.
+def alike(learned: DenseNetwork, wanted: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
+    all place in NetworkLayout::places(wanted.counts) where near(learned.cells[place.starts[NetworkPart::Weights]:place.starts[NetworkPart::Soma]], wanted.cells[place.starts[NetworkPart::Weights]:place.starts[NetworkPart::Soma]])
+
+# A network and its losses after the batches.
+struct Taught:
+    network: u64
+    losses: f64[Batches]
+
+def taught_here(lesson: Lesson) -> Taught error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable f64[Batches] = []
+    network = try held(try predictor(lesson))
+    try expected(DenseNetworks::views(NetworkHandles::network(network)), lesson, losses[:])
+    Taught{network: network, losses: losses}
+
+def taught_there(device: uintptr, lesson: Lesson, most: usize, message: mutable view[u8]) -> Taught error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    losses: mutable f64[Batches] = []
+    network = try held(try predictor(lesson))
+    try there(device, network, lesson, most, losses[:], message)
+    Taught{network: network, losses: losses}
+
+def let_go(network: u64) -> bool can[Memory.Release, Unsafe.PointerCast]:
+    catch NetworkHandles::release(network):
+        _: true
+        error _: false
+
+def teaches_the_same(device: uintptr, lesson: Lesson, most: usize, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    wanted = try taught_here(lesson)
+    found = try taught_there(device, lesson, most, message)
+    right =
+        learned = DenseNetworks::views(NetworkHandles::network(found.network))
+        alike(learned, DenseNetworks::views(NetworkHandles::network(wanted.network))) and learned.counts[2] == (Batches * Steps).u64() and learned.counts[3] == (Batches.u64() if lesson.adam else 0)
+    losses_right = all index in 0..<Batches where wanted.losses[index] > 0.0 and fabs(found.losses[index] - wanted.losses[index]) < Near
+    let_go(wanted.network) and let_go(found.network) and right and losses_right
+
+# The number of the first test that fails, or zero.
+def failing(device: uintptr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    return 1 if not try teaches_the_same(device, Lesson{composed: false, adam: false, telling: Telling.Dense}, 0, message)
+    return 2 if not try teaches_the_same(device, Lesson{composed: false, adam: true, telling: Telling.Events}, 3, message)
+    return 3 if not try teaches_the_same(device, Lesson{composed: true, adam: false, telling: Telling.Listed}, 0, message)
+    return 4 if not try teaches_the_same(device, Lesson{composed: true, adam: true, telling: Telling.Dense}, 1, message)
+    0
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch failing(device, message[:]):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])
