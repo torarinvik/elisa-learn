@@ -226,6 +226,12 @@ static void keeping(void) {
     REQUIRE(memcmp(cloud, weights, sizeof weights) == 0 && memcmp(cloud + 2, states, sizeof states) == 0);
     weights[0] = 0.5;
     REQUIRE(elisa_learn_particle_save(states, 4, weights, 2, SAVED) == FORMAT);
+
+    double situation[] = {1, 0.25, 0.75}, another[3];
+    REQUIRE(elisa_learn_situations_save(situation, 3, SAVED) == 0 && elisa_learn_situations_saved(SAVED, &count, 1) == 0 && count == 3);
+    REQUIRE(elisa_learn_situations_load(another, 3, SAVED) == 0 && memcmp(another, situation, sizeof situation) == 0);
+    situation[1] = -0.25;
+    REQUIRE(elisa_learn_situations_save(situation, 3, SAVED) == FORMAT && elisa_learn_situations_load(another, 2, SAVED) == FORMAT);
 }
 
 static void watching(void) {

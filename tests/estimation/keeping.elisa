@@ -77,9 +77,46 @@ def refused(cells: mutable view[f64]) -> void error[Failure] can[Abort.Panic, Me
         _: raise Failure.Case(6)
         error reason: try require(reason == CheckpointError.Format and cells[0] == 0.25, 7)
 
-def run() -> void error[Failure, TrackError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+# Two situations, where one of two actions swaps them and shows them the other way round.
+def model(swap: view[f64], chances: view[f64], outcomes: view[u64]) -> Situations::Model:
+    Situations::Model{transitions: swap, chances: chances, outcomes: outcomes}
+
+# The belief from the file sees through the same table as the one that never stopped. An impossible sight changes nothing.
+def situation_goes_on(belief: SituationBelief, model: Situations::Model) -> void error[Failure, SituationError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try BeliefCheckpoints::save_situation(belief, PATH)
+    cells: mutable darray[f64] = [0.0 for _ in 0..<try BeliefCheckpoints::situation_cells(PATH)]
+    again = SituationBelief{cells: cells[:]}
+    try BeliefCheckpoints::load_situation(again, PATH)
+    try require(same(again.cells, belief.cells) and belief.cells[0] == 1.0, 9)
+    try require((try Situations::observe(again, model, 1)) == (try Situations::observe(belief, model, 1)), 10)
+    try require(same(again.cells, belief.cells), 11)
+    try require(impossible(again, model) and same(again.cells, belief.cells), 12)
+
+def impossible(belief: SituationBelief, model: Situations::Model) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch Situations::observe(belief, model, 2):
+        _: false
+        error reason: reason == SituationError.Impossible
+
+def situations() -> void error[Failure, SituationError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    transitions: darray[f64] = [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
+    chances: darray[f64] = [0.75, 0.25, 0.25, 0.75, 0.5, 0.5, 0.0, 0.25, 0.75, 0.0]
+    outcomes: darray[u64] = [2, 3]
+    cells: mutable darray[f64] = [0.0, 0.0, 0.0]
+    belief = SituationBelief{cells: cells[:]}
+    seen = model(transitions[:], chances[:], outcomes[:])
+    _ =
+        prior: darray[f64] = [0.5, 0.5]
+        try Situations::begin(belief, prior[:])
+    _ = try Situations::observe(belief, seen, 0)
+    try require(belief.cells[1] == 0.75 and belief.cells[2] == 0.25, 13)
+    try Situations::advance(belief, seen, 1, 1, 1)
+    try require(belief.cells[1] == 0.25 and belief.cells[2] == 0.75, 14)
+    try situation_goes_on(belief, seen)
+
+def run() -> void error[Failure, TrackError, SituationError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     try tracks()
     try clouds()
+    try situations()
 
 def main() -> i32:
     catch run():

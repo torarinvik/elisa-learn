@@ -157,6 +157,19 @@ class CategoricalFilter(Estimator):
     def belief(self) -> Belief:
         return Belief(probabilities=tuple(self._belief))
 
+    def save(self, path: FilePath) -> None:
+        """Write what is believed now to `path`, replacing the file only once it is complete."""
+        cells = array("d", [_of(self._sights, self._action)]) + self._belief
+        settled(quick("situations_save")(*lend(cells), named(path)))
+
+    def restore(self, path: FilePath) -> None:
+        """Go on from what `save` wrote, with the same tables in the same order as the filter that wrote it."""
+        cells = room_for("situations", path)
+        settled(quick("situations_load")(*lend(cells), named(path)))
+        if len(cells) != 1 + len(self._prior) or cells[0] >= len(self._sights):
+            raise ValueError(f"the file is about {len(cells) - 1} situations or other tables than this filter's")
+        self._action, self._belief = tuple(self._sights)[int(cells[0])], cells[1:]
+
     def entropy(self) -> float:
         """How undecided the belief is, in nats."""
         return _cpu_backend().belief_entropy(self._belief)

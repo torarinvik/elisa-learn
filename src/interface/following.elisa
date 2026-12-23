@@ -15,6 +15,8 @@ changes and what can be seen: `transitions` holds one matrix after another and `
 one table for each number of `outcomes`. `moves` and `sights` name those of each step.
 Where nothing was seen, its table may be one of 0 outcomes.
 The belief ends as the one at the last step before anything later was seen.
+`elisa_learn_situations_save` writes the number of the table that says what can be seen
+next and then the belief, and `load` fills as many cells as `saved` answers.
 
 Nearly straight lines. A belief about n numbers is their mean and then their
 covariance, n + n n doubles. `elisa_learn_kalman_predict` moves it on by one step
@@ -239,6 +241,25 @@ module FollowingInterface:
                 error reason:
                     keeping(reason)
 
+        def save_situation(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::save_situation(SituationBelief{cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved_situation(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch BeliefCheckpoints::situation_cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load_situation(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::load_situation(SituationBelief{cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
     private:
         def follow(belief: mutable view[f64], model: Kalman::LinearModel, actions: view[f64], readings: view[f64], scores: mutable view[f64], parts: FilterRecord) -> i32 can[Abort.Panic, Memory.Allocate]:
             requires belief.len > model.transition.len and scores.len > 0
@@ -275,6 +296,9 @@ export fn elisa_learn_particle_walk(guesses: mutable view[f64], weights: mutable
 export fn elisa_learn_particle_weigh(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32], outcome: mutable view[f64]) -> i32 = FollowingInterface::weigh_guesses
 export fn elisa_learn_trust_combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 = FollowingInterface::combine
 export fn elisa_learn_belief_pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 = FollowingInterface::pool
+export fn elisa_learn_situations_save(cells: mutable view[f64], path: cstr) -> i32 = FollowingInterface::save_situation
+export fn elisa_learn_situations_saved(path: cstr, count: mutable view[u64]) -> i32 = FollowingInterface::saved_situation
+export fn elisa_learn_situations_load(cells: mutable view[f64], path: cstr) -> i32 = FollowingInterface::load_situation
 export fn elisa_learn_particle_save(states: mutable view[f64], weights: mutable view[f64], path: cstr) -> i32 = FollowingInterface::save_cloud
 export fn elisa_learn_particle_saved(path: cstr, count: mutable view[u64]) -> i32 = FollowingInterface::saved_cloud
 export fn elisa_learn_particle_load(cells: mutable view[f64], guesses: mutable view[u64], path: cstr) -> i32 = FollowingInterface::load_cloud

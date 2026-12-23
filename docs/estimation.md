@@ -224,14 +224,15 @@ See `tests/estimation/particles.elisa` for a two-dimensional model.
 
 ## Stop and go on
 
-`KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` and `ParticleWalk` write
-what they believe to a file with `save(path)`. A filter made with the same model
+`CategoricalFilter`, `KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` and
+`ParticleWalk` write what they believe to a file with `save(path)`. A filter made with the same model
 takes it up with `restore(path)`; a Kalman filter then also has every earlier step
 for `smooth()`. The matrices and functions of the model are not in the file, nor is
 what a `ParticleFilter` draws next. In Elisa and in C a file is the same:
 `BeliefCheckpoints` in
 [`belief_checkpoints.elisa`](../src/estimation/belief_checkpoints.elisa) saves a
-`StateTrack` or a cloud of guesses, and
+`StateTrack`, a cloud of guesses or a `SituationBelief`, which
+[`situation_filter.elisa`](../src/estimation/situation_filter.elisa) follows step by step, and
 [`keeping.elisa`](../tests/estimation/keeping.elisa) is a complete program.
 
 ## Find out how far to trust a number

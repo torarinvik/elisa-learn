@@ -309,7 +309,7 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling situations track watching) \
+	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling situation_filter situations track watching) \
 	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
 	src/interface/turns.elisa \

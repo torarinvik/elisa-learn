@@ -1,11 +1,12 @@
 """
-Checkpoints of what is believed: a track with all its steps, and a cloud of
-weighted guesses, in the format of `checkpoints/doubles.elisa`. How the state
+Checkpoints of what is believed: a track with all its steps, a cloud of
+weighted guesses and the shares of a few situations, in the format of `checkpoints/doubles.elisa`. How the state
 moves and is seen is the program's to say again.
 """
 include "../checkpoints/doubles.elisa"
 include "./track.elisa"
 include "./beliefs.elisa"
+include "./situation_filter.elisa"
 
 module BeliefCheckpoints:
     private:
@@ -14,6 +15,9 @@ module BeliefCheckpoints:
 
         def cloud_magic() -> sview:
             "ELCLOUD1"
+
+        def situation_magic() -> sview:
+            "ELSITUA1"
 
         def require(sound: bool) -> void error[CheckpointError]:
             raise CheckpointError.Format if not sound
@@ -79,3 +83,18 @@ module BeliefCheckpoints:
             try require(cloud_sound(numbers[1 + guesses:numbers.count], numbers[1:1 + guesses]))
             copied(numbers[1:numbers.count], cells)
             Beliefs::Particles{states: cells[guesses:cells.len], weights: cells[0:guesses]}
+
+        def save_situation(belief: SituationBelief, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(Situations::usable(belief))
+            try DoubleFiles::save(belief.cells, situation_magic(), path)
+
+        # How many cells the belief saved at PATH has.
+        def situation_cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::count(situation_magic(), path)
+
+        # Fill a belief of as many cells as were saved. A file that does not fit changes nothing.
+        def load_situation(belief: SituationBelief, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers: mutable darray[f64] = [0.0 for _ in belief.cells]
+            try DoubleFiles::load(numbers[:], situation_magic(), path)
+            try require(Situations::usable(SituationBelief{cells: numbers[:]}))
+            copied(numbers[:], belief.cells)
