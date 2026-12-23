@@ -156,6 +156,18 @@ class CapacityTests(unittest.TestCase):
         _, widths = self.learn(4, spread=1.0, good=0.01, grow=4)
         self.assertLessEqual(widths[-1], 8)
 
+    def test_growth_that_did_not_help_is_undone(self):
+        for width, grow in ((3, 8), (12, 4), (4, 4)):
+            with self.subTest(width=width, grow=grow):
+                generator = Random(1)
+                trainer = RowTrainer(MultilayerGLE.from_widths(8, (3, width, 1), seed=0))
+                capacity, widths = AdaptiveCapacity(trainer, grow=grow, idle=0.0, settle=5), [width]
+                while len(widths) < 3:
+                    trainer.rows(array("f", [generator.gauss(0, 1) for _ in range(24)]))
+                    if capacity.observe(1.0):
+                        widths.append(capacity.width)
+                self.assertEqual(widths, [width, width + grow, width])
+
     def test_bad_arguments_are_refused(self):
         trainer = SignalTrainer(network(2, 3, 1), dt=1.0, tau_m=1.0, tau_r=1.0)
         with self.assertRaisesRegex(ValueError, "hidden"):
