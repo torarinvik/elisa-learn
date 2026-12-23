@@ -69,6 +69,39 @@ static void released(Mixture *m) {
     free(m->cells);
 }
 
+/* Experts that differ in depth and width: the last one is a single linear layer. */
+static Mixture varied(uint64_t kept) {
+    const uint64_t scoring[] = {INPUTS, 3}, wide[] = {INPUTS, 12, OUTPUTS}, deep[] = {INPUTS, 6, 6, OUTPUTS},
+                   kinds[] = {1, 1, 0}, extras[] = {0, 0, 0};
+    const size_t sets[] = {elisa_learn_network_counts(2), elisa_learn_network_counts(3), elisa_learn_network_counts(1)};
+    Mixture m = {.router_length = elisa_learn_network_counts(1), .expert_length = sets[0] + sets[1] + sets[2]};
+    m.router = calloc(m.router_length, sizeof *m.router);
+    m.experts = calloc(m.expert_length, sizeof *m.experts);
+    uint64_t *second = m.experts + sets[0], *third = second + sets[1];
+    REQUIRE(elisa_learn_network_describe(m.router, m.router_length, ROWS, scoring, 2, &kinds[2], 1, extras, 1, 2) == 0);
+    REQUIRE(elisa_learn_network_describe(m.experts, sets[0], 1, wide, 3, &kinds[1], 2, extras, 2, 2) == 0);
+    REQUIRE(elisa_learn_network_describe(second, sets[1], 1, deep, 4, kinds, 3, extras, 3, 2) == 0);
+    const uint64_t straight[] = {INPUTS, OUTPUTS};
+    REQUIRE(elisa_learn_network_describe(third, sets[2], 1, straight, 2, &kinds[2], 1, extras, 1, 2) == 0);
+    const size_t sizes[] = {elisa_learn_network_cells(m.experts, sets[0]), elisa_learn_network_cells(second, sets[1]),
+                            elisa_learn_network_cells(third, sets[2])};
+    m.router_size = elisa_learn_network_cells(m.router, m.router_length);
+    m.expert_size = sizes[0] + sizes[1] + sizes[2];
+    m.router_cells = calloc(m.router_size, sizeof *m.router_cells);
+    m.expert_cells = calloc(m.expert_size, sizeof *m.expert_cells);
+    REQUIRE(elisa_learn_network_begin(m.router, m.router_length, m.router_cells, m.router_size, 1) == 0);
+    REQUIRE(elisa_learn_network_begin(m.experts, sets[0], m.expert_cells, sizes[0], 2) == 0);
+    REQUIRE(elisa_learn_network_begin(second, sets[1], m.expert_cells + sizes[0], sizes[1], 3) == 0);
+    REQUIRE(elisa_learn_network_begin(third, sets[2], m.expert_cells + sizes[0] + sizes[1], sizes[2], 4) == 0);
+    REQUIRE(elisa_learn_mixture_sizes(m.router, m.router_length, m.experts, m.expert_length - 1, kept, m.lengths, 3) == SHAPE);
+    REQUIRE(elisa_learn_mixture_sizes(m.router, m.router_length, m.experts, sets[0] + sets[1], kept, m.lengths, 3) == SHAPE);
+    REQUIRE(elisa_learn_mixture_sizes(m.router, m.router_length, m.experts, m.expert_length, kept, m.lengths, 3) == 0);
+    m.state = calloc(m.lengths[0], sizeof *m.state);
+    m.choices = calloc(m.lengths[1], sizeof *m.choices);
+    m.cells = calloc(m.lengths[2], sizeof *m.cells);
+    return m;
+}
+
 /* Take lessons FIRST up to LAST, and answer the last one's mean squared error. */
 static double taught(Mixture *m, int first, int last) {
     ElisaLearnMixtureStep step = {.eta = 0.01, .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
@@ -183,6 +216,12 @@ int main(int count, char **values) {
     REQUIRE(elisa_learn_mixture_load(WHOLE(resumed), values[1]) == FORMAT);
     released(&m);
     released(&resumed);
+
+    Mixture mixed = varied(2);
+    REQUIRE(elisa_learn_mixture_begin(WHOLE(mixed), 2, &rule, NULL, 0) == 0);
+    before = taught(&mixed, 0, 1);
+    REQUIRE(taught(&mixed, 1, LESSONS) < before / 20);
+    released(&mixed);
 
     double error = 0;
     REQUIRE(grown(&error) > 1 && error < 0.08);

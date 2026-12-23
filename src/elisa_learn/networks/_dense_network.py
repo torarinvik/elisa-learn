@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import os
 from array import array
 from ctypes import (
@@ -232,15 +231,17 @@ class NetworkArrays(Generic[Loss]):
         return network
 
     def _lent_counts(self) -> tuple[Any, int]:
-        address, length = self._counts.buffer_info()
-        return ctypes.cast(address, POINTER(c_uint64)), length
+        return _library_binding.lent(self._counts, c_uint64, "Q")
 
     def _lend(self, cells: int) -> None:
         # Where each part of a layer lies in the first network, once it has been asked for.
         self._places: dict[tuple[int, str], tuple[int, int]] = {}
-        self._cells = array("f", bytes(4 * cells))
-        address, _ = self._cells.buffer_info()
-        self._network = (*self._lent_counts(), ctypes.cast(address, POINTER(c_float)), cells)
+        self._keep_in(self._counts, array("f", bytes(4 * cells)))
+
+    def _keep_in(self, counts: array[int] | memoryview, cells: array[float] | memoryview) -> None:
+        """Keep the state in these arrays, or in parts of a team's, from now on."""
+        self._counts, self._cells = counts, cells
+        self._network = (*self._lent_counts(), *_library_binding.lent(cells, c_float, "f"))
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> Self:
@@ -369,7 +370,7 @@ class NetworkArrays(Generic[Loss]):
         kept = observed and restore_best
         arrays = FitArrays(networks, losses, losses[:] if validation else array("d"),
                            losses[:] if observed and observation.scored else array("d"), array("d", bytes(8 * len(rates))),
-                           self._counts[:] if kept else array("Q"), self._cells[:] if kept else array("f"))
+                           array("Q", self._counts if kept else ()), array("f", self._cells if kept else ()))
         held_inputs, held_targets = (array("f"), array("f")) if validation is None else validation
         plan = Plan(min_delta, chunk_steps, repeat, hold, abs(seed) % 2**64, patience, shuffle, reset_each_epoch, restore_best,
                     seed < 0, abs(seed) // 2**64)
@@ -473,6 +474,14 @@ class DensePopulation(NetworkArrays[tuple[float, ...]]):
 
     def __len__(self) -> int:
         return self._networks
+
+    @property
+    def _outputs(self) -> int:
+        return self.widths[-1]
+
+    def _like(self, members: Sequence[int], moments: int) -> DensePopulation:
+        """As many networks of this shape at rest, whose weights are zero until the library fills them in."""
+        return DensePopulation._described(len(members), 1, self.widths, self.activations, [()] * len(self.activations), moments)
 
     def part(self, network: int, layer: int, name: str) -> memoryview:
         """The live float32 values of a layer's part in one network, as `DenseNetwork.part` gives them."""

@@ -29,7 +29,8 @@ const module MixturePart:
     Count: usize = 4
 
 struct ExpertMixture:
-    # The router reads a batch of rows and scores every expert. The experts are a population.
+    # The router reads a batch of rows and scores every expert. The experts' cells follow each other, and their counts
+    # are one set that all of them share, or a set for each in turn where they differ in shape.
     router: DenseNetwork
     experts: DenseNetwork
     state: mutable view[f64]
@@ -75,10 +76,9 @@ struct MixtureShape:
     kept: usize
     inputs: usize
     outputs: usize
-    # How many layers each expert has, and how many numbers they say about one row.
-    depth: usize
+    # How many numbers the layers of the widest expert say about one row.
     width: usize
-    # How many weights and biases an expert has, and how many the router.
+    # How many weights and biases all the experts have, and how many the router.
     parameters: usize
     router_parameters: usize
     # How many numbers the router's layers say about one row.
@@ -100,15 +100,39 @@ module MixtureLayout:
         def rowwise(counts: view[u64]) -> bool can[Abort.Panic]:
             all layer in 0..<NetworkLayout::layers(counts) where NetworkLayout::extras(counts, layer) == 0
 
-        # The counts have to be those of networks.
+        # Whether one set of counts stands for every expert.
+        def alike(experts: view[u64]) -> bool can[Abort.Panic]:
+            experts.len == NetworkLayout::count(NetworkLayout::layers(experts))
+
+        # The set that begins at FIRST and those after it.
+        def one_set(experts: view[u64], first: usize) -> view[u64] can[Abort.Panic]:
+            experts[first:first + NetworkLayout::count(experts[first + 1].usize())]
+
+        # The counts have to be those of networks: the router's, and as many sets of experts as it scores, or one.
         def shape(router: view[u64], experts: view[u64], kept: usize) -> MixtureShape can[Abort.Panic]:
-            MixtureShape{rows: router[0].usize(), experts: NetworkLayout::width(router, NetworkLayout::layers(router)).usize(), kept: kept, inputs: NetworkLayout::width(router, 0).usize(), outputs: NetworkLayout::width(experts, NetworkLayout::layers(experts)).usize(), depth: NetworkLayout::layers(experts), width: layer_total(experts), parameters: parameter_total(experts), router_parameters: parameter_total(router), router_width: layer_total(router)}
+            widest, parameters =
+                while first < experts.len |first: usize = 0, widest: usize = 0, parameters: usize = 0| -> (widest, parameters):
+                    own = one_set(experts, first)
+                    widest <- max(widest, layer_total(own))
+                    parameters <- parameters + parameter_total(own)
+                    first <- first + own.len
+            scored = NetworkLayout::width(router, NetworkLayout::layers(router)).usize()
+            MixtureShape{rows: router[0].usize(), experts: scored, kept: kept, inputs: NetworkLayout::width(router, 0).usize(), outputs: NetworkLayout::width(experts, NetworkLayout::layers(experts)).usize(), width: widest, parameters: parameters * (scored if alike(experts) else 1), router_parameters: parameter_total(router), router_width: layer_total(router)}
 
         def fits(shape: MixtureShape, router: view[u64], experts: view[u64]) -> bool can[Abort.Panic]:
-            return false if:
-                shape.kept == 0 or shape.kept > shape.experts or NetworkLayout::width(experts, 0).usize() != shape.inputs
-                not rowwise(router) or not rowwise(experts)
+            return false if shape.kept == 0 or shape.kept > shape.experts or not rowwise(router)
+            return false if not experts_fit(shape, experts)
             shape.rows.f64() * shape.kept.f64() <= Largest and shape.rows.f64() * shape.experts.f64() <= Largest
+
+        # Whether every expert reads what the router reads and answers alike, and there are as many as it scores.
+        def experts_fit(shape: MixtureShape, experts: view[u64]) -> bool can[Abort.Panic]:
+            while first < experts.len |first: usize = 0, found: usize = 0| -> alike(experts) or found == shape.experts:
+                own = one_set(experts, first)
+                return false if:
+                    not rowwise(own) or own[4] != experts[4]
+                    NetworkLayout::width(own, 0).usize() != shape.inputs or NetworkLayout::width(own, NetworkLayout::layers(own)).usize() != shape.outputs
+                found <- found + 1
+                first <- first + own.len
 
         def choice_lengths(shape: MixtureShape) -> usize[MixtureChoice::Count]:
             places = shape.rows * shape.kept
@@ -121,7 +145,7 @@ module MixtureLayout:
             [
                 shape.experts, shape.rows * shape.inputs, shape.rows * shape.router_width, scores, scores,
                 places, places, places * shape.inputs, places * shape.outputs, places * shape.outputs, places * shape.width,
-                shape.router_parameters, shape.experts * shape.parameters
+                shape.router_parameters, shape.parameters
             ]
 
         def state_length(experts: usize) -> usize:

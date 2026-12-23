@@ -7,9 +7,10 @@ too.
 A router scores experts for each row of inputs, and only the best `kept` of them
 answer it, mixed by the softmax of their scores. Both are the caller's networks
 from `elisa_learn_networks.h` and stay usable as such. The router reads the rows
-of its batch and has one output for each expert. The experts are a population:
-their cells lie one after another behind one set of counts. No layer has time
-constants, feedback or marks of its own.
+of its batch and has one output for each expert. The experts' cells lie one after
+another. `expert_counts` is the one set of counts that they share as a population,
+or where they differ in depth or width, a set for each expert in turn. No layer has
+time constants, feedback or marks of its own.
 
 A mixture is three arrays, whose lengths `elisa_learn_mixture_sizes` writes: its
 state, choices and cells. The state alone is what `save` keeps; it holds, from

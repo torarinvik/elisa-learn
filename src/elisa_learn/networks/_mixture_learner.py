@@ -22,13 +22,14 @@ from typing import TYPE_CHECKING, Any, Final
 from .. import _library_binding
 from .._arguments import _thread_count
 from .._library_calls import choice, lend, quick
-from ._dense_network import NetworkError
+from ._dense_network import DensePopulation, NetworkError
+from ._dense_team import DenseTeam
 from ._rollout_learner import _seen
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Sequence
+    from collections.abc import Buffer, Iterable, Sequence
 
-    from ._dense_network import DenseNetwork, DensePopulation
+    from ._dense_network import DenseNetwork
 
 _COUNTS: Final = (POINTER(c_uint64), c_size_t)
 _CELLS: Final = (POINTER(c_float), c_size_t)
@@ -80,26 +81,30 @@ class MixtureLearner:
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     `router` is a `DenseNetwork` that scores every expert, and `experts` a
-    `DensePopulation` of networks that each answer rows as the mixture does.
-    The settings mean what they do in `ExpertNetwork`, which does the same
-    for a `MultilayerGLE` each and for experts of different kinds, and the
-    results are the same. A mixture answers as many rows at a time as the
+    `DensePopulation` of networks that each answer rows as the mixture does,
+    or several `DenseNetwork`s where they differ in depth or width, which then
+    live in the `DenseTeam` that `experts` becomes. The settings mean what
+    they do in `ExpertNetwork`, which does the same for a `MultilayerGLE`
+    each and for experts that are mixtures themselves, and the results are
+    the same. A mixture answers as many rows at a time as the
     router's batch, and moves its networks once in each lesson. The networks
     keep what their optimizer needs.
     """
 
-    def __init__(self, router: DenseNetwork, experts: DensePopulation, *, keep: int = 1, price: float = 0.0,
+    def __init__(self, router: DenseNetwork, experts: DensePopulation | DenseTeam | Iterable[DenseNetwork], *, keep: int = 1, price: float = 0.0,
                  costs: Sequence[float] | None = None, entropy: float = 0.0, seed: int = 0,
                  threads: int | None = None) -> None:
         if keep < 0 or not 0 <= seed < 2**32:
             raise ValueError("keep is not negative, and seed a nonnegative 32-bit integer")
+        if not isinstance(experts, (DensePopulation, DenseTeam)):
+            experts = DenseTeam(experts)
         self.router, self.experts, self.keep = router, experts, keep
         self._threads = _thread_count(threads)
         lengths = (c_uint64 * 3)()
         _checked(_functions()["sizes"](*router._lent_counts(), *experts._lent_counts(), keep, lengths, 3))
         self._state, self._choices = array("d", bytes(8 * lengths[0])), array("I", bytes(4 * lengths[1]))
         self._cells = array("f", bytes(4 * lengths[2]))
-        self._answers = router.batch * experts.widths[-1]
+        self._answers = router.batch * experts._outputs
         # The networks and the mixture, lent to every call.
         self._mixture = tuple(part for values in (router._counts, router._cells, experts._counts, experts._cells,
                                                   self._state, self._choices, self._cells) for part in lend(values))
@@ -111,12 +116,12 @@ class MixtureLearner:
     @property
     def usage(self) -> list[int]:
         """How many rows each expert has answered."""
-        return [int(rows) for rows in self._state[_USAGE:_USAGE + self.experts._networks]]
+        return [int(rows) for rows in self._state[_USAGE:_USAGE + len(self.experts)]]
 
     @property
     def chosen(self) -> list[list[int]]:
         """The experts that answered each of the latest rows, best first."""
-        first, kept = _CHOSEN * self.experts._networks + 1, self.keep
+        first, kept = _CHOSEN * len(self.experts) + 1, self.keep
         return [self._choices[place:place + kept].tolist() for place in range(first, first + self.router.batch * kept, kept)]
 
     def sleep(self, expert: int) -> None:
@@ -127,7 +132,7 @@ class MixtureLearner:
         self._wake(expert, 1)
 
     def _wake(self, expert: int, awake: int) -> None:
-        place = range(self.experts._networks)[expert]
+        place = range(len(self.experts))[expert]
         _checked(quick("mixture_wake")(*self._mixture, c_uint64(place), choice(awake)))
 
     def rows(self, inputs: Buffer, *, explore: bool = False) -> array[float]:

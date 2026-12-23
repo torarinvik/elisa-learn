@@ -25,14 +25,11 @@ struct MixtureRule:
 
 extend DenseNetworks:
     public:
-        # The layers of a population's networks in turn, and their models where any of them needs one.
-        def lent_population(network: DenseNetwork) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            one_by_one([lent(one) for one in try members(network)])
-
-        def one_by_one(networks: darray[(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel])]) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) can[Abort.Panic, Memory.Allocate]:
-            layers: darray[DenseLayer::LayerBuffers] = [layer for network in networks for layer in network.layers]
-            models: darray[DenseLayer::LayerModel] = [model for network in networks for model in network.models]
-            (layers, models)
+        # The layers of several networks in turn, and all their models where any layer needs one.
+        def lent_in_turn(networks: darray[DenseNetwork]) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) can[Abort.Panic, Memory.Allocate]:
+            layers: darray[DenseLayer::LayerBuffers] = [layer for network in networks for layer in lent_layers(network)]
+            return (layers, []) if all network in networks where all_plain(network.counts)
+            (layers, [described for network in networks for described in every_model(network)])
 
         def rule_fits(network: DenseNetwork, rule: NetworkRule) -> bool can[Abort.Panic]:
             rule_valid(network, rule)
@@ -43,6 +40,13 @@ extend DenseNetworks:
                 counted = adam_of(network, rule)
                 DenseLayer::AdamRule{..counted, first_step: 0}
             DenseLayer::step_team(layers, team, gradients, steps, rule.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam)
+
+    private:
+        def all_plain(counts: view[u64]) -> bool can[Abort.Panic]:
+            all layer in 0..<NetworkLayout::layers(counts) where plain(counts, layer)
+
+        def every_model(network: DenseNetwork) -> darray[DenseLayer::LayerModel] can[Abort.Panic, Memory.Allocate]:
+            [model(network, place, NetworkLayout::activation(network.counts, layer), 0.0) for layer, place in NetworkLayout::places(network.counts).enumerate()]
 
 module ExpertMixtures:
     private:
@@ -61,12 +65,23 @@ module ExpertMixtures:
             for place in 0..<values.len:
                 values[place] <- value
 
+        # The networks of a mixture's experts, each with the counts that it shares or has to itself.
+        def networks_of(experts: DenseNetwork) -> darray[DenseNetwork] can[Abort.Panic, Memory.Allocate]:
+            while cell < experts.cells.len |cell: usize = 0, first: usize = 0, found: darray[DenseNetwork] = []| -> found:
+                counts = experts.counts[first:first + NetworkLayout::count(experts.counts[first + 1].usize())]
+                cell <- |found|
+                    size = cells_of(counts)
+                    found <- found.push(DenseNetwork{counts: counts, cells: experts.cells[cell:cell + size]})
+                    cell + size
+                first <- first + counts.len if counts.len != experts.counts.len
+
         # The experts' layers in turn.
-        def lent_experts(mixture: ExpertMixture) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::lent_population(mixture.experts):
-                lent: lent
-                error reason:
-                    raise refused(reason)
+        def lent_experts(mixture: ExpertMixture) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) can[Abort.Panic, Memory.Allocate]:
+            DenseNetworks::lent_in_turn(networks_of(mixture.experts))
+
+        # Whether the router and every expert can learn by the rule.
+        def rule_fits(mixture: ExpertMixture, rule: NetworkRule) -> bool can[Abort.Panic, Memory.Allocate]:
+            DenseNetworks::rule_fits(mixture.router, rule) and (all network in networks_of(mixture.experts) where DenseNetworks::rule_fits(network, rule))
 
         def step_router(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             catch DenseNetworks::descend(mixture.router, rule, space(mixture, shape, MixtureSpace::RouterGradient), shape.rows):
@@ -106,8 +121,11 @@ module ExpertMixtures:
                 steps[expert] <- bounded_steps(taken)
             for expert, cost in MixtureLayout::part(mixture.state, MixturePart::Costs).enumerate() |costs: mutable view[f32] = space(mixture, shape, MixtureSpace::Costs)|:
                 costs[expert] <- cost.f32()
-            filled(choice(mixture, shape, MixtureChoice::Depths), shape.depth.u32())
-            filled(choice(mixture, shape, MixtureChoice::Widths), shape.width.u32())
+            for expert in 0..<shape.experts |first: usize = 0, depths: mutable view[u32] = choice(mixture, shape, MixtureChoice::Depths), widths: mutable view[u32] = choice(mixture, shape, MixtureChoice::Widths)|:
+                own = MixtureLayout::one_set(mixture.experts.counts, first)
+                depths[expert] <- NetworkLayout::layers(own).u32()
+                widths[expert] <- MixtureLayout::layer_total(own).u32()
+                first <- first + own.len if own.len != mixture.experts.counts.len
 
         # Choose every row's experts by the router's scores. False where too few are awake.
         def chosen(mixture: ExpertMixture, shape: MixtureShape, exploring: bool) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -131,7 +149,7 @@ module ExpertMixtures:
         # Let the chosen experts answer their rows, and mix what they said.
         def run_experts(mixture: ExpertMixture, shape: MixtureShape, threads: u32, inputs: view[f32], answers: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             route = Routing::made(routed(mixture, shape))
-            lent = try lent_experts(mixture)
+            lent = lent_experts(mixture)
             raise MixtureError.Shape if:
                 not Routing::gather(inputs, route.places, shape.kept, space(mixture, shape, MixtureSpace::OwnInputs))
                 not ExpertPasses::answer(lent.layers, lent.models, team(mixture, shape, threads), route, space(mixture, shape, MixtureSpace::OwnInputs), space(mixture, shape, MixtureSpace::OwnRates), space(mixture, shape, MixtureSpace::OwnAnswers), answers)
@@ -151,7 +169,7 @@ module ExpertMixtures:
         # Credit the experts for their own answers, and the router for how it mixed them.
         def teach_answers(mixture: ExpertMixture, shape: MixtureShape, threads: u32, signals: view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             _ =
-                lent = try lent_experts(mixture)
+                lent = lent_experts(mixture)
                 share = (1.0 / shape.rows.f64()).f32()
                 asked = space(mixture, shape, MixtureSpace::Asked)
                 offsets: darray[u64] = []
@@ -175,7 +193,7 @@ module ExpertMixtures:
 
         def step_experts(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             _ =
-                lent = try lent_experts(mixture)
+                lent = lent_experts(mixture)
                 raise MixtureError.Shape if not DenseNetworks::descend_team(mixture.experts, lent.layers, rule, team(mixture, shape, rule.threads), space(mixture, shape, MixtureSpace::Gradients), choice(mixture, shape, MixtureChoice::Steps))
             if rule.adam:
                 for expert in 0..<shape.experts |starts: view[u32] = choice(mixture, shape, MixtureChoice::Starts), steps: mutable view[f64] = MixtureLayout::part(mixture.state, MixturePart::Steps)|:
@@ -184,7 +202,7 @@ module ExpertMixtures:
     public:
         # The shape of a mixture of these networks, of which `kept` experts answer each row.
         def shaped(router: view[u64], experts: view[u64], kept: u64) -> MixtureShape error[MixtureError] can[Abort.Panic]:
-            raise MixtureError.Shape if cells_of(router) == 0 or cells_of(experts) == 0
+            raise MixtureError.Shape if cells_of(router) == 0 or all_cells(experts, 1) == 0
             shape = MixtureLayout::shape(router, experts, (kept if kept < 0xffffffff else 0xffffffff).usize())
             raise MixtureError.Shape if not MixtureLayout::fits(shape, router, experts)
             shape
@@ -261,7 +279,7 @@ module ExpertMixtures:
             shape = try checked(mixture)
             raise MixtureError.Unanswered if mixture.state[MixtureCell::Answered] == 0.0
             raise MixtureError.Shape if signals.len != shape.rows * shape.outputs or (rewards.len != 0 and rewards.len != shape.rows)
-            raise MixtureError.Setting if not DenseNetworks::rule_fits(mixture.router, rule) or not DenseNetworks::rule_fits(mixture.experts, rule) or (any reward in rewards where reward != reward)
+            raise MixtureError.Setting if not rule_fits(mixture, rule) or (any reward in rewards where reward != reward)
             mixture.state[MixtureCell::Answered] <- 0.0
             try teach_answers(mixture, shape, rule.threads, signals)
             if rewards.len != 0:
@@ -277,10 +295,23 @@ module ExpertMixtures:
                 size: size
                 error _: 0
 
+        # How many cells SHARING experts have by one set of counts, or all the experts by sets of their own, or nought where
+        # the counts are not whole sets.
+        def all_cells(experts: view[u64], sharing: usize) -> usize can[Abort.Panic]:
+            while first < experts.len |first: usize = 0, total: usize = 0| -> total:
+                return 0 if experts.len - first < 2 or experts[first + 1] > NetworkLayout::MostLayers or NetworkLayout::count(experts[first + 1].usize()) > experts.len - first
+                own = MixtureLayout::one_set(experts, first)
+                total <-
+                    size = cells_of(own)
+                    return 0 if size == 0
+                    return size * sharing if own.len == experts.len
+                    total + size
+                first <- first + own.len
+
         def holds(mixture: ExpertMixture, shape: MixtureShape) -> bool can[Abort.Panic]:
             return false if:
                 mixture.router.cells.len != cells_of(mixture.router.counts) or mixture.state.len != MixtureLayout::state_length(shape.experts)
-                mixture.experts.cells.len % shape.experts != 0 or mixture.experts.cells.len / shape.experts != cells_of(mixture.experts.counts)
+                mixture.experts.cells.len != all_cells(mixture.experts.counts, shape.experts)
             choices = MixtureLayout::choice_lengths(shape)
             cells = MixtureLayout::space_lengths(shape)
             mixture.choices.len == MixtureLayout::start(choices[:], MixtureChoice::Count) and mixture.cells.len == MixtureLayout::start(cells[:], MixtureSpace::Count)

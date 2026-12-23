@@ -4,6 +4,7 @@ import re
 import tempfile
 import unittest
 from array import array
+from collections.abc import Sequence
 from pathlib import Path
 from random import Random
 from typing import Any
@@ -14,6 +15,7 @@ from elisa_learn.networks import (
     CompetingMixture,
     DenseNetwork,
     DensePopulation,
+    DenseTeam,
     MixtureLearner,
     NetworkError,
     _competing_mixture,
@@ -30,6 +32,8 @@ KINDS = {
 }
 ROWS, INPUTS, OUTPUTS, EXPERTS = 6, 3, 2, 4
 WIDTHS, SCORING = (INPUTS, 7, OUTPUTS), (INPUTS, EXPERTS)
+# What experts that differ look like.
+DIFFERENT = ((INPUTS, 7, OUTPUTS), (INPUTS, OUTPUTS), (INPUTS, 4, 9, OUTPUTS))
 SHAPE, FORMAT, UNANSWERED, ASLEEP = 1, 7, 30, 50
 KINDS_OF_DESCENT: dict[str, dict[str, Any]] = {"sgd": {}, "momentum": {"momentum": 0.5}, "adam": {"optimizer": "adam"}}
 
@@ -66,10 +70,11 @@ class MixtureTest(unittest.TestCase):
                               DensePopulation(EXPERTS, 1, WIDTHS, ("tanh", "linear"), seed=2, optimizer=optimizer),
                               seed=4, **settings)
 
-    def twin(self, mixture: MixtureLearner, experts: int, **settings: Any) -> ExpertNetwork:
+    def twin(self, mixture: MixtureLearner, experts: int, *, widths: Sequence[Sequence[int]] = (), **settings: Any) -> ExpertNetwork:
         """An ExpertNetwork, and the same weights in the mixture."""
-        team = ExpertNetwork([MultilayerGLE.from_widths(1, WIDTHS, activation="tanh", output_activation="linear", seed=place)
-                              for place in range(experts)],
+        shapes = widths or [WIDTHS] * experts
+        team = ExpertNetwork([MultilayerGLE.from_widths(1, shape, activation="tanh", output_activation="linear", seed=place)
+                              for place, shape in enumerate(shapes)],
                              MultilayerGLE.from_widths(ROWS, (INPUTS, experts), output_activation="linear", seed=1), seed=4,
                              weight_decay=0.01, **settings)
         for own, other in self.weights(mixture, team):
@@ -80,7 +85,8 @@ class MixtureTest(unittest.TestCase):
     def weights(mixture: MixtureLearner, team: ExpertNetwork) -> list[tuple[memoryview, Any]]:
         networks = [(mixture.router, 0, team.router.network),
                     *((mixture.experts, place, expert.network) for place, expert in enumerate(team.experts))]
-        return [(owner._part(place, position, name), getattr(layer, name)) for owner, place, network in networks
+        return [((owner.part(position, name) if owner is mixture.router else owner.part(place, position, name)),
+                 getattr(layer, name)) for owner, place, network in networks
                 for position, layer in enumerate(network.layers) for name in ("weights", "bias")]
 
     @staticmethod
@@ -112,6 +118,58 @@ class MixtureTest(unittest.TestCase):
                         mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01,
                                       **self.momentum(settings))
                     self.assert_alike(mixture, team)
+
+    def test_experts_may_differ_in_depth_and_width(self) -> None:
+        for optimizer, settings in KINDS_OF_DESCENT.items():
+            for keep in (1, 2, len(DIFFERENT)):
+                with self.subTest(optimizer=optimizer, keep=keep):
+                    aims: dict[str, Any] = {"keep": keep, "price": 0.1, "entropy": 0.02}
+                    costs = [sum(before * after for before, after in zip(shape, shape[1:])) for shape in DIFFERENT]
+                    mixture = MixtureLearner(DenseNetwork(ROWS, (INPUTS, len(DIFFERENT)), ("linear",), optimizer=optimizer),
+                                             self.differing(optimizer), costs=[cost / max(costs) for cost in costs], seed=4,
+                                             **aims)
+                    team = self.twin(mixture, len(DIFFERENT), widths=DIFFERENT, **aims, **settings)
+                    for lesson in range(20):
+                        inputs, signals, rewards = self.normal(ROWS * INPUTS), self.normal(ROWS * OUTPUTS), self.normal(ROWS)
+                        self.assertEqual(mixture.rows(inputs, explore=True).tolist(), list(team.rows(inputs, explore=True)))
+                        self.assertEqual((mixture.chosen, mixture.usage), (team.chosen, team.usage))
+                        team.learn(0.02, signals, rewards=rewards)
+                        mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01, **self.momentum(settings))
+                    self.assert_alike(mixture, team)
+
+    def differing(self, optimizer: str) -> list[DenseNetwork]:
+        return [DenseNetwork(1, shape, ("tanh",) * (len(shape) - 2) + ("linear",), seed=place, optimizer=optimizer)
+                for place, shape in enumerate(DIFFERENT)]
+
+    def test_a_team_keeps_its_networks(self) -> None:
+        networks = self.differing("adam")
+        inputs = self.normal(INPUTS)
+        before = [list(network.predict(inputs, tau_m=1.0, tau_r=1.0, dt=1.0).cast("B").cast("f")) for network in networks]
+        team = DenseTeam(networks)
+        self.assertEqual((len(team), list(team), team[1]), (len(DIFFERENT), networks, networks[1]))
+        self.assertEqual(before, [list(network.predict(inputs, tau_m=1.0, tau_r=1.0, dt=1.0).cast("B").cast("f"))
+                                  for network in networks])
+        networks[2].part(0, "weights")[0] = 7.0
+        self.assertEqual(team.part(2, 0, "weights")[0], 7.0)
+        networks[1].save(self.folder / "one")
+        again = DenseNetwork.load(self.folder / "one")
+        self.assertEqual((again.widths, again.part(0, "weights")), (networks[1].widths, networks[1].part(0, "weights")))
+        for wrong in ([], [networks[0], networks[0]]):
+            with self.assertRaisesRegex(ValueError, "each of them once"):
+                DenseTeam(wrong)
+
+    def test_competing_experts_of_different_shapes_are_copied_and_taken_out(self) -> None:
+        mixture = MixtureLearner(DenseNetwork(ROWS, (INPUTS, len(DIFFERENT)), ("linear",)), self.differing("sgd"))
+        for expert in range(len(DIFFERENT)):
+            mixture.experts[expert].part(0, "bias")[0] = expert + 1.0
+        growing = CompetingMixture(mixture, candidates=1, most=5)
+        growing._follow(3, 1)
+        self.assertEqual([one.widths for one in growing.mixture.experts], [*DIFFERENT, DIFFERENT[1]])
+        growing._follow(2, 0)
+        self.assertEqual([one.widths for one in growing.mixture.experts], [*DIFFERENT[1:], DIFFERENT[1]])
+        self.assertEqual([one.part(0, "bias")[0] for one in growing.mixture.experts], [2.0, 3.0, 2.0])
+        first, copy = growing.mixture.experts[0], growing.mixture.experts[2]
+        self.assertNotEqual(first.part(0, "weights"), copy.part(0, "weights"))
 
     def test_competing_mixtures_grow_as_specialising_experts_do(self) -> None:
         for optimizer, settings in KINDS_OF_DESCENT.items():

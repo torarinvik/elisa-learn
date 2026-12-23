@@ -7,7 +7,7 @@ from ctypes import Structure, byref, c_double, c_uint64
 from typing import TYPE_CHECKING, Any, Final
 
 from .._library_calls import lend, quick
-from ._dense_network import DenseNetwork, DensePopulation
+from ._dense_network import DenseNetwork
 from ._mixture_learner import MixtureLearner, _checked
 from ._rollout_learner import _seen
 
@@ -80,9 +80,7 @@ class CompetingMixture:
         plain = [()] * len(router.activations)
         new = MixtureLearner(
             DenseNetwork._described(1, router.batch, (*router.widths[:-1], len(members)), router.activations, plain, moments),
-            DensePopulation._described(len(members), 1, experts.widths, experts.activations,
-                                       [()] * len(experts.activations), moments),
-            keep=min(self._candidates or len(members), len(members)), threads=old._threads)
+            experts._like(members, moments), keep=min(self._candidates or len(members), len(members)), threads=old._threads)
         _checked(quick("mixture_regroup")(*old._mixture, *new._mixture, c_uint64(new.keep), *lend(array("I", members)),
                                           c_double(self._nudge), c_uint64(self._seed)))
         return new

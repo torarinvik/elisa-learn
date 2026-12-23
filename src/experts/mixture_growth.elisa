@@ -33,12 +33,11 @@ extend DenseNetworks:
                     pick_moments(part(source, places[layer], NetworkPart::Velocity), part(copy, place, NetworkPart::Velocity), outputs, inputs)
                     pick_moments(part(source, places[layer], NetworkPart::SecondMoment), part(copy, place, NetworkPart::SecondMoment), outputs, inputs)
 
-        # Give COPY the listed networks of a population, in that order.
-        def with_members(source: DenseNetwork, copy: DenseNetwork, members: view[u32], size: usize) -> void can[Abort.Panic]:
+        # Give COPY all that a network of the same shape is.
+        def copy_whole(source: DenseNetwork, copy: DenseNetwork) -> void can[Abort.Panic]:
             copy.counts[2] <- source.counts[2]
             copy.counts[3] <- source.counts[3]
-            for place, number in members.enumerate():
-                copied(member(source, size, number.usize()).cells, member(copy, size, place).cells)
+            copied(source.cells, copy.cells)
 
         # Make a network differ a little from what it is, SHARE of the size of each layer's weights.
         def nudged(network: DenseNetwork, share: f64, state: KeptRandom::KeptState) -> void can[Abort.Panic, Memory.Allocate]:
@@ -69,7 +68,7 @@ extend ExpertMixtures:
         def compete(mixture: ExpertMixture, rule: NetworkRule, specialists: mutable view[f64], inputs: view[f32], targets: view[f32]) -> Competition error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             shape = try checked(mixture)
             raise MixtureError.Shape if targets.len != shape.rows * shape.outputs or not Specialists::follows(specialists, shape.experts)
-            raise MixtureError.Setting if not DenseNetworks::rule_fits(mixture.router, rule) or not DenseNetworks::rule_fits(mixture.experts, rule)
+            raise MixtureError.Setting if not rule_fits(mixture, rule)
             won: mutable darray[f32] = [0.0 for _ in 0..<2 * shape.experts]
             takings = Rivalry::Takings{rows: won[0:shape.experts], misses: won[shape.experts:2 * shape.experts]}
             loss = try shared_out(mixture, shape, rule.threads, specialists[SpecialistCell::Spread], inputs, targets, takings)
@@ -86,15 +85,15 @@ extend ExpertMixtures:
             try regroupable(source, target, kept, members)
             raise MixtureError.Setting if not finite(nudge)
             DenseNetworks::with_outputs(source.router, target.router, members)
-            DenseNetworks::with_members(source.experts, target.experts, members, cells_of(source.experts.counts))
             remember(source, target, kept, members)
             _ =
                 cells: mutable darray[f64] = [0.0 for _ in 0..<KeptRandom::Cells]
                 KeptRandom::begin(KeptRandom::lent(cells[:]), seed)
-                size = cells_of(target.experts.counts)
-                for place in 0..<members.len:
+                sources = networks_of(source.experts)
+                for place, copy in networks_of(target.experts).enumerate():
+                    DenseNetworks::copy_whole(sources[members[place].usize()], copy)
                     if copied_before(members, place):
-                        DenseNetworks::nudged(DenseNetwork{counts: target.experts.counts, cells: target.experts.cells[place * size:(place + 1) * size]}, nudge, KeptRandom::lent(cells[:]))
+                        DenseNetworks::nudged(copy, nudge, KeptRandom::lent(cells[:]))
 
     private:
         # Let the experts answer, and say what each one missed by and gets of every row.
@@ -111,20 +110,24 @@ extend ExpertMixtures:
             get Specialists::follow(specialists, takings, shape.rows, shape.outputs, loss) else raise MixtureError.Shape
 
         # Whether TARGET has room for the listed experts of SOURCE, and enough of them would be awake.
-        def regroupable(source: ExpertMixture, target: ExpertMixture, kept: u64, members: view[u32]) -> void error[MixtureError] can[Abort.Panic]:
+        def regroupable(source: ExpertMixture, target: ExpertMixture, kept: u64, members: view[u32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             _ =
                 shape = try checked(source)
                 raise MixtureError.Shape if any number in members where number.usize() >= shape.experts
                 larger = try shaped(target.router.counts, target.experts.counts, kept)
                 raise MixtureError.Shape if:
                     larger.experts != members.len or not holds(target, larger) or not DenseNetworks::differ_at_the_end(source.router.counts, target.router.counts)
-                    not DenseNetworks::differ_at_the_end(source.experts.counts, target.experts.counts) or larger.outputs != shape.outputs
+                    larger.outputs != shape.outputs or not same_members(networks_of(source.experts), networks_of(target.experts), members)
             awake = MixtureLayout::part(source.state, MixturePart::Awake)
             raise MixtureError.Asleep if (total + (1 if copied_before(members, place) or awake[number.usize()] != 0.0 else 0) for place, number in members.enumerate() with total: usize = 0) < kept.usize()
 
+        # Whether each of COPIES has the shape of the expert that it is to be.
+        def same_members(experts: darray[DenseNetwork], copies: darray[DenseNetwork], members: view[u32]) -> bool can[Abort.Panic]:
+            all place in 0..<members.len where DenseNetworks::differ_at_the_end(experts[members[place].usize()].counts, copies[place].counts)
+
         # Every place's signals are already shared out, so each expert's gradient is the mean over the rows.
         def teach_experts(mixture: ExpertMixture, shape: MixtureShape, threads: u32) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            lent = try lent_experts(mixture)
+            lent = lent_experts(mixture)
             offsets: darray[u64] = []
             raise MixtureError.Shape if not ExpertPasses::reverse(lent.layers, lent.models, team(mixture, shape, threads), space(mixture, shape, MixtureSpace::OwnRates), grouped(mixture, shape), (1.0 / shape.rows.f64()).f32(), space(mixture, shape, MixtureSpace::Gradients), offsets[:])
 
