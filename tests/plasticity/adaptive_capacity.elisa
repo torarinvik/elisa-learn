@@ -1,0 +1,152 @@
+"""A hidden layer that finds how many neurons it needs, alone and with a trainer, and goes on after a reload."""
+include "../../src/dense.elisa"
+include "../../src/plasticity/capacity_checkpoint.elisa"
+
+module CapacityTests:
+    private:
+        const Rows: usize = 32
+        const Eta: f64 = 0.01
+
+        def path() -> cstr:
+            "build/capacity_checkpoint".cast[cstr]
+
+        def rule(good: f64, grow: usize, idle: f64, settle: f64) -> CapacityRule:
+            CapacityRule{good: good, least: 1, most: 64, grow: grow, idle: idle, gain: 0.1, settle: settle}
+
+        def made(rows: usize, width: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: width, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+            try DenseNetworks::made(rows.u64(), 2, layers[:], learning(), 5)
+
+        def learning() -> Descent:
+            Descent.Adam(0.9, 0.999, 0.00000001)
+
+        def drawn(count: usize, seed: u32) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            values: mutable darray[f32] = [0.0 for _ in 0..<count]
+            _ = for place in 0..<count |state: u32 = seed, values| -> state:
+                state <- state * 1664525 + 1013904223
+                values[place] <- (state >> 16).f32() / 32768.0 - 1.0
+            values
+
+        def trained(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            nothing: darray[f32] = []
+            try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(Eta, learning()), nothing[:])
+
+        def shown(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true})
+
+        # One step toward the product of the two inputs. Answers the mean squared error before it.
+        def lesson(trainer: mutable SignalTrainer&, network: DenseNetwork, number: u32) -> f32 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            missed: darray[f32] = |trainer|
+                inputs = drawn(2 * Rows, number * 7919 + 1)
+                try shown(trainer, network, inputs[:])
+                [2.0 * inputs[2 * row] * inputs[2 * row + 1] - answer for row, answer in SignalTrainers::answers(trainer, network).enumerate()]
+            try SignalTrainers::learn(trainer, network, missed[:], Eta)
+            (sum + miss * miss for miss in missed with sum: f32 = 0.0) / Rows.f32()
+
+        def width(network: mutable OwnedNetwork&) -> u64 can[Abort.Panic]:
+            NetworkLayout::width(network.counts[:], 1)
+
+        def kept(capacity: LayerCapacity&) -> LayerCapacity error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try CapacityCheckpoints::save(capacity, path())
+            try CapacityCheckpoints::load(path())
+
+        struct Course:
+            width: u64
+            changes: u32
+            error_left: f32
+
+        # Learn from START neurons on. With RELOADS the capacity comes from a file before anything changed, and again later.
+        def learned(start: u64, wanted: CapacityRule, reloads: bool) -> Course error[NetworkError, SignalError, CapacityError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            network: mutable OwnedNetwork = try made(Rows, start)
+            trainer: mutable SignalTrainer = try trained(DenseNetworks::views(&network))
+            capacity: mutable LayerCapacity = try LayerCapacities::begin(DenseNetworks::views(&network), 0, wanted, 3)
+            for number in 0..<2500 |network, trainer, capacity, changes: u32 = 0, missed: f32 = 0.0| -> Course{width: width(&network), changes: changes, error_left: missed}:
+                missed <- try lesson(&trainer, DenseNetworks::views(&network), number.u32())
+                capacity <- try kept(&capacity) if reloads and (number == 1 or number == 1000)
+                changes <- changes + (1 if (try LayerCapacities::follow(&capacity, &trainer, &network, [missed][:])) else 0)
+
+        def grows() -> bool error[NetworkError, SignalError, CapacityError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            course = try learned(1, rule(0.002, 8, 0.02, 100.0), false)
+            again = try learned(1, rule(0.002, 8, 0.02, 100.0), true)
+            course.width > 2 and course.changes > 0 and course.error_left < 0.02 and course.width == again.width and course.changes == again.changes and course.error_left == again.error_left
+
+        def shrinks() -> bool error[NetworkError, SignalError, CapacityError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            course = try learned(40, rule(0.02, 8, 0.3, 100.0), false)
+            course.width < 30 and course.changes > 0 and course.error_left < 0.02
+
+        # An error that stays as it is gets new neurons once, which are taken out again.
+        def undoes() -> bool error[NetworkError, CapacityError] can[Abort.Panic, Memory.Allocate]:
+            network: mutable OwnedNetwork = try made(1, 4)
+            capacity: mutable LayerCapacity = try LayerCapacities::begin(DenseNetworks::views(&network), 0, rule(0.0, 3, 0.0, 5.0), 1)
+            for number in 0..<60 |network, capacity, seen: darray[u64] = []| -> seen.count == 2 and seen[0] == 7 and seen[1] == 4:
+                rates = drawn(8 * width(&network).usize(), number.u32())
+                seen <- seen.push(width(&network)) if try LayerCapacities::observe(&capacity, &network, rates[:], [1.0.f32()][:])
+
+        # A layer's rates lie after those of the layers below it, for all rows.
+        def reads_its_layer() -> bool error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            network: mutable OwnedNetwork = try made(Rows, 4)
+            trainer: mutable SignalTrainer = try trained(DenseNetworks::views(&network))
+            try shown(&trainer, DenseNetworks::views(&network), drawn(2 * Rows, 8)[:])
+            answers = SignalTrainers::answers(&trainer, DenseNetworks::views(&network))
+            last = SignalTrainers::layer_rates(&trainer, DenseNetworks::views(&network), 1)
+            first = SignalTrainers::layer_rates(&trainer, DenseNetworks::views(&network), 0)
+            first.len == 4 * Rows and last.len == answers.len and not any place, answer in answers.enumerate() where answer != last[place]
+
+        def begin_refused(network: DenseNetwork, layer: usize, wanted: CapacityRule, reason: CapacityError) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch LayerCapacities::begin(network, layer, wanted, 0):
+                _: false
+                error found: found == reason
+
+        # A file cannot name a layer or a number of neurons that there is no room for.
+        def restored_refused(cells: view[f64], layer: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch LayerCapacities::restored(cells, layer, 0):
+                _: false
+                error found: found == CapacityError.Setting
+
+        def wrong_numbers_refused(capacity: LayerCapacity&) -> bool can[Abort.Panic, Memory.Allocate]:
+            cells: mutable darray[f64] = capacity.cells.clone()
+            return false if not restored_refused(cells[:], 0xffffffffffffffff) or not restored_refused(cells[0:cells.count - 2], 0)
+            cells[CapacityCell::Most] <- 1000.0
+            restored_refused(cells[:], 0)
+
+        def follow_refused(capacity: mutable LayerCapacity&, trainer: mutable SignalTrainer&, network: mutable OwnedNetwork&) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch LayerCapacities::follow(capacity, trainer, network, [1.0.f32()][:]):
+                _: false
+                error found: found == CapacityError.Unrun
+
+        def other_width_refused(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch LayerCapacities::observe(capacity, network, drawn(12, 1)[:], [1.0.f32()][:]):
+                _: false
+                error found: found == CapacityError.Shape
+
+        def refuses() -> bool error[NetworkError, SignalError, CapacityError] can[Abort.Panic, Memory.Allocate]:
+            network: mutable OwnedNetwork = try made(Rows, 4)
+            other: mutable OwnedNetwork = try made(Rows, 6)
+            right = rule(0.0, 3, 0.0, 5.0)
+            return false if not begin_refused(DenseNetworks::views(&network), 1, right, CapacityError.Shape) or not begin_refused(DenseNetworks::views(&network), 0, CapacityRule{..right, least: 65}, CapacityError.Setting)
+            capacity: mutable LayerCapacity = try LayerCapacities::begin(DenseNetworks::views(&network), 0, right, 1)
+            trainer: mutable SignalTrainer = try trained(DenseNetworks::views(&network))
+            wrong_numbers_refused(&capacity) and follow_refused(&capacity, &trainer, &network) and other_width_refused(&capacity, &other)
+
+        def held(number: i32) -> bool error[NetworkError, SignalError, CapacityError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try grows()
+                2: try shrinks()
+                3: try undoes()
+                4: try reads_its_layer()
+                _: try refuses()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch held(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<6:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    CapacityTests::run()

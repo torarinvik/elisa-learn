@@ -3,11 +3,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "elisa_learn_credit.h"
 #include "elisa_learn_networks.h"
 
 enum { INPUTS = 3, NEURONS = 2, BATCH = 4, PARAMETERS = (INPUTS + 1) * NEURONS, COUNTS = 9 };
 enum { STEPS = 20, ROWS = STEPS * BATCH, CANDIDATES = 4, PLASTIC = 8 };
-enum { SHAPE = 1, SETTING = 11 };
+enum { SHAPE = 1, FORMAT = 7, SETTING = 11, OWN_SETTING = 40 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -77,7 +78,43 @@ static void timed(const uint64_t *counts) {
                                        rates, ROWS * NEURONS, signals, ROWS, decays, NEURONS) == SHAPE);
 }
 
-int main(void) {
+/* The library remembers the same itself, and goes on from a file as if it had never stopped. */
+static void remembered(const uint64_t *counts, const char *path) {
+    const float candidates[CANDIDATES] = {0.0f, 0.5f, 0.8f, 0.95f}, impossible[CANDIDATES] = {2.0f};
+    const uint64_t widths[1] = {NEURONS};
+    float rates[ROWS * NEURONS], signals[ROWS * NEURONS], decays[NEURONS], own[NEURONS];
+    double explained[2 * NEURONS * CANDIDATES] = {0};
+    uint64_t reach = 0;
+    uint32_t state = 9;
+    REQUIRE(elisa_learn_reach_open(NEURONS, impossible, CANDIDATES, 0.9, &reach, 1) == OWN_SETTING);
+    REQUIRE(elisa_learn_reach_open(NEURONS, candidates, CANDIDATES, 1.0, &reach, 1) == OWN_SETTING);
+    REQUIRE(elisa_learn_reach_open(0, candidates, CANDIDATES, 0.9, &reach, 1) == SHAPE && reach == 0);
+    REQUIRE(elisa_learn_reach_open(NEURONS, candidates, CANDIDATES, 0.9, &reach, 1) == 0 && elisa_learn_reach_neurons(reach) == NEURONS);
+    for (int block = 0; block < 12; ++block) {
+        for (int place = 0; place < ROWS * NEURONS; ++place) {
+            rates[place] = drawn(&state);
+            signals[place] = drawn(&state);
+        }
+        REQUIRE(elisa_learn_neurons_decays(counts, COUNTS, candidates, CANDIDATES, explained, 2 * NEURONS * CANDIDATES,
+                                           0.9, rates, ROWS * NEURONS, signals, ROWS * NEURONS, decays, NEURONS) == 0);
+        REQUIRE(elisa_learn_reach_choose(reach, widths, 1, BATCH, rates, ROWS * NEURONS, signals, ROWS * NEURONS, own, NEURONS) == 0);
+        for (int neuron = 0; neuron < NEURONS; ++neuron) REQUIRE(own[neuron] == decays[neuron]);
+        if (block == 5) {
+            uint64_t kept = 0;
+            REQUIRE(elisa_learn_reach_save(reach, path) == 0 && elisa_learn_reach_load(path, &kept, 1) == 0);
+            REQUIRE(elisa_learn_reach_close(reach) == 0);
+            reach = kept;
+        }
+    }
+    REQUIRE(elisa_learn_reach_choose(reach, widths, 1, BATCH, rates, ROWS, signals, ROWS * NEURONS, own, NEURONS) == SHAPE);
+    REQUIRE(elisa_learn_reach_choose(reach, widths, 1, BATCH, rates, ROWS * NEURONS, signals, ROWS * NEURONS, own, 1) == SHAPE);
+    FILE *file = fopen(path, "r+b");
+    REQUIRE(file != NULL && fputc('X', file) == 'X' && fclose(file) == 0);
+    REQUIRE(elisa_learn_reach_load(path, &reach, 1) == FORMAT);
+    REQUIRE(elisa_learn_reach_close(reach) == 0 && elisa_learn_reach_close(0) == 0);
+}
+
+int main(int count, char **arguments) {
     const uint64_t widths[2] = {INPUTS, NEURONS}, activations[1] = {0}, extras[1] = {PLASTIC};
     uint64_t counts[COUNTS];
     size_t size;
@@ -89,6 +126,8 @@ int main(void) {
     REQUIRE(cells != NULL && elisa_learn_network_begin(counts, COUNTS, cells, size, 1) == 0);
     weighed(counts, cells, size);
     timed(counts);
+    REQUIRE(count == 2);
+    remembered(counts, arguments[1]);
     free(cells);
     puts("neurons: ok");
     return 0;

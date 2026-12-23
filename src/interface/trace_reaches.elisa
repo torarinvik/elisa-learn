@@ -1,0 +1,70 @@
+"""
+Finding how slowly the traces of each neuron should fade, as part of
+`elisa_learn_credit.elisa`. The library owns what it remembers, for which a program holds
+a number that `open` or `load` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_reach_open` begins to choose among the decays `candidates`, each from 0 to 1,
+for so many `neurons`; of the earlier blocks `kept`, from 0 and below 1, remains after each
+one. `choose` takes in a block that has gone forward and back: `rates` and `signals` hold
+what every neuron did and what was asked of it, each layer's for all steps after those of
+the layer below, `widths` how many neurons each layer has, and a step has `rows`. `decays`
+receives each neuron's best, the first layer's first, as `elisa_learn_credit_trace` takes
+them. `neurons` answers for how many it chooses. `save` keeps it in a file, and what `load`
+opens goes on as if it had never stopped.
+
+Status 40 says that a setting is outside its range.
+"""
+include "./owned_learners.elisa"
+include "../plasticity/neuron_checkpoints.elisa"
+
+module TraceReachInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 40
+
+        def refused(reason: SignalError) -> i32:
+            Setting if reason == SignalError.Setting else Shape
+
+    public:
+        def open(neurons: u64, candidates: view[f32], kept: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch TraceReaches::for_neurons(neurons.usize(), candidates, kept):
+                reach: return OwnedLearners::keep[TraceReach](move reach, handle)
+                error reason: refused(reason)
+
+        def neurons(reach: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if reach == 0
+            TraceReaches::neurons(Handles::at[TraceReach](reach)).u64()
+
+        def choose(reach: u64, widths: view[u64], rows: u64, rates: view[f32], signals: view[f32], decays: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if reach == 0 or decays.len.u64() != neurons(reach)
+            catch TraceReaches::choose(Handles::at[TraceReach](reach), widths, rows.usize(), rates, signals):
+                best:
+                    for place, decay in best.enumerate() |decays|:
+                        decays[place] <- decay
+                    Success
+                error reason:
+                    refused(reason)
+
+        def save(reach: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if reach == 0
+            catch ReachCheckpoints::save(Handles::at[TraceReach](reach), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch ReachCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[TraceReach](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(reach: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[TraceReach](reach)
+
+export fn elisa_learn_reach_open(neurons: u64, candidates: view[f32], kept: f64, handle: mutable view[u64]) -> i32 = TraceReachInterface::open
+export fn elisa_learn_reach_neurons(reach: u64) -> u64 = TraceReachInterface::neurons
+export fn elisa_learn_reach_choose(reach: u64, widths: view[u64], rows: u64, rates: view[f32], signals: view[f32], decays: mutable view[f32]) -> i32 = TraceReachInterface::choose
+export fn elisa_learn_reach_save(reach: u64, path: cstr) -> i32 = TraceReachInterface::save
+export fn elisa_learn_reach_load(path: cstr, handle: mutable view[u64]) -> i32 = TraceReachInterface::load
+export fn elisa_learn_reach_close(reach: u64) -> i32 = TraceReachInterface::close

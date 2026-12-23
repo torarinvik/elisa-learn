@@ -71,6 +71,30 @@ class TimescaleTests(unittest.TestCase):
         self.assertEqual(now, 0.0)
         self.assertGreaterEqual(later, 0.5)
 
+    def test_saved_timescales_go_on_as_if_they_had_never_stopped(self) -> None:
+        generator = Random(6)
+        trainer = SignalTrainer(network(1, 2), **INSTANT, credit="traces")
+        timescales = TraceTimescales(trainer)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "timescales")
+            for block in range(6):
+                inputs, asked = self.block(generator)
+                trainer.forward(inputs)
+                trainer.backward(asked)
+                if block == 3:
+                    timescales.save(path)
+                    again = TraceTimescales.load(path, trainer)
+                timescales.update()
+                chosen = trainer.trace_decays
+                if block >= 3:
+                    again.update()
+                    self.assertEqual(trainer.trace_decays, chosen)
+            with self.assertRaisesRegex(ValueError, "neurons"):
+                TraceTimescales.load(path, SignalTrainer(network(1, 3), **INSTANT, credit="traces"))
+        for settings in ({"memory": 1.0}, {"decays": ()}, {"decays": [1.5]}, {"decays": [float("nan")]}):
+            with self.subTest(settings), self.assertRaisesRegex(ValueError, "decays in"):
+                TraceTimescales(trainer, **settings)
+
     def test_each_neuron_fades_by_its_own(self) -> None:
         inputs, asked = self.block(Random(3))
         found = []

@@ -6,13 +6,17 @@ from array import array
 from typing import TYPE_CHECKING
 
 from .._credit._buffers import zeros
+from .._handles import Handle, done
 from .._layers import _cpu_backend
+from .._library_calls import lend, quick, real, sizing, whole
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from typing_extensions import Self
+
     from .._credit._signal_trainer import SignalTrainer
-    from .._types import Floats, LentRecord
+    from .._types import FilePath, Floats, LentRecord
 
 
 class NeuronPlasticity:
@@ -68,25 +72,45 @@ class TraceTimescales:
 
     def __init__(self, trainer: SignalTrainer, *, decays: Iterable[float] = (0.0, 0.5, 0.75, 0.9, 0.95, 0.99),
                  memory: float = 0.95) -> None:
+        self._on(trainer)
+        candidates = array("f", decays)
+        try:
+            self._handle = Handle("reach", whole(trainer._neurons), *lend(candidates), real(memory))
+        except ValueError as error:
+            raise ValueError("TraceTimescales needs decays in [0, 1] and a memory in [0, 1)") from error
+
+    def _on(self, trainer: SignalTrainer) -> None:
         if trainer._credit != "traces":
             raise ValueError("TraceTimescales needs a trainer with credit='traces'")
-        self._trainer, self._candidates, self._memory = trainer, array("f", decays), memory
-        if not len(self._candidates) or not all(0.0 <= decay <= 1.0 for decay in self._candidates):
-            raise ValueError("decays must be in [0, 1]")
-        if not 0.0 <= memory < 1.0:
-            raise ValueError("memory must be in [0, 1)")
+        self._trainer = trainer
         trainer.keeps_signals = True
-        room = bytes(8 * trainer._neurons * len(self._candidates))
-        self._explained: LentRecord = {"products": array("d", room), "squares": array("d", room)}
-        self._widths = array("Q", [layer.outputs for layer in trainer.network._layers])
+
+    @classmethod
+    def load(cls, path: FilePath, trainer: SignalTrainer) -> Self:
+        """The timescales that a file holds, for a trainer of a network with as many neurons. The trainer keeps its decays itself."""
+        timescales = cls.__new__(cls)
+        timescales._on(trainer)
+        timescales._handle = Handle.load("reach", path)
+        if sizing("reach_neurons")(timescales._handle.number) != trainer._neurons:
+            raise ValueError("the file is of timescales for another number of neurons")
+        return timescales
+
+    def save(self, path: FilePath) -> None:
+        """Keep what was found out so far in a file, for load()."""
+        self._handle.save(path)
 
     def update(self) -> None:
         """Take in the trainer's latest block, and choose every neuron's decay."""
-        trainer, decays = self._trainer, zeros(sum(self._widths))
+        trainer = self._trainer
         # These refuse unless a block has gone forward and backward.
         trainer.rates(0)
         trainer.layer_signals(0)
-        if not _cpu_backend().choose_decays(trainer._rates, trainer._asked, self._widths, trainer._shape[1],
-                                            self._candidates, self._explained, self._memory, decays):
-            raise ValueError("the network's layers must keep the shape they had when TraceTimescales began")
+        assert trainer._rates is not None  # rates() has refused
+        decays = zeros(trainer._neurons)
+        widths = array("Q", [layer.outputs for layer in trainer.network._layers])
+        try:
+            done(quick("reach_choose")(self._handle.number, *lend(widths), whole(trainer._shape[1]), *lend(trainer._rates),
+                                       *lend(trainer._asked), *lend(decays)))
+        except ValueError as error:
+            raise ValueError("the network's layers must keep the shape they had when TraceTimescales began") from error
         trainer.trace_decays = decays
