@@ -39,8 +39,7 @@ module Planning:
             return false if discounts.len == 0 or totals.len == 0 or rule.width == 0 or trust.len == 0 or models.len != trust.len
             for model in models:
                 return false if not fits(model, discounts.len, totals.len, rule.width)
-            for step in 0..<discounts.len:
-                discounts[step] <- pow(rule.gamma, step.f64())
+            discounts[:] <- [pow(rule.gamma, step.f64()) for step in 0..<discounts.len]
             score_candidates(models, trust, rule, discounts, totals)
             true
 

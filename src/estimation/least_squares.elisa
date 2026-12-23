@@ -26,8 +26,7 @@ module LeastSquares:
             requires work.len == work_needed(design.len / columns, columns) and cutoff >= 0.0
             rows: usize = design.len / columns
             _ = |work|
-                for place, value in design.enumerate() |work|:
-                    work[place] <- value
+                work[0:design.len] <- design
             solve_prepared(rows, columns, targets, cutoff, solution, work)
 
     private:
@@ -38,8 +37,8 @@ module LeastSquares:
                 # Rotations preserve the sum of squares. Noise this small is never orthogonal.
                 negligible: f64 = |work|
                     design_size: usize = rows * columns
-                    for place in design_size..<work.len |work|:
-                        work[place] <- 1.0 if (place - design_size) % (columns + 1) == 0 else 0.0
+                    work[design_size:work.len] <- [1.0 if (place - design_size) % (columns + 1) == 0 else 0.0
+                                                   for place in design_size..<work.len]
                     for value in work[:design_size] |total: f64 = 0.0| -> total * Precision * Precision:
                         total <- total + value * value
                 for sweep in 0..<MostSweeps |turning: bool = true, work| -> turning:
@@ -83,8 +82,7 @@ module LeastSquares:
         # Adds, for every singular direction above the cutoff, its share of the solution.
         def project(work: view[f64], targets: view[f64], rows: usize, columns: usize, cutoff: f64, solution: mutable view[f64]) -> i64:
             outputs: usize = solution.len / columns
-            for place in 0..<solution.len |solution|:
-                solution[place] <- 0.0
+            solution[:] <- [0.0 for _ in solution]
             largest: f64 = for column in 0..<columns |most: f64 = 0.0| -> most:
                 size: f64 = column_product(work, rows, columns, column, column)
                 most <- size if size > most else most

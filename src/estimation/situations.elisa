@@ -43,8 +43,7 @@ module Situations:
             later: mutable darray[f64] = [0.0 for _ in belief]
             work: mutable darray[f64] = [0.0 for _ in belief]
             raise SituationError.Impossible if not Beliefs::smooth(now[:], sensors, places[:], steps.seen, rows, later[:], work[:])
-            for place, share in now.enumerate():
-                belief[place] <- share
+            belief[0:now.len] <- now
 
     private:
         const MostTables: usize = 65535

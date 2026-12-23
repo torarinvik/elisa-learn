@@ -89,8 +89,8 @@ module SquareRootRidge:
             result: f64 = for row in 0..<design.len |offset: mutable usize = 0, total: f64 = 0.0, design| -> total:
                 weight = design[row] / upper[offset]
                 design[row] <- weight
-                for column in row + 1..<design.len:
-                    design[column] <- design[column] - upper[offset + (column - row)] * weight
+                design[row + 1:design.len] <-
+                    [design[column] - upper[offset + (column - row)] * weight for column in row + 1..<design.len]
                 total <- total + weight * weight
                 offset <- offset + (design.len - row)
             raise RidgeError.Nonfinite if not (result < 1.0 / 0.0)
@@ -146,10 +146,8 @@ module SquareRootRidge:
             raise RidgeError.Nonfinite if not finite(targets)
             _ = |upper, targets|
                 scale = 1.0 / sqrt(shares.f64())
-                for index, value in upper.enumerate() |upper|:
-                    upper[index] <- value * scale
-                for index, value in targets.enumerate() |targets|:
-                    targets[index] <- value * scale
+                upper[:] <- [value * scale for value in upper]
+                targets[:] <- [value * scale for value in targets]
             try validate(upper, width)
 
         # Triangularize stacked factors in place. The right targets are
@@ -173,8 +171,8 @@ module SquareRootRidge:
                         # The prefix before this tile is zero in every incoming row.
                         start = offset
                         for row in 0..<count |offset, features|:
-                            for column in 0..<remaining:
-                                features[row * remaining + column] <- 0.0 if column < row else right[offset + (column - row)]
+                            features[row * remaining:(row + 1) * remaining] <-
+                                [0.0 if column < row else right[offset + (column - row)] for column in 0..<remaining]
                             offset <- offset + (remaining - row)
                         try append_rows(upper[start:], targets[first * outputs:], remaining, outputs, features[0:count * remaining], responses[first * outputs:(first + count) * outputs])
                     first <- first + count
@@ -237,8 +235,8 @@ module SquareRootRidge:
                             start = action.usize() * groups
                             catalog[start:start + groups]
                         for group, coefficient in coefficients.enumerate() |design|:
-                            for column, value in point.enumerate() |design|:
-                                design[group * point.len + column] <- coefficient * value
+                            design[group * point.len:(group + 1) * point.len] <-
+                                [coefficient * value for value in point]
                         for output in 0..<outputs |means|:
                             baseline = readout(coefficients, rates, outputs, output)
                             correction: f64 =
@@ -298,6 +296,6 @@ module SquareRootRidge:
                     sign: f64 = -1.0 if panel[row * rows + row] < 0.0 else 1.0
                     for column in row..<width |upper|:
                         upper[offset + (column - row)] <- sign * panel[column * rows + row]
-                    for output in 0..<outputs |targets|:
-                        targets[row * outputs + output] <- sign * panel[(width + output) * rows + row]
+                    targets[row * outputs:(row + 1) * outputs] <-
+                        [sign * panel[(width + output) * rows + row] for output in 0..<outputs]
                 offset <- offset + (width - row)

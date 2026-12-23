@@ -42,8 +42,7 @@ module BeliefCheckpoints:
 
         def copied(source: view[f64], destination: mutable view[f64]) -> void:
             requires source.len == destination.len
-            for place, value in source.enumerate():
-                destination[place] <- value
+            destination[0:source.len] <- source
 
         # Whether the guesses are finite and the weights shares of one.
         def cloud_sound(states: view[f64], weights: view[f64]) -> bool:

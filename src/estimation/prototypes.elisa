@@ -80,8 +80,7 @@ module Prototypes:
         def seed(values: view[f64], width: usize, limit: usize, centers: mutable view[f64]) -> usize error[PrototypeError] can[Memory.Allocate, Abort.Panic]:
             nearest: mutable darray[f64] = [0.0 for _ in 0..<values.len / width]
             for index in 0..<nearest.len |nearest, centers, selected: mutable usize = 0| -> nearest.len:
-                for column, value in values[selected * width:(selected + 1) * width].enumerate() |centers|:
-                    centers[index * width + column] <- value
+                centers[index * width:(index + 1) * width] <- values[selected * width:(selected + 1) * width]
                 return limit if index + 1 == limit
                 selected <- |nearest|
                     center: view[f64] = values[selected * width:(selected + 1) * width]

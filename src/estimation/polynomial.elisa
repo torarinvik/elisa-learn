@@ -41,8 +41,7 @@ module Polynomial:
                         for term in 0..<direction.len |lifted|:
                             lifted[term] <- product(values, indices, offsets[term].usize(), offsets[term + 1].usize()) can Abort.Panic
                     scores[row] <- get (Centering::dot(lifted[:], direction, partials[:]) can Abort.Panic) else raise CenteredFitError.Numeric
-            for row, score in scores.enumerate() |output|:
-                output[row] <- score
+            output[0:scores.len] <- scores
 
     private:
         def valid(offsets: view[i64], indices: view[i64], width: usize) -> bool can[Abort.Panic]:
