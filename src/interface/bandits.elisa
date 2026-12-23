@@ -105,8 +105,7 @@ module BanditInterface:
             catch BanditLearners::checked(BanditLearner{cells: cells}):
                 _:
                     return Shape if parts.len != BanditPart::Count * BanditLayout::arms(BanditLearner{cells: cells})
-                    for index, value in cells[BanditCell::Fixed:BanditCell::Fixed + parts.len].enumerate():
-                        parts[index] <- value
+                    parts[:] <- cells[BanditCell::Fixed:BanditCell::Fixed + parts.len]
                     Success
                 error reason:
                     refused(reason)

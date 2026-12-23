@@ -38,8 +38,7 @@ module TraceReachInterface:
             return Shape if reach == 0 or decays.len.u64() != neurons(reach)
             catch TraceReaches::choose(Handles::at[TraceReach](reach), widths, rows.usize(), rates, signals):
                 best:
-                    for place, decay in best.enumerate() |decays|:
-                        decays[place] <- decay
+                    decays[0:best.len] <- best
                     Success
                 error reason:
                     SignalStatuses::refused(reason)

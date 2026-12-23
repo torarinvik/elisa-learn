@@ -88,8 +88,7 @@ module ProcessorInterface:
             return Shape if not single(network) or words.len != NetworkLayout::layers(counts) * (size_of(Layout::LayerLayout) / 4)
             _ =
                 told = places(&words[0], NetworkLayout::layers(counts))
-                for index, layer in DeviceLayouts::of(network).enumerate():
-                    told[index] <- layer
+                told[:] <- DeviceLayouts::of(network)
             Success
 
         def run_blocks(device: uintptr, layers: u32&, layer_count: u32, network_count: u32, inputs: uintptr, targets: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: ElisaLearnPhasePlan&, losses: mutable f32&, trajectory: uintptr, passes_taken: mutable u32&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory{Allocate,Release}]:

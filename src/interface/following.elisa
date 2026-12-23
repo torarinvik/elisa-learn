@@ -103,8 +103,7 @@ module FollowingInterface:
 
         def keep(cells: mutable view[f64], values: view[f64]) -> void:
             requires cells.len == values.len
-            for place, value in values.enumerate():
-                cells[place] <- value
+            cells[0:values.len] <- values
 
     public:
         def advance(belief: mutable view[f64], transition: view[f64], steps: u64) -> i32 can[Abort.Panic, Memory.Allocate]:

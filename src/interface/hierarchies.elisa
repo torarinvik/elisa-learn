@@ -50,8 +50,7 @@ module HierarchyInterface:
             return Shape if counts.len != widths.len + HierarchyCount::Fixed
             counts[HierarchyCount::Levels] <- widths.len.u64()
             counts[HierarchyCount::Rows] <- rows
-            for level, width in widths.enumerate() |counts|:
-                counts[HierarchyCount::Fixed + level] <- width
+            counts[HierarchyCount::Fixed:HierarchyCount::Fixed + widths.len] <- widths
             Success if Hierarchies::described(counts) else Shape
 
         def cells(counts: view[u64]) -> u64 can[Abort.Panic]:

@@ -45,8 +45,7 @@ module GuardInterface:
         # Fill TARGET with values of which there are as many.
         def written(values: view[f32], target: mutable view[f32]) -> i32 can[Abort.Panic]:
             return Shape if target.len != values.len
-            for place, value in values.enumerate():
-                target[place] <- value
+            target[0:values.len] <- values
             Success
 
     public:

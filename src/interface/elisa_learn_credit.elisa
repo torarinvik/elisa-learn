@@ -171,8 +171,7 @@ module CreditInterface:
             return Shape if lengths.len != 3
             catch DenseNetworks::cells(counts):
                 _:
-                    for index in 0..<3 |lengths|:
-                        lengths[index] <- 0
+                    lengths[0:3] <- [0 for _ in 0..<3]
                     for layer in 0..<NetworkLayout::layers(counts) |lengths|:
                         below = NetworkLayout::width(counts, layer)
                         lengths[0] <- lengths[0] + NetworkLayout::width(counts, layer + 1)

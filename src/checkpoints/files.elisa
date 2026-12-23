@@ -36,15 +36,13 @@ module CheckpointFiles:
         def sealed(magic: sview, counts: view[u64], cells: void&, cell_bytes: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             requires magic.len == MagicBytes and counts.len > 0 and cell_bytes > 0
             bytes: mutable darray[u8] = [0.u8() for _ in 0..<(MagicBytes + 8 * counts.len + cell_bytes + DigestBytes)]
-            for index, byte in magic.enumerate() |bytes|:
-                bytes[index] <- byte
+            bytes[0:magic.len] <- magic
             _ = memcpy((&bytes[MagicBytes]).cast[mutable void&], (&counts[0]).cast[void&], 8 * counts.len)
             _ = memcpy((&bytes[MagicBytes + 8 * counts.len]).cast[mutable void&], cells, cell_bytes)
             _ = |bytes|
                 body = bytes.count - DigestBytes
                 digest = Sha256::digest(bytes[0:body])
-                for index, byte in digest[:].enumerate() |bytes|:
-                    bytes[body + index] <- byte
+                bytes[body:body + digest.len] <- digest[:]
             bytes
 
         # Whether BYTES begin with MAGIC and end with the digest of the rest.
