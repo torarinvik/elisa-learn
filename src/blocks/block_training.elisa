@@ -125,14 +125,14 @@ module BlockTraining:
             learner.progress[BlockProgress::Inverted] <- 0 if folds % rule.curvature.invert_every.u64() == 0
 
         # Keep each network's step where it lowered its block's loss, in the single precision devices answer in, and move its damping.
-        def judge(learner: BlockLearner, rule: CurvatureRule, copies: Copies, losses: view[f64], after: view[f64]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
-            for index, loss in losses.enumerate() |kept: mutable darray[f32] = copies.before.clone()| -> kept:
+        # COPIES then hold in `after` the cells that every network goes on with.
+        def judge(learner: BlockLearner, rule: CurvatureRule, copies: Copies, losses: view[f64], after: view[f64]) -> void can[Abort.Panic]:
+            for index, loss in losses.enumerate() |width: usize = copies.after.len / losses.len|:
                 lowered = after[index].f32() < loss.f32()
                 retune(learner, rule, index, lowered)
                 counted(learner, BlockProgress::Kept if lowered else BlockProgress::Refused)
-                if lowered:
-                    for cell in index * copies.after.len / losses.len..<(index + 1) * copies.after.len / losses.len |kept|:
-                        kept[cell] <- copies.after[cell]
+                if not lowered:
+                    Matrices::copy_row(copies.before[index * width:(index + 1) * width], copies.after[index * width:(index + 1) * width])
 
         def counted(learner: BlockLearner, number: usize) -> void can[Abort.Panic]:
             learner.progress[number] <- learner.progress[number] + 1
@@ -153,6 +153,11 @@ module BlockTraining:
             else:
                 damping * 4.0 if damping * 4.0 < MostDamping else MostDamping
 
+        # Three copies of the cells for steps that may be taken back, and nothing for others. One room serves all blocks, since
+        # the system would hand out and take back so much memory anew for each.
+        def room_for_copies(learner: BlockLearner, rule: CurvatureRule) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [0.0 for _ in 0..<(3 * learner.network.cells.len if BlockRules::divides(rule) and rule.trust else 0)]
+
         def thirds(room: mutable view[f32]) -> Copies can[Abort.Panic]:
             each = room.len / 3
             Copies{start: room[0:each], before: room[each:2 * each], after: room[2 * each:room.len]}
@@ -164,10 +169,8 @@ module BlockTraining:
             try paused(learner, rule, PauseKind.Gradient, block, losses)
 
         # Take one block with a step that the curvature divides.
-        def divide(learner: BlockLearner, rule: BlockRule, block: Stretch, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses]:
+        def divide(learner: BlockLearner, rule: BlockRule, block: Stretch, eta: f64, copies: Copies, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses]:
             curvature = rule.curvature
-            room: mutable darray[f32] = [0.0 for _ in 0..<(3 * learner.network.cells.len if curvature.trust else 0)]
-            copies = thirds(room[:])
             if curvature.trust:
                 try did(BlockDevice.copied(copies.start))
             try credit(learner, rule, block, losses)
@@ -191,17 +194,17 @@ module BlockTraining:
             try did(BlockDevice.carried(copies.start, copies.after))
             try did(BlockDevice.replaced(copies.after))
             try did(BlockDevice.carried(copies.before, copies.after))
-            judged: darray[f32] =
+            _ =
                 replayed: mutable darray[f64] = [0.0 for _ in 0..<losses.len]
                 try did(BlockDevice.replayed(block, replayed[:]))
                 try paused(learner, rule, PauseKind.Replay, block, replayed[:])
                 judge(learner, rule.curvature, copies, losses, replayed[:])
-            try did(BlockDevice.replaced(judged[:]))
+            try did(BlockDevice.replaced(copies.after))
 
         # Take one block and learn from it.
-        def one_block(learner: BlockLearner, rule: BlockRule, block: Stretch, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses]:
+        def one_block(learner: BlockLearner, rule: BlockRule, block: Stretch, eta: f64, copies: Copies, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses]:
             if BlockRules::divides(rule.curvature):
-                try divide(learner, rule, block, eta, losses)
+                try divide(learner, rule, block, eta, copies, losses)
             else:
                 try credit(learner, rule, block, losses)
                 try did(BlockDevice.stepped(block, eta))
@@ -212,10 +215,12 @@ module BlockTraining:
                 try did(BlockDevice.descended(stretch, eta, losses))
                 learner.progress[BlockProgress::Continues] <- 1
                 return
+            room: mutable darray[f32] = room_for_copies(learner, rule.curvature)
+            copies = thirds(room[:])
             totals: darray[f64] = while taken < stretch.steps |taken: mutable usize = 0, totals: mutable darray[f64] = [0.0 for _ in 0..<losses.len]| -> totals:
                 raise BlockError.Cancelled if Cancellation.requested()
                 steps = rule.length if stretch.steps - taken > rule.length else stretch.steps - taken
-                try one_block(learner, rule, Stretch{first: stretch.first + taken, steps: steps}, eta, losses)
+                try one_block(learner, rule, Stretch{first: stretch.first + taken, steps: steps}, eta, copies, losses)
                 for index, loss in losses.enumerate() |totals|:
                     totals[index] <- totals[index] + loss * steps.f64()
                 taken <- taken + steps
