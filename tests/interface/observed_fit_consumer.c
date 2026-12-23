@@ -7,7 +7,7 @@
 #include "elisa_learn.h"
 #include "elisa_learn_networks.h"
 
-enum { BATCH = 4, INPUTS = 2, HIDDEN = 8, OUTPUTS = 2, LAYERS = 2, STEPS = 20, PASSES = 30 };
+enum { BATCH = 4, INPUTS = 2, HIDDEN = 8, OUTPUTS = 2, LAYERS = 2, STEPS = 20, PASSES = 30, SHAPE = 1 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -92,6 +92,74 @@ static void same(const Fit *one, const Fit *other) {
     REQUIRE(memcmp(one->cells, other->cells, one->size * sizeof *one->cells) == 0);
 }
 
+/* A learner that the library asks to learn, which trains a network of its own in the library's place. */
+typedef struct {
+    Fit fit;
+    ElisaLearnNetworkRule rule;
+    int asked, stop_at;
+} Pupil;
+
+static int32_t answered(ElisaLearnFitQuestion *question) {
+    Pupil *pupil = question->context;
+    Fit *fit = &pupil->fit;
+    if (++pupil->asked == pupil->stop_at) return 0;
+    REQUIRE((question->stage == 8) == (question->inputs != NULL) && (question->stage == 8) == (question->targets != NULL));
+    switch (question->stage) {
+    case 1:
+        question->numbers[0] = 0.02 / (double)(1 + question->pass_number);
+        REQUIRE(elisa_learn_network_rest(fit->counts, fit->length, fit->cells, fit->size) == 0);
+        break;
+    case 2:
+        question->numbers[0] = -fit->losses[question->pass_number];
+        break;
+    case 4:
+        REQUIRE(question->numbers[0] == (fit->passes[1] == question->pass_number + 1));
+        break;
+    case 8:
+        REQUIRE(question->count == 1);
+        pupil->rule.eta = question->rate;
+        REQUIRE(elisa_learn_network_train(fit->counts, fit->length, fit->cells, fit->size, &pupil->rule, question->inputs,
+                                          question->steps * BATCH * INPUTS, question->targets, question->steps * BATCH * OUTPUTS,
+                                          question->numbers, 1) == 0);
+        break;
+    case 32:
+        memcpy(fit->best_counts, fit->counts, sizeof fit->counts);
+        memcpy(fit->best_cells, fit->cells, fit->size * sizeof *fit->cells);
+        break;
+    case 64:
+        memcpy(fit->counts, fit->best_counts, sizeof fit->counts);
+        memcpy(fit->cells, fit->best_cells, fit->size * sizeof *fit->cells);
+        break;
+    default:
+        REQUIRE(0);
+    }
+    return 1;
+}
+
+static int32_t learned(Pupil *pupil, uint64_t everyone, size_t passes) {
+    static const double rates[PASSES];
+    ElisaLearnFitLearner learner = {.context = pupil, .answer = answered, .networks = 1, .everyone = everyone,
+                                    .input_width = BATCH * INPUTS, .target_width = BATCH * OUTPUTS};
+    ElisaLearnFitPlan plan = {.copies = 1, .hold = 1, .rested = 1, .restored = 1, .shuffled = 1, .seed = 5};
+    Fit *fit = &pupil->fit;
+    return elisa_learn_learner_fit(&learner, &plan, NULL, 0, rates, passes, inputs, STEPS * BATCH * INPUTS, targets,
+                                   STEPS * BATCH * OUTPUTS, fit->losses, passes, NULL, 0, fit->scores, passes, fit->seconds, passes,
+                                   fit->passes, 2);
+}
+
+/* A learner of its own takes the same passes as the fit WHOLE of the library's, and ends the same. */
+static void taught_elsewhere(const Fit *whole) {
+    Pupil pupil = {.fit = started(), .rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .momentum = 0.9, .second_decay = 0.999,
+                                              .epsilon = 1e-8, .adam = 1}};
+    REQUIRE(learned(&pupil, 1, PASSES) == 0);
+    same(whole, &pupil.fit);
+    REQUIRE(learned(&pupil, 0, PASSES) == SHAPE);
+    pupil.asked = 0;
+    pupil.stop_at = 6;
+    REQUIRE(learned(&pupil, 1, PASSES) == 5 && pupil.asked == 6 && pupil.fit.passes[0] == 1);
+    released(&pupil.fit);
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 3 && elisa_learn_abi_version() == 1);
     remove(values[2]);
@@ -109,6 +177,8 @@ int main(int count, char **values) {
     REQUIRE(fitted(&whole, &observer, PASSES) == 0);
     REQUIRE(seen.begun == PASSES && seen.scored == PASSES && seen.finished == PASSES && whole.passes[0] == PASSES);
     REQUIRE(whole.passes[1] > 0 && whole.scores[whole.passes[1] - 1] == -whole.losses[whole.passes[1] - 1]);
+
+    taught_elsewhere(&whole);
 
     seen = (Seen){.fit = &half, .stop_after = PASSES / 2, .answer = 1};
     observer.fit_path = (uint8_t *)values[2];

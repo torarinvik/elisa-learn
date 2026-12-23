@@ -115,6 +115,8 @@ test-native-networks:
 	./build/test_network_handles
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_scored_fit tests/networks/scored_fit.elisa
 	./build/test_scored_fit
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_learner_fit tests/networks/learner_fit.elisa
+	./build/test_learner_fit
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_populations tests/networks/populations.elisa
 	./build/test_populations
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_coupled_layers tests/networks/coupled.elisa
@@ -316,7 +318,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) $(wildcard src/evaluation/*.elisa) src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
+	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/interface/learner_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons neuron_layers) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \

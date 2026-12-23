@@ -266,14 +266,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(history[-1], history[0] * .5)
 
     def test_native_epoch_orders_match_python_across_seed_and_draw_boundaries(self) -> None:
-        from elisa_learn._workflow import _shuffle_order
+        from elisa_learn import _cpu
+        from elisa_learn._layers import _shuffle_words
 
         for count in (0, 1, 2, 31, 32, 33, 1025):
             for seed in (0, -7, 2**64 - 1, 2**64, -(2**129 + 13)):
                 with self.subTest(count=count, seed=seed):
                     expected = list(range(count))
                     Random(seed).shuffle(expected)
-                    self.assertEqual(list(_shuffle_order(count, seed)), expected)
+                    order = array("Q", bytes(8 * count))
+                    self.assertTrue(_cpu.epoch_order_from_words(_shuffle_words(abs(seed)) or array("I", (0,)), order))
+                    self.assertEqual(list(order), expected)
 
     def test_native_frame_gather_validates_the_entire_chunk_before_writing(self) -> None:
         from elisa_learn import _cpu

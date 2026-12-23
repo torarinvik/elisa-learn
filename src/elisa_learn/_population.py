@@ -25,7 +25,7 @@ from ._history import _fit_history
 from ._schedules import foreseeable
 from .networks import _native_fit
 from .networks._dense_network import WIDE_SEED
-from ._workflow import _FITTED_BY, _chunk, _fitting_threads, _repeat, _shuffled_population
+from ._workflow import _FITTED_BY, _chunk, _fitting_threads, _repeat
 from ._live import as_view
 
 if TYPE_CHECKING:
@@ -372,7 +372,10 @@ class GLEPopulation(PopulationFitting):
                              f"received {view.shape}")
         return view.cast("B").cast("f") if view.c_contiguous else memoryview(view.tobytes()).cast("f")
 
-    _shuffled_training = staticmethod(_shuffled_population)  # type: ignore[assignment]  # called by position alone
+    @staticmethod
+    def _lessons(inputs: memoryview[float], targets: memoryview[float]) -> tuple[PopulationFrames, PopulationFrames]:
+        """A chunk in one buffer, as the library takes it."""
+        return inputs, targets
 
     def _sequences(self, inputs: PopulationFrames, targets: PopulationFrames) -> tuple[list[Floats], list[Floats], int]:
         """Each network's packed inputs and targets, and the number of frames they all hold."""

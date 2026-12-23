@@ -1,0 +1,127 @@
+"""
+Fits of learners that are not here: what learns answers the operations of `FitLearner`,
+and need not be a network at all. The frames, their order and the chunks, the losses, the best pass
+and the patience are those of `NetworkFitting`, with the same results bit for bit.
+"""
+include "./fitting.elisa"
+
+# What learns in a fit. False gives the fit up, and whoever answered it knows why.
+effect FitLearner:
+    # Before pass PASS_NUMBER, whose learning rate stands in ETA and may be changed. Where a pass starts from rest, rest now.
+    def begins(pass_number: usize, eta: mutable view[f64]) -> bool
+    # Learn from STEPS steps, one network's after another's, and write everyone's mean loss. The frames are gone after the call.
+    def learns(pass_number: usize, eta: f64, inputs: view[f32], targets: view[f32], steps: usize, losses: mutable view[f64]) -> bool
+    # Write everyone's loss on what the fit holds out.
+    def examined(pass_number: usize, losses: mutable view[f64]) -> bool
+    # Write how good everyone is, higher being better.
+    def scored(pass_number: usize, scores: mutable view[f64]) -> bool
+    # Remember everything as it is after the best pass so far.
+    def keeps(pass_number: usize) -> bool
+    # After pass PASS_NUMBER, once everything about it is in the record. IMPROVED says whether it is the best so far.
+    def finished(pass_number: usize, improved: bool) -> FitObserver::Verdict
+    # Go back to what `keeps` remembered last.
+    def restores() -> bool
+
+module LearnerFitting:
+    public:
+        # How many networks the lessons are for, one network's after another's, and what their frames look like.
+        struct FitShape:
+            networks: usize
+            # How many networks answer with a loss and a score, which are more where others learn elsewhere.
+            everyone: usize
+            widths: FitCourse::FrameWidths
+
+    private:
+        def told(onward: bool) -> void error[FitError]:
+            raise FitError.Refused if not onward
+
+        # How many frames each network has, once everything is known to fit.
+        def frames_that_fit(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, scores: view[f64], resumed: bool) -> usize error[FitError] can[Abort.Panic]:
+            raise FitError.Setting if not (plan.margin >= 0.0 and FitCourse::finite(plan.margin))
+            raise FitError.Shape if shape.networks == 0 or shape.everyone < shape.networks or shape.widths.inputs == 0 or shape.widths.targets == 0
+            frames = try FitCourse::frames_of(shape.widths, shape.networks, lessons)
+            raise FitError.Shape if not FitCourse::plan_valid(plan, record, scores.len, shape.everyone, frames, record.validation.len > 0)
+            raise FitError.Shape if resumed and (record.passes[0] > plan.rates.len.u64() or record.passes[1] > record.passes[0])
+            frames
+
+        # The steps FIRST up to LAST of lessons that need no copy, as one network's do, or a whole pass of several.
+        def part(shape: FitShape, lessons: NetworkFitting::Lessons, first: usize, last: usize) -> NetworkFitting::Lessons can[Abort.Panic]:
+            return lessons if shape.networks > 1
+            NetworkFitting::Lessons{inputs: lessons.inputs[first * shape.widths.inputs:last * shape.widths.inputs], targets: lessons.targets[first * shape.widths.targets:last * shape.widths.targets]}
+
+        # Learn from the steps FIRST up to LAST of a pass, whose frames are put in order or repeated for it.
+        def taught_gathered(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], pass_number: usize, eta: f64, first: usize, last: usize, losses: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            inputs: mutable darray[f32] = [0.0 for _ in 0..<(shape.networks * (last - first) * shape.widths.inputs)]
+            targets: mutable darray[f32] = [0.0 for _ in 0..<(shape.networks * (last - first) * shape.widths.targets)]
+            raise FitError.Shape if not FitCourse::gathered_for_all(shape.widths, shape.networks, plan, lessons, order, first, last, inputs[:], targets[:])
+            try told(FitLearner.learns(pass_number, eta, inputs[:], targets[:], last - first, losses))
+
+        # Learn from the steps FIRST up to LAST of a pass of STEPS.
+        def taught(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], steps: usize, pass_number: usize, eta: f64, first: usize, last: usize, losses: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            if not plan.shuffled and plan.copies == 1 and (shape.networks == 1 or last - first == steps):
+                given = part(shape, lessons, first, last)
+                try told(FitLearner.learns(pass_number, eta, given.inputs, given.targets, last - first, losses))
+            else:
+                try taught_gathered(shape, plan, lessons, order, pass_number, eta, first, last, losses)
+
+        # Take one pass of STEPS steps at the rate ETA. MEANS receives each network's mean loss.
+        def one_pass(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, pass_number: usize, eta: f64, steps: usize, means: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            sums =
+                order = FitCourse::order_of(plan, pass_number.u64(), steps / plan.copies)
+                losses: mutable darray[f64] = [0.0 for _ in means]
+                while first < steps |first: mutable usize = 0, losses, sums: mutable darray[FitCourse::WeightedSum] = [FitCourse::WeightedSum{total: 0.0, weight: 0.0} for _ in means]| -> sums:
+                    last = first + plan.chunk if plan.chunk > 0 and steps - first > plan.chunk else steps
+                    try taught(shape, plan, lessons, order[:], steps, pass_number, eta, first, last, losses[:])
+                    FitCourse::weigh(losses[:], last - first, sums[:])
+                    first <- last
+            FitCourse::means_of(sums[:], means)
+
+        # Learn for one pass at the rate that the learner wants, and note the losses.
+        def learned(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, pass_number: usize, steps: usize) -> void error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            losses = FitCourse::pass_of(record.losses, plan.rates.len, pass_number)
+            _ =
+                eta: mutable f64[1] = [plan.rates[pass_number]]
+                try told(FitLearner.begins(pass_number, eta[:]))
+                try one_pass(shape, plan, lessons, pass_number, eta[0], steps, losses)
+            record.passes[0] <- pass_number.u64() + 1
+            raise FitError.Diverged if any loss in losses where not FitCourse::finite(loss)
+
+        # Learn, judge the learner, and answer whether it is the best so far.
+        def taken(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, scores: mutable view[f64], pass_number: usize, steps: usize) -> bool error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            try learned(shape, plan, lessons, record, pass_number, steps)
+            if record.validation.len > 0:
+                try told(FitLearner.examined(pass_number, FitCourse::pass_of(record.validation, plan.rates.len, pass_number)))
+            if scores.len > 0:
+                try told(FitLearner.scored(pass_number, FitCourse::pass_of(scores, plan.rates.len, pass_number)))
+            improved = FitCourse::judged(plan, record, scores, pass_number)
+            if improved and plan.restored:
+                try told(FitLearner.keeps(pass_number))
+            improved
+
+        def now() -> f64:
+            (monotonic_microseconds() can Time.Read).f64() / 1000000.0
+
+        # Take the passes of STEPS steps that the record does not hold yet, until patience or the learner ends them.
+        def passes_taken(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, scores: mutable view[f64], steps: usize, resumed: bool) -> void error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            if not resumed:
+                record.passes[0] <- 0
+                record.passes[1] <- 0
+            for pass_number in record.passes[0].usize()..<plan.rates.len |record|:
+                break if FitCourse::exhausted(plan, record)
+                record.seconds[pass_number] <- now()
+                improved = try taken(shape, plan, lessons, record, scores, pass_number, steps)
+                record.seconds[pass_number] <- now() - record.seconds[pass_number]
+                match FitLearner.finished(pass_number, improved):
+                    FitObserver::Verdict.Onward: pass
+                    FitObserver::Verdict.Ended: break
+                    FitObserver::Verdict.GivenUp: raise FitError.Refused
+
+    public:
+        # Take the plan's passes and leave the losses in RECORD, whose places for validation are empty where nothing is
+        # held out, and the scores in SCORES, which is empty for a fit without them. A RESUMED fit goes on after the passes that the record holds.
+        def fit(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, scores: mutable view[f64], resumed: bool) -> void error[FitError] can[Abort.Panic, Memory.Allocate, FitLearner]:
+            _ =
+                frames = try frames_that_fit(shape, plan, lessons, record, scores, resumed)
+                try passes_taken(shape, plan, lessons, record, scores, frames * plan.copies, resumed)
+            if plan.restored and record.passes[1] > 0:
+                try told(FitLearner.restores())

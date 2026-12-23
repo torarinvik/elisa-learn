@@ -1,0 +1,124 @@
+"""
+Fits of learners that the library does not have, as part of `elisa_learn_networks.elisa`.
+A caller that trains by a method of its own, or on a machine of its own, answers what the
+library asks here, and the passes, their order, the losses, the best pass and the patience are those of
+`elisa_learn_network_fit`.
+
+`answer` is called with an `ElisaLearnFitQuestion`, which is gone after the call. It answers 1 to go on and, after
+a pass, 2 to end the fit there. Anything else gives the fit up. The stages are:
+
+1 before a pass: the one number is its learning rate and may be changed. Rest now where passes start from rest.
+2 write everyone's score, higher being better.
+4 after a pass: the one number is 1 where it is the best so far and 0 elsewhere.
+8 learn from the frames, one network's after another's, and write everyone's mean loss.
+16 write everyone's loss on what the caller holds out.
+32 remember everything as it is, for this pass is the best so far.
+64 go back to what stage 32 remembered last.
+"""
+include "../networks/learner_fitting.elisa"
+include "./network_settings.elisa"
+
+# What a fit asks of whoever learns.
+struct ElisaLearnFitQuestion layout(c):
+    # That of the learner.
+    context: mutable void&?
+    # From zero.
+    pass_number: u64
+    # What stage 8 learns from: so many steps, at this rate. Null and zero in every other stage.
+    inputs: f32&?
+    targets: f32&?
+    steps: u64
+    rate: f64
+    # The numbers to read or to write, and how many. Null for the stages without any.
+    numbers: mutable f64&?
+    count: u64
+    stage: u32
+
+struct ElisaLearnFitLearner layout(c):
+    # Handed on with every question.
+    context: mutable void&?
+    answer: fn(mutable ElisaLearnFitQuestion&) -> i32
+    # How many networks the frames are for, each having its own.
+    networks: u64
+    # How many networks have a loss and a score, which are more than those where others learn elsewhere.
+    everyone: u64
+    # How many numbers a frame of the inputs has, over all rows of a batch, and one of the targets.
+    input_width: u64
+    target_width: u64
+    # Nonzero to go on after the passes that the record holds.
+    resumed: u32
+
+module LearnerFits:
+    private:
+        const Success: i32 = 0
+        const Setting: i32 = 11
+
+        const module Stage:
+            Begins: u32 = 1
+            Scores: u32 = 2
+            Finished: u32 = 4
+            Learns: u32 = 8
+            Examines: u32 = 16
+            Keeps: u32 = 32
+            Restores: u32 = 64
+
+        const Onward: i32 = 1
+        const Ended: i32 = 2
+
+        # What the learner is asked at a stage without frames.
+        def question(learner: ElisaLearnFitLearner&, pass_number: usize, stage: u32) -> ElisaLearnFitQuestion:
+            ElisaLearnFitQuestion{context: learner.context, pass_number: pass_number.u64(), inputs: null, targets: null, steps: 0, rate: 0.0, numbers: null, count: 0, stage: stage}
+
+        def told(learner: ElisaLearnFitLearner&, pass_number: usize, stage: u32) -> bool:
+            asked: mutable ElisaLearnFitQuestion = question(learner, pass_number, stage)
+            learner.answer(&asked) == Onward
+
+        def asked(learner: ElisaLearnFitLearner&, pass_number: usize, stage: u32, numbers: mutable view[f64]) -> i32 can[Abort.Panic]:
+            asked: mutable ElisaLearnFitQuestion =
+                plain = question(learner, pass_number, stage)
+                ElisaLearnFitQuestion{..plain, numbers: &numbers[0], count: numbers.len.u64()}
+            learner.answer(&asked)
+
+        handler static Answering(learner: ElisaLearnFitLearner&) for FitLearner:
+            def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
+                asked(learner, pass_number, Stage::Begins, eta) == Onward
+
+            def learns(pass_number: usize, eta: f64, inputs: view[f32], targets: view[f32], steps: usize, losses: mutable view[f64]) -> bool:
+                lesson: mutable ElisaLearnFitQuestion =
+                    plain = question(learner, pass_number, Stage::Learns)
+                    ElisaLearnFitQuestion{..plain, inputs: &inputs[0], targets: &targets[0], steps: steps.u64(), rate: eta, numbers: &losses[0], count: losses.len.u64()}
+                learner.answer(&lesson) == Onward
+
+            def examined(pass_number: usize, losses: mutable view[f64]) -> bool:
+                asked(learner, pass_number, Stage::Examines, losses) == Onward
+
+            def scored(pass_number: usize, scores: mutable view[f64]) -> bool:
+                asked(learner, pass_number, Stage::Scores, scores) == Onward
+
+            def keeps(pass_number: usize) -> bool:
+                told(learner, pass_number, Stage::Keeps)
+
+            def finished(pass_number: usize, improved: bool) -> FitObserver::Verdict:
+                best: mutable f64[1] = [1.0 if improved else 0.0]
+                match asked(learner, pass_number, Stage::Finished, best[:]):
+                    Onward: FitObserver::Verdict.Onward
+                    Ended: FitObserver::Verdict.Ended
+                    _: FitObserver::Verdict.GivenUp
+
+            def restores() -> bool:
+                told(learner, 0, Stage::Restores)
+
+    public:
+        def fit(learner: ElisaLearnFitLearner&, plan: ElisaLearnFitPlan&, seed_above: view[u32], rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if learner.networks > 0xffffffff or learner.everyone > 0xffffffff or learner.input_width > 0xffffffff or learner.target_width > 0xffffffff
+            shape = LearnerFitting::FitShape{networks: learner.networks.usize(), everyone: learner.everyone.usize(), widths: FitCourse::FrameWidths{inputs: learner.input_width.usize(), targets: learner.target_width.usize()}}
+            own = NetworkSettings::plan_of(plan, rates)
+            can FitLearner with Answering(learner):
+                catch LearnerFitting::fit(shape, NetworkFitting::FitPlan{..own, seed_above: seed_above}, NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::FitRecord{losses: losses, validation: validation, seconds: seconds, passes: passes}, scores, learner.resumed != 0):
+                    _: Success
+                    error reason: NetworkSettings::status(reason)
+
+# Take one pass for each of RATES. The plan and what the fit writes are those of `elisa_learn_network_fit_observed`, and the plan's
+# seed may go on in SEED_ABOVE with the bits above its lowest 64, as 32-bit words from the lowest on. VALIDATION is empty where
+# nothing is held out, and SCORES where nothing scores the networks. Status 5 says that `answer` gave the fit up.
+export fn elisa_learn_learner_fit(learner: ElisaLearnFitLearner&, plan: ElisaLearnFitPlan&, seed_above: view[u32], rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64]) -> i32 = LearnerFits::fit

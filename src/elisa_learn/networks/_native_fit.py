@@ -123,6 +123,10 @@ class LibraryFit(ABC):
         _weight_keep(fine, self._rule["weight_decay"])  # type: ignore[typeddict-item]  # settled() names it in every rule
         return rate
 
+    def entries(self, values: array[float], everyone: int) -> Sequence[Any]:
+        """The losses of successive passes, each as the network or the population reports one."""
+        return self._native._entries(values, everyone)
+
     def best_states(self, best_epoch: int | None, arrays: FitArrays) -> list[Checkpoint] | None:
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
         if best_epoch is None or not len(arrays.best_cells):

@@ -516,6 +516,11 @@ saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.
+What learns need not be a network of these: answer the effect `FitLearner` of
+`src/networks/learner_fitting.elisa`, as [`learner_fit.elisa`](../tests/networks/learner_fit.elisa)
+does for a line through points, and `LearnerFitting::fit` takes the passes with the
+same order, best pass and patience. From C that is `elisa_learn_learner_fit`, which
+[`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c) calls.
 To teach a network from signals of your own, include
 `src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
 at its output into gradients and takes the steps, as

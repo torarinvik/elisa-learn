@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import os
 import signal
@@ -317,16 +318,21 @@ class ObservedFitTest(unittest.TestCase):
 
         if not hasattr(signal, "setitimer"):
             self.skipTest("no timers here")
-        model, seen, previous = network(), [], signal.signal(signal.SIGALRM, stop)
-        try:
-            signal.setitimer(signal.ITIMER_REAL, 0.1)
-            with self.assertRaises(InterruptedError):
-                self.fit(model, (), epochs=1_000_000, eta=1e-6, callback=lambda epoch, loss: seen.append(epoch))
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous)
-        self.assertEqual(model.state_dict()["steps"] % FRAMES, 0)
-        self.assertGreaterEqual(model.state_dict()["steps"] // FRAMES, len(seen))
+        # Python drops what a signal raises while it collects garbage, such as that of other tests.
+        gc.collect()
+        gc.disable()
+        self.addCleanup(gc.enable)
+        for native, wait in ((True, 0.1), *((False, 0.01 + 0.0007 * turn) for turn in range(20))):
+            model, seen, previous = network(), [], signal.signal(signal.SIGALRM, stop)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, wait)
+                with self.subTest(native=native, wait=wait), self.assertRaises(InterruptedError):
+                    self.fit(model, (), native=native, epochs=1_000_000, eta=1e-6, callback=lambda epoch, loss: seen.append(epoch))
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, previous)
+            self.assertEqual(model.state_dict()["steps"] % FRAMES, 0)
+            self.assertGreaterEqual(model.state_dict()["steps"] // FRAMES, len(seen))
 
 
 if __name__ == "__main__":

@@ -3,23 +3,21 @@
 from __future__ import annotations
 
 from functools import partial
-from math import isfinite
 from operator import index
-from time import perf_counter
 from typing import TYPE_CHECKING, SupportsIndex
 
 from ._held_out_score import HeldOutScore
 from .networks._between_passes import BetweenPasses
-from ._history import FitHistory, _min_delta, _sets_best, _waited
-from ._workflow import _chunk, _repeat, _shuffle_order, _shuffled_chunk
+from .networks._learner_fit import LearnerFit
+from ._history import FitHistory, _min_delta
+from ._workflow import _repeat
 
 if TYPE_CHECKING:
-    from array import array
     from collections.abc import Callable, Iterable, Sequence
 
     from typing_extensions import Self, Unpack
 
-    from ._types import (Checkpoint, Dynamics, EvaluationSettings, FilePath, LayerShape, ObservedPlan, Floats,
+    from ._types import (Checkpoint, Dynamics, EvaluationSettings, FilePath, FitPlan, LayerShape, ObservedPlan, Floats,
                          PopulationFrames, PopulationStep, PopulationTraining, Schedule, Timing)
     from ._workflow import Between
 
@@ -137,15 +135,14 @@ class PopulationFitting:
         between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
         history: FitHistory[tuple[float, ...]] | None = None
         best_state: list[Checkpoint] | None = None
+        plan: FitPlan = {
+            "patience": index(patience or 0), "restore_best": bool(restore_best), "min_delta": min_delta,
+            "chunk_steps": min(length, given * repeat), "repeat": repeat, "shuffle": bool(shuffle), "hold": hold,
+            "seed": index(seed), "reset_each_epoch": bool(reset_each_epoch)}
         if self._library_observes or between.idle:
-            plan: ObservedPlan = {
-                "patience": index(patience or 0), "restore_best": bool(restore_best), "min_delta": min_delta,
-                "chunk_steps": min(length, given * repeat), "repeat": repeat, "shuffle": bool(shuffle), "hold": hold,
-                "seed": index(seed), "reset_each_epoch": bool(reset_each_epoch)}
-            if self._library_observes:
-                plan["between"] = between
+            observed: ObservedPlan = {**plan, "between": between} if self._library_observes else {**plan}
             history = self._native_fit((inputs, targets), (sources, wanted), given * repeat, epochs, schedule,
-                                       (dt, tau_m, tau_r, eta), validation, settings, **plan)
+                                       (dt, tau_m, tau_r, eta), validation, settings, **observed)
         if history is None:
             if resume is not None:
                 raise ValueError("resume needs a fit that the library takes")
@@ -154,43 +151,21 @@ class PopulationFitting:
             best_state = between.best_states(history)
         else:
             return history
+        if not epochs:
+            return history
+        threads = settings.get("threads")
         if isinstance(score, HeldOutScore):
-            score = partial(score.of_population, repeat=repeat, threads=settings.get("threads"), **timing)
-        waited, limit = _waited(history), None if patience is None else index(patience)
-        observe = getattr(schedule, "observe", None)
-        for epoch in range(len(history), 0 if between.ended else epochs):
-            if limit is not None and waited >= limit:
-                break
-            started = perf_counter()
-            settings_now: PopulationTraining = {**settings, "eta": eta if schedule is None else schedule(epoch), **timing}
-            if reset_each_epoch:
-                self.reset_state()
-            order = _shuffle_order(given // hold, index(seed) + epoch) if shuffle else None
-            history.append(self._fit_pass(sources, wanted, given * repeat, length, repeat, settings_now, order, hold))
-            if not all(map(isfinite, history[-1])):
-                raise FloatingPointError(f"a loss became {history[-1]} at epoch {epoch}; lower eta")
-            if validation is not None:
-                history.validation.append(self.evaluate(*validation, from_rest=True, threads=settings.get("threads"),
-                                                        repeat=repeat, **timing))
-            if score is not None:
-                history.scores.append(self._scores(score))
-            if validation is not None or score is not None:
-                if _sets_best(history, _mean, min_delta):
-                    history.best_epoch, waited = epoch, 0
-                    best_state = self.state_dicts() if restore_best else None
-                else:
-                    waited += 1
-            history.seconds.append(perf_counter() - started)
-            if observe is not None:
-                observe(_mean(history.validation[-1] if validation is not None else history[-1]))
-            if checkpoint is not None and (history.best_epoch == epoch or (validation is None and score is None)):
-                self.save(checkpoint)
-            if verbose:
-                self._report(_spread(epoch, epochs, history))
-            if callback is not None and callback(epoch, history[-1]) is False:
-                break
-        if best_state is not None:
-            self.load_state_dicts(best_state)
+            between.score = partial(score.of_population, repeat=repeat, threads=threads, **timing)
+        batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
+        LearnerFit(
+            (len(sources), batch, width, outputs), self._count, eta,
+            train=lambda frames, targets, rate: self.train(
+                *self._lessons(frames, targets), **{**settings, "eta": rate, **timing}),  # type: ignore[typeddict-item]  # as given
+            examine=None if validation is None else lambda: self.evaluate(
+                *validation, from_rest=True, threads=threads, repeat=repeat, **timing),
+            rest=self.reset_state if reset_each_epoch else None, kept=self.state_dicts, restore=self.load_state_dicts,
+            save=self.save, between=between, best=best_state,
+        ).run(_joined(sources), _joined(wanted), history, len(history) if between.ended else epochs, **plan)
         return history
 
     def _between(self, *between: Unpack[Between]) -> BetweenPasses:
@@ -217,29 +192,20 @@ class PopulationFitting:
         return scores
 
     @staticmethod
-    def _shuffled_training(sources: Sequence[Floats], targets: Sequence[Floats], order: array[int], start: int,
-                           stop: int, batch: int, widths: tuple[int, int], hold: int,
-                           repeat: int) -> tuple[PopulationFrames, PopulationFrames]:
-        """Preserve per-network sequences for trainers that do not accept a packed population."""
-        pairs = [_shuffled_chunk(source, target, order, start, stop, batch, widths, hold, repeat)
-                 for source, target in zip(sources, targets)]
-        return [frames for frames, _ in pairs], [wanted for _, wanted in pairs]
+    def _lessons(inputs: memoryview[float], targets: memoryview[float]) -> tuple[PopulationFrames, PopulationFrames]:
+        """The inputs and targets of a chunk as `train` takes them: a sequence for each network."""
+        return _apart(inputs), _apart(targets)
 
-    def _fit_pass(self, sources: Sequence[Floats], wanted: Sequence[Floats], steps: int, length: int, repeat: int,
-                  settings: PopulationTraining, order: array[int] | None, hold: int) -> tuple[float, ...]:
-        """Train every network on its sequence in chunks of `length` steps and return each one's mean loss."""
-        batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
-        totals = [0.0] * self._count
-        for start in range(0, steps, length):
-            stop = min(start + length, steps)
-            if order is None:
-                frames = [_chunk(source, start, stop, batch, width, repeat) for source in sources]
-                targets = [_chunk(target, start, stop, batch, outputs, repeat) for target in wanted]
-            else:
-                frames, targets = self._shuffled_training(sources, wanted, order, start, stop, batch,
-                                                          (width, outputs), hold, repeat)
-            losses = self.train(frames, targets, **settings)
-            # Release both buffers before gathering the next chunk.
-            del frames, targets
-            totals = [total + loss * (stop - start) for total, loss in zip(totals, losses)]
-        return tuple(total / steps for total in totals)
+
+def _joined(sequences: Sequence[Floats]) -> Floats:
+    """Every network's frames one after another."""
+    if len(sequences) == 1:
+        return sequences[0]
+    return memoryview(b"".join(memoryview(sequence).cast("B") for sequence in sequences)).cast("f")
+
+
+def _apart(frames: memoryview[float]) -> list[memoryview[float]]:
+    """Each network's part of a population's frames."""
+    networks, *shape = frames.shape  # type: ignore[misc]  # a memoryview has one
+    flat, size = frames.cast("B"), frames.nbytes // networks
+    return [flat[place * size:(place + 1) * size].cast("f", shape) for place in range(networks)]

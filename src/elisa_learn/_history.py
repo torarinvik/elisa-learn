@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from math import inf, isfinite
+from math import isfinite
 from operator import index
-from typing import TYPE_CHECKING, Any, SupportsIndex, TypeVar
+from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from .networks._dense_network import Fitted
 
 # What a pass's loss is: one number, or one for each network of a population.
@@ -42,30 +40,12 @@ def _fit_history(fitted: Fitted[Loss]) -> FitHistory[Loss]:
     return history
 
 
-def _waited(history: FitHistory[Any]) -> int:
-    """How many passes have gone by since the best one."""
-    return len(history) - (0 if history.best_epoch is None else history.best_epoch + 1)
-
-
 def _progress(epoch: int, epochs: int, history: FitHistory[float]) -> str:
     """One line with a pass's training loss, its validation loss and score when `fit` has them, and its time."""
     line = f"epoch {epoch + 1}/{epochs}: loss {history[-1]:.6g}"
     line += f", validation {history.validation[-1]:.6g}" if history.validation else ""
     line += f", score {history.scores[-1]:.6g}" if history.scores else ""
     return line + f", {history.seconds[-1]:.3g} s"
-
-
-def _sets_best(history: FitHistory[Loss], mean: Callable[[Loss], float], min_delta: float = 0.0) -> bool:
-    """Whether the latest pass is a new best: the first, or one that beats the best pass by more than `min_delta`.
-
-    A pass is better for a higher score where `fit` has one, else for a
-    lower validation loss. `mean` turns one pass's entry into one number,
-    so a population's entries, one number per network, compare by their
-    mean.
-    """
-    entries, sign = (history.scores, 1.0) if history.scores else (history.validation, -1.0)
-    best = -inf if history.best_epoch is None else sign * mean(entries[history.best_epoch]) + min_delta
-    return sign * mean(entries[-1]) > best
 
 
 def _min_delta(min_delta: float) -> float:

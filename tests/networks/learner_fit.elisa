@@ -1,0 +1,88 @@
+"""A fit of a learner that is no network: a line through points, which learns by a rule of its own."""
+include "../../src/networks/learner_fitting.elisa"
+include "std:elisacore_runtime_prelude.elisa"
+
+const PASSES: usize = 60
+const POINTS: usize = 8
+
+# The slope and the height of the line, and those that it had after the best pass.
+struct Line:
+    now: mutable view[f64]
+    best: mutable view[f64]
+
+def missed(line: Line, input: f32, target: f32) -> f64 can[Abort.Panic]:
+    line.now[0] * input.f64() + line.now[1] - target.f64()
+
+# Learns from one point after another, and is held out on a line that lies a little higher.
+handler static Drawing(line: Line, held_out: f64) for FitLearner:
+    def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
+        eta[0] <- 0.2 if pass_number < 40 else 0.1
+        true
+
+    def learns(pass_number: usize, eta: f64, inputs: view[f32], targets: view[f32], steps: usize, losses: mutable view[f64]) -> bool:
+        losses[0] <- 0.0
+        for place, input in inputs.enumerate() |losses|:
+            miss = missed(line, input, targets[place])
+            line.now[0] <- line.now[0] - eta * miss * input.f64()
+            line.now[1] <- line.now[1] - eta * miss
+            losses[0] <- losses[0] + miss * miss / steps.f64()
+        true
+
+    def examined(pass_number: usize, losses: mutable view[f64]) -> bool:
+        losses[0] <- fabs(line.now[1] - held_out)
+        true
+
+    def scored(pass_number: usize, scores: mutable view[f64]) -> bool:
+        false
+
+    def keeps(pass_number: usize) -> bool:
+        line.best[0] <- line.now[0]
+        line.best[1] <- line.now[1]
+        true
+
+    def finished(pass_number: usize, improved: bool) -> FitObserver::Verdict:
+        FitObserver::Verdict.Onward
+
+    def restores() -> bool:
+        line.now[0] <- line.best[0]
+        line.now[1] <- line.best[1]
+        true
+
+# How many passes a line took that starts at zero, and how many to the best one.
+def fitted(line: Line, held_out: f64, patience: u64, passes: mutable view[u64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate]:
+    inputs: darray[f32] = [place.f32() / 4.0 - 1.0 for place in 0..<POINTS]
+    targets: darray[f32] = [input * 2.0 + 0.5 for input in inputs]
+    rates: darray[f64] = [0.0 for _ in 0..<PASSES]
+    losses: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+    validation: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+    seconds: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+    shape = LearnerFitting::FitShape{networks: 1, everyone: 1, widths: FitCourse::FrameWidths{inputs: 1, targets: 1}}
+    course = NetworkFitting::FitPlan{rates: rates[:], chunk: 3, copies: 1, shuffled: true, hold: 1, seed: 4, seed_above: null, below: false, rested: false, patience: patience, margin: 0.0, restored: true}
+    record = NetworkFitting::FitRecord{losses: losses[:], validation: validation[:], seconds: seconds[:], passes: passes}
+    can FitLearner with Drawing(line, held_out):
+        try LearnerFitting::fit(shape, course, NetworkFitting::Lessons{inputs: inputs[:], targets: targets[:]}, record, losses[0:0], false)
+
+# Whether every pass is taken without patience, and the line found.
+def line_found(line: Line, passes: mutable view[u64]) -> bool error[FitError] can[Abort.Panic, Memory.Allocate]:
+    try fitted(line, 0.5, 0, passes)
+    passes[0] == PASSES.u64() and fabs(line.now[0] - 2.0) < 0.01 and fabs(line.now[1] - 0.5) < 0.01
+
+# The height passes 0.2 on its way to 0.5, so the best pass comes early and patience ends the fit.
+def patience_ends_it(line: Line, passes: mutable view[u64]) -> bool error[FitError] can[Abort.Panic, Memory.Allocate]:
+    line.now[0] <- 0.0
+    line.now[1] <- 0.0
+    try fitted(line, 0.2, 3, passes)
+    passes[0] == passes[1] + 3 and passes[0] < PASSES.u64() and line.now[1] == line.best[1] and line.now[0] == line.best[0]
+
+def main() -> i32:
+    now: mutable f64[2] = []
+    best: mutable f64[2] = []
+    passes: mutable u64[2] = []
+    line = Line{now: now[:], best: best[:]}
+    found = catch line_found(line, passes[:]):
+        answer: answer
+        error _: false
+    ended = catch patience_ends_it(line, passes[:]):
+        answer: answer
+        error _: false
+    0 if found and ended else 1
