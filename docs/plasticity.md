@@ -77,7 +77,8 @@ protection.pull(0.003)
 ```
 
 `protection.shield()` instead makes important weights harder to move by
-any step.
+any step. `Protection` and `PathImportance` have `save(path)` and
+`load(path, trainer)`. Save the network beside them.
 
 ### Give each situation its own gates
 
@@ -211,6 +212,8 @@ print(capacity.width, changed)
 ```
 
 `resized(network, layer, neurons, added=...)` makes such a change once.
+`save(path)` and `load(path, trainer)` keep what is known of the layer, also while
+new neurons are on trial.
 [Programs without Python](native_networks.md) can do both.
 
 ## Let another program set it

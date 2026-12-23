@@ -120,8 +120,7 @@ class Controls:
         trial.trainer = trial._steps = trainer
         trial.changes = list(self.changes)
         if self.protection is not None:
-            trial.protection = copy(self.protection)
-            trial.protection._trainer = trainer
+            trial.protection = self.protection._for(trainer)
         return trial
 
     def adopt(self, trial: Controls) -> None:

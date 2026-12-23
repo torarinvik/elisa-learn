@@ -51,13 +51,6 @@ module GuardedLearning:
             raise SignalError.Shape if not DenseLayer::read_parameters(try layers_of(network), values[:])
             values
 
-        # Note what a step along GRADIENTS gained, draw the weights back, and shorten the step where it is too long.
-        def kept_back(guard: mutable GuardedSteps&, network: DenseNetwork, before: view[f32], gradients: view[f32], eta: f64) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            layers = try layers_of(network)
-            raise SignalError.Shape if guard.path.count > 0 and not DenseLayer::follow_path(layers, before, gradients, network.counts[0].usize(), guard.path[:])
-            raise SignalError.Shape if guard.holds and not DenseLayer::pull_parameters(layers, guard.anchors[:], guard.importance[:], (eta * guard.strength).f32())
-            DenseLayer::limit_change(layers, before, guard.limit.f32())
-
     public:
         # A guard that holds nothing yet. With RECORDS it notes from now on what each weight's moves gain.
         def begin(network: DenseNetwork, strength: f64, limit: f64, records: bool) -> GuardedSteps error[SignalError] can[Abort.Panic, Memory.Allocate]:
@@ -78,6 +71,29 @@ module GuardedLearning:
             path: mutable darray[f32] @memory = numbers.path.clone()
             GuardedSteps{memory: move memory, strength: strength, limit: limit, importance: move importance, holds: holds, anchors: move anchors, start: move start, path: move path}
 
+        # Another guard that goes on where this one is.
+        def copied(guard: GuardedSteps&) -> GuardedSteps error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try restored(GuardedNumbers{importance: guard.importance[:], anchors: guard.anchors[0:guard.anchors.count if guard.holds else 0], start: guard.start[:], path: guard.path[:]}, guard.strength, guard.limit)
+
+        # Draw important weights back this hard from now on.
+        def strengthen(guard: mutable GuardedSteps&, strength: f64) -> void error[SignalError]:
+            raise SignalError.Setting if not strong(strength)
+            guard.strength <- strength
+
+        # Note what the network's latest step gained, from its weights BEFORE that and the gradients that it went along.
+        def follow(guard: mutable GuardedSteps&, network: DenseNetwork, before: view[f32], gradients: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if guard.path.count == 0
+            raise SignalError.Shape if not DenseLayer::follow_path(try layers_of(network), before, gradients, network.counts[0].usize(), guard.path[:])
+
+        # Draw the weights back after a step with learning rate ETA, once the guard holds on to something.
+        def pull(guard: GuardedSteps&, network: DenseNetwork, eta: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if not strong(eta * guard.strength)
+            raise SignalError.Shape if guard.holds and not DenseLayer::pull_parameters(try layers_of(network), guard.anchors[:], guard.importance[:], (eta * guard.strength).f32())
+
+        # Which share of a step each weight should take, the smaller the more important it is.
+        def shares(guard: GuardedSteps&, shares: mutable view[f32]) -> void error[SignalError] can[Abort.Panic]:
+            raise SignalError.Shape if not DenseLayer::guarded_shares(guard.importance[:], guard.strength, shares)
+
         # Take the trainer's step, and answer how far it would have moved all weights together without the limit.
         def step(guard: mutable GuardedSteps&, trainer: mutable SignalTrainer&, network: DenseNetwork, eta: f64) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Setting if not strong(eta * guard.strength)
@@ -86,7 +102,10 @@ module GuardedLearning:
             # The trainer clears its gradients as it steps.
             gradients = trainer.gradients.clone()
             try SignalTrainers::step(trainer, network, eta)
-            try kept_back(guard, network, before[:], gradients[:], eta)
+            if guard.path.count > 0:
+                try follow(guard, network, before[:], gradients[:])
+            try pull(guard, network, eta)
+            DenseLayer::limit_change(try layers_of(network), before[:], guard.limit.f32())
 
         """
         Hold on to what the network knows now. IMPORTANCE has a number for every weight and
@@ -111,11 +130,18 @@ module GuardedLearning:
                 raise SignalError.Shape if not DenseLayer::path_importance(guard.path[:], guard.start[:], now[:], damping, importance[:])
             importance
 
+        # Record anew what each weight's moves gain, from where the weights are now.
+        def restart(guard: mutable GuardedSteps&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if guard.path.count == 0
+            now = try parameters(network)
+            raise SignalError.Shape if now.count != guard.path.count
+            for place, value in now.enumerate() |guard|:
+                guard.start[place] <- value
+                guard.path[place] <- 0.0
+
         # Hold on by what the guard recorded itself, and begin to record anew.
         def hold_gained(guard: mutable GuardedSteps&, network: DenseNetwork, damping: f64, keep: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             _ = |guard|
                 importance = try gained(guard, network, damping)
                 try hold(guard, network, importance[:], keep)
-            for place in 0..<guard.path.count |guard|:
-                guard.start[place] <- guard.anchors[place]
-                guard.path[place] <- 0.0
+            try restart(guard, network)

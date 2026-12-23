@@ -42,8 +42,6 @@ include "./plasticity/parameters.elisa"
 include "./plasticity/importance.elisa"
 include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
-include "./plasticity/capacity.elisa"
-include "./plasticity/picking.elisa"
 include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
 include "./python_signals.elisa"
@@ -480,12 +478,3 @@ export pymodule _cpu:
     fn settle_rivals = Rivalry::settle
     fn seed_random = ExpertCalls::seed
     fn share_out = Rivalry::share_out
-    fn pick_values = Picking::pick
-    fn share_copies = Picking::share
-    fn average_values = Picking::average
-    fn capacity_cells = Capacity::cells
-    fn capacity_begin = Capacity::begin
-    fn capacity_weigh = Capacity::weigh
-    fn capacity_observe = Capacity::observe
-    fn capacity_absorb = Capacity::absorb
-    fn capacity_moved = Capacity::moved

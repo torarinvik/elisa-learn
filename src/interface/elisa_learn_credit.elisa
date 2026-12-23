@@ -283,6 +283,8 @@ include "./device_signals.elisa"
 include "./teaching.elisa"
 include "./neuron_paces.elisa"
 include "./trace_reaches.elisa"
+include "./guards.elisa"
+include "./growths.elisa"
 
 export fn elisa_learn_credit_sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 = CreditInterface::sizes
 export fn elisa_learn_credit_run(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: mutable view[f32]) -> i32 = CreditInterface::run

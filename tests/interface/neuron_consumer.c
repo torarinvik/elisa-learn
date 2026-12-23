@@ -8,6 +8,7 @@
 #include "elisa_learn_networks.h"
 
 enum { INPUTS = 3, NEURONS = 2, BATCH = 4, PARAMETERS = (INPUTS + 1) * NEURONS, COUNTS = 9 };
+enum { DEEP = 12, WIDEST = 16 };
 enum { STEPS = 20, ROWS = STEPS * BATCH, CANDIDATES = 4, PLASTIC = 8 };
 enum { SHAPE = 1, FORMAT = 7, SETTING = 11, OWN_SETTING = 40 };
 
@@ -146,6 +147,76 @@ static void paced(const uint64_t *counts, float *cells, size_t size, const char 
     REQUIRE(elisa_learn_pace_close(pace) == 0 && elisa_learn_pace_close(0) == 0 && elisa_learn_pace_neurons(0) == 0);
 }
 
+typedef struct {
+    uint64_t counts[DEEP];
+    float *cells;
+    size_t size;
+} Network;
+
+#define WHOLE(network) (network).counts, DEEP, (network).cells, (network).size
+
+static Network room(uint64_t width) {
+    const uint64_t widths[3] = {INPUTS, width, 1}, activations[2] = {1, 0}, extras[2] = {0, 0};
+    Network made;
+    REQUIRE(elisa_learn_network_counts(2) == DEEP);
+    REQUIRE(elisa_learn_network_describe(made.counts, DEEP, BATCH, widths, 3, activations, 2, extras, 2, 0) == 0);
+    made.size = (size_t)elisa_learn_network_cells(made.counts, DEEP);
+    made.cells = calloc(made.size, sizeof *made.cells);
+    REQUIRE(made.cells != NULL);
+    return made;
+}
+
+/* A lesson that goes on failing, after which the layer may get other neurons. Answers how many it has then. */
+static uint64_t failed(uint64_t growth, Network *network, uint64_t width, uint32_t *state) {
+    const float error = 1;
+    float rates[BATCH * WIDEST];
+    uint64_t change[2];
+    uint32_t kept[WIDEST];
+    REQUIRE(width <= WIDEST && elisa_learn_growth_follows(growth, WHOLE(*network)) == 1);
+    for (uint64_t index = 0; index < BATCH * width; ++index) rates[index] = drawn(state);
+    REQUIRE(elisa_learn_growth_judge(growth, WHOLE(*network), rates, BATCH * width - 1, &error, 1, change, 2, kept, width) == SHAPE);
+    REQUIRE(elisa_learn_growth_judge(growth, WHOLE(*network), rates, BATCH * width, &error, 1, change, 2, kept, width) == 0);
+    if (change[0] == width && change[1] == 0) return width;
+    Network changed = room(change[0] + change[1]);
+    /* Cells of another size than the counts say are refused. */
+    REQUIRE(elisa_learn_growth_carry(growth, WHOLE(*network), changed.counts, DEEP, changed.cells, changed.size - 1, kept, change[0]) == SHAPE);
+    REQUIRE(elisa_learn_growth_carry(growth, WHOLE(*network), WHOLE(changed), kept, change[0]) == 0);
+    REQUIRE(elisa_learn_growth_follows(growth, WHOLE(*network)) == 0 && elisa_learn_growth_follows(growth, WHOLE(changed)) == 1);
+    free(network->cells);
+    *network = changed;
+    return change[0] + change[1];
+}
+
+/* New neurons that did not help go again, also where the layer was kept in a file while they were on trial. */
+static void grown(const char *path) {
+    Network network = room(4), other;
+    float worth[WIDEST];
+    uint64_t growth = 0, loaded = 0, width = 4;
+    uint32_t state = 5, same;
+    REQUIRE(elisa_learn_network_begin(WHOLE(network), 1) == 0);
+    REQUIRE(elisa_learn_growth_open(WHOLE(network), 1, 0, 1, 256, 2, 0, 0.1, 5, 3, &growth, 1) == SHAPE);
+    REQUIRE(elisa_learn_growth_open(WHOLE(network), 0, 0, 3, 2, 2, 0, 0.1, 5, 3, &growth, 1) == OWN_SETTING && growth == 0);
+    REQUIRE(elisa_learn_growth_open(WHOLE(network), 0, 0, 1, 256, 2, 0, 0.1, 5, 3, &growth, 1) == 0);
+    REQUIRE(elisa_learn_growth_layer(growth) == 0);
+    for (int lesson = 0; lesson < 5000 && width == 4; ++lesson) width = failed(growth, &network, width, &state);
+    REQUIRE(width == 6);
+
+    REQUIRE(elisa_learn_growth_save(growth, path) == 0 && elisa_learn_growth_load(path, &loaded, 1) == 0);
+    other = room(6);
+    memcpy(other.cells, network.cells, network.size * sizeof *network.cells);
+    same = state;
+    for (int lesson = 0; lesson < 5000 && width == 6; ++lesson) {
+        width = failed(growth, &network, width, &state);
+        REQUIRE(failed(loaded, &other, elisa_learn_growth_follows(loaded, WHOLE(other)) ? other.counts[6] : 0, &same) == width);
+    }
+    REQUIRE(width == 4 && network.size == other.size && memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
+    REQUIRE(elisa_learn_growth_worth(growth, WHOLE(network), worth, 4) == 0 && elisa_learn_growth_worth(growth, WHOLE(network), worth, 5) == SHAPE);
+    REQUIRE(elisa_learn_growth_follows(0, WHOLE(network)) == 0 && elisa_learn_growth_save(0, path) == SHAPE);
+    REQUIRE(elisa_learn_growth_close(growth) == 0 && elisa_learn_growth_close(loaded) == 0 && elisa_learn_growth_close(0) == 0);
+    free(network.cells);
+    free(other.cells);
+}
+
 int main(int count, char **arguments) {
     const uint64_t widths[2] = {INPUTS, NEURONS}, activations[1] = {0}, extras[1] = {PLASTIC};
     uint64_t counts[COUNTS];
@@ -161,6 +232,7 @@ int main(int count, char **arguments) {
     REQUIRE(count == 2);
     remembered(counts, arguments[1]);
     paced(counts, cells, size, arguments[1]);
+    grown(arguments[1]);
     free(cells);
     puts("neurons: ok");
     return 0;
