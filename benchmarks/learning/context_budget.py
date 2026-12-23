@@ -1,21 +1,16 @@
-"""Check ordered context updates against separate row calls and time both paths."""
+"""Check ordered context updates against separate row calls and time those that one call takes."""
 
 from __future__ import annotations
 
-import argparse
-import os
 from array import array
 from math import isfinite
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
-from elisa_learn import _cpu
 from elisa_learn.objectives import SquaredError
 from elisa_learn.plasticity import ContextAdapters
 
-from .. import _cpu_budget
+from .. import _cpu_budget, _library_budget
 from .forgetting import BATCH, Rules
 from .harness import learner
 
@@ -24,8 +19,6 @@ if TYPE_CHECKING:
     from elisa_learn._types import Floats
     from .._cpu_budget import Budget
 
-SEPARATE = ("gather_contexts", "run_block", "fill_values", "copy_scaled", "reverse_block", "adapt_contexts")
-ENTRIES = (*SEPARATE, "fit_contexts")
 BATCHES = 128
 
 
@@ -49,30 +42,22 @@ def measure(width: int, budget: Budget, repeats: int) -> None:
     objective = SquaredError()
     reference, native = (ContextAdapters(learner((Rules.WIDTH, width, 1), seed=5), 2) for _ in range(2))
 
-    def separate() -> None:
-        for x, y in batches:
-            gates_only(reference._trainer, reference, x, y, 1)
-
     def packed() -> Floats:
         return native.fit(inputs, targets, contexts, objective, batch=BATCH, eta=0.1)
 
-    name = f"context fit width={width}"
-    budget.check(name, "fit_contexts", packed, repeats)
-    budget.check(f"separate width={width}", "adapt_contexts", separate, repeats,
-                 expected_calls=dict.fromkeys(SEPARATE, BATCHES))
+    budget.check(f"context fit width={width}", "fitting_fit", packed, repeats)
+    for _ in range(repeats):
+        for x, y in batches:
+            gates_only(reference._trainer, reference, x, y, 1)
     if reference.tables != native.tables or not all(isfinite(value) for table in native.tables.values() for value in table):
         raise RuntimeError("packed context fitting changed the gate updates")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
-    options = parser.parse_args()
-    source = Path(__file__).resolve().parents[2] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
-        extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", ENTRIES)
-        budget = _cpu_budget.Budget(clock)
-        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
+        clocks = _library_budget.build(directory)
+        budget = _cpu_budget.Budget(clocks)
+        with _library_budget.timed(clocks):
             for width in (48, 256):
                 measure(width, budget, 5)
 

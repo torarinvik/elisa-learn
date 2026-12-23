@@ -107,12 +107,11 @@ layer buffers. Both accept one context index per row.
 
 Call `learn` before requesting gates for another batch. It uses the most
 recent context indices and reads the trainer’s packed gate signals without
-changing them. One native `DenseLayer::adapt_contexts` call validates the
-tables and indices before updating any gate. Repeated contexts accumulate
-in input order. Each `ContextTable` gives the layer’s input offset and width
-within a network row and a writable table with one row per context.
-Pass tables in layer order with no overlap to `DenseLayer::gather_contexts`
-and `DenseLayer::adapt_contexts`.
+changing them. Repeated contexts accumulate in input order. `tables` shows
+every layer's gates, a row for each context, and may be written into.
+`save(path)` and `load(path, trainer)` keep the gates beside the network's
+own checkpoint. An Elisa program has all of this in `ContextFitting`, and a
+C program in the functions named `elisa_learn_fitting_*`.
 
 ### Adapt gates over a stream of rows
 
@@ -128,9 +127,8 @@ losses = adapters.fit(inputs, targets, situations, SquaredError(), batch=16, eta
 ```
 
 The call returns a loss per batch. It leaves weights and optimizer moments
-unchanged. `DenseLayer::fit_contexts` checks every context index before
-updating the tables and returns the number of completed batches. If a
-later batch fails, the Python API raises `ValueError` with that count and
+unchanged. Every context index and input is checked before any gate moves.
+If a later batch fails, the Python API raises `ValueError` with that count and
 retains the completed updates. Use the separate forward and backward
 calls when new observations depend on the preceding action.
 

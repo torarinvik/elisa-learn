@@ -75,6 +75,8 @@ test-native-estimation:
 	./build/test_gate_learning
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_importance_learning tests/plasticity/importance_learning.elisa
 	./build/test_importance_learning
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_fitted_contexts tests/plasticity/fitted_contexts.elisa
+	./build/test_fitted_contexts
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -350,7 +352,7 @@ OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/ob
 	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies outcomes) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o

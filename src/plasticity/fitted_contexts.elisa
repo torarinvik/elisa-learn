@@ -1,0 +1,111 @@
+"""
+Gates that fit one network to several contexts, as a value of its own: each context has a
+row of gates on what the chosen layers read, and all begin at one. The network belongs to
+the caller, and its weights can stay as they are or learn too.
+"""
+include "./context_adapters.elisa"
+
+# Its memory goes with it, so it can be moved but not copied.
+struct FittedContexts:
+    memory: owned region
+    # How many values each of the network's layers reads.
+    widths: darray[u64] @memory
+    # The layers with gates, in order.
+    chosen: darray[u64] @memory
+    contexts: u64
+    # One chosen layer's table after another's, a row for each context.
+    gates: mutable darray[f32] @memory
+    # The contexts whose gates were gathered last.
+    rows: mutable darray[u32] @memory
+
+module ContextFitting:
+    private:
+        def width_of(widths: view[u64], layer: u64) -> usize can[Abort.Panic]:
+            widths[layer.usize()].usize()
+
+        # How many values the layers beneath this one read.
+        def beneath(widths: view[u64], layer: u64) -> usize can[Abort.Panic]:
+            (total + width.usize() for width in widths[:layer.usize()] with total: usize = 0)
+
+        # How many gates each context has on the chosen layers.
+        def chosen_width(widths: view[u64], chosen: view[u64]) -> usize can[Abort.Panic]:
+            (total + width_of(widths, layer) for layer in chosen with total: usize = 0)
+
+        def tables(fitted: mutable FittedContexts&) -> darray[DenseLayer::ContextTable] can[Abort.Panic, Memory.Allocate]:
+            [table(fitted, place) for place in 0..<fitted.chosen.count]
+
+        # The gates of the chosen layer at this place, and where they go in a row of all layers' gates.
+        def table(fitted: mutable FittedContexts&, place: usize) -> DenseLayer::ContextTable can[Abort.Panic]:
+            layer = fitted.chosen[place]
+            first = chosen_width(fitted.widths[:], fitted.chosen[:place]) * fitted.contexts.usize()
+            width = width_of(fitted.widths[:], layer)
+            DenseLayer::ContextTable{offset: beneath(fitted.widths[:], layer), width: width, values: fitted.gates[first:first + width * fitted.contexts.usize()]}
+
+        # Whether the network's layers read what those do that the gates are for.
+        def belongs(fitted: FittedContexts&, network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(network.counts):
+                _: fitted.widths.count == NetworkLayout::layers(network.counts) and not any place, width in fitted.widths.enumerate() where width != NetworkLayout::width(network.counts, place)
+                error _: false
+
+    public:
+        # Open gates on the CHOSEN layers of a network with these counts, or on all where none are named.
+        def begin(counts: view[u64], contexts: u64, chosen: view[u64]) -> FittedContexts error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            widths: darray[u64] =
+                catch DenseNetworks::cells(counts):
+                    _: [NetworkLayout::width(counts, layer) for layer in 0..<NetworkLayout::layers(counts)]
+                    error _: raise AdapterError.Shape
+            layers: darray[u64] = chosen.clone() if chosen.len > 0 else [layer.u64() for layer in 0..<widths.count]
+            raise AdapterError.Setting if contexts == 0 or contexts > 0xffffffff or (any layer in layers where layer >= widths.count.u64())
+            open: darray[f32] = [1.0 for _ in 0..<chosen_width(widths[:], layers[:]) * contexts.usize()]
+            try restored(widths[:], contexts, layers[:], open[:])
+
+        # The one that has learned these gates.
+        def restored(widths: view[u64], contexts: u64, chosen: view[u64], gates: view[f32]) -> FittedContexts error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            raise AdapterError.Setting if contexts == 0 or contexts > 0xffffffff or chosen.len == 0 or (any layer in chosen where layer >= widths.len.u64())
+            raise AdapterError.Setting if any place in 1..<chosen.len where chosen[place] <= chosen[place - 1]
+            raise AdapterError.Shape if any width in widths where width == 0 or width > 0xffffffff
+            raise AdapterError.Shape if gates.len % chosen_width(widths, chosen) != 0 or gates.len / chosen_width(widths, chosen) != contexts.usize()
+            region memory(4096)
+            own_widths: darray[u64] @memory = widths.clone()
+            own_chosen: darray[u64] @memory = chosen.clone()
+            own_gates: mutable darray[f32] @memory = gates.clone()
+            rows: mutable darray[u32] @memory = []
+            FittedContexts{memory: move memory, widths: move own_widths, chosen: move own_chosen, contexts: contexts, gates: move own_gates, rows: move rows}
+
+        # How many gates a row has, those of the layers without any included.
+        def row_width(fitted: FittedContexts&) -> usize can[Abort.Panic]:
+            beneath(fitted.widths[:], fitted.widths.count.u64())
+
+        # The gates for rows in these contexts, each layer's in turn, as a trainer takes them. `adapt` then moves these.
+        def gather(fitted: mutable FittedContexts&, contexts: view[u32], gates: mutable view[f32]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            _ = |fitted|
+                own = tables(fitted)
+                raise AdapterError.Shape if not DenseLayer::gather_contexts(own[:], contexts, gates, row_width(fitted))
+            fitted.rows <- contexts.clone()
+
+        # Move the gates gathered last along what the rows ask of them, which was scaled by 1 / RESTORE, on average.
+        def adapt(fitted: mutable FittedContexts&, signals: view[f32], restore: f64, eta: f64) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            raise AdapterError.Shape if fitted.rows.count == 0
+            own = tables(fitted)
+            raise AdapterError.Shape if not DenseLayer::adapt_contexts(own[:], fitted.rows[:], signals, row_width(fitted), restore.f32(), (eta / fitted.rows.count.f64()).f32())
+
+        # Start one context from what another learned.
+        def start(fitted: mutable FittedContexts&, source: u64, target: u64) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            raise AdapterError.Shape if source >= fitted.contexts or target >= fitted.contexts
+            for layer in tables(fitted):
+                for column in 0..<layer.width:
+                    layer.values[target.usize() * layer.width + column] <- layer.values[source.usize() * layer.width + column]
+
+        # What the network answers to rows of inputs, each in its context.
+        def predict(fitted: mutable FittedContexts&, network: DenseNetwork, contexts: view[u32], inputs: view[f32], threads: usize, answers: mutable view[f32]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise AdapterError.Shape if not belongs(fitted, network)
+            own = tables(fitted)
+            try ContextAdapters::predict_by(network, own[:], contexts, inputs, threads, answers)
+
+        # Learn the gates of the contexts that the rows are in from one batch after another. DONE says from how many.
+        def fit(fitted: mutable FittedContexts&, network: DenseNetwork, contexts: view[u32], inputs: view[f32], targets: view[f32], practice: AdapterPractice, losses: mutable view[f64], done: mutable usize&) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise AdapterError.Shape if not belongs(fitted, network)
+            # What was gathered before says nothing of these gates.
+            fitted.rows <- []
+            own = tables(fitted)
+            try ContextAdapters::fit_by(network, own[:], contexts, inputs, targets, practice, losses, done)

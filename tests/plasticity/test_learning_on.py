@@ -8,7 +8,6 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer, _cpu
 from elisa_learn.exploration import LearningProgress
@@ -341,7 +340,11 @@ class AdapterTests(unittest.TestCase):
         for invalid in ([], [0, 2]):
             with self.assertRaisesRegex(ValueError, "contexts"):
                 adapters.packed_gates(invalid)
-        self.assertEqual(list(adapters._rows), [0])
+        # The contexts of the last call that fit are still the ones that learn.
+        trainer.rows([1, 2], gates=gates)
+        trainer.backward([1])
+        adapters.learn(0.1)
+        self.assertNotEqual(set(adapters.tables[0][:2]), {1.0})
 
     def test_packed_credit_matches_individual_updates_for_selected_layers(self) -> None:
         trainer = RowTrainer(network(2, 4, 3, 1))
@@ -350,7 +353,7 @@ class AdapterTests(unittest.TestCase):
         trainer.rows([1, 2, 3, 4, 5, 6], gates=adapters.gates(contexts))
         trainer.backward([0.3, -0.7, 0.1], over=7)
         original = bytes(trainer._gate_signals)
-        expected = {layer: table[:] for layer, table in adapters.tables.items()}
+        expected = {layer: array("f", table) for layer, table in adapters.tables.items()}
         for layer, table in expected.items():
             asked = trainer.gate_signals(layer)
             _cpu.scale_values(asked, 0.17 / len(contexts))
@@ -362,56 +365,60 @@ class AdapterTests(unittest.TestCase):
     def test_signal_trainer_uses_current_table_and_preserves_other_contexts(self) -> None:
         trainer = SignalTrainer(network(2, 3, 1, batch=2), **INSTANT)
         adapters = ContextAdapters(trainer, 2, layers=[0])
-        old = adapters.tables[0]
-        adapters.tables[0] = old[:]
+        with self.assertRaises(TypeError):
+            adapters.tables[0] = array("f", [2.0]) * 4  # type: ignore[index]  # tables are written into, not replaced
+        adapters.tables[0][:] = array("f", [2.0]) * 4
         trainer.forward(array("f", [1, 2, 3, 4]), gates=adapters.gates([1, 1]))
         trainer.backward(array("f", [1, 1]))
         adapters.learn(0.1)
-        self.assertEqual(list(old), [1, 1, 1, 1])
-        self.assertEqual(list(adapters.tables[0][:2]), [1, 1])
-        self.assertNotEqual(adapters.tables[0], old)
-
-    def test_invalid_late_table_or_context_leaves_all_layers_unchanged(self) -> None:
-        first = array("f", [1, 2])
-        last = array("f", [3, 4])
-        tables = [{"offset": 0, "width": 1, "values": first}, {"offset": 1, "width": 1, "values": last}]
-        signals = array("f", [1, 2, 3, 4])
-        for offset, context in ((1, 2), (2, 1), (0, 1)):
-            tables[1]["offset"] = offset
-            rows = array("I", [0, context])
-            gates = array("f", [-1] * 4)
-            self.assertFalse(_cpu.gather_contexts(tables, rows, gates, 2))
-            self.assertEqual(list(gates), [-1] * 4)
-            self.assertFalse(_cpu.adapt_contexts(tables, rows, signals, 2, 1.0, 0.5))
-            self.assertEqual(list(first), [1, 2])
-            self.assertEqual(list(last), [3, 4])
+        self.assertEqual(list(adapters.tables[0][:2]), [2, 2])
+        self.assertNotIn(2.0, adapters.tables[0][2:])
 
     def test_invalid_context_copy_cannot_resize_tables(self) -> None:
         adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
-        before = {layer: table[:] for layer, table in adapters.tables.items()}
+        before = {layer: array("f", table) for layer, table in adapters.tables.items()}
         for source, target in ((-1, 0), (0, -1), (2, 0), (0, 2)):
             with self.assertRaises(ValueError):
                 adapters.copy_context(source, target)
             self.assertEqual(adapters.tables, before)
 
-    def test_failed_gather_preserves_previous_context_selection(self) -> None:
-        adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
-        adapters.gates([1])
-        adapters.tables[0].pop()
-        with self.assertRaises(ValueError):
-            adapters.gates([0])
-        self.assertEqual(list(adapters._rows), [1])
+    def test_adapters_go_on_from_a_file(self) -> None:
+        inputs, targets, contexts = array("f", range(12)), array("f", [1, 0, -1, 0, 1, 0]), [1, 0, 1, 0, 0, 1]
+        trainer = RowTrainer(network(2, 4, 1))
+        for layers in (None, [1]):
+            whole = ContextAdapters(trainer, 3, layers=layers)
+            whole.fit(inputs, targets, contexts, SquaredError(), batch=3, eta=0.03)
+            with TemporaryDirectory() as folder:
+                path = Path(folder, "gates")
+                whole.save(path)
+                loaded = ContextAdapters.load(path, trainer)
+                with self.assertRaisesRegex(ValueError, "other layers"):
+                    ContextAdapters.load(path, RowTrainer(network(2, 5, 1)))
+            for adapters in (whole, loaded):
+                adapters.fit(inputs, targets, contexts, SquaredError(), batch=3, eta=0.03)
+            self.assertEqual(loaded.tables, whole.tables)
+            self.assertEqual(set(loaded.tables), {0, 1} if layers is None else {1})
 
-    def test_native_adapter_rejections_are_reported(self) -> None:
+    def test_fit_refuses_inputs_that_are_no_numbers_before_learning(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))
         adapters = ContextAdapters(trainer, 2)
-        trainer.rows([1, 2], gates=adapters.gates([1]))
-        trainer.backward([1])
-        with patch.object(_cpu, "gather_rows", return_value=False), self.assertRaises(ValueError):
-            adapters.gates([0])
-        self.assertEqual(list(adapters._rows), [1])
-        with patch.object(_cpu, "adapt_contexts", return_value=False), self.assertRaises(ValueError):
-            adapters.learn(0.1)
+        with self.assertRaisesRegex(ValueError, "after 0 of 2"):
+            adapters.fit([1, 2, float("nan"), 4], [1, 1], [0, 1], SquaredError(), batch=1, eta=0.1)
+        self.assertEqual({value for table in adapters.tables.values() for value in table}, {1.0})
+        # A target that is no number is a missing one.
+        self.assertEqual(adapters.fit([1, 2], [float("nan")], [0], SquaredError(), batch=1, eta=0.1)[0], 0.0)
+
+    def test_fit_stops_at_an_answer_that_is_no_number_and_keeps_what_came_before(self) -> None:
+        trainer = RowTrainer(network(1, 2, 1, activation="linear"))
+        first, second = trainer.network.layers
+        first.weights[:], second.weights[:] = array("f", [2, -2]), array("f", [1, 1])
+        adapters = ContextAdapters(trainer, 2)
+        # The second input drives the hidden neurons to opposite infinities.
+        with self.assertRaisesRegex(ValueError, "after 1 of 2"):
+            adapters.fit([1, 3e38], [1, 1], [0, 1], SquaredError(), batch=1, eta=0.1)
+        self.assertNotIn(1.0, adapters.tables[1][:2])
+        self.assertEqual(set(adapters.tables[1][2:]), {1.0})
+        self.assertEqual(trainer.network._steps, 1)
 
     def test_credit_must_match_context_batch_before_updating(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))

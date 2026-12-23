@@ -289,10 +289,7 @@ export pymodule _cpu:
     fn actor_predict = ActorCalls::predict
     fn run_block = DenseLayer::run_block
     fn reverse_block = DenseLayer::reverse_block
-    fn gather_contexts = DenseLayer::gather_contexts
-    fn adapt_contexts = DenseLayer::adapt_contexts
     fn step_block = DenseLayer::step_block
-    fn fit_contexts = DenseLayer::fit_contexts
     fn practise_rows
     fn practise_blocks
     fn snapshot_replay = Grouping::snapshot_replay
@@ -437,8 +434,6 @@ export pymodule _cpu:
     fn progress_verdict = Progress::verdict
     fn intrinsic_reward = IntrinsicRewards::once
     fn progress_made = Progress::made
-    fn progress_made_together = Progress::made_together
-    fn intrinsic_rewards = Progress::rewards
     fn choose_experts = Routing::choose
     fn gather_rows = Routing::gather
     fn put_back_rows = Routing::put_back
@@ -446,18 +441,7 @@ export pymodule _cpu:
     fn credit_shares = Routing::credit_shares
     fn credit_rewards = Routing::credit_rewards
     fn learn_hidden_from_error = DenseLayer::learn_hidden_from_error
-    fn read_parameters = DenseLayer::read_parameters
-    fn pull_parameters = DenseLayer::pull_parameters
-    fn follow_path = DenseLayer::follow_path
-    fn limit_change = DenseLayer::limit_change
-    fn path_importance = DenseLayer::path_importance
-    fn guarded_shares = DenseLayer::guarded_shares
-    fn settle_gates = DenseLayer::settle_gates
-    fn regulated_share = Progress::regulated
-    fn weigh_parameters = DenseLayer::weigh_parameters
-    fn draw_signals = DenseLayer::draw_signals
     fn keep_examples = Rehearsal::keep
-    fn draw_examples = Rehearsal::draw
     fn see_hierarchy = PredictiveCoding::see
     fn learn_hierarchy = PredictiveCoding::learn
     fn draw_hierarchy = Hierarchies::draw
@@ -472,8 +456,6 @@ export pymodule _cpu:
     fn weigh_quantiles = Quantiles::weigh
     fn best_options = Quantiles::best
     fn look_ahead = Quantiles::look_ahead
-    fn draw_gates = DenseLayer::draw_gates
-    fn learn_gates = DenseLayer::learn_gates
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle
     fn seed_random = ExpertCalls::seed

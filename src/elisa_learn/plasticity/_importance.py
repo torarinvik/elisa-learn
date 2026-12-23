@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from .._arguments import _finite_fp32
 from .._credit._buffers import copied, zeros
 from .._handles import Handle, done
-from .._layers import _cpu_backend
 from .._library_calls import choice, fields, lend, measuring, quick, real, sizing, whole
 from .._owned import at_home
 
@@ -20,7 +19,7 @@ if TYPE_CHECKING:
 
     from .._credit._signal_trainer import SignalTrainer
     from .._network import MultilayerGLE
-    from .._types import FilePath, LayerRecord, Numbers
+    from .._types import FilePath, Numbers
 
 
 def parameter_count(network: MultilayerGLE) -> int:
@@ -31,12 +30,8 @@ def parameter_count(network: MultilayerGLE) -> int:
 def read_parameters(trainer: SignalTrainer) -> array[float]:
     """A network's weights and biases, each layer's in turn."""
     values = zeros(parameter_count(trainer.network))
-    _cpu_backend().read_parameters(records(trainer), values)
+    done(quick("parameters_read")(*lent_network(trainer), *lend(values)))
     return values
-
-
-def records(trainer: SignalTrainer) -> list[LayerRecord]:
-    return trainer.network._cpu_bindings(trainer._timing["dt"])[0]
 
 
 class _Block(Structure):
@@ -103,7 +98,7 @@ class Importance:
         given = array("f") if signals is None else copied(signals)
         if len(trainer._block["gates"]) or signals is not None and len(given) != len(trainer.signals):
             raise ValueError("signals must match the block's rates, and the block must have no gates")
-        done(quick("weighing_observe")(self._handle.number, *_own(trainer), *_latest(trainer), *lend(given)))
+        done(quick("weighing_observe")(self._handle.number, *lent_network(trainer), *_latest(trainer), *lend(given)))
 
     @property
     def values(self) -> array[float]:
@@ -120,7 +115,7 @@ def _guard(trainer: SignalTrainer, handle: Handle) -> Handle:
     return handle
 
 
-def _own(trainer: SignalTrainer) -> tuple[Any, ...]:
+def lent_network(trainer: SignalTrainer) -> tuple[Any, ...]:
     """The trainer's network, as the library takes it."""
     own = at_home(trainer.network).arrays()
     return *lend(own._counts), *lend(own._cells)
@@ -136,7 +131,7 @@ class PathImportance:
 
     def __init__(self, trainer: SignalTrainer, *, damping: float = 0.1) -> None:
         self._on(trainer, damping)
-        self._handle = Handle("guard", *_own(trainer), real(0.0), choice(1))
+        self._handle = Handle("guard", *lent_network(trainer), real(0.0), choice(1))
 
     def _on(self, trainer: SignalTrainer, damping: float) -> None:
         if trainer.network.device != "cpu":
@@ -161,7 +156,7 @@ class PathImportance:
 
     def restart(self) -> None:
         """Start on another task."""
-        done(quick("guard_restart")(self._handle.number, *_own(self._trainer)))
+        done(quick("guard_restart")(self._handle.number, *lent_network(self._trainer)))
 
     def step(self, eta: float) -> None:
         """Take the trainer's step, and note what it gained."""
@@ -170,13 +165,13 @@ class PathImportance:
         gradients = trainer._gradients and trainer._gradients[:]
         trainer.step(eta)
         assert gradients is not None  # step() refuses to go without
-        done(quick("guard_follow")(self._handle.number, *_own(trainer), *lend(before), *lend(gradients)))
+        done(quick("guard_follow")(self._handle.number, *lent_network(trainer), *lend(before), *lend(gradients)))
 
     @property
     def values(self) -> array[float]:
         """The importance of each weight and bias so far: what it gained over the square of how far it went."""
         values = zeros(parameter_count(self._trainer.network))
-        done(quick("guard_gained")(self._handle.number, *_own(self._trainer), real(self._damping), *lend(values)))
+        done(quick("guard_gained")(self._handle.number, *lent_network(self._trainer), real(self._damping), *lend(values)))
         return values
 
 
@@ -193,7 +188,7 @@ class Protection:
 
     def __init__(self, trainer: SignalTrainer, *, strength: float = 1.0, keep: float = 1.0) -> None:
         self._on(trainer, keep)
-        self._handle = Handle("guard", *_own(trainer), real(0.0), choice(0))
+        self._handle = Handle("guard", *lent_network(trainer), real(0.0), choice(0))
         self.strength = strength
 
     def _on(self, trainer: SignalTrainer, keep: float) -> None:
@@ -245,13 +240,13 @@ class Protection:
         if len(taken) != wanted:
             raise ValueError(f"importance must have {wanted} numbers")
         try:
-            done(quick("guard_hold")(self._handle.number, *_own(self._trainer), *lend(taken), real(self.keep)))
+            done(quick("guard_hold")(self._handle.number, *lent_network(self._trainer), *lend(taken), real(self.keep)))
         except ValueError as error:
             raise ValueError("importance and keep must be finite and not negative") from error
 
     def pull(self, eta: float) -> None:
         """Draw the weights back after a step with learning rate `eta`."""
-        done(quick("guard_pull")(self._handle.number, *_own(self._trainer), real(eta)))
+        done(quick("guard_pull")(self._handle.number, *lent_network(self._trainer), real(eta)))
 
     def shield(self) -> None:
         """Let each weight take a share of every step from now on that is the smaller the more important it is."""
