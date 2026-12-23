@@ -316,6 +316,18 @@ is outside `/opt/rocm`. `make ridge-cuda` builds the
 `make cuda` leaves out. Use `make cross` with Zig to check cross-builds
 for Linux x86-64 and ARM64.
 
+With `ELISA_TEST_DEVICE=cuda`, `make ridge-cuda` built and a PyTorch that
+sees the card, the test suite skips 20 tests, for these reasons:
+
+- 17 are about what only the Metal backend does: it shares compiled kernels
+  between trainers, inverts wide factors on the CPU, lets the CPU read its
+  block buffer, says whether its device runs the Gauss-Newton kernels and
+  how much a kept copy holds, and splits work into thread groups, reads
+  ahead and sweeps networks of small layers.
+- 2 check what happens on a backend that has no spans, or that cannot keep
+  their rates in half precision. CUDA does both, which other tests check.
+- 1 needs the MNIST-1D data, which `ELISA_MNIST1D_DATA` names.
+
 Build a GPU from the checkout, then run the original regression example
 with the appropriate device. It trains a two-layer network, saves and
 reloads a checkpoint, and reports held-out loss.
