@@ -152,6 +152,18 @@ module HostBlocks:
         def over(room: mutable HostRoom&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize) -> HostWork can[Abort.Panic]:
             HostWork{learner: learner, rule: rule, network_rule: network_rule, lessons: lessons, networks: networks, layers: room.layers[:], rates: room.rates[:], credits: room.credits[:], shown: room.shown[:], smooth: room.smooth[:], gradients: room.gradients[:], held: room.held[:], boundary: room.boundary[:]}
 
+        # Take a pass over the lessons at each of their rates, as `BlockTraining::train` does.
+        def trained(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, BlockPauses, Cancellation]:
+            fit = try BlockTraining::fitting(learner, network_rule, rule, lessons, losses.len)
+            room: mutable HostRoom = HostBlocks::room(learner, rule, fit.networks)
+            work = over(&room, learner, network_rule, rule, lessons, fit.networks)
+            begin(work)
+            # What the boundary kept is given back however the training ends.
+            defer block:
+                finish(work)
+            can BlockDevice with OnProcessor(work):
+                try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, fit.steps, losses)
+
         # Take in what the learner keeps of the boundary.
         def begin(work: HostWork) -> void can[Abort.Panic]:
             for index in 0..<work.networks:
@@ -230,6 +242,27 @@ module HostBlocks:
         def gradient(work: HostWork, index: usize) -> mutable view[f32] can[Abort.Panic]:
             share(work.gradients, work.networks, index)
 
+        # What the boundary of the network at INDEX keeps for all its samples: sums of products, sums of squares and gains.
+        def boundary_sums(work: HostWork, index: usize) -> mutable view[f32] can[Abort.Panic]:
+            values = share(work.boundary, work.networks, index)
+            values[values.len - 3 * HostLayers::neurons(work.learner.network.counts):values.len]
+
+        # Copy what the last block left of every network to NUMBERS, as `BlockPause` says.
+        def show(work: HostWork, numbers: mutable view[f32]) -> void can[Abort.Panic]:
+            for index in 0..<work.networks:
+                own = share(numbers, work.networks, index)
+                gradient = gradient(work, index)
+                Matrices::copy_row(gradient, own[0:gradient.len])
+                Matrices::copy_row(boundary_sums(work, index)[0:own.len - gradient.len], own[gradient.len:own.len])
+
+        # Go on with NUMBERS in place of that.
+        def take_back(work: HostWork, numbers: view[f32]) -> void can[Abort.Panic]:
+            for index in 0..<work.networks |width: usize = numbers.len / work.networks|:
+                gradient = gradient(work, index)
+                own = numbers[index * width:(index + 1) * width]
+                Matrices::copy_row(own[0:gradient.len], gradient)
+                Matrices::copy_row(own[gradient.len:width], boundary_sums(work, index)[0:width - gradient.len])
+
         def replay(work: HostWork, block: Stretch, losses: mutable view[f64]) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for index in 0..<work.networks |losses|:
                 losses[index] <- taped(work, index, block)
@@ -288,6 +321,14 @@ handler static OnProcessor(work: HostWork) for BlockDevice:
 
     def replayed(block: Stretch, losses: mutable view[f64]) -> bool:
         HostBlocks::replay(work, block, losses)
+        true
+
+    def left(numbers: mutable view[f32]) -> bool:
+        HostBlocks::show(work, numbers)
+        true
+
+    def taken_back(numbers: view[f32]) -> bool:
+        HostBlocks::take_back(work, numbers)
         true
 
     def copied(cells: mutable view[f32]) -> bool:

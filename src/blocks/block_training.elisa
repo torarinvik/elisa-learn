@@ -48,6 +48,10 @@ effect BlockDevice:
     def stepped(block: Stretch, eta: f64) -> bool
     # Take the last block again without learning from it.
     def replayed(block: Stretch, losses: mutable view[f64]) -> bool
+    # Copy out, or replace, what the last block left of every network: its gradient, and what the boundary keeps where NUMBERS
+    # have room for that too, as `BlockPause` says.
+    def left(numbers: mutable view[f32]) -> bool
+    def taken_back(numbers: view[f32]) -> bool
     # Copy the cells of every network out or in.
     def copied(cells: mutable view[f32]) -> bool
     def replaced(cells: view[f32]) -> bool
@@ -70,8 +74,27 @@ module BlockTraining:
             raise BlockError.Device if not done
 
         # Let whoever watches see what a block has left. LOSSES are those to go on with.
-        def paused(rule: BlockRule, kind: PauseKind, block: Stretch, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, BlockPauses]:
-            raise BlockError.Cancelled if not BlockPauses.paused(BlockPause{kind: kind, block: BlockRules::blocks_before(rule, block.first), steps: block.steps}, losses)
+        def paused(learner: BlockLearner, rule: BlockRule, kind: PauseKind, block: Stretch, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, BlockDevice, BlockPauses]:
+            numbers = try copied_out(learner, rule, kind, losses.len)
+            raise BlockError.Cancelled if not BlockPauses.paused(BlockPause{kind: kind, block: BlockRules::blocks_before(rule, block.first), steps: block.steps, numbers: numbers}, losses)
+            try did(numbers.len == 0 or BlockDevice.taken_back(numbers))
+
+        # What a pause of this kind shows of NETWORKS networks, or nothing where nobody asked for it.
+        def copied_out(learner: BlockLearner, rule: BlockRule, kind: PauseKind, networks: usize) -> mutable view[f32] error[BlockError] can[Abort.Panic, BlockDevice, BlockPauses]:
+            match BlockPauses.watched():
+                BlockWatch.Numbers(room):
+                    count = networks * shown(learner.network.counts, rule, kind)
+                    raise BlockError.Shape if room.len < count
+                    try did(count == 0 or BlockDevice.left(room[0:count]))
+                    room[0:count]
+                _:
+                    learner.network.cells[0:0]
+
+        def shown(counts: view[u64], rule: BlockRule, kind: PauseKind) -> usize can[Abort.Panic]:
+            match kind:
+                PauseKind.Gradient: HostLayers::parameters(counts) + (3 * HostLayers::neurons(counts) if BlockRules::calibrated(rule) else 0)
+                PauseKind.Probe: HostLayers::parameters(counts)
+                PauseKind.Replay: 0
 
         def steps_of(learner: BlockLearner, networks: usize, lessons: BlockLessons) -> usize error[BlockError] can[Abort.Panic]:
             steps =
@@ -94,7 +117,7 @@ module BlockTraining:
             match rule.curvature.source:
                 CurvatureSource.GaussNewton:
                     try did(BlockDevice.probed(block, ((rule.curvature.seed.u64() + folds + 1) & 0xffffffff).u32()))
-                    try paused(rule, PauseKind.Probe, block, losses)
+                    try paused(learner, rule, PauseKind.Probe, block, losses)
                 _:
                     pass
             learner.progress[BlockProgress::Folds] <- folds + 1
@@ -138,7 +161,7 @@ module BlockTraining:
         def credit(learner: BlockLearner, rule: BlockRule, block: Stretch, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, BlockDevice, BlockPauses]:
             try did(BlockDevice.credited(block, losses))
             learner.progress[BlockProgress::Continues] <- 1
-            try paused(rule, PauseKind.Gradient, block, losses)
+            try paused(learner, rule, PauseKind.Gradient, block, losses)
 
         # Take one block with a step that the curvature divides.
         def divide(learner: BlockLearner, rule: BlockRule, block: Stretch, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses]:
@@ -171,7 +194,7 @@ module BlockTraining:
             judged: darray[f32] =
                 replayed: mutable darray[f64] = [0.0 for _ in 0..<losses.len]
                 try did(BlockDevice.replayed(block, replayed[:]))
-                try paused(rule, PauseKind.Replay, block, replayed[:])
+                try paused(learner, rule, PauseKind.Replay, block, replayed[:])
                 judge(learner, rule.curvature, copies, losses, replayed[:])
             try did(BlockDevice.replaced(judged[:]))
 
@@ -185,7 +208,7 @@ module BlockTraining:
 
         # Take a trajectory's blocks. LOSSES receives each network's mean loss over it.
         def follow(learner: BlockLearner, rule: BlockRule, stretch: Stretch, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses, Cancellation]:
-            if not BlockRules::divides(rule.curvature) and not BlockPauses.watched():
+            if not BlockRules::divides(rule.curvature) and not BlockWatching::somebody():
                 try did(BlockDevice.descended(stretch, eta, losses))
                 learner.progress[BlockProgress::Continues] <- 1
                 return
@@ -220,7 +243,7 @@ module BlockTraining:
             if rule.sequence == 0:
                 try follow(learner, rule, Stretch{first: 0, steps: steps}, eta, losses)
                 return
-            match 0 if BlockPauses.watched() else BlockDevice.sequences(steps, eta, losses):
+            match 0 if BlockWatching::somebody() else BlockDevice.sequences(steps, eta, losses):
                 0: pass
                 1: return
                 _: raise BlockError.Device
@@ -236,6 +259,10 @@ module BlockTraining:
             steps / trajectory * ((trajectory + rule.length - 1) / rule.length)
 
     public:
+        # How much room `BlockWatch.Numbers` needs to watch so many networks with these counts learn.
+        def numbers(counts: view[u64], rule: BlockRule, networks: usize) -> usize can[Abort.Panic]:
+            networks * shown(counts, rule, PauseKind.Gradient)
+
         # How many networks the learner has and how many steps its lessons last, once it is known that all fits.
         def fitting(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: usize) -> (networks: usize, steps: usize) error[BlockError] can[Abort.Panic, Memory.Allocate]:
             networks = try BlockLearners::checked(learner, NetworkRule{..network_rule, eta: 0.0}, rule)
@@ -264,7 +291,7 @@ module BlockTraining:
         # Take each sequence once, at its own rate. LOSSES receives what every network lost on the first, then on the second.
         def train_each(learner: BlockLearner, rule: BlockRule, adam: bool, rates: view[f64], losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses, Cancellation]:
             requires rule.sequence > 0
-            match 0 if BlockPauses.watched() else BlockDevice.each_sequence(rates, losses):
+            match 0 if BlockWatching::somebody() else BlockDevice.each_sequence(rates, losses):
                 0: try one_by_one(learner, rule, rates, losses)
                 1: pass
                 _: raise BlockError.Device

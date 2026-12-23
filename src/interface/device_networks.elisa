@@ -107,8 +107,8 @@ struct ElisaLearnDeviceReport layout(c):
     continues: u32
 
 handler static Watching(watcher: ElisaLearnBlockWatcher&) for BlockPauses:
-    def watched() -> bool:
-        watcher.watches != 0
+    def watched() -> BlockWatch:
+        BlockWatch.Pauses if watcher.watches != 0 else BlockWatch.Nobody
 
     def paused(pause: BlockPause, losses: mutable view[f64]) -> bool:
         kind = match pause.kind:

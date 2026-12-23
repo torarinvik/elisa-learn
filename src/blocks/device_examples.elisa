@@ -61,7 +61,7 @@ extend DeviceNetworks:
                 ExamplePlace.Nowhere:
                     null
                 ExamplePlace.There(inputs, targets):
-                    return null if BlockPauses.watched() or not within_reach(held, ChunkFrames.There(inputs, targets)) or not takes_sequences(held, rule)
+                    return null if BlockWatching::somebody() or not within_reach(held, ChunkFrames.There(inputs, targets)) or not takes_sequences(held, rule)
                     Sequences::Kept{inputs: inputs.memory.address, targets: targets.memory.address, examples: examples.u32(), batches: lessons.batches}
 
         # The sequences that BATCHES pick from VALUES, which are as wide as the network is at NUMBER, from the inputs up.

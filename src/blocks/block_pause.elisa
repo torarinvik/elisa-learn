@@ -4,6 +4,16 @@ machines that each took part of a batch can thus add their gradients together
 before any of them steps.
 """
 
+# Whether anyone looks at the blocks, and how closely.
+enum BlockWatch:
+    # A block's step may then go to the device together with its credit.
+    Nobody
+    # At every pause, and at the device itself for whoever wants to see more.
+    Pauses
+    # Also at the numbers that a block left. They are copied to ROOM, which `BlockTraining::numbers` measures, and what is there
+    # after the pause takes their place.
+    Numbers(room: mutable view[f32])
+
 enum PauseKind:
     # The block's gradients wait for their step, or for the curvature.
     Gradient
@@ -17,18 +27,28 @@ struct BlockPause:
     # The block's place among those of its pass, and how many steps it has.
     block: usize
     steps: usize
+    # For who watches the numbers and nobody else: every network's gradient, layer by layer its weights row by row and then
+    # its biases. While gradients wait and the boundary is calibrated, each is followed by what that keeps: every neuron's
+    # sum of products, then the sums of squares, then the gains. A replay leaves none.
+    numbers: mutable view[f32]
 
-# Performed on a thread that has the device to itself. Whoever looks may replace the gradients and what the boundary
-# keeps, where the device has them, and the losses of the networks, with which the training goes on.
+# Performed on a thread that has the device to itself. Whoever looks may replace the gradients, what the boundary
+# keeps, and the losses of the networks, with which the training goes on.
 effect BlockPauses:
-    # Whether anyone looks. Where nobody does, a block's step may go to the device together with its credit.
-    def watched() -> bool
+    def watched() -> BlockWatch
     # False gives the training up. The block's step is then not taken, or taken but not judged after a replay.
     def paused(pause: BlockPause, losses: mutable view[f64]) -> bool
 
 handler static Unwatched for BlockPauses:
-    def watched() -> bool:
-        false
+    def watched() -> BlockWatch:
+        BlockWatch.Nobody
 
     def paused(pause: BlockPause, losses: mutable view[f64]) -> bool:
         true
+
+module BlockWatching:
+    public:
+        def somebody() -> bool can[BlockPauses]:
+            match BlockPauses.watched():
+                BlockWatch.Nobody: false
+                _: true

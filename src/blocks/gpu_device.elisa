@@ -9,69 +9,10 @@ The device keeps the curvature's factors in single precision. Under a damping
 floor too small to cover their rounding, and on a device without the kernels,
 the processor keeps them instead and takes each step.
 """
-include "./block_training.elisa"
 include "./host_descent.elisa"
 include "./gpu_library.elisa"
-include "./device_layout.elisa"
+include "./gpu_work.elisa"
 include "std:elisacore_runtime_clock.elisa"
-
-# The memory of a learner at work on a GPU.
-struct GpuRoom:
-    shapes: darray[HostFactors::Shape]
-    layout: darray[Layout::LayerLayout]
-    # What a fresh state zeroes, as pairs of a first cell and a count.
-    ranges: darray[u32]
-    losses: darray[f32]
-    # One block of every network's inputs and targets, one network after another, where there is more than one.
-    inputs: darray[f32]
-    targets: darray[f32]
-    # Every network's gradient, where the processor divides it.
-    held: darray[f32]
-    settled: darray[u32]
-
-# How the targets of kept examples say what the last layer should have answered.
-enum KeptTargets:
-    # A row of all outputs for every sample and step.
-    Rows
-    # The action taken at every sample and step, counted from one, or 0 for none, and the so many features that it led to.
-    # The outputs are a group of features for each action, and only the group of the action taken learns.
-    Taken(features: u32)
-    # The features that the action led to, and its coefficients, or zeros for none. The outputs are a group of features for
-    # each coefficient, and their weighted sum learns.
-    Composed(features: u32)
-
-struct PickedExamples:
-    # Where the examples are, and which each sequence takes. No batches for lessons of the host's.
-    kept: Sequences::Kept
-    targets: KeptTargets
-
-struct GpuWork:
-    device: uintptr
-    trainer: uintptr
-    learner: BlockLearner
-    rule: BlockRule
-    # What the device is told of every block, besides its phases.
-    settings: BlockHost::Plan
-    network_rule: NetworkRule
-    lessons: BlockLessons
-    # What the device gathers sequences from in place of the lessons.
-    examples: PickedExamples
-    networks: usize
-    # Whether the device keeps the curvature.
-    curves: bool
-    # The layers of each network, as the processor's factors see them.
-    shapes: view[HostFactors::Shape]
-    layout: mutable view[Layout::LayerLayout]
-    ranges: view[u32]
-    losses: mutable view[f32]
-    inputs: mutable view[f32]
-    targets: mutable view[f32]
-    held: mutable view[f32]
-    # One number: how the backend took the last blocks, as `BlockHost::Passes` says.
-    settled: mutable view[u32]
-    # The seconds in calls to the device, and those the device reports.
-    seconds: mutable view[f64]
-    message: mutable view[u8]
 
 module GpuBlocks:
     private:
@@ -438,6 +379,18 @@ module GpuBlocks:
         def write(work: GpuWork, cells: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             copy(work, "elisa_gpu_write", cells, 0)
 
+        # Copy VALUES out of one of the trainer's buffers for blocks, or into it, from its number FIRST on. False where the device
+        # refuses, as it does before blocks have run, or a curvature has a gradient, and past the end.
+        def read_buffer(work: GpuWork, buffer: BlockBuffers, values: mutable view[f32], first: usize) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match buffer:
+                BlockBuffers.Blocks: copy(work, "elisa_gpu_read_blocks", values, first)
+                BlockBuffers.Curvature: copy(work, "elisa_gpu_read_curvature", values, first)
+
+        def write_buffer(work: GpuWork, buffer: BlockBuffers, values: view[f32], first: usize) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match buffer:
+                BlockBuffers.Blocks: copy(work, "elisa_gpu_write_blocks", values, first)
+                BlockBuffers.Curvature: copy(work, "elisa_gpu_write_curvature", values, first)
+
         # Give CELLS what a trajectory keeps between steps in SOURCE.
         def carry(work: GpuWork, source: view[f32], cells: mutable view[f32]) -> void can[Abort.Panic]:
             for number in 0..<work.ranges.len / 2 |cells|:
@@ -496,12 +449,10 @@ module GpuBlocks:
                 HostFactors::divide(work.shapes, share(work, work.held, index), matrices(work, index)[count:2 * count], step[:], work.rule.curvature.bound)
                 return false if not copy(work, "elisa_gpu_write_blocks", step[:], index * kept_apart(work))
 
-        # Copy out, or replace, the gradient that the last block or its probe left of the network at INDEX: layer by layer, its weights row by row and then its biases.
-        def read_gradient(work: GpuWork, index: usize, gradient: mutable view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            gradient.len == parameters(work) and copy(work, "elisa_gpu_read_blocks", gradient, index * kept_apart(work))
-
-        def write_gradient(work: GpuWork, index: usize, gradient: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            gradient.len == parameters(work) and copy(work, "elisa_gpu_write_blocks", gradient, index * kept_apart(work))
+        # Copy what the last block left of every network to NUMBERS or, by "elisa_gpu_write_blocks", from there.
+        def copy_numbers(work: GpuWork, name: cstr, numbers: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            width = numbers.len / work.networks
+            all index in 0..<work.networks where copy(work, name, numbers[index * width:(index + 1) * width], index * kept_apart(work))
 
         # Whether the backend takes a whole pass over sequences in one call: a block each, at the boundary that leaves out what lies after it.
         def takes_sequences(work: GpuWork) -> bool can[Unsafe.PointerCast]:
@@ -568,6 +519,12 @@ handler static OnBackend(work: GpuWork) for BlockDevice:
 
     def replayed(block: Stretch, losses: mutable view[f64]) -> bool:
         GpuBlocks::replay(work, block, losses)
+
+    def left(numbers: mutable view[f32]) -> bool:
+        GpuBlocks::copy_numbers(work, "elisa_gpu_read_blocks", numbers)
+
+    def taken_back(numbers: view[f32]) -> bool:
+        GpuBlocks::copy_numbers(work, "elisa_gpu_write_blocks", numbers)
 
     def copied(cells: mutable view[f32]) -> bool:
         GpuBlocks::read(work, cells)

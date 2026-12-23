@@ -190,16 +190,8 @@ module BlockInterface:
             BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: values}
 
         def on_processor(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
-            fit = try BlockTraining::fitting(learner, network_rule, rule, lessons, losses.len)
-            room: mutable HostRoom = HostBlocks::room(learner, rule, fit.networks)
-            work = HostBlocks::over(&room, learner, network_rule, rule, lessons, fit.networks)
-            HostBlocks::begin(work)
-            # What the boundary kept is given back however the training ends.
-            defer block:
-                HostBlocks::finish(work)
-            can BlockDevice with OnProcessor(work):
-                can BlockPauses with Unwatched():
-                    try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, fit.steps, losses)
+            can BlockPauses with Unwatched():
+                try HostBlocks::trained(learner, network_rule, rule, lessons, losses)
 
         # As `on_processor`, on the GPU that HANDLE stands for. SECONDS receives those in its calls and its own.
         def on_backend(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], handle: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:

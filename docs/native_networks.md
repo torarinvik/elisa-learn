@@ -144,7 +144,9 @@ products read and its tapes keep in half precision, as
 In Elisa, whoever wants to see each block's gradient before it is used handles
 the effect of [`block_pause.elisa`](../src/blocks/block_pause.elisa) around
 `BlockTraining::train`. The handler may replace the gradient and the losses, or
-give the training up. `Unwatched` is the handler that does nothing. Run
+give the training up. `BlockWatch.Numbers` has every pause bring the gradients to the
+handler, wherever they are, and take them back as it leaves them, which is how several
+machines add up theirs. `Unwatched` is the handler that does nothing. Run
 `make test-native-blocks` for an example.
 
 On Metal the weights are those of `MultilayerGLE.train_blocks`, bit for bit,
