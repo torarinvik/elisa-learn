@@ -44,8 +44,7 @@ module Pivoted:
             _ = |matrix|
                 diagonal: f64 = matrix[start + column]
                 matrix[start + column] <- 1.0
-                for index in start..<start + width |matrix|:
-                    matrix[index] <- matrix[index] / diagonal
+                matrix[start:start + width] /= diagonal
             for row in 0..<width |matrix|:
                 if row != column:
                     first: usize = row * width

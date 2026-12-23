@@ -29,8 +29,7 @@ extend Matrices:
             for row in 4 * grouped..<row_count:
                 scale: f32 = scales[row * scale_stride]
                 offset: usize = row * row_stride
-                for position in 0..<totals.len:
-                    totals[position] <- totals[position] + rows[offset + position] * scale
+                totals[:] <- [totals[position] + rows[offset + position] * scale for position in 0..<totals.len]
 
         # Writes each row's drives: its inputs times the weights, plus the biases.
         def project_rows(inputs: view[f32], weights: view[f32], bias: view[f32], drives: mutable view[f32], threads: usize = 1) -> void:
@@ -130,8 +129,7 @@ extend Matrices:
         # Multiplies a row by another, value by value.
         def scale_by(values: mutable view[f32], factors: view[f32]) -> void:
             requires values.len == factors.len
-            for position in 0..<values.len:
-                values[position] <- values[position] * factors[position]
+            values[:] *= [factor for factor in factors[0:values.len]]
 
         # The sum of two rows' products, in no particular order.
         @fast_math

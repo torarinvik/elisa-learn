@@ -66,8 +66,7 @@ module HostCurvature:
                     return false if not invert_square(matrix[:], width)
                     matrix
                 if width == rows:
-                    for index, value in inverse.enumerate() |values|:
-                        values[index] <- (scale * value).f32()
+                    values[0:inverse.len] <- [(scale * value).f32() for value in inverse]
                     return true
                 for row in first..<first + width |values|:
                     for column in 0..<rows |values|:
