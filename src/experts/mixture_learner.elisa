@@ -17,6 +17,9 @@ error MixtureError:
     Unanswered
     # Fewer experts are awake than answer a row.
     Asleep
+    # A loss is no number.
+    Undecided
+    Cancelled
 
 struct MixtureRule:
     price: f64

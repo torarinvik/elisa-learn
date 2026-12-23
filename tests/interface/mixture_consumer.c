@@ -12,7 +12,7 @@
 enum { ROWS = 32, INPUTS = 2, OUTPUTS = 1, EXPERTS = 4, KEPT = 2, HIDDEN = 8, LESSONS = 1500, USAGE = 9, CHOSEN = 7 };
 /* What the library advises to do with an expert. */
 enum { TAKE_OUT = 2, COPY = 3 };
-enum { SHAPE = 1, FORMAT = 7, SETTING = 11, UNANSWERED = 30, ASLEEP = 50 };
+enum { SHAPE = 1, CANCELLED = 5, FORMAT = 7, SETTING = 11, UNANSWERED = 30, ASLEEP = 50 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -170,6 +170,41 @@ static uint64_t grown(double *error) {
     return experts;
 }
 
+/* Many examples in one call: the losses fall, and what is refused or cancelled teaches nothing. */
+static void practised(void) {
+    enum { EXAMPLES = 100, ROUNDS = 60 };
+    static float inputs[EXAMPLES * INPUTS], targets[EXAMPLES];
+    double losses[ROUNDS];
+    uint64_t completed = 0;
+    uint32_t random = 7, cancelled = 0;
+    ElisaLearnMixtureRule rule = {.price = 0.01, .entropy = 0.01, .seed = 3};
+    ElisaLearnMixtureStep step = {.eta = 0.01, .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
+    ElisaLearnMixturePractice practice = {.weight = 1, .seed = 5, .shuffled = 1, .exploring = 1};
+    for (int place = 0; place < EXAMPLES * INPUTS; place++) inputs[place] = noise(&random);
+    for (int row = 0; row < EXAMPLES; row++)
+        targets[row] = inputs[row * INPUTS] > 0 ? 2 * inputs[row * INPUTS + 1] : 1 - inputs[row * INPUTS + 1];
+    Mixture m = described(EXPERTS, KEPT);
+    REQUIRE(elisa_learn_network_begin(m.router, m.router_length, m.router_cells, m.router_size, 1) == 0);
+    REQUIRE(elisa_learn_network_begin(m.experts, m.expert_length, m.expert_cells, m.expert_size, 2) == 0);
+    REQUIRE(elisa_learn_mixture_begin(WHOLE(m), KEPT, &rule, NULL, 0) == 0);
+#define PRACTISE(examples)                                                                                             \
+    elisa_learn_mixture_practise(WHOLE(m), &step, &practice, NULL, 0, inputs, EXAMPLES * INPUTS, targets, examples,    \
+                                 losses, ROUNDS, &completed, 1, &cancelled)
+    REQUIRE(PRACTISE(EXAMPLES - 1) == SHAPE);
+    practice.aim = 5;
+    REQUIRE(PRACTISE(EXAMPLES) == SETTING);
+    practice.aim = 0;
+    cancelled = 1;
+    REQUIRE(PRACTISE(EXAMPLES) == CANCELLED && m.router[3] == 0);
+    cancelled = 0;
+    REQUIRE(PRACTISE(EXAMPLES) == 0 && completed == ROUNDS && losses[ROUNDS - 1] < losses[0] / 3);
+    practice.patience = 1;
+    practice.margin = 1e9;
+    REQUIRE(PRACTISE(EXAMPLES) == 0 && completed == 2);
+#undef PRACTISE
+    released(&m);
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1 && strstr(elisa_learn_status_text(ASLEEP), "awake") != NULL);
     ElisaLearnMixtureRule rule = {.price = 0.01, .entropy = 0.01, .seed = 3};
@@ -223,6 +258,7 @@ int main(int count, char **values) {
     REQUIRE(taught(&mixed, 1, LESSONS) < before / 20);
     released(&mixed);
 
+    practised();
     double error = 0;
     REQUIRE(grown(&error) > 1 && error < 0.08);
     return 0;

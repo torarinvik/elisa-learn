@@ -17,18 +17,23 @@ from ctypes import (
     c_uint64,
 )
 from functools import lru_cache, partial
+from operator import index
 from typing import TYPE_CHECKING, Any, Final
 
 from .. import _library_binding
 from .._arguments import _thread_count
+from .._library_binding import Cancellation, flag
 from .._library_calls import choice, lend, quick
+from .._workflow import _min_delta, _patience
 from ._dense_network import DensePopulation, NetworkError
 from ._dense_team import DenseTeam
+from ._native_fit import _interruptible
 from ._rollout_learner import _seen
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Iterable, Sequence
 
+    from ..objectives._objective import Objective
     from ._dense_network import DenseNetwork
 
 _COUNTS: Final = (POINTER(c_uint64), c_size_t)
@@ -37,6 +42,8 @@ _REALS: Final = (POINTER(c_double), c_size_t)
 _MIXTURE: Final = (*_COUNTS, *_CELLS, *_COUNTS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t, *_CELLS)
 # Where the state counts each expert's rows, and how many choices for each expert come before the rows' own.
 _USAGE, _CHOSEN = 9, 7
+# The status of a practice that a loss which is not a number ended.
+_UNDECIDED: Final = 12
 _NONE: Final = lend(array("f"))
 
 
@@ -53,6 +60,14 @@ class Step(Structure):
                 *((name, c_uint32) for name in ("nesterov", "adam", "threads", "reserved"))]
 
 
+class Practice(Structure):
+    """`ElisaLearnMixturePractice`."""
+
+    _fields_ = [("seed", c_uint64), ("patience", c_uint64), ("margin", c_double), ("aim", c_uint32),
+                *((name, c_float) for name in ("weight", "floor", "even")),
+                *((name, c_uint32) for name in ("parts", "any_right", "shuffled", "exploring"))]
+
+
 # The parameters of each function, as elisa_learn_mixtures.h declares them. All of them answer a status.
 SIGNATURES: Final = {
     "sizes": (*_COUNTS, *_COUNTS, c_uint64, *_COUNTS),
@@ -60,6 +75,8 @@ SIGNATURES: Final = {
     "wake": (*_MIXTURE, c_uint64, c_uint32),
     "answer": (*_MIXTURE, c_uint32, *_CELLS, c_uint32, *_CELLS),
     "learn": (*_MIXTURE, POINTER(Step), *_CELLS, *_CELLS),
+    "practise": (*_MIXTURE, POINTER(Step), POINTER(Practice), *_CELLS, *_CELLS, *_CELLS, *_REALS, *_COUNTS,
+                 POINTER(c_uint32)),
     "save": (*_MIXTURE, c_char_p),
     "load": (*_MIXTURE, c_char_p),
     "compete": (*_MIXTURE, POINTER(Step), *_REALS, *_CELLS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t),
@@ -149,6 +166,38 @@ class MixtureLearner:
         """
         _checked(self._learn(byref(self._step(eta, **settings)), *_seen(signals),
                              *(_NONE if rewards is None else _seen(rewards))))
+
+    def fit(self, inputs: Buffer, targets: Buffer, objective: Objective, *, eta: float, epochs: int = 1,
+            explore: bool = False, shuffled: bool = True, seed: int = 0, patience: int | None = None, min_delta: float = 0.0,
+            **settings: Any) -> array[float]:
+        """Learn from many examples in one native call, and return each epoch's mean loss.
+
+        It is what rows(), objective.add() and learn() do for each batch of
+        rows in turn. The last batch of an epoch is filled up from the
+        epoch's first examples. objective compares each row's answer with its
+        targets. With explore=True the router draws the experts, and each
+        row's reward is minus its loss. Every epoch takes the examples in an
+        order that seed draws, unless shuffled is false. Stop after
+        `patience` epochs without improving the best loss by more than
+        `min_delta`. Ctrl-C ends it between two batches. The other settings
+        are those of learn().
+        """
+        goal, epochs = objective._goal(), index(epochs)
+        if epochs < 1:
+            raise ValueError("epochs must be at least 1")
+        practice = Practice(seed, _patience(patience) or 0, _min_delta(min_delta), goal["aim"], goal["weight"], goal["floor"],
+                            goal["even"], goal["parts"], goal["any_right"], shuffled, explore)
+        losses, completed, step = array("d", bytes(8 * epochs)), array("Q", (0,)), self._step(eta, **settings)
+        given = *_seen(goal["precision"]), *_seen(inputs), *_seen(targets), *lend(losses), *lend(completed)
+
+        def taken(cancelled: Cancellation | None) -> int:
+            return quick("mixture_practise")(*self._mixture, byref(step), byref(practice), *given, flag(cancelled))
+
+        status = _interruptible(taken, None)
+        if status == _UNDECIDED:
+            raise FloatingPointError("a loss became no number; lower eta, or look for numbers that are missing")
+        _checked(status)
+        return losses[:completed[0]]
 
     def _step(self, eta: float, *, weight_decay: float = 0.0, momentum: float | None = None, nesterov: bool = False,
               second_decay: float = 0.999, epsilon: float = 1e-8) -> Step:

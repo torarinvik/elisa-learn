@@ -43,6 +43,8 @@ Teach them in either way, or in both at once:
 `price` makes each reward smaller by what the chosen expert costs to run,
 so the router learns to send easy questions to a small expert. An expert
 may itself be an `ExpertNetwork`, with a router and experts of its own.
+To learn from many examples without a Python step for each batch, use the
+library's [`MixtureLearner.fit`](library.md#experts-from-c).
 Ordinary experts share a native pass for each of forward evaluation, backpropagation
 and the optimizer step. For a sparse batch, the Python binding sends only
 the selected layers and their configurations. Each expert keeps its original

@@ -1,0 +1,109 @@
+"""
+Teaching a mixture of experts from many examples in one call, batch after batch, by
+any of the aims that `practice.elisa` judges rows by.
+"""
+include "./mixture_learner.elisa"
+include "../credit/practice.elisa"
+
+# The examples in rows, and what each row's answer should have been.
+struct MixtureLessons:
+    inputs: view[f32]
+    targets: view[f32]
+
+struct MixturePractice:
+    goal: DenseLayer::Goal
+    # Whether every round takes the examples in an order of its own, which `seed` draws.
+    shuffled: bool
+    seed: usize
+    # Whether the router draws the experts, and learns from each row's loss whom to choose.
+    exploring: bool
+
+# When a practice ends before the last of its rounds: after `rounds` of them that bring no loss lower by more than `margin`, unless that is 0.
+struct MixturePatience:
+    rounds: usize
+    margin: f64
+
+extend ExpertMixtures:
+    private:
+        # One batch, gathered from wherever its examples lie, and what is made of it.
+        struct LessonDesk:
+            inputs: mutable view[f32]
+            targets: mutable view[f32]
+            answers: mutable view[f32]
+            signals: mutable view[f32]
+            # What each row earned, or empty where that teaches nothing.
+            rewards: mutable view[f32]
+
+        def example_count(shape: MixtureShape, lessons: MixtureLessons) -> usize error[MixtureError]:
+            count = lessons.inputs.len / shape.inputs
+            raise MixtureError.Shape if count == 0 or count * shape.inputs != lessons.inputs.len or lessons.targets.len == 0 or lessons.targets.len % count != 0
+            count
+
+        # Copy the examples whose numbers PLACES gives. After the last comes the first again.
+        def gather_lesson(order: view[u32], first: usize, values: view[f32], room: mutable view[f32], rows: usize) -> void can[Abort.Panic]:
+            requires rows > 0 and order.len > 0
+            width = room.len / rows
+            for row in 0..<rows |room|:
+                example = order[(first + row) % order.len].usize()
+                Matrices::copy_row(values[example * width:(example + 1) * width], room[row * width:(row + 1) * width])
+
+        # The mean loss of the rows, with what each asks of its answers and, where that is wanted, minus its loss as its reward.
+        def judged_rows(shape: MixtureShape, goal: DenseLayer::Goal, desk: LessonDesk) -> f64 can[Abort.Panic]:
+            Matrices::fill(desk.signals, 0.0)
+            return DenseLayer::judged(goal, desk.answers, desk.targets, shape.outputs, desk.signals) if desk.rewards.len == 0
+            wanted = desk.targets.len / shape.rows
+            for row in 0..<shape.rows |total: f64 = 0.0, rewards: mutable view[f32] = desk.rewards| -> total / shape.rows.f64():
+                loss =
+                    own = row * shape.outputs
+                    DenseLayer::judged(goal, desk.answers[own:own + shape.outputs], desk.targets[row * wanted:(row + 1) * wanted], shape.outputs, desk.signals[own:own + shape.outputs])
+                rewards[row] <- (0.0 - loss).f32()
+                total <- total + loss
+
+        # Learn from the batch on the desk, and answer its loss.
+        def taught_batch(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule, practice: MixturePractice, desk: LessonDesk) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            try answer(mixture, rule.threads, desk.inputs, practice.exploring, desk.answers)
+            loss = judged_rows(shape, practice.goal, desk)
+            raise MixtureError.Undecided if loss != loss
+            try learn(mixture, rule, desk.signals, desk.rewards)
+            loss
+
+        def taught_round(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule, practice: MixturePractice, lessons: MixtureLessons, order: view[u32], desk: LessonDesk) -> f64 error[MixtureError] can[Cancellation, Abort.Panic, Memory.Allocate]:
+            for batch in 0..<batches(order.len, shape.rows) |total: f64 = 0.0| -> total / batches(order.len, shape.rows).f64():
+                raise MixtureError.Cancelled if Cancellation.requested()
+                gather_lesson(order, batch * shape.rows, lessons.inputs, desk.inputs, shape.rows)
+                gather_lesson(order, batch * shape.rows, lessons.targets, desk.targets, shape.rows)
+                total <- total + (try taught_batch(mixture, shape, rule, practice, desk))
+
+        def batches(examples: usize, rows: usize) -> usize:
+            requires examples > 0 and rows > 0
+            1 + (examples - 1) / rows
+
+    public:
+        """
+        Go through all the lessons once for each of LOSSES, which receives the round's mean
+        loss, and answer how many rounds there were. A batch has a row for each of the
+        router's. The last one of a round is filled up from the round's first examples.
+        """
+        def practise(mixture: ExpertMixture, rule: NetworkRule, practice: MixturePractice, lessons: MixtureLessons, losses: mutable view[f64]) -> usize error[MixtureError] can[DenseLayer::EpochControl, Cancellation, Abort.Panic, Memory.Allocate]:
+            shape = try checked(mixture)
+            order: mutable darray[u32] = [place.u32() for place in 0..<(try example_count(shape, lessons))]
+            room: mutable darray[f32] = [0.0 for _ in 0..<shape.rows * (shape.inputs + lessons.targets.len / order.count + 2 * shape.outputs + (1 if practice.exploring else 0))]
+            desk =
+                answers = shape.rows * shape.inputs + shape.rows * (lessons.targets.len / order.count)
+                signals = answers + shape.rows * shape.outputs
+                LessonDesk{inputs: room[0:shape.rows * shape.inputs], targets: room[shape.rows * shape.inputs:answers], answers: room[answers:signals], signals: room[signals:signals + shape.rows * shape.outputs], rewards: room[signals + shape.rows * shape.outputs:]}
+            for round in 0..<losses.len |order, losses| -> losses.len:
+                if practice.shuffled:
+                    DenseLayer::shuffle(order[:], practice.seed, round)
+                losses[round] <- try taught_round(mixture, shape, rule, practice, lessons, order[:], desk)
+                return round + 1 if not DenseLayer::EpochControl.proceed(round + 1, losses[round])
+
+        # The same until the PATIENCE is over.
+        def practise_until(mixture: ExpertMixture, rule: NetworkRule, practice: MixturePractice, lessons: MixtureLessons, losses: mutable view[f64], patience: MixturePatience) -> usize error[MixtureError] can[Cancellation, Abort.Panic, Memory.Allocate]:
+            best: mutable DenseLayer::BestEpoch = DenseLayer::BestEpoch{completed: 0, loss: 0.0}
+            can DenseLayer::EpochControl with UntilNoBetter(&best, patience):
+                return try practise(mixture, rule, practice, lessons, losses)
+
+handler static UntilNoBetter(best: mutable DenseLayer::BestEpoch&, patience: MixturePatience) for DenseLayer::EpochControl:
+    def proceed(completed: usize, loss: f64) -> bool:
+        patience.rounds == 0 or DenseLayer::improves(best, patience.rounds, patience.margin, completed, loss)

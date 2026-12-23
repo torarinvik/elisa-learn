@@ -29,6 +29,14 @@ among the moments both networks were described with.
 Status 30 says that there is no answer to learn from, and 50 that fewer experts
 are awake than answer a row.
 
+`practise` does both for many examples in batches of the router's rows, for as many
+rounds as `losses` has room for, and stops after `patience` of them, where that is
+above 0, without a loss that is lower by more than `margin`. The last batch of a round
+is filled up from the round's first examples. With `exploring` the router draws the
+experts, and minus a row's loss is its reward. `completed` receives how many rounds it
+took. After 5, once `cancelled` was set, and after 12, for a loss that is no number,
+what the batches before it taught stays.
+
 `compete` takes the place of `answer` and `learn` where the experts are to find
 out who is best at what: `kept` of them answer each row and learn from it by
 how little they miss `targets`, and the router learns who got what. `loss`
@@ -42,6 +50,8 @@ compete, begin another mixture over the same networks.
 """
 include "../experts/mixture_checkpoint.elisa"
 include "../experts/mixture_growth.elisa"
+include "../experts/mixture_practice.elisa"
+include "./flag.elisa"
 include "./specialists.elisa"
 include "./turns.elisa"
 
@@ -68,6 +78,24 @@ struct ElisaLearnMixtureStep layout(c):
     threads: u32
     reserved: u32
 
+# How `practise` goes about it. The aim's settings are those of `ElisaLearnPractice` in elisa_learn_credit.h.
+struct ElisaLearnMixturePractice layout(c):
+    seed: u64
+    patience: u64
+    margin: f64
+    # What the targets are compared by: 0 squared errors, 1 a normal distribution, 2 a mixture of them, 3 one choice among many, 4 yes or no for each.
+    aim: u32
+    # How much the aim counts, the least deviation of a distribution, and how much even chances count.
+    weight: f32
+    floor: f32
+    even: f32
+    # How many distributions a mixture of them has.
+    parts: u32
+    # Nonzero where any of several right choices will do, where every round takes the examples in a new order, and where the router draws the experts.
+    any_right: u32
+    shuffled: u32
+    exploring: u32
+
 module MixtureInterface:
     private:
         const Success: i32 = 0
@@ -84,6 +112,8 @@ module MixtureInterface:
                 MixtureError.Setting: Setting
                 MixtureError.Unanswered: Unanswered
                 MixtureError.Asleep: Asleep
+                MixtureError.Undecided: 12
+                MixtureError.Cancelled: 5
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -95,6 +125,11 @@ module MixtureInterface:
 
         def rule_of(rule: ElisaLearnMixtureStep&) -> NetworkRule:
             NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
+        def goal(practice: ElisaLearnMixturePractice&, precision: view[f32]) -> DenseLayer::Goal? can[Abort.Panic]:
+            return null if practice.aim > 4
+            aims: DenseLayer::Aim[5] = [DenseLayer::Aim.Squared, DenseLayer::Aim.Normal, DenseLayer::Aim.Mixture, DenseLayer::Aim.Choice, DenseLayer::Aim.YesNo]
+            DenseLayer::Goal{aim: aims[practice.aim.usize()], weight: practice.weight, precision: precision, floor: practice.floor, even: practice.even, parts: practice.parts.usize(), any_right: practice.any_right != 0}
 
     public:
         def sizes(router_counts: view[u64], expert_counts: view[u64], kept: u64, lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
@@ -128,6 +163,20 @@ module MixtureInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def practise(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, practice: ElisaLearnMixturePractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if completed.len != 1 or losses.len == 0
+            return Setting if not (practice.margin >= 0.0)
+            asked =
+                aim = get goal(practice, precision) else return Setting
+                MixturePractice{goal: aim, shuffled: practice.shuffled != 0, seed: practice.seed.usize(), exploring: practice.exploring != 0}
+            can Cancellation with Flagged(cancelled):
+                catch ExpertMixtures::practise_until(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), rule_of(rule), asked, MixtureLessons{inputs: inputs, targets: targets}, losses, MixturePatience{rounds: practice.patience.usize(), margin: practice.margin}):
+                    rounds:
+                        completed[0] <- rounds.u64()
+                        Success
+                    error reason:
+                        refused(reason)
+
         def save(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch MixtureCheckpoints::save(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), path):
                 _: Success
@@ -160,6 +209,7 @@ export fn elisa_learn_mixture_begin(router_counts: mutable view[u64], router_cel
 export fn elisa_learn_mixture_wake(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], expert: u64, awake: u32) -> i32 = MixtureInterface::wake
 export fn elisa_learn_mixture_answer(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], threads: u32, inputs: view[f32], exploring: u32, answers: mutable view[f32]) -> i32 = MixtureInterface::answer
 export fn elisa_learn_mixture_learn(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, signals: view[f32], rewards: view[f32]) -> i32 = MixtureInterface::learn
+export fn elisa_learn_mixture_practise(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, practice: ElisaLearnMixturePractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 = MixtureInterface::practise
 export fn elisa_learn_mixture_save(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = MixtureInterface::save
 export fn elisa_learn_mixture_load(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = MixtureInterface::resume
 export fn elisa_learn_mixture_compete(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, specialists: mutable view[f64], inputs: view[f32], targets: view[f32], loss: mutable view[f64], advice: mutable view[u32]) -> i32 = MixtureInterface::compete

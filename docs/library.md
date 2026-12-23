@@ -269,6 +269,10 @@ elisa_learn_mixture_answer(MIXTURE, threads, inputs, input_count, 0, answers, an
 elisa_learn_mixture_learn(MIXTURE, &step, signals, answer_count, NULL, 0);
 ```
 
+`elisa_learn_mixture_practise` goes through many examples in one call, batch after
+batch, by an aim that compares each row's answer with its targets. With `exploring`
+each row's loss also teaches the router whom to choose.
+
 Experts of one shape share one set of counts. Where they differ in depth or
 width, `expert_counts` has a set for each, one after another, and their cells
 follow each other in the same order.
@@ -280,15 +284,17 @@ the same results as `ExpertNetwork`, which also takes mixtures as experts:
 
 ```python
 from elisa_learn.networks import DenseNetwork, DensePopulation, MixtureLearner
+from elisa_learn.objectives import SquaredError
 
 router = DenseNetwork(64, (8, 4), ("linear",), seed=1)
 experts = DensePopulation(4, 1, (8, 32, 2), ("tanh", "linear"), seed=2)
 mixture = MixtureLearner(router, experts, keep=2)
 answers = mixture.rows(inputs)
 mixture.learn(0.05, signals)
+losses = mixture.fit(examples, targets, SquaredError(), eta=0.05, epochs=10)
 ```
 
-Give it a list of `DenseNetwork`s for experts that differ in shape.
+`fit` learns from many examples in one call. Give `MixtureLearner` a list of `DenseNetwork`s for experts that differ in shape.
 
 Instead of `answer` and `learn`, `elisa_learn_mixture_compete` lets the experts
 compete for each row, and says after a lesson whether to take one out or to add

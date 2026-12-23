@@ -21,6 +21,7 @@ from elisa_learn.networks import (
     _competing_mixture,
     _mixture_learner,
 )
+from elisa_learn.objectives import SquaredError
 
 HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_mixtures.h"
 KINDS = {
@@ -29,6 +30,7 @@ KINDS = {
     "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "float *": "LP_c_float", "const float *": "LP_c_float",
     "double *": "LP_c_double", "const double *": "LP_c_double", "const char *": "c_char_p",
     "ElisaLearnMixtureRule *": "LP_Rule", "ElisaLearnMixtureStep *": "LP_Step",
+    "ElisaLearnMixturePractice *": "LP_Practice",
 }
 ROWS, INPUTS, OUTPUTS, EXPERTS = 6, 3, 2, 4
 WIDTHS, SCORING = (INPUTS, 7, OUTPUTS), (INPUTS, EXPERTS)
@@ -46,13 +48,19 @@ class HeaderTest(unittest.TestCase):
             found[call] = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
         self.assertEqual(found, {call: [part.__name__ for part in parts]
                                  for call, parts in _mixture_learner.SIGNATURES.items()})
-        letters = {"double": "c_double", "uint32_t": "c_uint", "uint64_t": "c_ulong"}
+        letters = {"double": "c_double", "float": "c_float", "uint32_t": "c_uint", "uint64_t": "c_ulong"}
         for name, kind in (("MixtureRule", _mixture_learner.Rule), ("MixtureStep", _mixture_learner.Step),
+                           ("MixturePractice", _mixture_learner.Practice),
                            ("SpecialistRule", _competing_mixture.SpecialistRule)):
             fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\}}", header, re.DOTALL)
             self.assertIsNotNone(fields)
             self.assertEqual([(field, letters[letter]) for letter, field in re.findall(r"(\w+) (\w+);", fields.group(1))],
                              [(field, letter.__name__) for field, letter in kind._fields_])
+
+
+def shaped(answers: array) -> memoryview:
+    """A batch of answers as objectives read them: one time and one step for each row."""
+    return memoryview(answers).cast("B").cast("f", (1, len(answers) // OUTPUTS, OUTPUTS))
 
 
 class MixtureTest(unittest.TestCase):
@@ -90,6 +98,13 @@ class MixtureTest(unittest.TestCase):
                 for position, layer in enumerate(network.layers) for name in ("weights", "bias")]
 
     @staticmethod
+    def parts(mixture: MixtureLearner) -> list[tuple[list[float], str]]:
+        """What the router and every expert have learned."""
+        router = [(mixture.router.part(0, name).tolist(), name) for name in ("weights", "bias")]
+        return router + [(mixture.experts.part(place, layer, name).tolist(), name) for place in range(len(mixture.experts))
+                         for layer in range(len(WIDTHS) - 1) for name in ("weights", "bias")]
+
+    @staticmethod
     def momentum(settings: dict[str, Any]) -> dict[str, float]:
         """What the library is told of the momentum: only Adam has one of its own."""
         return {} if "optimizer" in settings else {"momentum": settings.get("momentum", 0.0)}
@@ -118,6 +133,41 @@ class MixtureTest(unittest.TestCase):
                         mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01,
                                       **self.momentum(settings))
                     self.assert_alike(mixture, team)
+
+    def test_a_fit_is_what_its_batches_would_be(self) -> None:
+        objective, examples = SquaredError(), 2 * ROWS - 1
+        inputs, targets = self.normal(examples * INPUTS), self.normal(examples * OUTPUTS)
+        for explore in (False, True):
+            with self.subTest(explore=explore):
+                fitted, stepped = (self.learner("adam", keep=2, price=0.1) for _ in range(2))
+                losses = fitted.fit(inputs, targets, objective, eta=0.02, epochs=3, explore=explore, shuffled=False)
+                for _ in range(3):
+                    # The first example fills up the last batch.
+                    for places in (range(ROWS), (*range(ROWS, examples), 0)):
+                        seen, wanted = (array("f", (value for place in places for value in values[place * width:(place + 1) * width]))
+                                        for values, width in ((inputs, INPUTS), (targets, OUTPUTS)))
+                        answers, signals = stepped.rows(seen, explore=explore), array("f", bytes(4 * ROWS * OUTPUTS))
+                        objective.add(shaped(answers), signals, targets=wanted)
+                        rewards = array("f", (-sum((answers[place] - wanted[place]) ** 2 for place in range(row, row + OUTPUTS)) / 2
+                                              for row in range(0, ROWS * OUTPUTS, OUTPUTS)))
+                        stepped.learn(0.02, signals, rewards=rewards if explore else None)
+                self.assertEqual(len(losses), 3)
+                self.assertEqual(fitted.usage, stepped.usage)
+                for (own, _), (other, _) in zip(self.parts(fitted), self.parts(stepped), strict=True):
+                    for one, another in zip(own, other, strict=True):
+                        self.assertAlmostEqual(one, another, places=5)
+
+    def test_a_fit_stops_early_and_says_what_is_wrong(self) -> None:
+        inputs, targets = self.normal(20 * INPUTS), self.normal(20 * OUTPUTS)
+        mixture = self.learner(keep=2)
+        self.assertEqual(len(mixture.fit(inputs, targets, SquaredError(), eta=0.01, epochs=9, patience=1, min_delta=1e9)), 2)
+        with self.assertRaises(NetworkError) as caught:
+            mixture.fit(inputs, targets[:-1], SquaredError(), eta=0.01)
+        self.assertEqual(caught.exception.status, SHAPE)
+        with self.assertRaises(FloatingPointError):
+            mixture.fit(array("f", [float("nan")]) * len(inputs), targets, SquaredError(), eta=0.01)
+        with self.assertRaises(ValueError):
+            mixture.fit(inputs, targets, SquaredError(), eta=0.01, epochs=0)
 
     def test_experts_may_differ_in_depth_and_width(self) -> None:
         for optimizer, settings in KINDS_OF_DESCENT.items():

@@ -231,15 +231,6 @@ extend DenseLayer:
                  rates: room[layout.rates:layout.signals], signals: room[layout.signals:layout.gradients],
                  gradients: room[layout.gradients:], nothing: room[room.len:]}
 
-        # Puts the examples in an order that is as likely as any other.
-        def shuffle(order: mutable view[u32], seed: usize, round: usize) -> void:
-            key: u32 = Noise::key(seed.u32(), round.u32(), 0)
-            for turn in 1..<order.len:
-                chosen: usize = (Noise::fraction(key, turn.u32()).f64() * (turn + 1).f64()).usize()
-                moved: u32 = order[turn]
-                order[turn] <- order[chosen]
-                order[chosen] <- moved
-
         # Past so many steps every correction that Adam makes for its first ones has vanished.
         const MOST_ADAM_STEPS: u32 = 2147483648
 
@@ -343,6 +334,15 @@ extend DenseLayer:
                 Aim.Choice: Outcomes::choice(rates, targets, width, goal.any_right, goal.weight, signals)
                 Aim.YesNo: Outcomes::yes_no(rates, targets, width, goal.weight, signals)
                 _: 0.0 / 0.0
+
+        # Puts the examples in an order that is as likely as any other.
+        def shuffle(order: mutable view[u32], seed: usize, round: usize) -> void:
+            key: u32 = Noise::key(seed.u32(), round.u32(), 0)
+            for turn in 1..<order.len:
+                chosen: usize = (Noise::fraction(key, turn.u32()).f64() * (turn + 1).f64()).usize()
+                moved: u32 = order[turn]
+                order[turn] <- order[chosen]
+                order[chosen] <- moved
 
     private:
         # How many features a mixture of `parts` guesses at with so many outputs.
