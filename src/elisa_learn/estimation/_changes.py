@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, NamedTuple
+from ctypes import Structure, byref, c_double, c_uint64
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
-from .._layers import _cpu_backend
 from .._credit._buffers import flat
+from .._library_calls import count, lend, quick
+from ._saved import named, room_for, settled
 
 if TYPE_CHECKING:
-    from .._types import LentRecord, Numbers
+    from typing_extensions import Self
+
+    from .._types import FilePath, Numbers
 
 _KINDS = {1: "size", 2: "spread"}
+
+
+class _Rule(Structure):
+    """When a drift counts as a change, as `ElisaLearnChangeRule` of the C library."""
+
+    _fields_: ClassVar = [(name, c_double) for name in ("rate", "settle", "slack", "limit", "spike")]
 
 
 class Change(NamedTuple):
@@ -42,25 +52,31 @@ class ChangeDetector:
         if features < 1 or not 0.0 < rate <= 1.0 or settle < 2 or not 0.0 < spike < limit or slack < 0.0:
             raise ValueError("ChangeDetector needs features, a rate in (0, 1], settle of at least two, "
                              "and a spike below its limit")
-        self._features = features
-        self._alarm: LentRecord = {"rate": float(rate), "settle": float(settle), "slack": float(slack),
-                                   "limit": float(limit), "spike": float(spike)}
-        self._watch: LentRecord = {
-            "usual": {name: array("d", bytes(8 * features)) for name in ("mean", "variance", "count")},
-            "drifted": array("d", bytes(40 * features))}
+        self._rule = _Rule(rate, settle, slack, limit, spike)
+        self._cells = array("d", bytes(64 * features))
 
     @property
     def usual(self) -> array[float]:
         """What each feature's values usually are."""
-        return self._watch["usual"]["mean"]
+        return self._cells[:len(self._cells) // 8]
 
     def observe(self, values: Numbers) -> Change | None:
         """Take in rows of values, up to the first row that settles a change, and return that change if any."""
-        values = flat(values)
-        changed = array("I", bytes(4 * self._features))
-        row = _cpu_backend().watch_changes(self._watch, values, self._alarm, changed)
-        if row < 0:
-            raise ValueError("values must be whole rows of features")
-        if not row:
+        changed, row = array("I", bytes(4 * (len(self._cells) // 8))), c_uint64()
+        settled(quick("changes_watch")(*lend(self._cells), *lend(flat(values)), byref(self._rule), *lend(changed), byref(row), count(1)),
+                "values must be whole rows of features")
+        if not row.value:
             return None
-        return Change(row - 1, {feature: _KINDS[kind] for feature, kind in enumerate(changed) if kind})
+        return Change(row.value - 1, {feature: _KINDS[kind] for feature, kind in enumerate(changed) if kind})
+
+    def save(self, path: FilePath) -> None:
+        """Write a checkpoint to `path`, replacing the file only once it is complete."""
+        settled(quick("changes_save")(*lend(self._cells), byref(self._rule), named(path)))
+
+    @classmethod
+    def load(cls, path: FilePath) -> Self:
+        """The detector that `save` wrote, or a program in Elisa or C."""
+        detector = cls.__new__(cls)
+        detector._cells, detector._rule = room_for("changes", path), _Rule()
+        settled(quick("changes_load")(*lend(detector._cells), byref(detector._rule), named(path)))
+        return detector

@@ -1,0 +1,97 @@
+"""
+How well networks answer frames they do not learn from, as one number for each
+that is higher the better they do. A fit takes such a score between its passes
+with the handler `ScoresHeldOut`.
+"""
+include "./held_out.elisa"
+include "./observing.elisa"
+include "../evaluation/regression.elisa"
+
+# The first four compare rates with labels, the others with numbers. Errors and cross entropy count negative.
+enum Measure:
+    # The share of rows whose label is among the KEPT largest rates; 1 for the accuracy.
+    Top(kept: usize)
+    Balanced
+    # No rate counts as less than FLOOR.
+    CrossEntropy(floor: f64)
+    RocArea
+    SquaredError
+    AbsoluteError
+    Determination
+
+struct HeldOutScore:
+    measure: Measure
+    # Frames, each held for HOLD in a row. The rates at the end of them are scored.
+    inputs: view[f32]
+    hold: usize
+    # A label for each row, or a row of numbers. There may be fewer than there are rows, and the rows after them do not count.
+    labels: view[i64]
+    answers: view[f64]
+
+module HeldOutScores:
+    private:
+        def balanced(rates: view[f32], width: usize, labels: view[i64]) -> f64 error[ScoreError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [0 for _ in 0..<width * width]
+            try Classification::confusion[f32](rates, width, labels, counts[:])
+            try Classification::balanced(counts[:], width)
+
+        # The rates of the first rows, of which each has a label or an answer.
+        def judged(score: HeldOutScore, rates: view[f32], width: usize) -> view[f32] error[ScoreError] can[Abort.Panic]:
+            count = score.labels.len * width if by_label(score.measure) else score.answers.len
+            raise ScoreError.Shape if count == 0 or count > rates.len
+            rates[0:count]
+
+        # The part of VALUES that the network at INDEX of COUNT has.
+        def share_of[Value](values: view[Value], count: usize, index: usize) -> view[Value] can[Abort.Panic]:
+            requires count > 0
+            size = values.len / count
+            values[index * size:(index + 1) * size]
+
+    public:
+        def by_label(measure: Measure) -> bool:
+            match measure:
+                Measure.Top(_): true
+                Measure.Balanced: true
+                Measure.CrossEntropy(_): true
+                Measure.RocArea: true
+                Measure.SquaredError: false
+                Measure.AbsoluteError: false
+                Measure.Determination: false
+
+        # The score of one network that answered rows of WIDTH RATES.
+        def of_rates(score: HeldOutScore, rates: view[f32], width: usize) -> f64 error[ScoreError] can[Abort.Panic, Memory.Allocate]:
+            rows = try judged(score, rates, width)
+            match score.measure:
+                Measure.Top(kept): try Classification::top[f32](rows, width, score.labels, kept)
+                Measure.Balanced: try balanced(rows, width, score.labels)
+                Measure.CrossEntropy(floor): -(try Classification::cross_entropy[f32](rows, width, score.labels, floor))
+                Measure.RocArea: try Classification::roc_area[f32](rows, width, score.labels)
+                Measure.SquaredError: -(try Regression::squared_error[f32](rows, score.answers))
+                Measure.AbsoluteError: -(try Regression::absolute_error[f32](rows, score.answers))
+                Measure.Determination: try Regression::determination[f32](rows, score.answers, width)
+
+        # Fill in the score of each network, whose rates, labels and answers follow each other.
+        def of_all(score: HeldOutScore, rates: view[f32], width: usize, scores: mutable view[f64]) -> void error[ScoreError] can[Abort.Panic, Memory.Allocate]:
+            raise ScoreError.Shape if scores.len == 0 or score.labels.len % scores.len != 0 or score.answers.len % scores.len != 0
+            for index in 0..<scores.len |scores|:
+                own = HeldOutScore{measure: score.measure, inputs: score.inputs, hold: score.hold, labels: share_of[i64](score.labels, scores.len, index), answers: share_of[f64](score.answers, scores.len, index)}
+                scores[index] <- try of_rates(own, share_of[f32](rates, scores.len, index), width)
+
+        # Let the networks answer from rest, each frame for COPIES steps, and fill in the score of each. They stay as they are.
+        def of_networks(score: HeldOutScore, network: DenseNetwork, rule: NetworkRule, copies: usize, scores: mutable view[f64]) -> void error[NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise ScoreError.Shape if scores.len != try DenseNetworks::networks(network)
+            rates = try HeldOut::settled(network, rule, score.inputs, copies, score.hold)
+            try of_all(score, rates[:], NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize(), scores)
+
+# Nothing comes between the passes but the score, and a fit whose networks it does not fit is given up.
+handler static ScoresHeldOut(score: HeldOutScore, width: usize) for Observation:
+    def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
+        true
+
+    def scored(pass_number: usize, rates: view[f32], scores: mutable view[f64]) -> bool:
+        catch HeldOutScores::of_all(score, rates, width, scores):
+            _: true
+            error _: false
+
+    def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict:
+        FitObserver::Verdict.Onward

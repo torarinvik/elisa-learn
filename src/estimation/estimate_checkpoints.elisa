@@ -1,0 +1,109 @@
+"""
+Checkpoints of noise estimates, change detectors and calibrations, in the format
+of `checkpoints/doubles.elisa`: the settings, and then the cells.
+"""
+include "../checkpoints/doubles.elisa"
+include "./watching.elisa"
+include "./calibration.elisa"
+
+module EstimateCheckpoints:
+    private:
+        const AlarmSettings: usize = 5
+
+        def noise_magic() -> sview:
+            "ELNOISE1"
+
+        def change_magic() -> sview:
+            "ELCHANG1"
+
+        def calibration_magic() -> sview:
+            "ELCALIB1"
+
+        def finite(values: view[f64]) -> bool:
+            for value in values |sound: bool = true| -> sound:
+                sound <- sound and value - value == 0.0
+
+        # Whether means, variances and counts can be those of numbers seen.
+        def seen(cells: view[f64], features: usize) -> bool can[Abort.Panic]:
+            for value in cells[features:3 * features] |sound: bool = finite(cells)| -> sound:
+                sound <- sound and value >= 0.0
+
+        def require(sound: bool) -> void error[CheckpointError]:
+            raise CheckpointError.Format if not sound
+
+        # What follows SETTINGS numbers in the checkpoint at PATH.
+        def cells(magic: sview, settings: usize, path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            count = try DoubleFiles::count(magic, path)
+            raise CheckpointError.Format if count <= settings
+            count - settings
+
+        # A checkpoint of COUNT numbers.
+        def read(magic: sview, count: usize, path: cstr) -> darray[f64] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers: mutable darray[f64] = [0.0 for _ in 0..<count]
+            try DoubleFiles::load(numbers[:], magic, path)
+            numbers
+
+        def copied(source: view[f64], destination: mutable view[f64]) -> void:
+            requires source.len == destination.len
+            for place, value in source.enumerate():
+                destination[place] <- value
+
+    public:
+        def save_noise(estimate: NoiseEstimate, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(noise_sound(estimate.rate, estimate.cells))
+            numbers: darray[f64] = [estimate.rate if place == 0 else estimate.cells[place - 1] for place in 0..=estimate.cells.len]
+            try DoubleFiles::save(numbers[:], noise_magic(), path)
+
+        # How many cells the noise estimate saved at PATH has.
+        def noise_cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try cells(noise_magic(), 1, path)
+
+        # Fill CELLS, as many as were saved, and answer the rate. A file that does not fit changes nothing.
+        def load_noise(cells: mutable view[f64], path: cstr) -> f64 error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers = try read(noise_magic(), cells.len + 1, path)
+            try require(noise_sound(numbers[0], numbers[1:numbers.count]))
+            copied(numbers[1:numbers.count], cells)
+            numbers[0]
+
+        def save_detector(detector: ChangeDetector, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(detector_sound(detector.alarm, detector.cells))
+            numbers: darray[f64] =
+                alarm = detector.alarm
+                settings: f64[AlarmSettings] = [alarm.rate, alarm.settle, alarm.slack, alarm.limit, alarm.spike]
+                [settings[place] if place < AlarmSettings else detector.cells[place - AlarmSettings] for place in 0..<AlarmSettings + detector.cells.len]
+            try DoubleFiles::save(numbers[:], change_magic(), path)
+
+        # How many cells the change detector saved at PATH has.
+        def detector_cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try cells(change_magic(), AlarmSettings, path)
+
+        # Fill CELLS, as many as were saved, and answer when a drift counts as a change. A file that does not fit changes nothing.
+        def load_detector(cells: mutable view[f64], path: cstr) -> Averages::Alarm error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers = try read(change_magic(), AlarmSettings + cells.len, path)
+            alarm = Averages::Alarm{rate: numbers[0], settle: numbers[1], slack: numbers[2], limit: numbers[3], spike: numbers[4]}
+            try require(detector_sound(alarm, numbers[AlarmSettings:numbers.count]))
+            copied(numbers[AlarmSettings:numbers.count], cells)
+            alarm
+
+        def save_calibration(cells: view[f64], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(calibration_sound(cells))
+            try DoubleFiles::save(cells, calibration_magic(), path)
+
+        # Fill the CELLS of a calibration. A file that does not fit changes nothing.
+        def load_calibration(cells: mutable view[f64], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(cells.len == Calibrations::Cells)
+            numbers = try read(calibration_magic(), Calibrations::Cells, path)
+            try require(calibration_sound(numbers[:]))
+            copied(numbers[:], cells)
+
+    private:
+        def noise_sound(rate: f64, cells: view[f64]) -> bool can[Abort.Panic]:
+            cells.len != 0 and cells.len % 3 == 0 and rate >= 0.0 and rate <= 1.0 and seen(cells, cells.len / 3)
+
+        def detector_sound(alarm: Averages::Alarm, cells: view[f64]) -> bool can[Abort.Panic]:
+            cells.len != 0 and cells.len % 8 == 0 and ChangeDetectors::usable(alarm) and seen(cells, cells.len / 8)
+
+        def calibration_sound(cells: view[f64]) -> bool can[Abort.Panic]:
+            return false if cells.len != Calibrations::Cells or not finite(cells)
+            for value in cells |sound: bool = cells[CalibrationCell::Rate] > 0.0 and cells[CalibrationCell::Rate] <= 1.0 and cells[CalibrationCell::Coverage] <= 1.0| -> sound:
+                sound <- sound and value >= 0.0

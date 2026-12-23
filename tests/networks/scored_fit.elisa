@@ -1,0 +1,76 @@
+"""A fit that scores its network on held-out rows after every pass, and the same score of the network by itself."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/networks/fitting.elisa"
+include "../../src/networks/held_out_score.elisa"
+
+const PASSES: usize = 60
+# Errors reach the weights a step after the rates, so from rest a frame has to last a few steps.
+const COPIES: usize = 4
+# Two numbers and a constant; the label says whether the first exceeds the second.
+const INPUTS: f32[12] = [0.9, 0.1, 1.0, 0.2, 0.8, 1.0, 0.7, 0.3, 1.0, 0.1, 0.6, 1.0]
+const TARGETS: f32[8] = [0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+const HELD: f32[12] = [0.8, 0.2, 1.0, 0.3, 0.9, 1.0, 0.6, 0.1, 1.0, 0.2, 0.5, 1.0]
+const LABELS: i64[4] = [1, 0, 1, 0]
+const ANSWERS: f64[8] = [0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+
+def by(score: HeldOutScore, measure: Measure) -> HeldOutScore:
+    HeldOutScore{..score, measure: measure}
+
+def plan_for(rates: view[f64]) -> NetworkFitting::FitPlan:
+    NetworkFitting::FitPlan{rates: rates, chunk: 0, copies: COPIES, shuffled: true, hold: 1, seed: 3, below: false, rested: true, patience: 0, margin: 0.0, restored: false}
+
+# Fit the network, and fill in its score after each pass.
+def fitted(network: DenseNetwork, score: HeldOutScore, scores: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rates: darray[f64] = [0.05 for _ in 0..<PASSES]
+    losses: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+    seconds: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+    passes: mutable darray[u64] = [0, 0]
+    record = NetworkFitting::FitRecord{losses: losses[:], validation: losses[0:0], seconds: seconds[:], passes: passes[:]}
+    memory = NetworkFitting::FitMemory{scores: scores, best: DenseNetwork{counts: network.counts[0:0], cells: network.cells[0:0]}, examination: NetworkFitting::Examination{inputs: score.inputs, hold: score.hold}, resumed: false}
+    can Cancellation with Uncancelled():
+        can Companions with Alone():
+            can Observation with ScoresHeldOut(score, 2):
+                try NetworkFitting::observed(network, DenseNetworks::rule_for_rows(1.0, Descent.Plain), plan_for(rates[:]), NetworkFitting::Lessons{inputs: INPUTS[:], targets: TARGETS[:]}, NetworkFitting::Lessons{inputs: INPUTS[0:0], targets: TARGETS[0:0]}, record, memory)
+
+def alone(network: DenseNetwork, score: HeldOutScore) -> f64 error[NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    scores: mutable f64[1] = []
+    try HeldOutScores::of_networks(score, network, DenseNetworks::rule_for_rows(0.0, Descent.Plain), COPIES, scores[:])
+    scores[0]
+
+# What the last pass was given is what the network is worth by itself.
+def learned(network: DenseNetwork, score: HeldOutScore) -> i32 error[FitError, NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first, last =
+        scores: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+        try fitted(network, score, scores[:])
+        (scores[0], scores[PASSES - 1])
+    return 1 if not (last > 0.5 * first and last < 0.0)
+    0 if (try alone(network, score)) == last else 2
+
+def measured(network: DenseNetwork, score: HeldOutScore) -> i32 error[NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    return 3 if (try alone(network, by(score, Measure.Top(1)))) != 1.0 or (try alone(network, by(score, Measure.Balanced))) != 1.0
+    return 4 if (try alone(network, by(score, Measure.RocArea))) != 1.0 or not ((try alone(network, by(score, Measure.CrossEntropy(0.000001)))) < 0.0)
+    return 5 if not ((try alone(network, by(score, Measure.AbsoluteError))) < 0.0) or not ((try alone(network, by(score, Measure.Determination))) > 0.5)
+    0
+
+# A label that names no class gives a fit up.
+def refused(network: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    labels: darray[i64] = [0, 5, 0, 0]
+    scores: mutable darray[f64] = [0.0 for _ in 0..<PASSES]
+    catch fitted(network, HeldOutScore{measure: Measure.Balanced, inputs: HELD[:], hold: 1, labels: labels[:], answers: ANSWERS[0:0]}, scores[:]):
+        _: 6
+        error reason: 0 if reason == FitError.Refused else 7
+
+def checked() -> i32 error[FitError, NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    layers: LayerPlan[1] = [LayerPlan{outputs: 2}]
+    owned: mutable OwnedNetwork = try DenseNetworks::made(4, 3, layers[:], Descent.Plain, 7)
+    status =
+        score = HeldOutScore{measure: Measure.SquaredError, inputs: HELD[:], hold: 1, labels: LABELS[:], answers: ANSWERS[:]}
+        fit = try learned(DenseNetworks::views(&owned), score)
+        fit if fit != 0 else try measured(DenseNetworks::views(&owned), score)
+    status if status != 0 else refused(DenseNetworks::views(&owned))
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch checked():
+        status: status
+        error _: 90

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import c_double
 from typing import TYPE_CHECKING
 
-from .._layers import _cpu_backend
 from .._credit._buffers import flat
+from .._library_calls import choice, lend, quick
+from ._saved import named, room_for, settled
 
 if TYPE_CHECKING:
-    from .._types import LentRecord, Numbers
+    from typing_extensions import Self
+
+    from .._types import FilePath, Numbers
 
 
 class NoiseEstimate:
@@ -23,25 +27,31 @@ class NoiseEstimate:
         if int(features) < 1 or not 0.0 < rate <= 1.0:
             raise ValueError("NoiseEstimate needs at least one feature and a rate in (0, 1]")
         self.rate: float = float(rate)
-        self._running: LentRecord = {name: array("d", bytes(8 * int(features))) for name in ("mean", "variance", "count")}
+        self._cells = array("d", bytes(24 * int(features)))
+
+    def _part(self, number: int) -> array[float]:
+        features = len(self._cells) // 3
+        return self._cells[number * features:(number + 1) * features]
 
     @property
     def mean(self) -> array[float]:
-        return self._running["mean"]
+        """What each feature's values are on average."""
+        return self._part(0)
 
     @property
     def variance(self) -> array[float]:
-        return self._running["variance"]
+        """How far each feature's values stray from their mean, squared."""
+        return self._part(1)
 
     @property
     def count(self) -> array[float]:
         """How many values each feature has had."""
-        return self._running["count"]
+        return self._part(2)
 
     def observe(self, values: Numbers) -> None:
         """Take in one or more rows of values, one value for each feature."""
-        if not _cpu_backend().follow_averages(self._running, flat(values), self.rate):
-            raise ValueError("values must be whole rows of features")
+        settled(quick("noise_observe")(*lend(self._cells), *lend(flat(values)), c_double(self.rate)),
+                "values must be whole rows of features")
 
     def precision(self, *, floor: float = 1e-3, even: bool = True) -> array[float]:
         """How far to trust each feature's errors: one over its variance plus `floor`.
@@ -50,7 +60,19 @@ class NoiseEstimate:
         count more without changing how fast everything learns. They fit the
         `precision` of SuccessorPredictor.train_blocks() and SquaredError.
         """
-        trust = array("f", bytes(4 * len(self.variance)))
-        if not _cpu_backend().feature_precision(self.variance, float(floor), bool(even), trust):
-            raise ValueError("floor must be positive")
+        trust = array("f", bytes(4 * (len(self._cells) // 3)))
+        settled(quick("noise_precision")(*lend(self._cells), c_double(floor), choice(even), *lend(trust)), "floor must be positive")
         return trust
+
+    def save(self, path: FilePath) -> None:
+        """Write a checkpoint to `path`, replacing the file only once it is complete."""
+        settled(quick("noise_save")(*lend(self._cells), c_double(self.rate), named(path)))
+
+    @classmethod
+    def load(cls, path: FilePath) -> Self:
+        """The estimate that `save` wrote, or a program in Elisa or C."""
+        estimate, rate = cls.__new__(cls), array("d", [0.0])
+        estimate._cells = room_for("noise", path)
+        settled(quick("noise_load")(*lend(estimate._cells), *lend(rate), named(path)))
+        estimate.rate = rate[0]
+        return estimate

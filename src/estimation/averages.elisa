@@ -2,6 +2,7 @@
 Running estimates of noisy numbers: how large each one usually is, how far it
 strays, and whether that has changed for good.
 """
+include "std:elisacore_math.elisa"
 
 module Averages:
     public:

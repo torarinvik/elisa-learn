@@ -104,6 +104,13 @@ module StateTracks:
                 not (track.cells[TrackCell::Steps] >= 0.0 and track.cells[TrackCell::Steps] <= track.cells[TrackCell::Room])
                 track.cells.len != length(size(track).u64(), room(track).u64()).usize()
 
+        def finite(values: view[f64]) -> bool:
+            for value in values |sound: bool = true| -> sound:
+                sound <- sound and value - value == 0.0
+
+        def settled(state: Kalman::Gaussian) -> bool:
+            finite(state.mean) and finite(state.covariance)
+
         def room_for(track: StateTrack, more: usize) -> void error[TrackError] can[Abort.Panic]:
             raise TrackError.Full if more > room(track) - taken(track)
 
@@ -119,6 +126,15 @@ module StateTracks:
             return 0 if numbers == 0 or numbers > MostNumbers or room > MostSteps
             return 0 if (2.0 * numbers.f64() + 3.0 * numbers.f64() * numbers.f64()) * (room.f64() + 2.0) > MostCells
             (2 + room) * (numbers + numbers * numbers) + (room + 1) * (numbers + 2 * numbers * numbers) + TrackCell::Belief.u64()
+
+        # Whether the array holds a track with every number finite that its steps have written.
+        def usable(track: StateTrack) -> bool can[Abort.Panic]:
+            catch checked(track):
+                _:
+                    own = steps(track, 0, taken(track))
+                    settled(belief(track)) and settled(start_of(track)) and settled(own.filtered) and settled(own.expected) and finite(own.moves)
+                error _:
+                    false
 
         # What is believed now.
         def belief(track: StateTrack) -> Kalman::Gaussian can[Abort.Panic]:

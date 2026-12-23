@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from array import array
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import SuccessorPredictor
-from elisa_learn.estimation import (Calibration, ChangeDetector, NoiseEstimate, UncertaintyReport,
-                                                 disagreement)
+from elisa_learn.estimation import (Calibration, ChangeDetector, KalmanFilter, NoiseEstimate, ParticleFilter, ParticleWalk,
+                                    UncertaintyReport, disagreement)
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 if TYPE_CHECKING:
@@ -52,6 +54,103 @@ class NoiseTests(unittest.TestCase):
             noise.precision(floor=0.0)
         with self.assertRaises(ValueError):
             noise.observe([1.0])
+
+
+class CheckpointTests(unittest.TestCase):
+    """What is saved and loaded goes on as if it had never stopped."""
+
+    def setUp(self) -> None:
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "kept"
+        self.values = array("f", (Random(8).gauss(0, 1) for _ in range(300)))
+
+    def test_a_noise_estimate(self) -> None:
+        noise = NoiseEstimate(3, rate=0.25)
+        noise.observe(self.values)
+        noise.save(self.path)
+        again = NoiseEstimate.load(self.path)
+        for one in (noise, again):
+            one.observe(self.values[:30])
+        self.assertEqual((again.rate, again.mean, again.variance, again.count), (noise.rate, noise.mean, noise.variance, noise.count))
+
+    def test_a_change_detector(self) -> None:
+        detector = ChangeDetector(2, slack=0.6, limit=12.0)
+        # Numbers that always stray alike are usual for sure.
+        detector.observe([0.5, -0.5, -0.5, 0.5] * 100)
+        detector.save(self.path)
+        again = ChangeDetector.load(self.path)
+        moved = [0.5, 3.5, -0.5, 4.5] * 20
+        found = detector.observe(moved)
+        self.assertEqual(found.features, {1: "size"})
+        self.assertEqual((again.observe(moved), again.usual), (found, detector.usual))
+
+    def test_a_calibration(self) -> None:
+        calibration = Calibration(rate=0.05)
+        calibration.observe(1.0, 3.0)
+        calibration.save(self.path)
+        again = Calibration.load(self.path)
+        for one in (calibration, again):
+            one.observe(2.0, 1.0)
+        self.assertEqual((again.scale, again.coverage, again.count, again.rate),
+                         (calibration.scale, calibration.coverage, 2, 0.05))
+
+    def test_a_track(self) -> None:
+        def model(size: int = 2) -> KalmanFilter:
+            return KalmanFilter([[1.0, 1.0], [0.0, 1.0]] if size == 2 else [[1.0]], [[1.0, 0.0][:size]], mean=[0.0] * size,
+                                covariance=[4.0] * size, noise=[0.01] * size, observation_noise=[0.25])
+
+        followed, again = model(), model()
+        for value in self.values[:20]:
+            followed.predict()
+            followed.correct([value])
+        followed.save(self.path)
+        again.restore(self.path)
+        for one in (followed, again):
+            one.predict()
+            one.correct([0.5])
+        self.assertEqual((again.belief(), again.smooth()), (followed.belief(), followed.smooth()))
+        for one in (followed, again):
+            one.reset()
+        self.assertEqual(again.belief(), followed.belief())
+        other = model(1)
+        with self.assertRaisesRegex(ValueError, "2 numbers"):
+            other.restore(self.path)
+        self.assertEqual(other.belief().mean, (0.0,))
+
+    def test_guesses(self) -> None:
+        def cloud(count: int = 4) -> ParticleFilter:
+            return ParticleFilter([(place, -place) for place in range(count)], lambda guess, *_: guess,
+                                  lambda reading, guess: -(reading - guess[0])**2, renew=0.0)
+
+        followed, again = cloud(), cloud()
+        followed.correct(1.0)
+        followed.save(self.path)
+        again.restore(self.path)
+        self.assertEqual(again.guesses, followed.guesses)
+        self.assertEqual((again.correct(2.0), again.guesses), (followed.correct(2.0), followed.guesses))
+        with self.assertRaisesRegex(ValueError, "4 guesses"):
+            cloud(3).restore(self.path)
+        walk, other = ParticleWalk([0.0, 1.0], variance=1.0), ParticleWalk([5.0, 6.0], variance=1.0)
+        walk.filter_into(array("d", [0.5, 0.25]), array("d", [1.0]), array("d", [0.5]), array("d", [0.0]))
+        walk.save(self.path)
+        other.restore(self.path)
+        self.assertEqual(other.guesses, walk.guesses)
+
+    def test_other_files_are_refused(self) -> None:
+        with self.assertRaises(OSError):
+            Calibration.load(self.path)
+        NoiseEstimate(1).save(self.path)
+        for kind in (Calibration, ChangeDetector):
+            with self.assertRaises(ValueError):
+                kind.load(self.path)
+
+    def test_what_was_read_stays(self) -> None:
+        noise = NoiseEstimate(1)
+        noise.observe([1.0, 3.0])
+        before = noise.mean
+        noise.observe([100.0])
+        self.assertEqual(list(before), [2.0])
 
 
 class PrecisionTests(unittest.TestCase):

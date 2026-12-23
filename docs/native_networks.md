@@ -47,6 +47,13 @@ readable until `former` is disowned. Ask again too after the network has learned
 on a device: `lend` brings back what it learned there. In Elisa an `OwnedNetwork`
 of [`owned_network.elisa`](../src/networks/owned_network.elisa) owns the arrays
 itself, and is freed with the block that holds it.
+[`owned_copies.elisa`](../src/networks/owned_copies.elisa) makes such networks from
+others: a population of new networks or of copies, one network of it by itself, the
+same networks for another batch or with other time constants, and those that a
+checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
+`DenseNetworks::advance_coupled` steps a network of two layers as Python's
+`TwoLayerGLE` does, under inputs and error signals that stay; see
+[`coupled.elisa`](../tests/networks/coupled.elisa).
 
 `elisa_learn_network_fit` takes many passes over the same frames in one call,
 each with its own learning rate. It can shuffle the frames, hold each for
@@ -68,6 +75,13 @@ is the contract, and
 [`network_consumer.c`](../tests/interface/network_consumer.c) a complete
 program. [`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c)
 scores, keeps, resumes and watches a fit.
+
+In Elisa a `HeldOutScore` of
+[`held_out_score.elisa`](../src/networks/held_out_score.elisa) names the measure, the
+frames and the labels or numbers they should give. `HeldOutScores::of_networks`
+scores networks by themselves, and the handler `ScoresHeldOut` lets
+`NetworkFitting::observed` do so after each pass.
+[`scored_fit.elisa`](../tests/networks/scored_fit.elisa) is a complete program.
 
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,

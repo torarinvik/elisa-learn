@@ -19,6 +19,10 @@ test-native-estimation:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_estimation tests/estimation/extended.elisa
 	./build/test_estimation
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_watching tests/estimation/watching.elisa
+	./build/test_watching
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_keeping tests/estimation/keeping.elisa
+	./build/test_keeping
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
 	./build/test_centered_fit
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_prototypes tests/estimation/prototypes.elisa
@@ -81,6 +85,12 @@ test-native-networks:
 	./build/test_owned_networks
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_network_handles tests/networks/handles.elisa
 	./build/test_network_handles
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_scored_fit tests/networks/scored_fit.elisa
+	./build/test_scored_fit
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_populations tests/networks/populations.elisa
+	./build/test_populations
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_coupled_layers tests/networks/coupled.elisa
+	./build/test_coupled_layers
 
 # Networks on the GPU whose backend was built.
 .PHONY: test-native-devices
@@ -271,7 +281,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa src/interface/tables.elisa $(wildcard src/samples/*.elisa) src/estimation/exact_sum.elisa src/objectives/grouping.elisa src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
-NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
+NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) $(wildcard src/evaluation/*.elisa) src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
@@ -293,7 +303,8 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling track)
+	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling track watching) \
+	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
 	src/interface/turns.elisa \
 	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \

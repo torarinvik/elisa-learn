@@ -18,14 +18,20 @@ A calibration is 4 doubles, which `elisa_learn_calibration_begin` fills in: the
 scale to multiply a predicted variance by, the share of errors within twice the
 calibrated standard deviation, how many errors there were, and the rate.
 
+`save` writes any of the three with its settings to a file. `load` fills the cells,
+and the rate or the rule, from one; a file that does not fit changes nothing.
+`saved` answers how many cells a file holds; a calibration's are always 4.
+
 `elisa_learn_least_squares` finds the solution of least norm of design @ solution
 ≈ targets, all row by row. Singular values at or below `cutoff` times the largest
 count as nought. `rank` gets the rank found.
 
-Status 41 says that a setting is outside its range, and 42 that no solution was
+Status 6 says that a file could not be read or written, 7 that it is no whole
+checkpoint of this kind or that what was to be saved is no such value, 41 that a setting is outside its range, and 42 that no solution was
 found since the numbers are infinite or not numbers.
 """
-include "../estimation/averages.elisa"
+include "../estimation/watching.elisa"
+include "../estimation/estimate_checkpoints.elisa"
 include "../estimation/calibration.elisa"
 include "../estimation/least_squares.elisa"
 
@@ -46,22 +52,27 @@ module WatchingInterface:
         const Unsettled: i32 = 42
         const Setting: i32 = 41
 
-        def running(cells: mutable view[f64], features: usize) -> Averages::Running:
-            requires cells.len >= 3 * features
-            Averages::Running{mean: cells[0:features], variance: cells[features:2 * features], count: cells[2 * features:3 * features]}
+        const Storage: i32 = 6
+        const Format: i32 = 7
 
-        def watched(cells: mutable view[f64], features: usize) -> Averages::Watch:
-            requires cells.len == 8 * features
-            Averages::Watch{usual: running(cells, features), drifted: cells[3 * features:8 * features]}
+        def alarm_of(rule: ElisaLearnChangeRule&) -> Averages::Alarm:
+            Averages::Alarm{rate: rule.rate, settle: rule.settle, slack: rule.slack, limit: rule.limit, spike: rule.spike}
 
-        def alarming(rule: ElisaLearnChangeRule&) -> bool:
-            rule.rate > 0.0 and rule.rate <= 1.0 and rule.settle >= 2.0 and rule.slack >= 0.0 and rule.spike > 0.0 and rule.spike < rule.limit
+        def refused(reason: WatchingError) -> i32:
+            match reason:
+                WatchingError.Shape: Shape
+                WatchingError.Setting: Setting
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
 
     public:
         def observe(cells: mutable view[f64], values: view[f32], rate: f64) -> i32 can[Abort.Panic]:
-            return Setting if not (rate >= 0.0 and rate <= 1.0)
-            return Shape if cells.len == 0 or cells.len % 3 != 0
-            Success if Averages::follow(running(cells, cells.len / 3), values, rate) else Shape
+            catch NoiseEstimates::observe(NoiseEstimate{rate: rate, cells: cells}, values):
+                _: Success
+                error reason: refused(reason)
 
         def precision(cells: view[f64], floor: f64, even: u32, trust: mutable view[f32]) -> i32 can[Abort.Panic]:
             return Setting if not floor > 0.0
@@ -69,14 +80,68 @@ module WatchingInterface:
             Success if Averages::precision(cells[cells.len / 3:2 * (cells.len / 3)], floor, even != 0, trust) else Shape
 
         def watch(cells: mutable view[f64], values: view[f32], rule: ElisaLearnChangeRule&, changed: mutable view[u32], row: mutable view[u64]) -> i32 can[Abort.Panic]:
-            return Setting if not alarming(rule)
-            return Shape if cells.len == 0 or cells.len % 8 != 0 or row.len != 1
-            found = Averages::watch(watched(cells, cells.len / 8), values, Averages::Alarm{rate: rule.rate, settle: rule.settle, slack: rule.slack, limit: rule.limit, spike: rule.spike}, changed)
-            if found < 0:
-                Shape
-            else:
-                row[0] <- found.u64()
-                Success
+            return Shape if row.len != 1
+            catch ChangeDetectors::observe(ChangeDetector{alarm: alarm_of(rule), cells: cells}, values, changed):
+                rows:
+                    row[0] <- rows
+                    Success
+                error reason:
+                    refused(reason)
+
+        def save_noise(cells: mutable view[f64], rate: f64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::save_noise(NoiseEstimate{rate: rate, cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved_noise(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch EstimateCheckpoints::noise_cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load_noise(cells: mutable view[f64], rate: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if rate.len != 1
+            catch EstimateCheckpoints::load_noise(cells, path):
+                saved:
+                    rate[0] <- saved
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def save_changes(cells: mutable view[f64], rule: ElisaLearnChangeRule&, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::save_detector(ChangeDetector{alarm: alarm_of(rule), cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved_changes(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch EstimateCheckpoints::detector_cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load_changes(cells: mutable view[f64], rule: mutable ElisaLearnChangeRule&, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::load_detector(cells, path):
+                alarm:
+                    rule[0] <- ElisaLearnChangeRule{rate: alarm.rate, settle: alarm.settle, slack: alarm.slack, limit: alarm.limit, spike: alarm.spike}
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def save_calibration(cells: view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::save_calibration(cells, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_calibration(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::load_calibration(cells, path):
+                _: Success
+                error reason: keeping(reason)
 
         def begin(cells: mutable view[f64], rate: f64) -> i32 can[Abort.Panic]:
             return Shape if cells.len != Calibrations::Cells
@@ -113,3 +178,11 @@ export fn elisa_learn_changes_watch(cells: mutable view[f64], values: view[f32],
 export fn elisa_learn_calibration_begin(cells: mutable view[f64], rate: f64) -> i32 = WatchingInterface::begin
 export fn elisa_learn_calibration_observe(cells: mutable view[f64], variance: f64, miss: f64) -> i32 = WatchingInterface::calibrate
 export fn elisa_learn_least_squares(design: view[f64], targets: view[f64], columns: u64, cutoff: f64, solution: mutable view[f64], rank: mutable view[u64]) -> i32 = WatchingInterface::least_squares
+export fn elisa_learn_noise_save(cells: mutable view[f64], rate: f64, path: cstr) -> i32 = WatchingInterface::save_noise
+export fn elisa_learn_noise_saved(path: cstr, count: mutable view[u64]) -> i32 = WatchingInterface::saved_noise
+export fn elisa_learn_noise_load(cells: mutable view[f64], rate: mutable view[f64], path: cstr) -> i32 = WatchingInterface::load_noise
+export fn elisa_learn_changes_save(cells: mutable view[f64], rule: ElisaLearnChangeRule&, path: cstr) -> i32 = WatchingInterface::save_changes
+export fn elisa_learn_changes_saved(path: cstr, count: mutable view[u64]) -> i32 = WatchingInterface::saved_changes
+export fn elisa_learn_changes_load(cells: mutable view[f64], rule: mutable ElisaLearnChangeRule&, path: cstr) -> i32 = WatchingInterface::load_changes
+export fn elisa_learn_calibration_save(cells: view[f64], path: cstr) -> i32 = WatchingInterface::save_calibration
+export fn elisa_learn_calibration_load(cells: mutable view[f64], path: cstr) -> i32 = WatchingInterface::load_calibration

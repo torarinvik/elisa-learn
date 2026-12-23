@@ -53,11 +53,11 @@
 1 15 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
 13 144 src/elisa_learn/_workflow.py
-2 16 src/elisa_learn/estimation/_changes.py
-29 139 src/elisa_learn/estimation/_estimators.py
+1 6 src/elisa_learn/estimation/_changes.py
+24 109 src/elisa_learn/estimation/_estimators.py
+5 30 src/elisa_learn/estimation/_particles.py
 1 15 src/elisa_learn/estimation/_least_squares.py
-1 5 src/elisa_learn/estimation/_noise.py
-6 15 src/elisa_learn/estimation/_uncertainty.py
+5 15 src/elisa_learn/estimation/_uncertainty.py
 3 18 src/elisa_learn/experts/_arrays.py
 1 12 src/elisa_learn/experts/_growth.py
 22 133 src/elisa_learn/experts/_network.py

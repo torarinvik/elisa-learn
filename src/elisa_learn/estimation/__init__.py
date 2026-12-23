@@ -9,10 +9,10 @@ keeps learning from new rows.
 """
 
 from ._changes import Change, ChangeDetector
-from ._estimators import (Belief, CategoricalFilter, Estimator, ExtendedKalmanFilter, KalmanFilter, MixtureEstimator,
-                          ParticleFilter, ParticleWalk)
+from ._estimators import Belief, CategoricalFilter, Estimator, ExtendedKalmanFilter, KalmanFilter, MixtureEstimator
 from ._least_squares import least_squares
 from ._noise import NoiseEstimate
+from ._particles import ParticleFilter, ParticleWalk
 from ._ridge_learner import Cancellation, RidgeCancelled, RidgeError, RidgeLearner
 from ._uncertainty import Calibration, UncertaintyReport, disagreement
 
