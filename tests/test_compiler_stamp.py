@@ -95,7 +95,9 @@ class CompilerStampTests(unittest.TestCase):
         for version in range(5):
             self.release(f"together {version}")
             command = ["make", f"ELISAC={self.launcher}", "build/compiler"]
-            makes = [subprocess.Popen(command, cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            # Each stands alone, also where a make runs these tests.
+            alone = {name: value for name, value in os.environ.items() if name not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+            makes = [subprocess.Popen(command, cwd=self.root, env=alone, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                      for _ in range(8)]
             self.assertEqual([make.communicate(timeout=60)[1] for make in makes], [""] * len(makes))
             self.assertEqual([path.name for path in self.root.glob("build/compiler*")], ["compiler"])
