@@ -89,10 +89,10 @@ def measure_smoothing(states: int, steps: int, repeats: int) -> None:
     if any(value != rows[i * states + j] for i, row in enumerate(expected) for j, value in enumerate(row)):
         raise ValueError("packed smoothing differs from ordinary smoothing")
 
-    kernel = _cpu.smooth_belief
+    kernel = _cpu.smooth_situations
     calls = []
 
-    def timed(*args: Any) -> bool:
+    def timed(*args: Any) -> int:
         start = process_time_ns()
         result = kernel(*args)
         calls.append(process_time_ns() - start)
@@ -100,7 +100,7 @@ def measure_smoothing(states: int, steps: int, repeats: int) -> None:
 
     for operation, arguments in ((model.smooth, (observations,)), (model.smooth_into, (codes, rows))):
         calls.clear()
-        with patch.object(_cpu, "smooth_belief", timed):
+        with patch.object(_cpu, "smooth_situations", timed):
             start = perf_counter_ns()
             before = process_time_ns()
             for _ in range(repeats):

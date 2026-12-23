@@ -438,7 +438,7 @@ export pymodule _cpu:
     fn correction_move = CorrectionInterface::move
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
-    fn smooth_belief = Beliefs::smooth
+    fn smooth_situations = FollowingInterface::smooth_steps
     fn weigh_belief = Beliefs::weigh
     fn belief_entropy = Beliefs::entropy
     fn expected_information = Beliefs::information

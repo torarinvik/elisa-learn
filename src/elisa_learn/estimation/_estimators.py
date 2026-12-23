@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from functools import partial
-from itertools import islice
+from itertools import chain, count, islice
 from math import isnan, nan
 from operator import index
 from random import Random
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Buffer
 
-    from .._types import Floats, LentRecord
+    from .._types import Floats
 
     Matrix = Sequence[Sequence[float]]
     # A covariance, or the variances along one.
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     Kept = TypeVar("Kept")
 
 _NOTHING = array("d")
+_NO_STEPS = array("I")
 # Where a track says for how many steps it has room and how many there have been, and where its belief begins.
 _ROOM, _STEPS, _BELIEF = 1, 2, 3
 _LEAST_ROOM = 16
@@ -106,15 +107,26 @@ class CategoricalFilter(Estimator):
             raise ValueError("prior must give every situation a probability")
         self._action: Hashable = None
         self._next_belief = array("d", [0.0]) * size
-        self._later = self._next_belief[:]
-        self._sensors: list[LentRecord] = []
-        self._sensor_ids: dict[tuple[Hashable, Hashable], int] = {}
-        self._columns: dict[Hashable, array[float]] = {}
-        self._fixed_actions = array("I")
+        self._packed: tuple[array[float], array[float], array[int]] | None = None
+        self._codes: list[range] = []
+        self._moves = dict(zip(self._transitions, count()))
+        # An action whose table is missing gets one without outcomes, as long as nothing was seen after it.
+        self._sights = dict(zip([*self._chances, None] if None not in self._chances else self._chances, count()))
+        self._same = _NO_STEPS, _NO_STEPS
         self.reset()
 
     def reset(self) -> None:
         self._belief = self._prior[:]
+
+    def _model(self) -> tuple[array[float], array[float], array[int]]:
+        """Every matrix and table one after another as smoothing reads them, and how many outcomes each table has."""
+        if self._packed is None:
+            size = len(self._prior)
+            tables = [_matrix(rows, "chances", size) for rows in self._chances.values()]
+            self._codes = [range(1, 1 + len(table) // size) for table in tables] + [range(0)] * (len(self._sights) - len(tables))
+            self._packed = (array("d", chain.from_iterable(self._transitions.values())),
+                            array("d", chain.from_iterable(tables)), array("Q", map(len, self._codes)))
+        return self._packed
 
     def predict(self, action: Hashable = None, dt: float = 1.0) -> None:
         if dt != int(dt) or dt < 0:
@@ -158,25 +170,15 @@ class CategoricalFilter(Estimator):
         self.reset()
         if not observations:
             return []
-        size = len(self._belief)
-        sensors, codes = array("I"), array("I")
-        for action, observation in zip(actions, observations):
-            sensor = self._sensor(action, observation is not None)
-            sensors.append(sensor)
-            if observation is None:
-                codes.append(0)
-            else:
-                width = len(self._sensors[sensor]["columns"]) // size
-                column = index(observation)
-                if not -width <= column < width:
-                    raise IndexError("observation index out of range")
-                codes.append(1 + column % width)
-        rows = array("d", [0.0]) * (len(actions) * size)
+        model = self._model()
+        places = {action: (_of(self._moves, action), _of(self._sights, action)) for action in set(actions)}
+        moves, sights = map(partial(array, "I"), zip(*map(places.__getitem__, actions)))
+        codes = array("I", [0 if seen is None else self._codes[sight][seen] for seen, sight in zip(observations, sights)])
+        rows = array("d", bytes(8 * len(codes) * len(self._belief)))
         self._action = actions[-1]
-        if not _cpu_backend().smooth_belief(self._belief, self._sensors, sensors, codes, rows,
-                                            self._later, self._next_belief):
+        if _cpu_backend().smooth_situations(self._belief, *model, moves, sights, codes, rows):
             raise ValueError("no situation allows this observation")
-        return list(iter_unpack(f"{size}d", rows))
+        return list(iter_unpack(f"{len(self._belief)}d", rows))
 
     def smooth_into(self, codes: array[int] | memoryview[int], rows: Floats, *, action: Hashable = None) -> None:
         """Smooth a fixed-action sequence into a flat float64 output buffer.
@@ -187,38 +189,15 @@ class CategoricalFilter(Estimator):
         """
         if len(rows) != len(codes) * len(self._prior):
             raise ValueError("provide one probability per state and step")
+        self.reset()
         if not len(codes):
-            self.reset()
             return
-        sensor = self._sensor(action, False)
-        if len(self._fixed_actions) != len(codes) or self._fixed_actions[0] != sensor:
-            self._fixed_actions = array("I", [sensor]) * len(codes)
-        self._belief[:] = self._prior
+        own = _of(self._moves, action), _of(self._sights, action)
+        if len(self._same[0]) != len(codes) or (self._same[0][0], self._same[1][0]) != own:
+            self._same = array("I", own[:1]) * len(codes), array("I", own[1:]) * len(codes)
         self._action = action
-        if not _cpu_backend().smooth_belief(self._belief, self._sensors, self._fixed_actions, codes, rows,
-                                            self._later, self._next_belief):
+        if _cpu_backend().smooth_situations(self._belief, *self._model(), *self._same, codes, rows):
             raise ValueError("invalid observation code or impossible observation")
-
-    def _sensor(self, action: Hashable, observed: bool) -> int:
-        """Share each transition and observation table across the sequence."""
-        move = action if action in self._transitions else None
-        see = action if action in self._chances else None
-        if observed and see not in self._chances:
-            raise KeyError(see)
-        key = move, see
-        if key not in self._sensor_ids:
-            if see not in self._columns:
-                if see not in self._chances and not observed:
-                    self._columns[see] = array("d")
-                else:
-                    rows = self._chances[see]
-                    if len(rows) != len(self._prior) or any(len(row) != len(rows[0]) for row in rows):
-                        raise ValueError("chances must give every situation the same number of outcomes")
-                    self._columns[see] = array("d", (value for column in zip(*rows) for value in column))
-            sensor = dict(transition=self._transitions[move], columns=self._columns[see])
-            self._sensor_ids[key] = len(self._sensors)
-            self._sensors.append(sensor)
-        return self._sensor_ids[key]
 
 
 def _of(matrices: dict[Any, Kept], action: Hashable) -> Kept:

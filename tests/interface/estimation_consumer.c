@@ -47,6 +47,34 @@ static void situations(void) {
     REQUIRE(elisa_learn_situation_observe(now, 2, chances, 4, 2, 1, &score, 1) == 0);
     REQUIRE(NEAR(rows[4], now[0]) && NEAR(rows[0] + rows[1], 1));
     REQUIRE(elisa_learn_situation_smooth(start, 2, transition, 4, chances, 4, bad, 3, rows, 6) == SHAPE);
+
+    /* The second step swaps the situations and is seen through a table with three outcomes. */
+    double moves[] = {0.9, 0.1, 0.2, 0.8, 0, 1, 1, 0}, tables[] = {0.8, 0.2, 0.3, 0.7, 0.5, 0.4, 0.1, 0.1, 0.2, 0.7};
+    double last[] = {0.5, 0.5}, stepped[] = {0.5, 0.5}, both[6];
+    uint64_t outcomes[] = {2, 3};
+    uint32_t taken[] = {0, 1, 0}, through[] = {0, 1, 0}, found[] = {1, 3, 0}, far[] = {1, 4, 0};
+    REQUIRE(elisa_learn_situations_smooth(last, 2, moves, 8, tables, 10, outcomes, 2, taken, 3, through, 3, found, 3, both, 6) == 0);
+    REQUIRE(elisa_learn_situation_observe(stepped, 2, tables, 4, 2, 0, &score, 1) == 0);
+    REQUIRE(elisa_learn_situation_advance(stepped, 2, moves + 4, 4, 1) == 0);
+    REQUIRE(elisa_learn_situation_observe(stepped, 2, tables + 4, 6, 3, 2, &score, 1) == 0);
+    REQUIRE(NEAR(both[2], stepped[0]) && NEAR(both[0], stepped[1]));
+    REQUIRE(elisa_learn_situation_advance(stepped, 2, moves, 4, 1) == 0);
+    REQUIRE(NEAR(last[0], stepped[0]) && last[0] == both[4]);
+    uint64_t blind[] = {2, 3, 0};
+    uint32_t dark[] = {0, 1, 2}, unseen[] = {1, 3, 1};
+    double again[] = {0.5, 0.5}, thrice[6];
+    REQUIRE(elisa_learn_situations_smooth(again, 2, moves, 8, tables, 10, blind, 3, taken, 3, dark, 3, found, 3, thrice, 6) == 0);
+    REQUIRE(memcmp(thrice, both, sizeof both) == 0 && memcmp(again, last, sizeof last) == 0);
+    REQUIRE(elisa_learn_situations_smooth(again, 2, moves, 8, tables, 10, blind, 3, taken, 3, dark, 3, unseen, 3, thrice, 6) == SHAPE);
+    memcpy(stepped, last, sizeof last);
+    REQUIRE(elisa_learn_situations_smooth(last, 2, moves, 8, tables, 10, outcomes, 2, taken, 3, through, 3, far, 3, both, 6) == SHAPE);
+    REQUIRE(elisa_learn_situations_smooth(last, 2, moves, 7, tables, 10, outcomes, 2, taken, 3, through, 3, found, 3, both, 6) == SHAPE);
+    double never_seen[] = {1, 0, 1, 0};
+    uint32_t impossible[] = {2, 0, 0};
+    REQUIRE(elisa_learn_situations_smooth(last, 2, moves, 8, never_seen, 4, outcomes, 1, taken, 3, found, 0, impossible, 3, both, 6) == SHAPE);
+    uint32_t same[] = {0, 0, 0};
+    REQUIRE(elisa_learn_situations_smooth(last, 2, moves, 8, never_seen, 4, outcomes, 1, taken, 3, same, 3, impossible, 3, both, 6) == IMPOSSIBLE);
+    REQUIRE(memcmp(last, stepped, sizeof last) == 0);
 }
 
 /* A position and a speed, of which only the position is read. */

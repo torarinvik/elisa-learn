@@ -459,6 +459,15 @@ class CategoricalTests(unittest.TestCase):
             model.smooth([-3])
         self.assertEqual(model.smooth([None]), [(0.5, 0.5)])
 
+    def test_an_action_needs_a_table_only_where_something_was_seen(self) -> None:
+        model = CategoricalFilter(self.STAY, {"look": self.CHANCES})
+        rows = model.smooth([0, None, 1], ["look", "wait", "look"])
+        whole = CategoricalFilter(self.STAY, self.CHANCES)
+        self.assertEqual(rows, whole.smooth([0, None, 1]))
+        with self.assertRaises(IndexError):
+            model.smooth([0, 0], ["look", "wait"])
+        self.assertEqual(model.belief().probabilities, (0.5, 0.5))
+
     def test_smoothing_weighs_every_path(self) -> None:
         seen = [0, None, 1, 1]
         filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.6, 0.4])
