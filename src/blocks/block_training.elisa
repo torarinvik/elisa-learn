@@ -180,6 +180,13 @@ module BlockTraining:
         def quotient(value: f64, divisor: f64) -> f64:
             value / divisor
 
+        # Take one sequence from rest.
+        def one_sequence(learner: BlockLearner, rule: BlockRule, sequence: usize, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, Cancellation]:
+            raise BlockError.Cancelled if Cancellation.requested()
+            try did(BlockDevice.rested())
+            learner.progress[BlockProgress::Continues] <- 0
+            try follow(learner, rule, Stretch{first: sequence * rule.sequence, steps: rule.sequence}, eta, losses)
+
         # Take every sequence, or the one trajectory, of a pass.
         def one_pass(learner: BlockLearner, rule: BlockRule, steps: usize, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, Cancellation]:
             return try follow(learner, rule, Stretch{first: 0, steps: steps}, eta, losses) if rule.sequence == 0
@@ -188,10 +195,7 @@ module BlockTraining:
                 1: return
                 _: raise BlockError.Device
             for sequence in 0..<steps / rule.sequence |own: mutable darray[f64] = [0.0 for _ in 0..<losses.len], totals: mutable darray[f64] = [0.0 for _ in 0..<losses.len], losses|:
-                raise BlockError.Cancelled if Cancellation.requested()
-                try did(BlockDevice.rested())
-                learner.progress[BlockProgress::Continues] <- 0
-                try follow(learner, rule, Stretch{first: sequence * rule.sequence, steps: rule.sequence}, eta, own[:])
+                try one_sequence(learner, rule, sequence, eta, own[:])
                 for index, loss in own.enumerate() |totals, losses|:
                     totals[index] <- totals[index] + loss
                     losses[index] <- totals[index] / (sequence + 1).f64()
@@ -226,3 +230,10 @@ module BlockTraining:
                 learner.network.counts[2] <- learner.network.counts[2] + steps.u64()
                 learner.network.counts[3] <- learner.network.counts[3] + blocks_in(rule, steps).u64() if adam
                 raise BlockError.Diverged if any loss in found where loss - loss != 0.0
+
+        # Take each sequence once, at its own rate. LOSSES receives what every network lost on the first, then on the second.
+        def train_each(learner: BlockLearner, rule: BlockRule, rates: view[f64], losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, Cancellation]:
+            requires rule.sequence > 0
+            for sequence, rate in rates.enumerate() |losses, width: usize = losses.len / rates.len|:
+                try one_sequence(learner, rule, sequence, rate, losses[sequence * width:(sequence + 1) * width])
+            raise BlockError.Diverged if any loss in losses where loss - loss != 0.0

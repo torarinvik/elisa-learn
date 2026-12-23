@@ -81,26 +81,29 @@ class LearnerCounts(NamedTuple):
 
 
 @lru_cache(maxsize=1)
-def _follow() -> Any:
-    signature = (POINTER(_LiveTrainer), *_COUNTS, *_COUNTS, *_REALS, POINTER(c_uint32), c_size_t, POINTER(Rule),
-                 POINTER(BlockPlan), *_CELLS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t, c_char_p, c_size_t, POINTER(c_uint32))
-    return functions("blocks_", {"follow": signature}, c_int32)["follow"]
+def _followers() -> dict[str, Any]:
+    learner = (POINTER(_LiveTrainer), *_COUNTS, *_COUNTS, *_REALS, POINTER(c_uint32), c_size_t, POINTER(Rule),
+               POINTER(BlockPlan))
+    lessons = (*_CELLS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t, c_char_p, c_size_t, POINTER(c_uint32))
+    return functions("", {"blocks_follow": (*learner, *lessons),
+                          "sequences_follow": (*learner, *_REALS, *lessons)}, c_int32)
 
 
 def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], settings: DevicePlan,
-           newton: dict[str, Any], steps: Preconditioner, counts: LearnerCounts,
-           cancelled: Cancellation | None) -> tuple[LearnerCounts, Callable[[], array[float] | None]]:
+           newton: dict[str, Any], steps: Preconditioner, counts: LearnerCounts, cancelled: Cancellation | None,
+           rates: array[float] | None = None) -> tuple[LearnerCounts, Callable[[], array[float] | None]]:
     """Take every block of the lessons, and move the curvatures' dampings and probes on.
 
     `integration` holds dt, tau_m, tau_r and eta, `settings` what the device is told of every block, and `newton`
     the call's own choices. Returns the learner's counts, and what gives each network's mean loss, None where
-    the call was cancelled before its end, or raises why it ended early.
+    the call was cancelled before its end, or raises why it ended early. With `rates`, the lessons are as many
+    sequences, each a block from rest at a rate of its own, and there is a loss of every network for each.
     """
     (outputs, inputs), first = zip(*lessons.shapes), steps.curvatures[0]
     # The device knows the activations from its layout.
     described = described_counts(lessons.batch, [inputs[0], *outputs], [0] * len(outputs))
     rule = Rule(*integration[:4], newton["weight_decay"])
-    plan = BlockPlan(length=settings.length, calibrated=settings.boundary, forgetting=settings.forgetting,
+    plan = BlockPlan(length=settings.length, sequence=0 if rates is None else settings.length, calibrated=settings.boundary, forgetting=settings.forgetting,
                      whiten=settings.strength, whiten_cut=settings.cut, whiten_band=settings.band,
                      halves=int(settings.products != 0), curvature=_CURVATURES[newton["curvature"]],
                      probe_every=newton["probe_every"], probe_seed=newton["seed"] % _COUNTER_RANGE,
@@ -113,7 +116,7 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
     dampings = memoryview(values)[::len(values) // gpu.networks]
     for network, curvature in enumerate(steps.curvatures):
         dampings[network] = curvature.damping
-    losses = array("d", bytes(8 * gpu.networks))
+    losses = array("d", bytes(8 * gpu.networks * (1 if rates is None else len(rates))))
     settled, message = (c_uint32 * 1)(), create_string_buffer(1024)
     with gpu._lock:
         gpu._check_state()
@@ -121,10 +124,11 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
         gpu._set_descent(0.0, False, _QUIET_ADAM)
         gpu._set_time_rate(0.0)
         live = _LiveTrainer(gpu._library._handle, gpu._handle, addressof(gpu._layout), addressof(settings), gpu._count)
-        status = _follow()(byref(live), *lent(described, c_uint64, "Q"), *lent(kept, c_uint64, "Q"), *_reals(values),
-                           gpu._dynamic, len(gpu._dynamic), byref(rule), byref(plan), *_frames(lessons.inputs),
-                           *_frames(lessons.targets), *_reals(losses), settled, 1, message, len(message),
-                           flag(cancelled))
+        take = _followers()["blocks_follow" if rates is None else "sequences_follow"]
+        status = take(byref(live), *lent(described, c_uint64, "Q"), *lent(kept, c_uint64, "Q"), *_reals(values),
+                      gpu._dynamic, len(gpu._dynamic), byref(rule), byref(plan), *(() if rates is None else _reals(rates)),
+                      *_frames(lessons.inputs), *_frames(lessons.targets), *_reals(losses), settled, 1, message,
+                      len(message), flag(cancelled))
         gpu.settled_passes = settled[0]
         # Where no inverse was found, the block left the weights as they were, and the trainer may go on.
         gpu._failed = bool(message.value) or status not in (0, _CANCELLED, _DIVERGED, _UNSOLVED)

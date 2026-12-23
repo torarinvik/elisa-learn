@@ -240,17 +240,29 @@ class BlockLearner:
 
     def _follow(self, gpu, frames, targets, batch, steps, integration, settings, newton):
         """`train_gauss_newton` in one call of the library, block after block."""
+        losses = self._followed(gpu, frames, targets, batch, steps, integration, settings, newton)
+        return tuple(losses) if gpu.networks > 1 else losses[0]
+
+    def follow_sequences(self, frames, targets, batch, steps, integration, settings, newton, rates):
+        """Take sequences of one block each, every one from rest and at a rate of its own, in one call of the library.
+
+        Returns every network's loss on the first sequence, then on the second, or None where a call each is needed.
+        """
+        if not self._goes_on_in_one_call(settings, newton):
+            return None
+        return self._followed(self._model._gpu, frames, targets, batch, steps, integration, settings, newton, rates)
+
+    def _followed(self, gpu, frames, targets, batch, steps, integration, settings, newton, rates=None):
         lessons = Lessons(frames, targets, batch, _layer_shapes(self._model))
 
         def taken(cancelled):
             counts = LearnerCounts(self._blocks, self._probes, self.accepted, self.rejected, self.continues)
             found, losses = follow(gpu, lessons, integration, _plan(settings, 0, False), newton, self._preconditioner,
-                                   counts, cancelled)
+                                   counts, cancelled, rates)
             self._blocks, self._probes, self.accepted, self.rejected, self.continues = found
             return losses()
 
-        losses = watched(gpu, steps, steps <= settings["length"], taken)
-        return tuple(losses) if gpu.networks > 1 else losses[0]
+        return watched(gpu, steps, steps <= settings["length"], taken)
 
     def preconditioner(self, newton, trainer=None):
         """The networks' Gauss-Newton steps, with each network's curvature made at the first Gauss-Newton step.

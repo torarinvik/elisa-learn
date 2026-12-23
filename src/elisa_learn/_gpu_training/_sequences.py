@@ -115,13 +115,22 @@ def train_source(model, source, steps, *, dt, tau_m, tau_r, eta, whiten, whiten_
                    probe_every=probe_every, damping_floor=damping_floor, step_bound=step_bound,
                    matrix_precision=matrix_precision, tape_precision=tape_precision, curvature_block=curvature_block,
                    invert_every=invert_every)
-    if not _in_one_call(model, optimizer, options):
+    at_once = _in_one_call(model, optimizer, options)
+    if not at_once and optimizer not in _CURVATURES:
         return _one_by_one(model, source.packed(), (first.batch, steps), base, shares, options)
     _check_learns_blocks(model._gpu)
     _, *integration = _step_parameters(1, dt, tau_m, tau_r, base)
     time = _Time(*integration[:4], _weight_keep(integration[3], weight_decay))
     settings = _settings(steps, "zero", 1.0, whiten, whiten_cut, whiten_band, integration[0], matrix_precision,
                          rates=_tape_precision(tape_precision, matrix_precision, steps, model._gpu))
+    if not at_once:
+        packed, rates = source.packed(), _each_rate(base, shares)
+        losses = model._block_learner.follow_sequences(packed.frames, packed.wanted, first.batch, steps * sequences,
+                                                       integration, settings, _newton_settings(model, options), rates)
+        if losses is None:
+            return _one_by_one(model, packed, (first.batch, steps), base, shares, options)
+        model._steps += steps * sequences
+        return tuple(_per_sequence(losses, model._gpu.networks))
     chunk = (source, first.batch, steps * sequences, time)
     if optimizer in _CURVATURES:
         losses = _newton(model, chunk, settings, shares, options)
@@ -226,6 +235,11 @@ def _rates(eta, sequences):
     return 1.0, shares
 
 
+def _each_rate(base, shares):
+    """Every sequence's own learning rate."""
+    return array("d", (_step_parameters(1, 1.0, 1.0, 1.0, base * share)[4] for share in shares))
+
+
 def _in_one_call(model, optimizer, options):
     """Whether the device takes every sequence in one call: its backend has the entry, and curvature steps keep
     their matrices on the device."""
@@ -238,7 +252,7 @@ def _in_one_call(model, optimizer, options):
 
 def _newton_settings(model, options):
     """What the learner's curvature steps are made from, as `train_blocks` gives it."""
-    return {"curvature": options["optimizer"], "damping": options["damping"],
+    return {"curvature": options["optimizer"], "damping": options["damping"], "weight_decay": options["weight_decay"],
             "curvature_decay": options["curvature_decay"], "trust": False,
             "seed": options["probe_seed"], "probe_every": _probe_interval(options["probe_every"]),
             "shapes": _layer_shapes(model), "curvature_block": _curvature_block(options["curvature_block"]),

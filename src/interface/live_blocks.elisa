@@ -14,6 +14,11 @@ processor keeps it in double precision, as a damping under 0.001 needs, and
 the trainer's state and a count. `settled`, one number, receives how the backend
 took the last blocks, as its `BlockHost::Passes` says.
 
+`elisa_learn_sequences_follow` does the same for sequences of `plan.sequence` steps
+that each start from rest and learn at a rate of their own, which takes the place
+of the rule's. `losses` receives what every network lost on the first sequence,
+then on the second.
+
 The status is `elisa_learn_blocks_train`'s. After 12 everything was trained, and
 a loss is not a number. After 20 no inverse was found for the curvature of a
 network, and the block that needed it took no step. After 21 the trainer is not
@@ -87,7 +92,7 @@ extend BlockInterface:
         # How many networks a learner that follows RULE has, or none where its counts and values do not fit.
         def networks_of(learner: BlockLearner, rule: BlockRule) -> usize can[Abort.Panic]:
             return 0 if learner.progress.len != BlockProgress::Count or (not apart(learner) and learner.progress[BlockProgress::Curved] != BlockProgress::Beside)
-            return 0 if not described(learner.network.counts) or not BlockRules::valid(rule) or not BlockRules::divides(rule.curvature) or rule.sequence != 0
+            return 0 if not described(learner.network.counts) or not BlockRules::valid(rule) or not BlockRules::divides(rule.curvature)
             each = BlockLearners::member_width(learner)
             learner.values.len / each if learner.values.len % each == 0 else 0
 
@@ -106,22 +111,34 @@ extend BlockInterface:
             layout: mutable darray[Layout::LayerLayout] = layers_at(live.layout, NetworkLayout::layers(learner.network.counts))
             seconds: mutable f64[2] = []
             device: mutable GpuDevice = GpuDevice{library: SharedLibraryHandle{handle: live.library.uintptr().cast[mutable heap void&]}, compiled: 0, training_kernels: 0, block_kernels: 0} can Unsafe.PointerCast
-            stopped(GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, networks: networks, curves: apart(learner), shapes: room.shapes[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: settled, seconds: seconds[:], message: message}, steps, losses)
+            work = GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, networks: networks, curves: apart(learner), shapes: room.shapes[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: settled, seconds: seconds[:], message: message}
+            stopped(work, steps, losses) if rule.sequence == 0 else stopped_each(work, losses)
+
+        # Take the lessons as the plan says: one trajectory at one rate, or sequences with a rate each.
+        def followed(live: ElisaLearnLiveTrainer&, learner: BlockLearner, ranges: view[u32], rule: ElisaLearnNetworkRule&, asked: BlockRule, lessons: BlockLessons, losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if live.library == 0 or live.trainer == 0 or live.layout == 0 or live.settings == 0
+            networks = networks_of(learner, asked)
+            return Shape if networks == 0 or losses.len != networks * lessons.rates.len or settled.len != 1 or not Views::ranges_fit(ranges, live.cells.u32())
+            steps = steps_of(learner.network.counts, networks, lessons)
+            return Shape if steps == 0 or (asked.sequence > 0 and steps != asked.sequence * lessons.rates.len)
+            can Cancellation with Flagged(cancelled):
+                trained(live, learner, NetworkSettings::rule_of(rule), asked, lessons, networks, steps, ranges, losses, settled, message)
+
+        # A learner whose state only the device sees.
+        def unseen(counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], cells: mutable view[f32]) -> BlockLearner:
+            BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: values}
 
     public:
         def follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return Shape if live.library == 0 or live.trainer == 0 or live.layout == 0 or live.settings == 0
-            asked = rule_of(plan, rule.dt)
-            unseen: mutable f32[1] = []
-            learner = BlockLearner{network: DenseNetwork{counts: counts, cells: unseen[0:0]}, progress: progress, values: values}
-            networks = networks_of(learner, asked)
-            return Shape if networks == 0 or losses.len != networks or settled.len != 1 or not Views::ranges_fit(ranges, live.cells.u32())
+            return Shape if plan.sequence != 0
+            none: mutable f32[1] = []
             rates: f64[1] = [rule.eta]
-            lessons = BlockLessons{rates: rates[:], inputs: inputs, targets: targets}
-            steps = steps_of(counts, networks, lessons)
-            return Shape if steps == 0
-            can Cancellation with Flagged(cancelled):
-                trained(live, learner, NetworkSettings::rule_of(rule), asked, lessons, networks, steps, ranges, losses, settled, message)
+            followed(live, unseen(counts, progress, values, none[0:0]), ranges, rule, rule_of(plan, rule.dt), BlockLessons{rates: rates[:], inputs: inputs, targets: targets}, losses, settled, message, cancelled)
+
+        def follow_each(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if plan.sequence == 0 or rates.len == 0
+            none: mutable f32[1] = []
+            followed(live, unseen(counts, progress, values, none[0:0]), ranges, rule, rule_of(plan, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, settled, message, cancelled)
 
         # How many numbers one network's factors take, or none for counts that describe no network.
         def factor_values(counts: view[u64]) -> u64 can[Abort.Panic]:
@@ -145,6 +162,7 @@ extend BlockInterface:
             Success
 
 export fn elisa_learn_blocks_follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::follow
+export fn elisa_learn_sequences_follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::follow_each
 export fn elisa_learn_curvature_values(counts: view[u64]) -> u64 = BlockInterface::factor_values
 export fn elisa_learn_curvature_fold(counts: view[u64], factors: mutable view[f64], gradient: view[f32], decay: f64, block: u32) -> i32 = BlockInterface::fold
 export fn elisa_learn_curvature_invert(counts: view[u64], factors: view[f64], inverses: mutable view[f64], damping: f64, correction: f64, block: u32) -> i32 = BlockInterface::invert

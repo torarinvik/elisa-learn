@@ -133,6 +133,9 @@ int main(int count, char **arguments) {
     REQUIRE(elisa_learn_blocks_follow(&absent, whole.counts, whole.length, whole.progress, PROGRESS, whole.values, 1, NULL, 0, &rule,
                                       &plan, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, losses, 1, &settled, 1, NULL, 0,
                                       NULL) == 1);
+    REQUIRE(elisa_learn_sequences_follow(&absent, whole.counts, whole.length, whole.progress, PROGRESS, whole.values, 1, NULL, 0, &rule,
+                                         &plan, losses, 1, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, losses, 1, &settled,
+                                         1, NULL, 0, NULL) == 1);
 
     if (count == 4) {
         uint8_t message[256] = "";

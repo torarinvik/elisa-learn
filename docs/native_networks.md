@@ -128,7 +128,8 @@ its caller made and keeps, so that the networks and their curvature stay on the
 device between calls. Python's `train_blocks` uses it. Metal computes in single
 precision, so where a `damping_floor` is below 0.001 the caller lends the curvature
 in double precision and the processor keeps and inverts it, while the device runs
-and credits the blocks. `elisa_learn_curvature_fold`, `_invert` and `_divide` take
+and credits the blocks. `elisa_learn_sequences_follow` does the same for separate
+sequences, each from rest and at a rate of its own. `elisa_learn_curvature_fold`, `_invert` and `_divide` take
 the steps of such a curvature one at a time, for a caller that has gradients of its
 own. [`live_blocks.elisa`](../src/interface/live_blocks.elisa) is the contract.
 

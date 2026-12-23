@@ -154,6 +154,13 @@ module BlockInterface:
                     _: Success
                     error reason: refused(reason)
 
+        # As `stopped`, for sequences that each have a rate and a loss for every network.
+        def stopped_each(work: GpuWork, losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            can BlockDevice with OnBackend(work):
+                catch BlockTraining::train_each(work.learner, work.rule, work.lessons.rates, losses):
+                    _: Success
+                    error reason: refused(reason)
+
         def trainer_of(handle: uintptr, cells: view[f32], seconds: mutable view[f64], message: mutable view[u8]) -> uintptr error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             seconds[0] <- seconds[0] - now()
             trainer = GpuBlocks::trainer(handle, cells, message)
