@@ -1,0 +1,9 @@
+"""The layers of a network whose neurons learn at paces of their own."""
+include "../networks/network.elisa"
+include "./neurons.elisa"
+
+extend DenseNetworks:
+    public:
+        # Every layer as the rule for its neurons sees it. A layer without shares of its own has none to weigh.
+        def neuron_layers(network: DenseNetwork) -> darray[NeuronLayer] can[Abort.Panic, Memory.Allocate]:
+            [NeuronLayer{neurons: NetworkLayout::width(network.counts, layer + 1).usize(), plasticity: part(network, place, NetworkPart::Plasticity)} for layer, place in NetworkLayout::places(network.counts).enumerate()]

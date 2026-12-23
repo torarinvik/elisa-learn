@@ -35,7 +35,7 @@ struct SignalBlock:
 struct SignalTrainer:
     rule: NetworkRule
     # What traces keep from step to step, one number or one for each neuron, or nothing where credit is exact.
-    decays: darray[f32]
+    decays: mutable darray[f32]
     # The latest block: how many rows a step of it has, and what it showed.
     rows: mutable usize
     inputs: mutable darray[f32]

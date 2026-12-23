@@ -17,7 +17,7 @@ many doubles, at first zero, as two for each neuron and candidate. The earlier b
 count by `kept`, which is below one, for every block since. `decays` receives the
 best candidate for each neuron, the first layer's first.
 """
-include "../plasticity/neurons.elisa"
+include "../plasticity/neuron_layers.elisa"
 
 struct ElisaLearnNeuronRule layout(c):
     # How much the latest gradient counts, over 0 and below 1.
@@ -25,11 +25,6 @@ struct ElisaLearnNeuronRule layout(c):
     # The least share of a step that a neuron takes, and the agreement over 0 at which it learns freely, both up to 1.
     least: f64
     full: f64
-
-extend DenseNetworks:
-    public:
-        def neuron_layers(network: DenseNetwork) -> darray[NeuronLayer] can[Abort.Panic, Memory.Allocate]:
-            [NeuronLayer{neurons: NetworkLayout::width(network.counts, layer + 1).usize(), plasticity: part(network, place, NetworkPart::Plasticity)} for layer, place in NetworkLayout::places(network.counts).enumerate()]
 
 module NeuronInterface:
     private:
