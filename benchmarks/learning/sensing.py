@@ -1,7 +1,10 @@
 """Seeing with poor eyes: what is out of sight, and what cannot be trusted."""
 
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING
 
 from elisa_learn.estimation import KalmanFilter
 from elisa_learn.hierarchy import PredictiveHierarchy
@@ -9,16 +12,19 @@ from elisa_learn.models import WorldModel
 
 from .harness import Benchmark, explained
 
+if TYPE_CHECKING:
+    from .harness import Arm, Meter
+
 BLURRED = 0.03
 
 
 class Ball:
     """Something that rolls back and forth between two walls, seen through a blur."""
 
-    def __init__(self, seed):
+    def __init__(self, seed: int) -> None:
         self._generator = Random(seed)
 
-    def path(self, steps):
+    def path(self, steps: int) -> tuple[list[float], list[float]]:
         generator = self._generator
         place, pace, places = generator.uniform(-1, 1), generator.choice((-1, 1)) * generator.uniform(0.1, 0.25), []
         for _ in range(steps):
@@ -29,7 +35,8 @@ class Ball:
         return places, [own + generator.gauss(0, BLURRED) for own in places]
 
 
-def follow(meter, world, estimator, interactions, *, paths=60, seen=8, hidden=6):
+def follow(meter: Meter, world: Ball, estimator: LastSeen | StraightOn | WorldModel, interactions: int, *,
+           paths: int = 60, seen: int = 8, hidden: int = 6) -> None:
     """Score how well an estimator says where a ball is after it has gone out of sight."""
     guesses, truth = [], []
     for _ in range(paths):
@@ -46,45 +53,45 @@ def follow(meter, world, estimator, interactions, *, paths=60, seen=8, hidden=6)
 
 
 class LastSeen:
-    def reset(self):
+    def reset(self) -> None:
         self._place = [0.0]
 
-    def predict(self, action):
+    def predict(self, action: int) -> None:
         pass
 
-    def correct(self, observation):
+    def correct(self, observation: list[float] | None) -> None:
         self._place = observation or self._place
 
-    def belief(self):
+    def belief(self) -> Place:
         return Place(self._place)
 
 
 class Place:
-    def __init__(self, mean):
+    def __init__(self, mean: list[float]) -> None:
         self.mean = mean
 
 
 class StraightOn(KalmanFilter):
     """The best filter for something that nothing stops."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__([[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]], mean=[0.0, 0.0],
                          covariance=[[1.0, 0.0], [0.0, 0.05]], noise=[[1e-5, 0.0], [0.0, 1e-5]],
                          observation_noise=[[BLURRED ** 2]])
 
-    def predict(self, action=None, dt=1.0):
+    def predict(self, action: int | None = None, dt: float = 1.0) -> None:
         super().predict(None, dt)
 
 
-def watching(make):
-    def arm(meter, seed):
+def watching(make: type[LastSeen] | type[StraightOn]) -> Arm:
+    def arm(meter: Meter, seed: int) -> None:
         estimator = make()
         follow(meter, Ball(seed + 100), estimator, 0)
         meter.answer(lambda: estimator.predict(0))
     return arm
 
 
-def learning_to_watch(meter, seed, batch=32, steps=20, blocks=2000):
+def learning_to_watch(meter: Meter, seed: int, batch: int = 32, steps: int = 20, blocks: int = 2000) -> None:
     world, unseen = Ball(seed), Ball(seed + 100)
     model = WorldModel(1, actions=1, state=16, hidden=(48,), batch=batch, withhold=0.4, seed=seed)
     lessons = []
@@ -107,11 +114,11 @@ SENSORS, CAUSES, BLUR = 12, 2, (0.2, 3.0)
 class Sensors:
     """Twelve sensors that each show a mix of two things, half of them through a blur that hides nearly all of it."""
 
-    def __init__(self, seed):
+    def __init__(self, seed: int) -> None:
         drawn, self._generator = Random(seed), Random(seed + 1)
         self._mix = [[drawn.gauss(0, 1) for _ in range(CAUSES)] for _ in range(SENSORS)]
 
-    def rows(self, count=64):
+    def rows(self, count: int = 64) -> tuple[array[float], array[float]]:
         generator, clean, shown = self._generator, array("f"), array("f")
         for _ in range(count):
             causes = [generator.gauss(0, 1) for _ in range(CAUSES)]
@@ -121,8 +128,8 @@ class Sensors:
         return clean, shown
 
 
-def sensors(spread_rate):
-    def arm(meter, seed, lessons=1500):
+def sensors(spread_rate: float) -> Arm:
+    def arm(meter: Meter, seed: int, lessons: int = 1500) -> None:
         world, hierarchy = Sensors(seed), PredictiveHierarchy((SENSORS, CAUSES), seed=seed)
         unseen, sights = world.rows(400)
         for done in range(1, lessons + 1):

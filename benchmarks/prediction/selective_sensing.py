@@ -1,5 +1,7 @@
 """Compare adaptive and precommitted sensing on four hidden configurations."""
 
+from __future__ import annotations
+
 import argparse
 import json
 from itertools import product
@@ -7,8 +9,14 @@ from math import comb
 from random import Random
 from statistics import mean, median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from elisa_learn import ContingentDecision
 
 MODES = range(4)
 ACTIONS = tuple(range(6))
@@ -18,19 +26,19 @@ BUDGET = 2700
 START = (-1.0, -1.0)
 
 
-def bit(mode, sensor):
+def bit(mode: int, sensor: int) -> int:
     return (mode >> sensor) & 1
 
 
-def frame(mode, quality):
+def frame(mode: int, quality: tuple[float, float]) -> tuple[float, ...]:
     return tuple(2 * bit(mode, sensor) - 1 for sensor in range(2)) + tuple(4 * (q - 0.75) for q in quality)
 
 
-def probability_one(mode, sensor, quality):
+def probability_one(mode: int, sensor: int, quality: tuple[float, float]) -> float:
     return quality[sensor] if bit(mode, sensor) else 1.0 - quality[sensor]
 
 
-def fit(seed, passes):
+def fit(seed: int, passes: int) -> tuple[tuple[SuccessorPredictor, ...], int, float]:
     generator = Random(seed)
     rows = []
     logged = 0
@@ -60,8 +68,9 @@ def fit(seed, passes):
     return tuple(model.with_batch(1) for _ in MODES), logged, perf_counter() - started
 
 
-def decoder(costs, quality=None):
-    def decode(mode, action, forecast):
+def decoder(costs: tuple[float, float], quality: tuple[float, float] | None = None
+            ) -> Callable[[int, int, Any], tuple[ObservationOutcome, ...]]:
+    def decode(mode: int, action: int, forecast: tuple[float, ...] | None) -> tuple[ObservationOutcome, ...]:
         if action in SENSORS:
             sensor = action - 4
             one = (probability_one(mode, sensor, quality) if quality is not None
@@ -73,10 +82,11 @@ def decoder(costs, quality=None):
     return decode
 
 
-def true_value(decision, prior, quality, costs):
+def true_value(decision: ContingentDecision, prior: tuple[float, ...], quality: tuple[float, float],
+               costs: tuple[float, float]) -> tuple[float, ...]:
     decode = decoder(costs, quality)
 
-    def measure(node, mode):
+    def measure(node: ContingentDecision | None, mode: int) -> tuple[float, float, float]:
         if node is None:
             return 0.0, 0.0, 0.0
         if node.action not in SENSORS:
@@ -95,7 +105,8 @@ def true_value(decision, prior, quality, costs):
                  for metric in zip(*(measure(decision, mode) for mode in MODES)))
 
 
-def fixed_policy(prior, quality, costs, counts):
+def fixed_policy(prior: tuple[float, ...], quality: tuple[float, float], costs: tuple[float, float],
+                 counts: tuple[int, int]) -> tuple[float, int, float]:
     """Give precommitted sensing the true likelihood and optimal final guess."""
     success = 0.0
     for readings in product(*(range(n + 1) for n in counts)):
@@ -109,7 +120,7 @@ def fixed_policy(prior, quality, costs, counts):
     return success, sum(counts), success - sum(n * cost for n, cost in zip(counts, costs))
 
 
-def conditions():
+def conditions() -> Iterator[tuple[Any, ...]]:
     priors = (
         (0.25, 0.25, 0.25, 0.25), (0.43, 0.07, 0.07, 0.43), (0.42, 0.24, 0.06, 0.28),
         (0.07, 0.48, 0.33, 0.12), (0.58, 0.16, 0.17, 0.09), (0.13, 0.05, 0.30, 0.52),
@@ -118,7 +129,7 @@ def conditions():
                    ((0.015, 0.04), (0.04, 0.015), (0.06, 0.06), (0.12, 0.12)))
 
 
-def audit(seed, passes):
+def audit(seed: int, passes: int) -> dict[str, Any]:
     models, logged, fit_seconds = fit(seed, passes)
     results = {name: [] for name in ("no_sensing", "fixed_oracle", "one_reading", "adaptive", "adaptive_oracle")}
     latencies, evaluations, forecasts, imagined = [], [], [], []
@@ -158,7 +169,7 @@ def audit(seed, passes):
                 mean_imagined_steps=mean(imagined), **aggregates)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=41)
     parser.add_argument("--seeds", type=int, default=5)

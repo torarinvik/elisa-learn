@@ -10,9 +10,17 @@ import json
 from random import Random
 from statistics import mean, median
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 from elisa_learn import (ContingentSuccessorPlanner, ObservationOutcome, OutcomeSuccessor,
                                      SuccessorEvent, SuccessorPredictor)
+
+if TYPE_CHECKING:
+    from elisa_learn import ContingentDecision
+    from elisa_learn._types import Device, Dynamics
+
+    # What was seen, the action, and what it led to.
+    Transition = tuple[tuple[float, float], int, SuccessorEvent]
 
 
 OPEN, ALTERNATE, SETTLE, LEFT, RIGHT = range(5)
@@ -24,10 +32,10 @@ BRANCHES = (SuccessorEvent(LEFT_SCREEN), SuccessorEvent(RIGHT_SCREEN),
 SETTLED, MISSED, REACHED = (SuccessorEvent((), reward, True) for reward in (0.55, 0.0, 1.0))
 EVENTS = (BRANCHES, BRANCHES, (SETTLED,), (MISSED, REACHED), (MISSED, REACHED))
 BATCH, HORIZON, BUDGET = 16, 2, 24
-TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
 
 
-def menu(observation):
+def menu(observation: tuple[float, float]) -> tuple[int, ...]:
     if observation[0] == 0.0 and observation[1] != 0.0:
         return FIRST
     if observation in (LEFT_SCREEN, RIGHT_SCREEN):
@@ -35,12 +43,12 @@ def menu(observation):
     return ()
 
 
-def probabilities(quality, action):
+def probabilities(quality: float, action: int) -> tuple[float, ...]:
     recoverable = 0.54 + 0.36 * quality * (1 if action == OPEN else -1)
     return (recoverable / 2,) * 2 + ((1.0 - recoverable) / 2,) * 2
 
 
-def collect(seed):
+def collect(seed: int) -> list[Transition]:
     generator = Random(seed)
     rows = [(observation, action, REACHED if (observation == LEFT_SCREEN) == (action == LEFT) else MISSED)
             for observation, action in product((LEFT_SCREEN, RIGHT_SCREEN), FINISH) for _ in range(32)]
@@ -51,11 +59,11 @@ def collect(seed):
     return rows
 
 
-def point_target(event):
+def point_target(event: SuccessorEvent) -> tuple[float, ...]:
     return (*((0.0, 0.0) if not event.observation else event.observation), event.reward, float(event.terminal))
 
 
-def point_outcomes(action, forecast):
+def point_outcomes(action: int, forecast: tuple[float, ...]) -> tuple[ObservationOutcome, ...]:
     signed_screen, quality, reward, terminal = forecast
     if action in (*FINISH, SETTLE):
         return (ObservationOutcome((), 1.0, reward, True),)
@@ -71,7 +79,8 @@ class Fitted:
     training_device_bytes: int | None
 
 
-def fit(rows, seed, passes, arm, device="cpu", replay=False):
+def fit(rows: list[Transition], seed: int, passes: int, arm: str, device: Device = "cpu",
+        replay: bool = False) -> Fitted:
     generator = Random(seed + 1000)
     order = list(range(len(rows)))
     categorical = arm == "distribution"
@@ -101,12 +110,12 @@ def fit(rows, seed, passes, arm, device="cpu", replay=False):
             else Fitted(actor, point_outcomes, elapsed, memory))
 
 
-def panels():
+def panels() -> tuple[tuple[float, float], ...]:
     return tuple((0.0, sign * (0.48 + index * 0.041))
                  for sign, index in product((-1, 1), range(12)))
 
 
-def measured_reward(plan, observation):
+def measured_reward(plan: ContingentDecision, observation: tuple[float, float]) -> float:
     if plan.action == SETTLE:
         return SETTLED.reward
     valid = 0.0
@@ -117,7 +126,7 @@ def measured_reward(plan, observation):
     return valid
 
 
-def evaluate(model, budget=BUDGET):
+def evaluate(model: Fitted, budget: int = BUDGET) -> dict[str, float]:
     planner = ContingentSuccessorPlanner((model.predictor,), max_outcomes=len(BRANCHES))
     rewards, oracles, errors, latencies, forecasts, choices, imagined = [], [], [], [], [], [], []
     for observation in panels():
@@ -145,7 +154,7 @@ def evaluate(model, budget=BUDGET):
             "median_decision_us": median(latencies), "p95_decision_us": sorted(latencies)[int(.95 * len(latencies))]}
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=101)
     parser.add_argument("--seeds", type=int, default=5)

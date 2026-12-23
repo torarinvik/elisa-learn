@@ -48,11 +48,15 @@ sequences at evenly spaced points; training seconds exclude scoring, and
 each arm's first update, where kernels load and PyTorch compiles, is timed
 apart.
 """
+
+from __future__ import annotations
+
 import argparse
 import json
 from math import ceil, cos, pi, sqrt
 import pickle
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -61,19 +65,22 @@ from benchmarks.backprop_reference import ProspectiveNetwork
 from benchmarks.compare_backprop import CLASSES, STEP, TIME, build
 from benchmarks.torch_fisher import EmpiricalFisher
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 SCORING_BATCH = 100
 # The library's damping and decay of the curvature's running means by default, which the fisher arm keeps.
 FISHER_DAMPING, FISHER_DECAY = 0.1, 0.95
 
 
-def stretched(samples, steps):
+def stretched(samples: np.ndarray, steps: int) -> np.ndarray:
     """Each row linearly interpolated to `steps` points, as float32 of shape (rows, steps)."""
     place = np.linspace(0, samples.shape[1] - 1, steps)
     left = np.minimum(place.astype(int), samples.shape[1] - 2)
     return (samples[:, left] + (place - left) * (samples[:, left + 1] - samples[:, left])).astype(np.float32)
 
 
-def batches(rng, count, batch):
+def batches(rng: np.random.Generator, count: int, batch: int) -> Iterator[np.ndarray]:
     """Endless batches of the numbers of `count` training sequences, each number once an epoch."""
     while True:
         order = rng.permutation(count)
@@ -88,7 +95,7 @@ class LibraryArm:
     # The optimizer of each arm that steps along a curvature.
     CURVATURES = {"newton": "gauss_newton", "fisher": "empirical_fisher"}
 
-    def __init__(self, arguments, seed, train, labels):
+    def __init__(self, arguments: argparse.Namespace, seed: int, train: np.ndarray, labels: np.ndarray) -> None:
         self.arguments, self.curvature = arguments, self.CURVATURES.get(arguments.arm)
         self.model = build(arguments.width, arguments.depth, arguments.batch, arguments.device, seed)
         self.bound = step_bound(arguments)
@@ -99,9 +106,9 @@ class LibraryArm:
                                   (len(labels), arguments.steps, CLASSES))
         self.examples = self.model.keep_examples(train[:, :, None], targets)
 
-    def updates(self, batches, shares):
+    def updates(self, batches: list[np.ndarray], shares: list[float]) -> object:
         """One update per batch, each with its share of the learning rate, in one call."""
-        options = dict(matrix_precision=self.arguments.matrix_precision, **TIME)
+        options: dict[str, Any] = dict(matrix_precision=self.arguments.matrix_precision, **TIME)
         if self.curvature is not None:
             return self.model.train_examples(self.examples, np.stack(batches), optimizer=self.curvature,
                                              eta=list(shares), step_bound=self.bound,
@@ -111,7 +118,7 @@ class LibraryArm:
         return self.model.train_examples(self.examples, np.stack(batches), optimizer="adam",
                                          eta=[self.arguments.rate * share for share in shares], **options)
 
-    def correct(self, frames, labels):
+    def correct(self, frames: np.ndarray, labels: np.ndarray) -> int:
         """How many of a scoring batch's sequences the time-averaged output classifies right."""
         self.model.reset_state()
         rates = np.asarray(self.model.run_blocks(frames, block=frames.shape[0],
@@ -120,7 +127,7 @@ class LibraryArm:
         return int(np.sum(rates.mean(axis=0).argmax(axis=1) == labels))
 
 
-def step_bound(arguments):
+def step_bound(arguments: argparse.Namespace) -> float:
     """The curvature arms' bound on the root mean square of a layer's step."""
     return arguments.step_bound if arguments.step_bound is not None else 0.02 * sqrt(53 / arguments.width)
 
@@ -129,7 +136,7 @@ class TorchArm:
     """Backpropagation through time on the same network, compiled, and a fused Adam step or the library's
     empirical-Fisher step."""
 
-    def __init__(self, arguments, seed, train, labels):
+    def __init__(self, arguments: argparse.Namespace, seed: int, train: np.ndarray, labels: np.ndarray) -> None:
         self.arguments, self.device = arguments, arguments.device
         # Every training sequence, (steps, sequences), and its class, kept on the device.
         self.train = torch.from_numpy(np.ascontiguousarray(train.T)).to(self.device)
@@ -153,12 +160,12 @@ class TorchArm:
         self.forward = torch.compile(self.network.forward)
         self.scoring_batch = SCORING_BATCH
 
-    def updates(self, batches, shares):
+    def updates(self, batches: list[np.ndarray], shares: list[float]) -> object:
         """One update per batch, each with its share of the learning rate."""
         return [self.update(torch.from_numpy(chosen).to(self.device), share)
                 for chosen, share in zip(batches, shares)]
 
-    def update(self, chosen, share):
+    def update(self, chosen: torch.Tensor, share: float) -> float:
         for group in self.optimizer.param_groups:
             group["lr"] = self.rate * share
         self.optimizer.zero_grad(set_to_none=True)
@@ -174,14 +181,14 @@ class TorchArm:
         return loss.item()
 
     @torch.no_grad()
-    def correct(self, frames, labels):
+    def correct(self, frames: np.ndarray, labels: np.ndarray) -> int:
         with torch.autocast(self.device, dtype=torch.float16, enabled=self.arguments.half):
             potentials = self.forward(torch.from_numpy(frames).to(self.device))
         classes = torch.softmax(potentials.float(), dim=-1).mean(dim=0).argmax(dim=1).cpu().numpy()
         return int(np.sum(classes == labels))
 
 
-def held_out(arm, held, labels):
+def held_out(arm: LibraryArm | TorchArm, held: np.ndarray, labels: np.ndarray) -> float:
     """The arm's accuracy on the held-out sequences that fill whole scoring batches: all 1,000 for batches that
     divide it."""
     size = arm.scoring_batch
@@ -190,7 +197,8 @@ def held_out(arm, held, labels):
                for first in range(0, scored, size)) / scored
 
 
-def planned(arguments, marks, done, training, budget):
+def planned(arguments: argparse.Namespace, marks: list[int], done: int, training: float,
+            budget: float | None) -> list[float]:
     """The learning-rate shares of the next call's updates, after `done` updates and `training` seconds.
     Without a budget, one cosine spans the run's updates and a call never runs past the next scoring mark. With one,
     the cosine spans the budget's seconds, each update placed at the seconds the timed updates have taken on
@@ -205,7 +213,8 @@ def planned(arguments, marks, done, training, budget):
     return [0.5 * (1.0 + cos(pi * min(1.0, (training + each * place) / budget))) for place in range(count)]
 
 
-def run(arguments, seed, data, budget=None):
+def run(arguments: argparse.Namespace, seed: int, data: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        budget: float | None = None) -> dict[str, Any]:
     """One seed's run: its first update's seconds, and (updates, training seconds, held-out accuracy) at each mark,
     or once at the end of the budget's training seconds where a budget is given."""
     train, labels, held, held_labels = data
@@ -233,7 +242,7 @@ def run(arguments, seed, data, budget=None):
     return {"seed": seed, "budget": budget, "first_update_seconds": first, "history": history}
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", required=True, help="the MNIST-1D pickle")
     parser.add_argument("--arm", choices=("newton", "fisher", "adam", "torch", "torch_fisher"), required=True)

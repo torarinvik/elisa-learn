@@ -1,4 +1,7 @@
 """Compare statically known and dynamically selected objectives on the same batches."""
+
+from __future__ import annotations
+
 import argparse
 import os
 import subprocess
@@ -9,9 +12,16 @@ from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import ModuleType
+
+    from benchmarks._cpu_budget import Budget
 
 
-def build(compiler, directory):
+def build(compiler: str, directory: str) -> ModuleType:
     binary = Path(directory) / ("stateful.pyd" if sys.platform == "win32" else "stateful.so")
     source = Path(__file__).with_suffix(".elisa")
     subprocess.run([compiler, "-Wnever-leak=strict", "-fstrict-fp", "-O2", "-emit", "pymodule-so", "-o", binary, source],
@@ -22,7 +32,8 @@ def build(compiler, directory):
     return module
 
 
-def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
+def measure(evaluate: Callable[..., Any], batches: int, rows: int, repeats: int,
+            timed: tuple[ModuleType, Budget] | None = None, *, entry: str = "evaluate") -> None:
     rates = array("f", ((i % 251 - 121) * .01 for i in range(batches * rows)))
     signals = array("f", [0]) * len(rates)
     scratch = array("f", [0]) * rows
@@ -30,7 +41,7 @@ def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
     losses = array("d", [0]) * (3 * batches)
     sizes = array("d", [0]) * len(losses)
 
-    def run(dynamic):
+    def run(dynamic: bool) -> None:
         if not evaluate(dynamic, rates, signals, scratch, totals, losses, sizes):
             raise RuntimeError("native batch rejected")
 
@@ -38,7 +49,7 @@ def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
     outputs = signals, totals, losses, sizes
     reference = tuple(buffer.tobytes() for buffer in outputs)
 
-    def clear_outputs():
+    def clear_outputs() -> None:
         for buffer in outputs:
             buffer[:] = array(buffer.typecode, [float("nan")]) * len(buffer)
 
@@ -50,7 +61,7 @@ def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
         extension, budget = timed
         instrumented = getattr(extension, entry)
         for dynamic, name in enumerate(("direct", "dynamic")):
-            def checked(dynamic=dynamic):
+            def checked(dynamic: int = dynamic) -> None:
                 if not instrumented(bool(dynamic), rates, signals, scratch, totals, losses, sizes):
                     raise RuntimeError("instrumented native batch rejected")
             clear_outputs()
@@ -80,7 +91,7 @@ def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
         print(f"  paired CPU ratio {median(d / s for s, d in zip(*cpu)):.4f}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--rows", type=int, default=256)

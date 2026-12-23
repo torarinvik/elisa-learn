@@ -5,17 +5,25 @@ then learns whether it chose the arrow's. From a blind start the hidden layer se
 read it cannot do better than chance until the layer itself learns.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 from random import Random
 from statistics import median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import ActorCritic, MultilayerGLE
 
+if TYPE_CHECKING:
+    from argparse import Namespace
+
+    from elisa_learn._types import Dynamics
+
 # Each arm's hidden learning rate, as a share of --hidden-rate, and its lambda_hidden.
 ARMS = {"frozen": (0.0, 0.0), "no trace": (1.0, 0.0), "trace": (1.0, 0.9)}
-TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
 NEURONS = 8
 WAITS = 2
 TARGET = 0.9
@@ -23,7 +31,7 @@ EVALUATE_EVERY = 32
 TESTS = 256
 
 
-def network(seed, start):
+def network(seed: int, start: str) -> MultilayerGLE:
     model = MultilayerGLE.from_widths(1, (2, NEURONS, 1), seed=seed)
     if start == "blind":
         for neuron in range(NEURONS):
@@ -31,12 +39,12 @@ def network(seed, start):
     return model
 
 
-def screen(generator, arrow):
+def screen(generator: Random, arrow: float) -> list[tuple[float, float]]:
     """One frame: the arrow, or nothing where it is zero, and the flashing light."""
     return [(arrow, generator.uniform(-1.0, 1.0))]
 
 
-def play(agent, generator):
+def play(agent: ActorCritic, generator: Random) -> None:
     right = generator.randrange(2)
     action = agent.select_action(screen(generator, 2.0 * right - 1.0)).action
     for _ in range(WAITS):
@@ -45,7 +53,7 @@ def play(agent, generator):
     agent.report_reward(1.0 if action == right else -1.0, terminated=True)
 
 
-def accuracy(model, agent, seed):
+def accuracy(model: MultilayerGLE, agent: ActorCritic, seed: int) -> float:
     """How often the likelier action is right on fresh screens. The model must be between episodes."""
     generator, correct = Random(seed), 0
     for test in range(TESTS):
@@ -57,7 +65,7 @@ def accuracy(model, agent, seed):
     return correct / TESTS
 
 
-def run(arm, seed, options):
+def run(arm: str, seed: int, options: Namespace) -> dict[str, Any]:
     share, lambda_hidden = ARMS[arm]
     model = network(seed, options.start)
     agent = ActorCritic(model, 2, **TIMING, gamma=1.0, actor_learning_rate=options.actor_rate,
@@ -76,7 +84,7 @@ def run(arm, seed, options):
     return dict(arm=arm, seed=seed, start=options.start, accuracy=scored, reached=reached, seconds=seconds)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--start", choices=("blind", "random"), default="blind")
     parser.add_argument("--seeds", type=int, default=10)

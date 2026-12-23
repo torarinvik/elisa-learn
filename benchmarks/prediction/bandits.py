@@ -1,34 +1,41 @@
 """Compare interactive and native policies with the same rewards and draws."""
 
+from __future__ import annotations
+
 from array import array
 from random import Random
 from statistics import median
 from time import process_time_ns
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn.exploration import LinearBandit, ThompsonSampling, UCB
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
 
 class Replay:
-    def __init__(self, draws, samples, arms):
+    def __init__(self, draws: array[float], samples: array[float], arms: int) -> None:
         self.draws, self.samples, self.arms = draws, samples, arms
         self.step = self.arm = 0
 
-    def choice(self, options):
+    def choice(self, options: Sequence[int]) -> int:
         return options[int(self.draws[self.step] * len(options))]
 
-    def gauss(self, mean, scale):
+    def gauss(self, mean: float, scale: float) -> float:
         sample = self.samples[self.step * self.arms + self.arm]
         self.arm += 1
         return mean + sample * scale
 
 
-def measure(kind, steps=16384, arms=16, repeats=3):
+def measure(kind: type[LinearBandit] | type[ThompsonSampling] | type[UCB], steps: int = 16384, arms: int = 16,
+            repeats: int = 3) -> None:
     rng = Random(3)
     rewards = array("d", (rng.random() for _ in range(steps * arms)))
     draws = array("d", (rng.random() for _ in range(steps)))
     samples = array("d", (rng.gauss(0, 1) for _ in rewards))
-    extra = dict(samples=samples) if kind is ThompsonSampling else {}
-    settings = dict(discount=0.98)
+    extra: dict[str, Any] = dict(samples=samples) if kind is ThompsonSampling else {}
+    settings: dict[str, Any] = dict(discount=0.98)
     width = 4
     contexts = None
     if kind is LinearBandit:

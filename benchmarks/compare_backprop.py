@@ -55,17 +55,27 @@ and the empirical Fisher's, which shares that curvature, is Gauss-Newton's.
 Where PyTorch's cases run out of device memory, that is reported instead of
 their times.
 """
+
+from __future__ import annotations
+
 import argparse
 import gc
 from math import sqrt
 from statistics import median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 
 from elisa_learn import DenseGLE, MultilayerGLE
 from benchmarks.backprop_reference import ProspectiveNetwork
+
+if TYPE_CHECKING:
+    from argparse import Namespace
+    from collections.abc import Collection
+
+    from elisa_learn._types import Checkpoint, Device, Dynamics, MatrixPrecision
 
 STEP, CLASSES = 0.05, 10
 # The most sequences the check of the library's gradient against PyTorch's takes.
@@ -75,7 +85,7 @@ PRECISION_NAMES = {"single": "", "half": " half", "plain_half": " plain half"}
 MEMBRANE_TIMES = (STEP, 0.6, 1.2)
 
 
-def build(width, depth, batch, device, seed):
+def build(width: int, depth: int, batch: int, device: Device, seed: int) -> MultilayerGLE:
     """A MultilayerGLE of the MNIST-1D setup with Glorot-normal weights."""
     rng = np.random.default_rng(seed)
     widths = (1,) + (width,) * depth + (CLASSES,)
@@ -90,7 +100,7 @@ def build(width, depth, batch, device, seed):
     return MultilayerGLE(layers, device=device)
 
 
-def batch_of(rng, steps, batch):
+def batch_of(rng: np.random.Generator, steps: int, batch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Random input sequences, their labels, and the labels as one-hot targets at every step."""
     inputs = rng.standard_normal((steps, batch, 1)).astype(np.float32)
     labels = rng.integers(0, CLASSES, batch)
@@ -98,24 +108,24 @@ def batch_of(rng, steps, batch):
     return inputs, labels, targets
 
 
-TIME = dict(dt=STEP, tau_m=STEP, tau_r=STEP)
+TIME: Dynamics = {"dt": STEP, "tau_m": STEP, "tau_r": STEP}
 
 
 class LibraryAdam:
     group = 1
 
-    def __init__(self, model, steps, matrix_precision):
+    def __init__(self, model: MultilayerGLE, steps: int, matrix_precision: MatrixPrecision) -> None:
         self.model, self.steps, self.matrix_precision = model, steps, matrix_precision
         self.name = f"library {self.rule}{PRECISION_NAMES[matrix_precision]}"
 
     rule = "Adam"
 
-    def held_mebibytes(self):
+    def held_mebibytes(self) -> float | None:
         """The device memory the network's buffers hold, or None where the backend keeps none on a device."""
         metrics = self.model.device_metrics
         return None if metrics is None else metrics["allocated_bytes"] / 2**20
 
-    def update(self, inputs, labels, targets):
+    def update(self, inputs: np.ndarray, labels: np.ndarray, targets: np.ndarray) -> None:
         self.model.reset_state()
         self.model.train_blocks(inputs, targets, block=self.steps, boundary="zero", optimizer="adam", eta=1e-3,
                                 matrix_precision=self.matrix_precision, **TIME)
@@ -124,7 +134,8 @@ class LibraryAdam:
 class LibraryGaussNewton(LibraryAdam):
     rule, optimizer = "Gauss-Newton", "gauss_newton"
 
-    def __init__(self, model, steps, matrix_precision, curvature=(4, 0, 1)):
+    def __init__(self, model: MultilayerGLE, steps: int, matrix_precision: MatrixPrecision,
+                 curvature: tuple[int, int, int] = (4, 0, 1)) -> None:
         super().__init__(model, steps, matrix_precision)
         # A probe comes every `probe_every` updates and an inversion after every `invert_every`th probe, so a group of
         # the updates from one inversion to the next is timed together; the factors are kept as diagonal blocks of
@@ -132,7 +143,7 @@ class LibraryGaussNewton(LibraryAdam):
         self.probe_every, self.curvature_block, self.invert_every = curvature
         self.group = self.probe_every * self.invert_every
 
-    def update(self, inputs, labels, targets):
+    def update(self, inputs: np.ndarray, labels: np.ndarray, targets: np.ndarray) -> None:
         self.model.reset_state()
         self.model.train_blocks(inputs, targets, block=self.steps, boundary="zero", optimizer=self.optimizer, eta=1.0,
                                 trust=False, damping=0.01, damping_floor=0.01, step_bound=0.001,
@@ -150,7 +161,7 @@ class TorchDevice:
     """PyTorch's side of the library's device: PyTorch's name for the GPU, and its calls to wait for the GPU and to
     measure and hand back the GPU's memory."""
 
-    def __init__(self, library_device):
+    def __init__(self, library_device: str) -> None:
         self.name = {"metal": "mps", "rocm": "cuda"}.get(library_device, library_device)
         self.calls = torch.mps if self.name == "mps" else torch.cuda
         # torch.compile, and the gradient scaler that half precision needs, are used only where they run, on CUDA and
@@ -158,20 +169,20 @@ class TorchDevice:
         self.compiles = self.name == "cuda"
         self.variants = ((False, False), (True, False), (True, True)) if self.compiles else ((False, False),)
 
-    def description(self):
+    def description(self) -> str:
         return torch.cuda.get_device_name() if self.name == "cuda" else self.name
 
-    def synchronize(self):
+    def synchronize(self) -> None:
         self.calls.synchronize()
 
-    def release(self):
+    def release(self) -> None:
         """Hand the device memory that nothing holds any longer back to the device, and restart PyTorch's peak."""
         gc.collect()
         self.calls.empty_cache()
         if self.name == "cuda":
             torch.cuda.reset_peak_memory_stats()
 
-    def peak_mebibytes(self):
+    def peak_mebibytes(self) -> float | None:
         """PyTorch's peak memory since the last release, or None where PyTorch keeps no peak for the device."""
         return torch.cuda.max_memory_allocated() / 2**20 if self.name == "cuda" else None
 
@@ -180,7 +191,7 @@ class TorchAdam:
     """Backpropagation through time and a fused Adam step; compiled and in half precision where asked."""
     group = 1
 
-    def __init__(self, checkpoint, steps, device, compiled, half):
+    def __init__(self, checkpoint: Checkpoint, steps: int, device: TorchDevice, compiled: bool, half: bool) -> None:
         self.name = "PyTorch " + ("compiled" if compiled else "eager") + (" half" if half else "")
         self.device, self.half = device, half
         self.network = ProspectiveNetwork(checkpoint, dt=STEP, steps=steps, device=device.name)
@@ -188,11 +199,11 @@ class TorchAdam:
         self.scaler = torch.amp.GradScaler(device.name, enabled=half)
         self.loss = torch.compile(self.network.loss) if compiled else self.network.loss
 
-    def held_mebibytes(self):
+    def held_mebibytes(self) -> None:
         """None: PyTorch's memory is its peak over all its cases."""
         return None
 
-    def update(self, inputs, labels, targets):
+    def update(self, inputs: np.ndarray, labels: np.ndarray, targets: np.ndarray) -> None:
         frames = torch.from_numpy(inputs).to(self.device.name)
         wanted = torch.from_numpy(labels).to(self.device.name)
         self.optimizer.zero_grad(set_to_none=True)
@@ -204,7 +215,8 @@ class TorchAdam:
         self.device.synchronize()
 
 
-def gradient_agreement(model, checkpoint, inputs, labels, targets, steps, device):
+def gradient_agreement(model: MultilayerGLE, checkpoint: Checkpoint, inputs: np.ndarray, labels: np.ndarray,
+                       targets: np.ndarray, steps: int, device: Device) -> tuple[float, float]:
     """The cosine between the library's plain-descent step and PyTorch's negative gradient, and their relative
     distance, the library's step scaled back by the batch it averages over."""
     model.reset_state()
@@ -221,7 +233,8 @@ def gradient_agreement(model, checkpoint, inputs, labels, targets, steps, device
     return cosine, np.linalg.norm(library - reference) / np.linalg.norm(reference)
 
 
-def timed(cases, data, rounds):
+def timed(cases: list[Any], data: tuple[np.ndarray, np.ndarray, np.ndarray],
+          rounds: int) -> tuple[dict[str, float], dict[str, float], dict[str, float | None]]:
     """Each case's median seconds per update, how long its warm-up took, and the device memory it holds after it,
     None where it does not tell."""
     warm_up, memory = {}, {}
@@ -241,7 +254,8 @@ def timed(cases, data, rounds):
     return {name: median(values) for name, values in timings.items()}, warm_up, memory
 
 
-def checked_gradient(arguments, torch_device, width, batch, data):
+def checked_gradient(arguments: Namespace, torch_device: TorchDevice, width: int, batch: int,
+                     data: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[float, float]:
     """The gradient agreement on the first AGREEMENT_BATCH sequences of the batch at most, on a network of their
     own, with the timed network's weights, that goes with its device memory when this returns."""
     sequences = min(batch, AGREEMENT_BATCH)
@@ -252,7 +266,8 @@ def checked_gradient(arguments, torch_device, width, batch, data):
                               torch_device.name)
 
 
-def library_side(arguments, torch_device, width, batch, data):
+def library_side(arguments: Namespace, torch_device: TorchDevice, width: int, batch: int,
+                 data: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[Any, ...]:
     """The network's starting weights, the gradient agreement, and the library's timings, warm-ups and device
     memory. The networks and their device memory go when this returns."""
     agreement = checked_gradient(arguments, torch_device, width, batch, data)
@@ -269,13 +284,15 @@ def library_side(arguments, torch_device, width, batch, data):
     return checkpoint, agreement, *timed(cases, data, arguments.rounds)
 
 
-def compared(half, precisions):
+def compared(half: bool, precisions: Collection[str]) -> bool:
     """Whether PyTorch's case in half precision, or in single where `half` is false, has a library case to be
     compared with among `precisions`."""
     return any((precision != "single") == half for precision in precisions)
 
 
-def measure(arguments, torch_device, width, batch):
+def measure(arguments: Namespace, torch_device: TorchDevice, width: int,
+            batch: int) -> tuple[dict[str, float], tuple[float, float], dict[str, float],
+                              dict[str, float | None], float | str | None]:
     """Median milliseconds per update of every case at one width and batch, the gradient agreement, each case's
     warm-up, each library case's device memory, and PyTorch's peak memory: None where PyTorch keeps none, and
     "out of memory" where its cases did not fit, which then have no times."""
@@ -298,7 +315,7 @@ def measure(arguments, torch_device, width, batch):
     return timings, agreement, {**warm_up, **torch_warm_up}, held, memory
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--widths", type=int, nargs="+", default=[53, 128, 256, 512, 1024])

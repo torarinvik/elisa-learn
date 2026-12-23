@@ -1,8 +1,11 @@
 """Measure linear filtering and backward smoothing, including Python preparation and output."""
 
+from __future__ import annotations
+
 from array import array
 from statistics import median
 from time import perf_counter_ns, process_time_ns
+from typing import Any
 import tracemalloc
 from unittest.mock import patch
 
@@ -10,16 +13,16 @@ from elisa_learn import _cpu
 from elisa_learn.estimation import KalmanFilter
 
 
-def measure_filtering(model, steps, repeats):
+def measure_filtering(model: KalmanFilter, steps: int, repeats: int) -> None:
     observations = array("d", (float(i % 9) if i % 4 else float("nan") for i in range(steps)))
     scores = array("d", [0.0]) * steps
 
-    def individual():
+    def individual() -> None:
         for i, value in enumerate(observations):
             model.predict()
             scores[i] = model.correct([value])
 
-    def packed():
+    def packed() -> None:
         model.filter_into(observations, scores)
 
     model.reset()
@@ -32,7 +35,7 @@ def measure_filtering(model, steps, repeats):
     kernel = _cpu.track_filter
     calls = []
 
-    def timed(*args):
+    def timed(*args: Any) -> int:
         before = process_time_ns()
         result = kernel(*args)
         calls.append(process_time_ns() - before)
@@ -71,7 +74,7 @@ def measure_filtering(model, steps, repeats):
     model.reset()
 
 
-def measure(width, steps=2048, repeats=12):
+def measure(width: int, steps: int = 2048, repeats: int = 12) -> None:
     transition = [[0.9 if i == j else 0.01 for i in range(width)] for j in range(width)]
     model = KalmanFilter(transition, [[1.0] + [0.0] * (width - 1)], mean=[0.5] * width,
                          covariance=[2.0] * width, noise=[0.01] * width, observation_noise=[0.25])
@@ -103,7 +106,7 @@ def measure(width, steps=2048, repeats=12):
     kernel = _cpu.track_smooth
     calls = []
 
-    def timed(*args):
+    def timed(*args: Any) -> int:
         start = process_time_ns()
         result = kernel(*args)
         calls.append(process_time_ns() - start)

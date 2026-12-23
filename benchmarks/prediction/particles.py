@@ -1,5 +1,7 @@
 """Compare packed and callback particle sequences with identical supplied increments."""
 
+from __future__ import annotations
+
 from array import array
 from math import log, pi
 from random import Random
@@ -10,7 +12,7 @@ from elisa_learn import _cpu
 from elisa_learn.estimation import ParticleFilter, ParticleWalk
 
 
-def measure(renew, count=1024, steps=512, repeats=5):
+def measure(renew: float, count: int = 1024, steps: int = 512, repeats: int = 5) -> None:
     initial = [(i % 4) * 0.01 for i in range(count)]
     increments = array("d", [0.001]) * (count * steps)
     readings = array("d", [0.25]) * steps

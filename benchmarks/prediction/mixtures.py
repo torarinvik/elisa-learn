@@ -1,17 +1,24 @@
 """Compare trust reduction on identical precomputed member log likelihoods."""
 
+from __future__ import annotations
+
 from array import array
 from random import Random
 from statistics import median
 from time import perf_counter_ns, process_time_ns
+from typing import TYPE_CHECKING
 import sys
 import tracemalloc
 
 from elisa_learn import _cpu
 from elisa_learn.estimation import MixtureEstimator
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import FrameType
 
-def measure(count=4, steps=8192, repeats=7, *, block=None):
+
+def measure(count: int = 4, steps: int = 8192, repeats: int = 7, *, block: int | None = None) -> None:
     width = steps if block is None else block
     if width <= 0 or steps % width:
         raise ValueError("require complete blocks")
@@ -24,7 +31,7 @@ def measure(count=4, steps=8192, repeats=7, *, block=None):
     scores = reference[:]
     mixture = MixtureEstimator([None] * count, switch=switch)
 
-    def scalar():
+    def scalar() -> None:
         nonlocal trust, work
         for step in range(steps):
             _cpu.switch_trust(trust, switch)
@@ -34,28 +41,28 @@ def measure(count=4, steps=8192, repeats=7, *, block=None):
             reference[step] = _cpu.combine_evidence(trust, work)
             trust, work = work, trust
 
-    def packed():
+    def packed() -> None:
         mixture.combine_into(rows, scores, block=block)
 
     bound = MixtureEstimator([None] * count, switch=switch)
     output = scores[:]
     prepared = bound.prepare_combination(rows, output, block=block)
 
-    def sample(call):
+    def sample(call: Callable[[], object]) -> tuple[int, int]:
         start = perf_counter_ns()
         cpu = process_time_ns()
         call()
         return process_time_ns() - cpu, perf_counter_ns() - start
 
-    def verify():
+    def verify() -> None:
         if scores != reference or output != reference or mixture.trust != tuple(trust) or bound.trust != mixture.trust:
             raise AssertionError("batched trust or evidence differs from repeated CPU updates")
 
-    def crossings(call):
+    def crossings(call: Callable[[], object]) -> int:
         kernels = (_cpu.switch_trust, _cpu.combine_evidence, _cpu.combine_sequence)
         calls = 0
 
-        def record(frame, event, function):
+        def record(frame: FrameType | None, event: str, function: object) -> None:
             nonlocal calls
             if event == "c_call" and function in kernels:
                 calls += 1

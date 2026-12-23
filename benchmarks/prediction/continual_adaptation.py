@@ -1,5 +1,7 @@
 """Calibrate several layouts from observed actions and reuse their saved EVLE corrections."""
 
+from __future__ import annotations
+
 import argparse
 from array import array
 from itertools import combinations, product
@@ -8,18 +10,32 @@ from math import dist
 from random import Random
 from statistics import mean, median
 from time import perf_counter, perf_counter_ns
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 from elisa_learn import SuccessorAdapter, SuccessorPredictor
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from types import ModuleType
+
+    from benchmarks._cpu_budget import Budget
+    from elisa_learn import SuccessorSnapshot
+    from elisa_learn._types import Dynamics
+
+    # Which component each direction moves, which way, and the bias of each component.
+    Configuration = tuple[list[int], list[float], list[float]]
+    # A snapshot, the menu, the best action, the goal, and where each action on the menu leads.
+    Case = tuple[SuccessorSnapshot, tuple[int, ...], int, tuple[float, ...], tuple[tuple[float, ...], ...]]
+
 DIMENSIONS = 5
 PROBE_BUDGET = 30
 THRESHOLD = 0.90
-TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
 ARMS = ("frozen", "sgd_random", "ridge_random", "ridge_uncertain")
 
 
-def controls(order):
+def controls(order: int) -> Iterator[tuple[float, ...]]:
     for axes in combinations(range(DIMENSIONS), order):
         for signs in product((-1.0, 1.0), repeat=order):
             selected = dict(zip(axes, signs))
@@ -31,11 +47,11 @@ NOVEL = tuple(controls(3))
 CATALOG = PROBES + NOVEL
 
 
-def position(generator):
+def position(generator: Random) -> tuple[float, ...]:
     return tuple(generator.uniform(-0.35, 0.35) for _ in range(DIMENSIONS))
 
 
-def fit(seed):
+def fit(seed: int) -> tuple[SuccessorPredictor, int]:
     random = Random(seed)
     batch = 16
     cases = 384
@@ -54,12 +70,12 @@ def fit(seed):
     return model.with_batch(1), cases
 
 
-def new_adapter(model):
+def new_adapter(model: SuccessorPredictor) -> SuccessorAdapter:
     return SuccessorAdapter(model, action_descriptors=CATALOG, hidden_indices=(),
                             prior_precision=1.0, observation_variance=0.0004)
 
 
-def layout(generator):
+def layout(generator: Random) -> tuple[list[int], list[float], list[float]]:
     permutation = list(range(DIMENSIONS))
     generator.shuffle(permutation)
     signs = [generator.choice((-1.0, 1.0)) for _ in permutation]
@@ -67,20 +83,21 @@ def layout(generator):
     return permutation, signs, bias
 
 
-def consequence(configuration, state, action):
+def consequence(configuration: Configuration, state: tuple[float, ...], action: int) -> tuple[float, ...]:
     permutation, signs, bias = configuration
     control = CATALOG[action]
     return tuple(value + direction * control[axis] + offset
                  for value, direction, axis, offset in zip(state, signs, permutation, bias))
 
 
-def capture(model, adapter, state):
+def capture(model: SuccessorPredictor, adapter: SuccessorAdapter, state: tuple[float, ...]) -> SuccessorSnapshot:
     model.reset_state()
     model.observe([state])
     return adapter.capture()
 
 
-def held_out_cases(model, adapter, configuration, seed):
+def held_out_cases(model: SuccessorPredictor, adapter: SuccessorAdapter, configuration: Configuration,
+                   seed: int) -> list[Case]:
     random = Random(seed)
     tasks = []
     for _ in range(48):
@@ -97,17 +114,17 @@ def held_out_cases(model, adapter, configuration, seed):
 class StochasticGradient:
     """Matched linear residual features and the same observed targets."""
 
-    def __init__(self, baseline, rate=0.35):
+    def __init__(self, baseline: SuccessorAdapter, rate: float = 0.35) -> None:
         self.baseline = baseline
         self.rate = rate
         self.weights = [[0.0] * DIMENSIONS for _ in range(DIMENSIONS + 1)]
 
-    def combine(self, action, prior):
+    def combine(self, action: int, prior: tuple[float, ...]) -> tuple[float, ...]:
         design = (1.0, *CATALOG[action])
         return tuple(value + sum(coefficient * row[feature] for coefficient, row in zip(design, self.weights))
                      for feature, value in enumerate(prior))
 
-    def update(self, snapshot, action, target):
+    def update(self, snapshot: SuccessorSnapshot, action: int, target: tuple[float, ...]) -> None:
         prior, = self.baseline.predict(snapshot, actions=(action,), uncertainty=False)
         estimate = self.combine(action, prior.features)
         residual = tuple(actual - expected for actual, expected in zip(target, estimate))
@@ -116,7 +133,8 @@ class StochasticGradient:
                 weights[feature] += self.rate * coefficient * difference
 
 
-def success(tasks, adapter=None, gradient=None):
+def success(tasks: list[Case], adapter: SuccessorAdapter | None = None,
+            gradient: StochasticGradient | None = None) -> float:
     correct = 0
     for snapshot, actions, answer, goal, baseline in tasks:
         if adapter is not None:
@@ -130,7 +148,8 @@ def success(tasks, adapter=None, gradient=None):
     return correct / len(tasks)
 
 
-def run_layout(model, configuration, seed):
+def run_layout(model: SuccessorPredictor, configuration: Configuration,
+               seed: int) -> tuple[dict[str, dict[str, Any]], list[Case], str]:
     baseline = new_adapter(model)
     tasks = held_out_cases(model, baseline, configuration, seed + 1)
     frozen = success(tasks)
@@ -165,12 +184,12 @@ def run_layout(model, configuration, seed):
     return results, tasks, saved
 
 
-def sustained_hit(curve):
+def sustained_hit(curve: list[float]) -> int | None:
     last_miss = max((probe for probe, value in enumerate(curve) if value < THRESHOLD), default=-1)
     return last_miss + 1 if last_miss + 1 < len(curve) else None
 
 
-def audit(seed, contexts):
+def audit(seed: int, contexts: int) -> dict[str, Any]:
     started = perf_counter()
     model, base_interactions = fit(seed)
     fitting_seconds = perf_counter() - started
@@ -186,7 +205,7 @@ def audit(seed, contexts):
         if revisited != results["ridge_uncertain"]["curve"][8]:
             raise RuntimeError("a returning context lost its learned correction")
         returns.append(revisited)
-    comparisons = {}
+    comparisons: dict[str, Any] = {}
     for arm in ARMS:
         metrics = [results[arm] for results, _, _ in layouts]
         hits = [sustained_hit(summary["curve"]) for summary in metrics]
@@ -210,12 +229,12 @@ def audit(seed, contexts):
 SUSTAINED_CALLS = 64
 
 
-def sustain(call):
+def sustain(call: Callable[[], object]) -> None:
     for _ in range(SUSTAINED_CALLS):
         call()
 
 
-def measure_menu(budget, extension, *, independent=False):
+def measure_menu(budget: Budget, extension: ModuleType, *, independent: bool = False) -> None:
     from elisa_learn import _cpu
 
     count = 512
@@ -272,7 +291,7 @@ def measure_menu(budget, extension, *, independent=False):
                 raise RuntimeError(f"{mode} forecasts diverged from scalar forecasts")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=60)
     parser.add_argument("--seeds", type=int, default=5)

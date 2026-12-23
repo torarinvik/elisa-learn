@@ -4,16 +4,23 @@ Each trial shows one of four cues for ten steps, then noise on every input for `
 is the cue's class throughout. Neurons that forget within half a time unit cannot name the cue at the end of a
 long delay; a network that learns its time constants slows the neurons it remembers with.
 """
+
+from __future__ import annotations
+
 import argparse
 from random import Random
 from statistics import mean, median
+from typing import TYPE_CHECKING
 
 from elisa_learn import DenseGLE, MultilayerGLE
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Device
 
 CLASSES, HIDDEN, BATCH, CUE, DT, NOISE = 4, 32, 32, 10, 0.1, 0.2
 
 
-def trial(random, delay):
+def trial(random: Random, delay: int) -> tuple[list[list[list[float]]], list[list[list[float]]], list[int]]:
     """A batch of trials: each step's frames and targets, and each row's class."""
     classes = [random.randrange(CLASSES) for _ in range(BATCH)]
     cues = [[1.0 if column == label else 0.0 for column in range(CLASSES)] for label in classes]
@@ -22,7 +29,7 @@ def trial(random, delay):
     return frames, [cues] * (CUE + delay), classes
 
 
-def network(seed, learns, device):
+def network(seed: int, learns: bool, device: Device) -> MultilayerGLE:
     random = Random(seed)
     layers = []
     for inputs, outputs, activation in ((CLASSES, HIDDEN, "tanh"), (HIDDEN, CLASSES, "softmax")):
@@ -34,7 +41,7 @@ def network(seed, learns, device):
     return MultilayerGLE(layers, device=device)
 
 
-def accuracy(model, random, delay, batches=8):
+def accuracy(model: MultilayerGLE, random: Random, delay: int, batches: int = 8) -> float:
     """The share of fresh trials whose largest output rate at the last step names the cue."""
     hits = 0
     for _ in range(batches):
@@ -46,7 +53,7 @@ def accuracy(model, random, delay, batches=8):
     return hits / (batches * BATCH)
 
 
-def run(seed, learns, delay, trials, device):
+def run(seed: int, learns: bool, delay: int, trials: int, device: Device) -> tuple[float, tuple[DenseGLE, ...]]:
     """Trains one network and returns its accuracy and layers."""
     model = network(seed, learns, device)
     random = Random(seed + 1000)
@@ -60,7 +67,7 @@ def run(seed, learns, delay, trials, device):
     return accuracy(model, Random(seed + 99), delay), model.layers
 
 
-def main(device, delay=60, trials=400, seeds=range(3)):
+def main(device: Device, delay: int = 60, trials: int = 400, seeds: range | tuple[int] = range(3)) -> dict[bool, float]:
     """Prints and returns the mean accuracy with time constants kept and learned, keyed by whether they learn."""
     results = {}
     print(f"Naming the cue after {delay} steps of noise, chance {1 / CLASSES:.2f}")

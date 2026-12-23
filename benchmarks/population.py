@@ -1,4 +1,7 @@
 """Time a population of small networks against the number of networks trained together."""
+
+from __future__ import annotations
+
 import argparse
 from array import array
 import os
@@ -10,20 +13,24 @@ from unittest.mock import patch
 from random import Random
 from statistics import median
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Device
 
-def network(random, batch, widths):
+
+def network(random: Random, batch: int, widths: tuple[int, ...]) -> MultilayerGLE:
     return MultilayerGLE(DenseGLE(batch, width, outputs,
                                   [random.uniform(-.05, .05) for _ in range(width * outputs)])
                          for width, outputs in zip(widths, widths[1:]))
 
 
-def measure(device, networks, batch, widths, steps):
+def measure(device: Device, networks: int, batch: int, widths: tuple[int, ...], steps: int) -> None:
     random = Random(177)
 
-    def chunks(width, scale):
+    def chunks(width: int, scale: float) -> memoryview[float]:
         data = array("f", (random.uniform(-scale, scale)
                            for _ in range(networks * steps * batch * width)))
         return memoryview(data.tobytes()).cast("f", (networks, steps, batch, width))
@@ -31,7 +38,7 @@ def measure(device, networks, batch, widths, steps):
     population = GLEPopulation((network(random, batch, widths) for _ in range(networks)),
                                device=device)
     inputs, targets = chunks(widths[0], 1.), chunks(widths[-1], .1)
-    options = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4)
+    options: dict[str, Any] = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4)
     population.train(inputs, targets, **options)
     timings, execution = [], []
     for _ in range(7):
@@ -46,7 +53,7 @@ def measure(device, networks, batch, widths, steps):
           f"{step / networks * 1e6:8.2f} µs per network step{on_device}")
 
 
-def measure_fit(compiler, limit):
+def measure_fit(compiler: str, limit: int) -> int:
     """Charge two shuffled epochs, including chunk preparation and all model updates."""
     from benchmarks import _cpu_budget
     from elisa_learn import _cpu
@@ -58,19 +65,19 @@ def measure_fit(compiler, limit):
         budget = _cpu_budget.Budget(clock, limit)
         for count, batch, widths, steps, chunk in ((4, 2, (2, 3, 1), 4096, None),
                                                   (8, 8, (16, 24, 4), 1024, 1001)):
-            def population():
+            def population() -> GLEPopulation:
                 rng = Random(177)
                 return GLEPopulation((network(rng, batch, widths) for _ in range(count)), device="cpu")
 
             random = Random(3692)
 
-            def frames(width):
+            def frames(width: int) -> memoryview[float]:
                 values = array("f", (random.uniform(-.1, .1) for _ in range(count * steps * batch * width)))
                 return memoryview(values.tobytes()).cast("f", (count, steps, batch, width))
 
             inputs, targets = frames(widths[0]), frames(widths[-1])
 
-            def run(model):
+            def run(model: GLEPopulation) -> object:
                 return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
                                  epochs=2, shuffle=True, hold=2, seed=177, repeat=3, chunk_steps=chunk)
 
@@ -102,7 +109,7 @@ def measure_fit(compiler, limit):
         return 0 if budget.passed else 1
 
 
-def main():
+def main() -> int | None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("devices", nargs="+", choices=("cpu", "metal", "cuda", "rocm"))
     mode = parser.add_mutually_exclusive_group()

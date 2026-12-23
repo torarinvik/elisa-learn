@@ -11,6 +11,13 @@ from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from time import get_clock_info, process_time_ns, thread_time_ns
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
+    from types import ModuleType
+
+    from elisa_learn._types import FilePath
 
 # A control that is not a sustained native workload passes through the native control a
 # sustained caller uses instead: a reference implementation, a conversion of Python
@@ -79,7 +86,7 @@ uint64_t learn_cleanup(void) { return cleanup; }
 """
 
 
-def _mark_preparation(lines, start, stop, markers):
+def _mark_preparation(lines: list[str], start: int, stop: int, markers: tuple[str, ...]) -> str:
     """Record offsets within the wrapper without crediting any of them to Elisa."""
     previous = start
     for number, marker in enumerate(markers):
@@ -92,7 +99,7 @@ def _mark_preparation(lines, start, stop, markers):
             f"uint64_t learn_offset(unsigned i) {{ return i < {len(markers)} ? learn_offsets[i] : UINT64_MAX; }}\n")
 
 
-def preparation_intervals(preparation, offsets):
+def preparation_intervals(preparation: int, offsets: list[int]) -> tuple[int, ...]:
     """Partition preparation exactly, rejecting missing or inconsistent timings."""
     points = [0, *offsets, preparation]
     if any(end < start for start, end in zip(points, points[1:])):
@@ -100,7 +107,9 @@ def preparation_intervals(preparation, offsets):
     return tuple(end - start for start, end in zip(points, points[1:]))
 
 
-def instrument(source, module, entries, *, profile_binding=False, preparation_markers=(), process_interval=False, worker_cpu=False):
+def instrument(source: str, module: str, entries: Collection[str], *, profile_binding: bool = False,
+               preparation_markers: tuple[str, ...] = (), process_interval: bool = False,
+               worker_cpu: bool = False) -> str:
     """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
     if preparation_markers and not profile_binding:
@@ -190,7 +199,7 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
     return "#include <stdlib.h>\n" + _CLOCK + clocks + "".join(lines)
 
 
-def binding_breakdown(total, native, preparation, cleanup):
+def binding_breakdown(total: int, native: int, preparation: int, cleanup: int) -> tuple[int, int, int]:
     """Return costs outside the kernel for one crossing, in nanoseconds."""
     residual = total - native - preparation - cleanup
     if native <= 0 or min(residual, preparation, cleanup) < 0:
@@ -198,8 +207,9 @@ def binding_breakdown(total, native, preparation, cleanup):
     return preparation, cleanup, residual
 
 
-def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False,
-          preparation_markers=(), process_interval=False, worker_cpu=False):
+def build(compiler: str, directory: FilePath, source: Path, module: str, entries: Collection[str], *,
+          strict: bool = False, profile_binding: bool = False, preparation_markers: tuple[str, ...] = (),
+          process_interval: bool = False, worker_cpu: bool = False) -> tuple[ModuleType, ctypes.CDLL]:
     """Use the shipping optimization level and load only this temporary build."""
     obj, source_text = compile_kernel(compiler, directory, source, strict=strict)
     return load_binding(directory, obj, source_text, module, entries, profile_binding=profile_binding,
@@ -207,7 +217,7 @@ def build(compiler, directory, source, module, entries, *, strict=False, profile
                         worker_cpu=worker_cpu)
 
 
-def compile_kernel(compiler, directory, source, *, strict=False):
+def compile_kernel(compiler: str, directory: FilePath, source: Path, *, strict: bool = False) -> tuple[Path, str]:
     """Keep the same native object and generated source across timing variants."""
     directory = Path(directory)
     obj, wrapper = directory / "kernel.o", directory / "binding.c"
@@ -221,8 +231,9 @@ def compile_kernel(compiler, directory, source, *, strict=False):
     return obj, wrapper.read_text()
 
 
-def load_binding(directory, obj, source_text, module, entries, *, profile_binding=False,
-                 preparation_markers=(), process_interval=False, worker_cpu=False):
+def load_binding(directory: FilePath, obj: Path, source_text: str, module: str, entries: Collection[str], *,
+                 profile_binding: bool = False, preparation_markers: tuple[str, ...] = (),
+                 process_interval: bool = False, worker_cpu: bool = False) -> tuple[ModuleType, ctypes.CDLL]:
     directory = Path(directory)
     wrapper = directory / "binding.c"
     wrapper.write_text(instrument(source_text, module, entries, profile_binding=profile_binding,
@@ -250,7 +261,7 @@ def load_binding(directory, obj, source_text, module, entries, *, profile_bindin
 PROCESS_RESOLUTION_NS = round(get_clock_info("process_time").resolution * 1e9)
 
 
-def outside_percent(total, native, calls, *, expected=1, resolution=0):
+def outside_percent(total: int, native: int, calls: int, *, expected: int = 1, resolution: int = 0) -> Fraction:
     """Upper bound on the share outside Elisa when `total` comes from a clock of `resolution` ns.
 
     The difference of two truncated readings is at most one tick short, so the bound charges
@@ -262,7 +273,7 @@ def outside_percent(total, native, calls, *, expected=1, resolution=0):
     return Fraction(100 * (bound - native), bound)
 
 
-def thread_outside_percent(thread_total, native, process_total, workers=0):
+def thread_outside_percent(thread_total: int, native: int, process_total: int, workers: int = 0) -> Fraction:
     """Share outside Elisa, read on the calling thread's clock that also times native bodies.
 
     ``native`` is the calling thread's time inside native bodies and ``workers`` the native
@@ -277,8 +288,8 @@ def thread_outside_percent(thread_total, native, process_total, workers=0):
 
 
 class Budget:
-    def __init__(self, clock, limit, *, process_interval=False, worker_cpu=False,
-                 resolution=PROCESS_RESOLUTION_NS):
+    def __init__(self, clock: ctypes.CDLL, limit: int, *, process_interval: bool = False, worker_cpu: bool = False,
+                 resolution: int = PROCESS_RESOLUTION_NS) -> None:
         self.clock = clock
         self.resolution = resolution
         self.elapsed = clock.learn_elapsed

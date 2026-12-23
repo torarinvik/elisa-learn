@@ -1,4 +1,7 @@
 """Run with python -m benchmarks.multilayer after building the extension."""
+
+from __future__ import annotations
+
 from argparse import ArgumentParser
 from array import array
 import cProfile
@@ -12,13 +15,22 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter, perf_counter_ns
 import tracemalloc
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 from benchmarks.learning.preparation import _EXAMPLE_ENTRIES, _FIT_ENTRIES, measure_examples, measure_fit
 from elisa_learn import DenseGLE, MultilayerGLE
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from types import ModuleType
 
-def worker_source(source, directory):
+    from benchmarks._cpu_budget import Budget
+    from elisa_learn import ReplayBatches, SuccessorPredictor, SuccessorReplay
+    from elisa_learn._types import FilePath, Floats
+
+
+def worker_source(source: Path, directory: str) -> Path:
     """Time worker loops and target expansion in a private copy of the backend."""
     root = Path(directory) / "src"
     for file in source.parent.rglob("*.elisa"):
@@ -68,13 +80,15 @@ def worker_source(source, directory):
     return binding
 
 
-def _sequence_label(method, optimizer, record, batch, widths, steps, packed, vectorized=False):
+def _sequence_label(method: str, optimizer: str, record: int | None, batch: int, widths: tuple[int, int, int],
+                    steps: int, packed: bool, vectorized: bool = False) -> str:
     return (f"{method} {optimizer} {record=} {batch=} {widths=} {steps=}" + (" vectorized" if vectorized else "")
             + (" packed" if packed else ""))
 
 
-def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, packed=False,
-            budget=None, extension=None, single_step_of=None):
+def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, supervised: bool = False,
+            vectorized: bool = False, packed: bool = False, budget: Budget | None = None,
+            extension: ModuleType | None = None, single_step_of: tuple[int, bool] | None = None) -> None:
     """Train or run one network; `single_step_of=(steps, packed)` gates it through that longer run."""
     random = Random(177)
     weights = [[random.uniform(-.05, .05) for _ in range(inputs * outputs)]
@@ -85,14 +99,14 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
                for _ in range(steps)]
 
     if packed:
-        def pack(frames, width):
+        def pack(frames: list[array[float]], width: int) -> memoryview[float]:
             data = array("f")
             for frame in frames:
                 data.extend(frame)
             return memoryview(data.tobytes()).cast("f", (steps, batch, width))
         inputs, signals = pack(inputs, widths[0]), pack(signals, widths[-1])
 
-    def network():
+    def network() -> MultilayerGLE:
         return MultilayerGLE(DenseGLE(batch, i, o, w)
                              for i, o, w in zip(widths, widths[1:], weights))
 
@@ -101,7 +115,7 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
     native_method = "train_sequence" if supervised else "advance_sequence"
     options = dict(dynamics, vectorized=vectorized) if supervised else dynamics
 
-    def run(model, record=None):
+    def run(model: MultilayerGLE, record: int | None = None) -> float | memoryview[float] | None:
         return getattr(model, method)(inputs, signals, record_layer=record, **options)
 
     print(f"{batch=} {widths=} {steps=} eta=0.0001 seed=177 "
@@ -120,7 +134,7 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
                     durations.append(perf_counter_ns() - start)
                 results = []
 
-                def sample():
+                def sample() -> None:
                     results.append(run(measured, record))
 
                 label = _sequence_label(method, optimizer, record, batch, widths, steps, packed, vectorized)
@@ -181,7 +195,8 @@ _REPLAY_ENTRIES = ("replay_scales", "snapshot_replay", "snapshot_wide_replay")
 _ACTION_ENTRIES = ("concrete_rows", "encode_actions", "stream_actions")
 
 
-def measure_replay(batch, blocks, immutable, budget, extension, *, wide=False):
+def measure_replay(batch: int, blocks: int, immutable: bool, budget: Budget, extension: ModuleType, *,
+                   wide: bool = False) -> None:
     """Check fresh schedules against a kept history without invoking a GPU."""
     from elisa_learn import SuccessorPredictor, SuccessorReplay, _cpu
 
@@ -198,7 +213,7 @@ def measure_replay(batch, blocks, immutable, budget, extension, *, wide=False):
         data = memoryview(values.tobytes()) if immutable else memoryview(values).cast("B")
         schedules.append(data.cast(format_code, (blocks, batch)))
 
-    def prepare():
+    def prepare() -> ReplayBatches:
         for _ in range(8):
             for schedule in schedules:
                 result = model.replay_batches(replay, schedule)
@@ -232,7 +247,7 @@ def measure_replay(batch, blocks, immutable, budget, extension, *, wide=False):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} selections/s, peak traced bytes {peak}")
 
 
-def measure_replay_targets(composed, encoded, reuse, budget, extension):
+def measure_replay_targets(composed: bool, encoded: bool, reuse: bool, budget: Budget, extension: ModuleType) -> None:
     """Measure host target preparation separately from observation snapshots and device upload."""
     from elisa_learn import _cpu
     from elisa_learn._gpu_training._prediction_replay import _compact_targets
@@ -248,7 +263,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     scratch = memoryview(bytearray(expected)).cast("f") if reuse else None
     actions = view if encoded else rows
 
-    def prepare():
+    def prepare() -> tuple[Floats, Sequence[int]]:
         return _compact_targets(actions, *args, encoded_actions=encoded, scratch=scratch)
 
     label = f"replay targets {composed=} {encoded=} {reuse=}"
@@ -276,7 +291,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_replay_histories(budget, extension):
+def measure_replay_histories(budget: Budget, extension: ModuleType) -> None:
     """Time the public replay API through host pointer preparation, with device upload excluded."""
     from elisa_learn import SuccessorPredictor, _cpu
     from elisa_learn._gpu_training import _prediction_replay
@@ -297,7 +312,7 @@ def measure_replay_histories(budget, extension):
             if strided:
                 frames = frames[::-1]
 
-            def prepare():
+            def prepare() -> SuccessorReplay:
                 return model.keep_replay(frames, actions, frames, encoded_actions=True)
 
             reference = prepare()
@@ -315,7 +330,8 @@ def measure_replay_histories(budget, extension):
                 budget.check(label, "replay_targets", prepare, 5, expected_calls=calls)
 
 
-def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):
+def measure_device_targets(composed: bool, encoded: bool, budget: Budget, extension: ModuleType, *,
+                           reuse: bool = False) -> None:
     """Host preparation for direct GPU training, including the final target layout."""
     from math import isnan
     from elisa_learn import SuccessorPredictor, _cpu
@@ -331,7 +347,7 @@ def measure_device_targets(composed, encoded, budget, extension, *, reuse=False)
 
     from elisa_learn._gpu_training._prediction_replay import release_targets
 
-    def prepare():
+    def prepare() -> tuple[Floats, Any]:
         scratch = model.__dict__.pop("_replay_staging", None)
         packed, count = model._targets(actions, features, steps, batch, encoded, scratch)
         if reuse:
@@ -377,7 +393,7 @@ def measure_device_targets(composed, encoded, budget, extension, *, reuse=False)
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_successor(budget, extension):
+def measure_successor(budget: Budget, extension: ModuleType) -> None:
     """Compare list conversion and direct codes through the full CPU training binding."""
     from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
     from elisa_learn import SuccessorPredictor, _cpu
@@ -386,11 +402,11 @@ def measure_successor(budget, extension):
     frames, codes, targets = sequence(17, steps, batch)
     rows = [[code - 1 if code else None for code in row] for row in codes.tolist()]
 
-    def predictor():
+    def predictor() -> SuccessorPredictor:
         return SuccessorPredictor(batch, OBSERVATION_WIDTH, (8,), ACTIONS, FEATURES, seed=17,
                                   dt=0.125, tau_m=steps * 0.008, tau_r=0.125)
 
-    def train(model, encoded, streaming=False):
+    def train(model: SuccessorPredictor, encoded: bool, streaming: bool = False) -> float:
         actions = codes if encoded else iter(rows) if streaming else rows
         return model.train_blocks(frames, actions, targets, block=steps, eta=0.003,
                                   start=True, checkpoint_steps=64, encoded_actions=encoded)
@@ -434,7 +450,7 @@ def measure_successor(budget, extension):
 _RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "correction_predict", "correction_predict_wide")
 
 
-def measure_adaptation(budget, extension):
+def measure_adaptation(budget: Budget, extension: ModuleType) -> None:
     from elisa_learn import _cpu
 
     width, outputs, rows = 64, 8, 512
@@ -443,7 +459,7 @@ def measure_adaptation(budget, extension):
     responses = array("d", (random.uniform(-1, 1) for _ in range(outputs * rows)))
     prior = array("d", (sqrt(1.25) * (row == column) for row in range(width) for column in range(row, width)))
 
-    def fitted(size):
+    def fitted(size: int) -> array[float]:
         upper, targets, weights = prior[:], array("d", bytes(8 * width * outputs)), array("d", bytes(8 * width * outputs))
         for start in range(0, rows, size):
             _cpu.ridge_update(upper, targets, width, features[start * width:(start + size) * width],
@@ -453,7 +469,7 @@ def measure_adaptation(budget, extension):
 
     expected = fitted(1)
 
-    def run():
+    def run() -> None:
         if fitted(rows) != expected:
             raise RuntimeError("batched ridge result diverged from streaming")
 
@@ -475,7 +491,7 @@ def measure_adaptation(budget, extension):
         budget.check(label, "ridge_coefficients", run, 5, expected_calls={"ridge_update": 1, "ridge_coefficients": 1})
 
 
-def controls(measure):
+def controls(measure: Callable[..., object]) -> None:
     # A two-unit network is dominated by its crossing at 128 steps; a sustained caller packs a longer run.
     measure(2, (2, 3, 1), 4096, packed=True)
     measure(2, (2, 3, 1), single_step_of=(4096, True))
@@ -487,7 +503,7 @@ def controls(measure):
     measure(32, (256, 384, 64), 32, supervised=True, vectorized=True, packed=True)
 
 
-def compare_replay_clocks(compiler, directory, source, limit):
+def compare_replay_clocks(compiler: str, directory: FilePath, source: Path, limit: int) -> None:
     """Isolate process-clock overhead without subtracting it from any sample."""
     from benchmarks import _cpu_budget
 
@@ -509,7 +525,7 @@ def compare_replay_clocks(compiler, directory, source, limit):
         raise SystemExit(1)
 
 
-def main():
+def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))

@@ -1,4 +1,7 @@
 """Train, evaluate, and resume deterministic supervised linear regression."""
+
+from __future__ import annotations
+
 import argparse
 import json
 from pathlib import Path
@@ -19,7 +22,7 @@ DYNAMICS: Dynamics = {"dt": 1., "tau_m": 1., "tau_r": 1.}
 BATCH_SIZE = 16
 
 
-def dataset(seed: int, steps: int):
+def dataset(seed: int, steps: int) -> tuple[list[list[list[float]]], list[list[list[float]]]]:
     generator = Random(seed)
     inputs = [[[generator.uniform(-1., 1.), generator.uniform(-1., 1.)]
                for _ in range(BATCH_SIZE)] for _ in range(steps)]

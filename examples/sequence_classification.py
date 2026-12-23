@@ -15,19 +15,29 @@ By default the sequences are synthetic: ten fixed smooth shapes, each
 sample a shifted, scaled and noisy copy. --data reads MNIST-1D instead,
 from the pickle its authors publish, and needs NumPy to do so.
 """
+
+from __future__ import annotations
+
 import argparse
 from math import cos, pi, sqrt
 import pickle
 from random import Random
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import DenseGLE, MultilayerGLE, accuracy, mean_rates, one_hot, sequence_batches
+
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
+    from collections.abc import Iterator
+
+    from elisa_learn._types import Device
 
 
 CLASSES = 10
 SHAPE_POINTS = 40
 
 
-def synthetic_shapes(random):
+def synthetic_shapes(random: Random) -> list[list[float]]:
     """Ten smooth shapes, each a sum of a few random cosines."""
     waves = [[(random.uniform(-1., 1.), random.uniform(.5, 4.), random.uniform(0., 2. * pi)) for _ in range(4)]
              for _ in range(CLASSES)]
@@ -35,7 +45,7 @@ def synthetic_shapes(random):
              for point in range(SHAPE_POINTS)] for wave in waves]
 
 
-def synthetic_samples(random, shapes, count):
+def synthetic_samples(random: Random, shapes: list[list[float]], count: int) -> tuple[list[list[float]], list[int]]:
     """Shifted, scaled, noisy copies of the shapes, with their classes."""
     samples, labels = [], []
     for _ in range(count):
@@ -47,7 +57,7 @@ def synthetic_samples(random, shapes, count):
     return samples, labels
 
 
-def stretched(sample, points):
+def stretched(sample: list[float], points: int) -> list[float]:
     """A sample resampled to `points` values by linear interpolation."""
     last = len(sample) - 1
     values = []
@@ -58,13 +68,14 @@ def stretched(sample, points):
     return values
 
 
-def normal_matrix(random, rows, columns, scale=1.):
+def normal_matrix(random: Random, rows: int, columns: int, scale: float = 1.) -> list[float]:
     """Xavier-normal weights, flat with `rows` rows."""
     deviation = scale * sqrt(2. / (rows + columns))
     return [random.gauss(0., deviation) for _ in range(rows * columns)]
 
 
-def build(random, batch, hidden, depth, dt, membrane_times, prospective_times, gain, learn_backward, device):
+def build(random: Random, batch: int, hidden: int, depth: int, dt: float, membrane_times: list[float],
+          prospective_times: list[float], gain: float, learn_backward: bool, device: Device) -> MultilayerGLE:
     """One input, `depth` hidden layers of `hidden` neurons, ten softmax outputs."""
     layers = []
     widths = (1, *(hidden,) * depth, CLASSES)
@@ -83,7 +94,8 @@ def build(random, batch, hidden, depth, dt, membrane_times, prospective_times, g
     return MultilayerGLE(layers, device=device)
 
 
-def batches(samples, labels, batch, points):
+def batches(samples: list[list[float]], labels: list[int], batch: int,
+            points: int) -> Iterator[tuple[memoryview[float], memoryview[float], list[int]]]:
     """Per batch: the inputs and one-hot targets as (steps, batch, width) buffers, and the labels."""
     for first in range(0, len(samples) - batch + 1, batch):
         chosen = labels[first:first + batch]
@@ -92,7 +104,8 @@ def batches(samples, labels, batch, points):
         yield inputs, targets, chosen
 
 
-def held_out_accuracy(model, samples, labels, batch, points, settings):
+def held_out_accuracy(model: MultilayerGLE, samples: list[list[float]], labels: list[int], batch: int, points: int,
+                      settings: dict[str, Any]) -> float:
     """The share of samples whose strongest output, averaged over the whole sequence, is their class."""
     correct = total = 0
     for inputs, targets, chosen in batches(samples, labels, batch, points):
@@ -109,13 +122,14 @@ class ArraysOnly(pickle.Unpickler):
     ALLOWED = {("numpy", "dtype"), ("numpy", "ndarray"), ("numpy.core.multiarray", "_reconstruct"),
                ("numpy._core.multiarray", "_reconstruct")}
 
-    def find_class(self, module, name):
+    def find_class(self, module: str, name: str) -> object:
         if (module, name) not in self.ALLOWED:
             raise pickle.UnpicklingError(f"the data file asks for {module}.{name}, which is not array data")
         return super().find_class(module, name)
 
 
-def load(path, random, train_count, test_count):
+def load(path: str | None, random: Random, train_count: int,
+         test_count: int) -> tuple[list[list[float]], list[int], list[list[float]], list[int]]:
     if path is None:
         shapes = synthetic_shapes(random)
         return (*synthetic_samples(random, shapes, train_count), *synthetic_samples(random, shapes, test_count))
@@ -125,7 +139,7 @@ def load(path, random, train_count, test_count):
             [list(map(float, row)) for row in data["x_test"]], [int(label) for label in data["y_test"]])
 
 
-def main(arguments):
+def main(arguments: Namespace) -> float:
     random = Random(arguments.seed)
     samples, labels, held_out, held_out_labels = load(arguments.data, random, arguments.samples,
                                                       arguments.samples // 4)
@@ -135,7 +149,7 @@ def main(arguments):
         raise ValueError("--tau-m and --tau-r must name the same number of groups")
     model = build(random, arguments.batch, arguments.hidden, arguments.depth, arguments.dt, arguments.tau_m,
                   arguments.tau_r, arguments.gain, arguments.learned_feedback, arguments.device)
-    settings = dict(dt=arguments.dt, tau_m=arguments.dt, tau_r=arguments.dt, threads=arguments.threads)
+    settings: dict[str, Any] = dict(dt=arguments.dt, tau_m=arguments.dt, tau_r=arguments.dt, threads=arguments.threads)
     result = 0.
     for epoch in range(arguments.epochs):
         order = list(range(len(samples)))
@@ -153,7 +167,8 @@ def main(arguments):
     return result
 
 
-def train_batch(model, inputs, targets, share, arguments, settings):
+def train_batch(model: MultilayerGLE, inputs: memoryview[float], targets: memoryview[float], share: float,
+                arguments: Namespace, settings: dict[str, Any]) -> float:
     """One batch: a step at every step of the sequence, or with --blocks one Gauss-Newton step per block."""
     if arguments.blocks:
         return model.train_blocks(inputs, targets, block=arguments.blocks, eta=arguments.block_eta * share,
@@ -164,7 +179,7 @@ def train_batch(model, inputs, targets, share, arguments, settings):
                        eta_backward=arguments.eta_backward * share if arguments.learned_feedback else 0., **settings)
 
 
-def parser():
+def parser() -> ArgumentParser:
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("--data", help="an MNIST-1D pickle with x, y, x_test and y_test; synthetic shapes without it")
     options.add_argument("--samples", type=int, default=2000, help="synthetic training samples")

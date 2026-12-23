@@ -1,8 +1,12 @@
 """Compare elapsed categorical prediction with repeated single-step native calls."""
+
+from __future__ import annotations
+
 import argparse
 from array import array
 from statistics import median
 from time import perf_counter_ns, process_time_ns
+from typing import Any
 import tracemalloc
 from unittest.mock import patch
 
@@ -10,7 +14,7 @@ from elisa_learn import _cpu
 from elisa_learn.estimation import CategoricalFilter
 
 
-def measure(states, steps, repeats):
+def measure(states: int, steps: int, repeats: int) -> None:
     transition = [[0.75 if row == column else 0.25 / (states - 1) for column in range(states)]
                   for row in range(states)]
     prior = array("d", [1.0] + [0.0] * (states - 1))
@@ -18,14 +22,14 @@ def measure(states, steps, repeats):
     model = CategoricalFilter(transition, [[1.0]] * states, prior=prior)
     expected = prior[:]
 
-    def individual():
+    def individual() -> None:
         for _ in range(steps):
             _cpu.advance_belief(expected, matrix)
 
-    def elapsed():
+    def elapsed() -> None:
         model.predict(dt=steps)
 
-    def reset():
+    def reset() -> None:
         expected[:] = prior
         model.reset()
 
@@ -57,7 +61,7 @@ def measure(states, steps, repeats):
     calls = []
     kernel = _cpu.advance_belief_steps
 
-    def timed(*args):
+    def timed(*args: Any) -> bool:
         start = process_time_ns()
         result = kernel(*args)
         calls.append(process_time_ns() - start)
@@ -74,7 +78,7 @@ def measure(states, steps, repeats):
     print(f"  CPU outside extension {100 * (duration - sum(calls)) / duration:.3f}%, one call per prediction")
 
 
-def measure_smoothing(states, steps, repeats):
+def measure_smoothing(states: int, steps: int, repeats: int) -> None:
     transition = [[0.75 if i == j else 0.25 / (states - 1) for j in range(states)] for i in range(states)]
     model = CategoricalFilter(transition, [[0.2, 0.8] if i % 2 else [0.8, 0.2] for i in range(states)])
     observations = ([None, 0, 1, 0] * ((steps + 3) // 4))[:steps]
@@ -88,7 +92,7 @@ def measure_smoothing(states, steps, repeats):
     kernel = _cpu.smooth_belief
     calls = []
 
-    def timed(*args):
+    def timed(*args: Any) -> bool:
         start = process_time_ns()
         result = kernel(*args)
         calls.append(process_time_ns() - start)
@@ -110,7 +114,7 @@ def measure_smoothing(states, steps, repeats):
               f"CPU outside extension {100 * (duration - sum(calls)) / duration:.3f}%")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=16384)
     parser.add_argument("--repeats", type=int, default=10)

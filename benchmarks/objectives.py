@@ -1,4 +1,7 @@
 """Compare native signal batches with individual contributions on the same CPU kernels."""
+
+from __future__ import annotations
+
 import argparse
 import os
 from array import array
@@ -7,6 +10,7 @@ from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, RowTrainer, _cpu
@@ -24,8 +28,14 @@ from elisa_learn.objectives import (
     VarianceFloor,
 )
 
+if TYPE_CHECKING:
+    from argparse import Namespace
 
-def individual(batch, rates, signals, inputs):
+    from benchmarks._cpu_budget import Budget
+
+
+def individual(batch: Objectives, rates: memoryview[float], signals: array[float],
+               inputs: dict[str, Any]) -> float:
     total = 0.0
     for name in batch:
         member = batch[name]
@@ -37,7 +47,8 @@ def individual(batch, rates, signals, inputs):
     return total
 
 
-def measure(name, members, rates, inputs, repeats, entry="add_objectives", *, budget=None):
+def measure(name: str, members: dict[str, Any], rates: memoryview[float], inputs: dict[str, Any], repeats: int,
+            entry: str = "add_objectives", *, budget: Budget | None = None) -> None:
     reference = Objectives(**deepcopy(members))
     batch = Objectives(**members)
     if not batch.native_batch:
@@ -72,7 +83,7 @@ def measure(name, members, rates, inputs, repeats, entry="add_objectives", *, bu
     kernel = getattr(_cpu, entry)
     calls = []
 
-    def timed(*args):
+    def timed(*args: Any) -> float:
         before = process_time_ns()
         value = kernel(*args)
         calls.append(process_time_ns() - before)
@@ -94,7 +105,7 @@ def measure(name, members, rates, inputs, repeats, entry="add_objectives", *, bu
               f"{rows * 1e9 / latency:.0f} rows/s")
 
 
-def measure_blocks(rates, repeats, budget=None):
+def measure_blocks(rates: memoryview[float], repeats: int, budget: Budget | None = None) -> None:
     count, rows, width = rates.shape
     span = rows * width
     serial = Decorrelation(group=4, seed=5)
@@ -125,7 +136,7 @@ def measure_blocks(rates, repeats, budget=None):
           f"serial {median(times[0]) / count / 1000:.2f} us, batched {median(times[1]) / count / 1000:.2f} us")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=65536)
     parser.add_argument("--repeats", type=int, default=10)
@@ -154,18 +165,19 @@ def main():
             raise SystemExit(1)
 
 
-def row_epochs(repeats, budget):
+def row_epochs(repeats: int, budget: Budget | None) -> None:
     """Both policies must take the same 24 epochs, including a partial final batch."""
     inputs = array("f", ((i % 31) / 31 for i in range(512 * 3)))
     targets = array("f", ((i % 11) / 11 for i in range(512)))
     objective = SquaredError()
     reference = None
+    options: dict[str, Any]
     for name, options in (("all epochs", dict(epochs=24)),
                           ("early stopping", dict(epochs=32, patience=23, min_delta=100.0))):
         trainer = RowTrainer(MultilayerGLE.from_widths(8, [3, 10, 1], seed=1), optimizer="adam", threads=1)
         history = []
 
-        def run():
+        def run() -> None:
             history.append(trainer.fit(inputs, targets, objective, eta=0.001, batch=6, seed=3, **options))
 
         budget.check("row training, " + name, "practise_rows", run, repeats)
@@ -177,7 +189,7 @@ def row_epochs(repeats, budget):
         reference = result
 
 
-def workloads(args, budget=None):
+def workloads(args: Namespace, budget: Budget | None = None) -> None:
     size = args.rows * 16
     rates = (
         memoryview(array("f", ((i % 251 - 121) * 0.01 for i in range(size))))

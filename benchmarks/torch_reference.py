@@ -12,10 +12,19 @@ their transposed weights are written here, which is every layer the benchmarks
 build. PyTorch is needed only by this file, the benchmark comparison and the
 test that checks this file against the library; the library never imports it.
 """
+
+from __future__ import annotations
+
 from dataclasses import dataclass
 from functools import partial
+from typing import TYPE_CHECKING, Any
 
 import torch
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from elisa_learn._types import Activation, Checkpoint, Device
 
 # What each activation makes of a potential, and its slope given the rate it made.
 RATE = {"linear": lambda potential: potential, "tanh": torch.tanh, "logistic": torch.sigmoid,
@@ -41,12 +50,13 @@ class Settings:
     epsilon: float = 1e-8
 
     @property
-    def keeps_moments(self):
+    def keeps_moments(self) -> bool:
         """Whether each forward weight and bias keeps a velocity or first moment."""
         return self.optimizer == "adam" or self.momentum != 0.0
 
 
-def advance_potentials(layer, upstream, activation, settings):
+def advance_potentials(layer: dict[str, torch.Tensor], upstream: torch.Tensor, activation: Activation,
+                       settings: Settings) -> tuple[torch.Tensor, torch.Tensor]:
     """The layer's somatic potentials one step on, and the rates they give."""
     drive = torch.baddbmm(layer["bias"].unsqueeze(1), upstream, layer["weights"].transpose(1, 2))
     slope = (drive - layer["soma"]) / settings.tau_m
@@ -54,7 +64,8 @@ def advance_potentials(layer, upstream, activation, settings):
     return layer["soma"] + settings.dt * slope, rates
 
 
-def descend(layer, gradient, bias_gradient, batch, settings, adam_step):
+def descend(layer: dict[str, torch.Tensor], gradient: torch.Tensor, bias_gradient: torch.Tensor, batch: int,
+            settings: Settings, adam_step: torch.Tensor) -> dict[str, torch.Tensor]:
     """The forward weights and bias after one step of the settings' optimizer, with their moments.
 
     `gradient` and `bias_gradient` are summed over the batch.
@@ -65,7 +76,8 @@ def descend(layer, gradient, bias_gradient, batch, settings, adam_step):
         first_correction = 1.0 - torch.pow(first_decay, adam_step)
         second_correction = 1.0 - torch.pow(second_decay, adam_step)
 
-        def adam(parameter, first, second, summed, scale):
+        def adam(parameter: torch.Tensor, first: torch.Tensor, second: torch.Tensor, summed: torch.Tensor,
+                 scale: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             mean = summed / batch
             first = first_decay * first + (1.0 - first_decay) * mean
             second = second_decay * second + (1.0 - second_decay) * mean * mean
@@ -82,7 +94,7 @@ def descend(layer, gradient, bias_gradient, batch, settings, adam_step):
     if not settings.momentum:
         return dict(weights=layer["weights"] * keep + step * gradient, bias=layer["bias"] + step * bias_gradient)
 
-    def momentum(velocity, summed):
+    def momentum(velocity: torch.Tensor, summed: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         velocity = settings.momentum * velocity + summed
         return velocity, settings.momentum * velocity + summed if settings.nesterov else velocity
 
@@ -92,7 +104,9 @@ def descend(layer, gradient, bias_gradient, batch, settings, adam_step):
                 velocity=velocity, bias_velocity=bias_velocity)
 
 
-def step_layer(layer, upstream, downstream, supervised, activation, settings, adam_step):
+def step_layer(layer: dict[str, torch.Tensor], upstream: torch.Tensor, downstream: torch.Tensor, supervised: bool,
+               activation: Activation, settings: Settings,
+               adam_step: torch.Tensor) -> tuple[dict[str, torch.Tensor], torch.Tensor | None]:
     """One layer stepped on a batch: its new buffers, and each network's summed squared error if supervised.
 
     `upstream` holds the rates or inputs it reads, `downstream` the targets
@@ -117,7 +131,9 @@ def step_layer(layer, upstream, downstream, supervised, activation, settings, ad
                 error_state=layer["error_state"] + settings.dt * error_slope, **descended), squared
 
 
-def train_step(layers, inputs, targets, adam_step, *, activations, settings, supervised):
+def train_step(layers: list[dict[str, torch.Tensor]], inputs: torch.Tensor, targets: torch.Tensor,
+               adam_step: torch.Tensor, *, activations: tuple[Activation, ...], settings: Settings,
+               supervised: bool) -> tuple[list[dict[str, torch.Tensor]], torch.Tensor | None]:
     """Every layer stepped in turn: the new layers, and each network's mean squared error if supervised."""
     stepped, squared = [], None
     for position, layer in enumerate(layers):
@@ -134,7 +150,7 @@ def train_step(layers, inputs, targets, adam_step, *, activations, settings, sup
 class TorchGLE:
     """Networks of one shape, built from MultilayerGLE checkpoints, as float32 tensors on one device."""
 
-    def __init__(self, checkpoints, *, device="cpu"):
+    def __init__(self, checkpoints: list[Checkpoint], *, device: Device = "cpu") -> None:
         checkpoints = list(checkpoints)
         first = checkpoints[0]["layers"]
         for layer in first:
@@ -148,7 +164,7 @@ class TorchGLE:
                        for position in range(len(first))]
         self._steps = {}
 
-    def _stacked(self, entries):
+    def _stacked(self, entries: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
         """One layer of every network: each buffer stacked along a first axis of networks."""
         shape = entries[0]
         batch, inputs, outputs = shape["batch"], shape["inputs"], shape["outputs"]
@@ -166,12 +182,12 @@ class TorchGLE:
                 layer[f"bias_{name}"] = flat[:, outputs * inputs:]
         return layer
 
-    def weights(self, network):
+    def weights(self, network: int) -> list[tuple[list[float], list[float]]]:
         """Each layer's weights and bias of one network, as flat lists in checkpoint order."""
         return [(layer["weights"][network].flatten().tolist(), layer["bias"][network].tolist())
                 for layer in self.layers]
 
-    def _start_moments(self, settings):
+    def _start_moments(self, settings: Settings) -> None:
         """Zero moments for the settings' optimizer where the layers keep none yet."""
         names = (("velocity", "weights"), ("bias_velocity", "bias"))
         if settings.optimizer == "adam":
@@ -180,7 +196,8 @@ class TorchGLE:
             for name, parameter in names if settings.keeps_moments else ():
                 layer.setdefault(name, torch.zeros_like(layer[parameter]))
 
-    def step_function(self, settings, supervised, compile_mode=None):
+    def step_function(self, settings: Settings, supervised: bool,
+                      compile_mode: str | None = None) -> Callable[..., Any]:
         """The step for these settings, compiled by torch.compile in `compile_mode` unless it is None."""
         key = (settings, supervised, compile_mode)
         if key not in self._steps:
@@ -188,7 +205,8 @@ class TorchGLE:
             self._steps[key] = step if compile_mode is None else torch.compile(step, mode=compile_mode)
         return self._steps[key]
 
-    def train(self, inputs, targets, settings, *, supervised=True, compile_mode=None):
+    def train(self, inputs: torch.Tensor, targets: torch.Tensor, settings: Settings, *, supervised: bool = True,
+              compile_mode: str | None = None) -> torch.Tensor | None:
         """Train on a chunk of shape (networks, steps, batch, width) and return each network's mean loss.
 
         The loss stays on the device, so nothing waits for the device here.
@@ -205,7 +223,8 @@ class TorchGLE:
         self.adam_steps += steps if settings.optimizer == "adam" else 0
         return None if total is None else total / steps
 
-    def graphed(self, inputs, targets, settings, *, compile_mode=None):
+    def graphed(self, inputs: torch.Tensor, targets: torch.Tensor, settings: Settings, *,
+                compile_mode: str | None = None) -> Callable[[], torch.Tensor]:
         """A CUDA graph of one whole chunk, which trains these networks each time it is called.
 
         The graph reads `inputs` and `targets` where they are, so new data is
@@ -220,7 +239,7 @@ class TorchGLE:
         counts = torch.arange(first + 1, first + steps + 1, dtype=torch.float32, device=self.device)
         loss = torch.zeros(inputs.shape[0], device=self.device)
 
-        def chunk():
+        def chunk() -> None:
             loss.zero_()
             for position in range(steps):
                 stepped, step_loss = step(self.layers, inputs[:, position], targets[:, position], counts[position])
@@ -247,7 +266,7 @@ class TorchGLE:
         counts.copy_(torch.arange(first + 1, first + steps + 1, dtype=torch.float32, device=self.device))
 
         # The graph reads and writes every buffer it captured, so the replay keeps each of them alive.
-        def replay(captured=(graph, counts, loss, inputs, targets)):
+        def replay(captured: tuple[Any, ...] = (graph, counts, loss, inputs, targets)) -> torch.Tensor:
             captured[0].replay()
             self.adam_steps += steps if adam else 0
             return loss

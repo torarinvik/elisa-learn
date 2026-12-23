@@ -19,10 +19,17 @@ distance to the target that the library's output layer is shown.
 
 PyTorch is needed only by the benchmarks; the library never imports it.
 """
+
+from __future__ import annotations
+
 from math import isqrt
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as functional
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Checkpoint, Device
 
 
 class LeakySums:
@@ -32,7 +39,7 @@ class LeakySums:
     decay over a chunk and over the chunks are computed once and reused.
     """
 
-    def __init__(self, decay, steps):
+    def __init__(self, decay: torch.Tensor, steps: int) -> None:
         self.steps = steps
         self.chunk = max(1, isqrt(steps))
         self.chunks = -(-steps // self.chunk)
@@ -46,12 +53,12 @@ class LeakySums:
         self.rise = decay[None, :] ** (within[:, None] + 1).to(decay.dtype)
 
     @staticmethod
-    def _lower_powers(decay, exponents):
+    def _lower_powers(decay: torch.Tensor, exponents: torch.Tensor) -> torch.Tensor:
         """decay[n] ** exponents[i, j] where the exponent is not negative, else 0, with shape (n, i, j)."""
         powers = decay[:, None, None] ** exponents.clamp(min=0).to(decay.dtype)[None]
         return torch.where(exponents[None] >= 0, powers, torch.zeros((), dtype=decay.dtype, device=decay.device))
 
-    def __call__(self, drive):
+    def __call__(self, drive: torch.Tensor) -> torch.Tensor:
         steps, batch, width = drive.shape
         padded = functional.pad(drive, (0, 0, 0, 0, 0, self.chunks * self.chunk - steps))
         blocks = padded.view(self.chunks, self.chunk, batch, width)
@@ -70,7 +77,7 @@ class ProspectiveNetwork(torch.nn.Module):
     rho = tau_r / tau_m, d = dt / tau_m and a = 1 - d per neuron.
     """
 
-    def __init__(self, checkpoint, *, dt, steps, device):
+    def __init__(self, checkpoint: Checkpoint, *, dt: float, steps: int, device: Device) -> None:
         super().__init__()
         self.weights, self.biases = torch.nn.ParameterList(), torch.nn.ParameterList()
         self.activations, self.lookahead, self.leak, self.sums = [], [], [], []
@@ -87,7 +94,7 @@ class ProspectiveNetwork(torch.nn.Module):
             self.leak.append(leak.float().to(device))
             self.sums.append(LeakySums((1.0 - leak).float().to(device), steps))
 
-    def forward(self, inputs):
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """The output layer's prospective potentials at every step, shape (steps, batch, classes)."""
         rates = inputs
         for place, weights in enumerate(self.weights):
@@ -103,7 +110,7 @@ class ProspectiveNetwork(torch.nn.Module):
             rates = _RATES[self.activations[place]](potentials)
         raise ValueError("a network needs at least one layer")
 
-    def loss(self, inputs, labels, reduction="sum"):
+    def loss(self, inputs: torch.Tensor, labels: torch.Tensor, reduction: str = "sum") -> torch.Tensor:
         """The softmax cross-entropy over every step and sample, summed or, with `reduction="mean"`, averaged.
         `labels` has shape (batch,)."""
         potentials = self(inputs)

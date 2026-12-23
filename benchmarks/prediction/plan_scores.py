@@ -1,5 +1,7 @@
 """Score fixed FP32 forecasts, excluding network inference and candidate generation."""
 
+from __future__ import annotations
+
 from array import array
 from math import prod
 from random import Random
@@ -11,14 +13,15 @@ from elisa_learn import _cpu
 from elisa_learn.models import BeliefPlanner, Imagined
 
 
-def measure(members, caution, curiosity, steps=16, count=128, features=8, repeats=9):
+def measure(members: int, caution: float, curiosity: float, steps: int = 16, count: int = 128, features: int = 8,
+            repeats: int = 9) -> None:
     random = Random(7)
 
-    def frame(*shape):
+    def frame(*shape: object) -> memoryview[float]:
         values = array("f", (random.random() for _ in range(prod(shape))))
         return memoryview(values).cast("B").cast("f", shape)
 
-    def predictor():
+    def predictor() -> SimpleNamespace:
         forecast = Imagined(frame(steps, count, features), frame(steps, count, features),
                             frame(steps, count), frame(steps, count))
         return SimpleNamespace(imagine=lambda plans: forecast)

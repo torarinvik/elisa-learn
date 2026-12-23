@@ -1,7 +1,10 @@
 """Run benchmarks of learning: python3 -m benchmarks.learning [names] [--seeds N] [--json]."""
 
+from __future__ import annotations
+
 import argparse
 import json
+from typing import Any
 
 from . import curiosity, forgetting, rewards, seeing, sensing
 from .harness import run
@@ -10,7 +13,7 @@ BENCHMARKS = {**rewards.BENCHMARKS, **seeing.BENCHMARKS, **forgetting.BENCHMARKS
               **sensing.BENCHMARKS}
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", metavar="name", help=f"any of {', '.join(BENCHMARKS)}; all unless given")
     parser.add_argument("--seeds", type=int, default=3)
@@ -23,6 +26,7 @@ def main():
         benchmark = BENCHMARKS[name]
         rows = run(benchmark, options.seeds)
         if options.json:
+            row: dict[str, Any]
             for row in rows:
                 print(json.dumps(dict(benchmark=name, **row)))
             continue

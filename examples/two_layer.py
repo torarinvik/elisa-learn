@@ -1,4 +1,7 @@
 """Run from the checkout with python -m examples.two_layer."""
+
+from __future__ import annotations
+
 from elisa_learn import TwoLayerGLE
 
 

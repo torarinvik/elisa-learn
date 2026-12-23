@@ -22,14 +22,22 @@ the product is divided by both powers. An inversion's inverses are
 narrowed once, for every step until the next inversion. The inversion
 itself stays in single precision.
 """
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 import torch
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # The power of two an operand's largest magnitude is brought to, or just above, before it is narrowed to half
 # precision: below the largest finite half, with room for rounding.
 _NARROWED_EXPONENT = 14
 
 
-def narrowed(matrix):
+def narrowed(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """`matrix` in half precision, multiplied by a power of two that brings its largest magnitude between 2¹⁴ and
     2¹⁵, and the inverse of that power, which undoes it."""
     largest = matrix.abs().amax().clamp_min(torch.finfo(torch.float32).tiny)
@@ -39,7 +47,7 @@ def narrowed(matrix):
     return (matrix * power).half(), 1.0 / power
 
 
-def product(left, right):
+def product(left: tuple[torch.Tensor, torch.Tensor], right: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
     """`left @ right` in single precision, from two operands `narrowed` left."""
     (left_values, left_inverse), (right_values, right_inverse) = left, right
     return torch.mm(left_values, right_values, out_dtype=torch.float32) * (left_inverse * right_inverse)
@@ -48,8 +56,9 @@ def product(left, right):
 class EmpiricalFisher(torch.optim.Optimizer):
     """The library's empirical-Fisher step for a stack of dense layers, each a group of its weights and bias."""
 
-    def __init__(self, layers, *, lr=1.0, damping=0.1, decay=0.95, fold_every=4, invert_every=1, bound=None,
-                 gradient_scale=1.0, half_products=False):
+    def __init__(self, layers: Iterable[tuple[torch.Tensor, torch.Tensor]], *, lr: float = 1.0, damping: float = 0.1,
+                 decay: float = 0.95, fold_every: int = 4, invert_every: int = 1, bound: float | None = None,
+                 gradient_scale: float = 1.0, half_products: bool = False) -> None:
         """`layers` holds each layer's weights, outputs by inputs, and bias, in pairs. Each gradient is multiplied
         by `gradient_scale` before it is used, so that the gradient of a mean loss steps as that of the sum the
         library takes."""
@@ -60,7 +69,7 @@ class EmpiricalFisher(torch.optim.Optimizer):
         self.updates, self.folds = 0, 0
 
     @torch.no_grad()
-    def step(self, closure=None):
+    def step(self, closure: None = None) -> None:
         folding = self.updates % self.fold_every == 0
         self.folds += int(folding)
         inverting = folding and (self.folds - 1) % self.invert_every == 0
@@ -77,7 +86,7 @@ class EmpiricalFisher(torch.optim.Optimizer):
             bias.add_(step[:, -1], alpha=-group["lr"])
         self.updates += 1
 
-    def _fold(self, state, gradient):
+    def _fold(self, state: dict[str, Any], gradient: torch.Tensor) -> None:
         """Folds one gradient into the layer's running means of G Gᵀ and Gᵀ G."""
         if self.half_products:
             halves = narrowed(gradient)
@@ -90,7 +99,7 @@ class EmpiricalFisher(torch.optim.Optimizer):
         state["left"].mul_(self.decay).add_(left, alpha=1 - self.decay)
         state["right"].mul_(self.decay).add_(right, alpha=1 - self.decay)
 
-    def _invert(self, state):
+    def _invert(self, state: dict[str, Any]) -> None:
         """Inverts the layer's damped factors, corrected for the means' start, and keeps their common trace."""
         correction = 1 - self.decay ** self.folds
         left, right = state["left"] / correction, state["right"] / correction
@@ -101,14 +110,14 @@ class EmpiricalFisher(torch.optim.Optimizer):
         state["scale"] = scale
         state["inverses"] = [narrowed(inverse) for inverse in inverses] if self.half_products else inverses
 
-    def _step_products(self, state, gradient):
+    def _step_products(self, state: dict[str, Any], gradient: torch.Tensor) -> torch.Tensor:
         """(L + d s/n I)⁻¹ G (R + d s/m I)⁻¹, from the inverses the last inversion kept."""
         left, right = state["inverses"]
         if self.half_products:
             return product(narrowed(product(left, narrowed(gradient))), right)
         return left @ gradient @ right
 
-    def _bounded(self, step):
+    def _bounded(self, step: torch.Tensor) -> torch.Tensor:
         """The step scaled down to a root mean square of the bound, where it is larger."""
         if self.bound is None:
             return step

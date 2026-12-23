@@ -1,4 +1,7 @@
 """Run with python -m examples.multilayer after building the extension."""
+
+from __future__ import annotations
+
 from collections.abc import Sequence
 import json
 from pathlib import Path

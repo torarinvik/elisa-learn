@@ -1,5 +1,7 @@
 """Compare the speed, memory, and updates of long-context prediction trainers."""
 
+from __future__ import annotations
+
 import argparse
 from array import array
 from hashlib import sha256
@@ -10,6 +12,7 @@ import resource
 import subprocess
 import sys
 from time import perf_counter
+from typing import Any
 
 from elisa_learn import SuccessorPredictor
 
@@ -18,7 +21,7 @@ ACTIONS = 3
 FEATURES = 2
 
 
-def sequence(seed, steps, batch):
+def sequence(seed: int, steps: int, batch: int) -> tuple[memoryview[float], memoryview[int], memoryview[float]]:
     generator = Random(seed)
     observations = array("f", [0.0]) * (steps * batch * OBSERVATION_WIDTH)
     targets = array("f", [0.0]) * (steps * batch * FEATURES)
@@ -39,11 +42,12 @@ def sequence(seed, steps, batch):
             memoryview(targets).cast("B").cast("f", (steps, batch, FEATURES)))
 
 
-def measure(seed, steps, batch, width, checkpoint, repeats, *, forward=False, include_state=False):
+def measure(seed: int, steps: int, batch: int, width: int, checkpoint: int | None, repeats: int, *,
+            forward: bool = False, include_state: bool = False) -> dict[str, Any]:
     observations, actions, targets = sequence(seed, steps, batch)
     model = SuccessorPredictor(batch, OBSERVATION_WIDTH, (width,), ACTIONS, FEATURES, seed=seed,
                                dt=0.125, tau_m=max(0.125, steps * 0.008), tau_r=0.125)
-    options = {} if checkpoint is None else {"checkpoint_steps": checkpoint}
+    options: dict[str, Any] = {} if checkpoint is None else {"checkpoint_steps": checkpoint}
     if forward:
         options["temporal_credit"] = "forward"
     started = perf_counter()
@@ -68,7 +72,7 @@ def measure(seed, steps, batch, width, checkpoint, repeats, *, forward=False, in
     return record
 
 
-def compare_forward(baseline, candidate):
+def compare_forward(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, dict[str, Any]]:
     differences = {}
     reference, recorded = baseline.pop("state"), candidate.pop("state")
     if len(reference) != len(recorded):
@@ -89,7 +93,7 @@ def compare_forward(baseline, candidate):
     return differences
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=("pair", "all", "full", "checkpointed", "forward"), default="pair")
     parser.add_argument("--seed", type=int, default=73)
