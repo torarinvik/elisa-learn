@@ -233,7 +233,7 @@ class RehearsalTests(unittest.TestCase):
             for number in range(0, 100, 7):
                 kept.add(value=[float(value) for value in range(number, min(100, number + 7))])
             self.assertEqual((len(kept), kept.seen), (10, 100))
-            for value in kept._parts["value"]:
+            for value in set(kept.sample(300)["value"]):
                 counts[int(value)] += 1
         for first in range(0, 100, 10):
             self.assertAlmostEqual(sum(counts[first:first + 10]) / 4000, 0.1, delta=0.02)

@@ -5,4 +5,5 @@ library as `elisa_learn.elisa`, whose rules on ownership, buffers, errors,
 threads and compatibility hold here too.
 """
 include "./bandits.elisa"
+include "./contextual_learners.elisa"
 include "./curiosity.elisa"

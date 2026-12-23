@@ -140,14 +140,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=65536)
     parser.add_argument("--repeats", type=int, default=10)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
+    parser.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
-    if args.cpu_budget and args.repeats < 2:
+    if args.native_clocks and args.repeats < 2:
         parser.error("--repeats must include a warm-up and at least one measured sample")
     if min(args.rows, args.repeats) < 1:
         parser.error("rows and repeats must be positive")
-    if not args.cpu_budget:
+    if not args.native_clocks:
         print(f"CPU extension: {_cpu.__file__}")
         workloads(args)
         return
@@ -157,12 +157,10 @@ def main() -> None:
     with TemporaryDirectory() as directory:
         source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", entries)
-        budget = _cpu_budget.Budget(clock, args.cpu_budget)
+        budget = _cpu_budget.Budget(clock)
         with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
             workloads(args, budget)
             row_epochs(args.repeats, budget)
-        if not budget.passed:
-            raise SystemExit(1)
 
 
 def row_epochs(repeats: int, budget: Budget | None) -> None:

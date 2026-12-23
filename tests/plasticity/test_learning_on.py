@@ -113,6 +113,11 @@ class RegulatorTests(unittest.TestCase):
             self.assertEqual(native.progress.count(key), scalar.progress.count(key))
             self.assertAlmostEqual(native.observe(0.08, key), scalar.observe(0.08, key), places=12)
 
+    def test_a_lesson_moves_the_share_once(self) -> None:
+        regulator = PlasticityRegulator(low=0.1, preserve=0.0, speed=0.25)
+        self.assertEqual(regulator.observe([0.05] * 60), 0.75)
+        self.assertEqual(regulator.observe(0.05), 0.5625)
+
     def test_trajectory_rejects_bad_output_before_registering_a_context(self) -> None:
         regulator = PlasticityRegulator(low=0.1)
         values = array("f", [0, 1])
@@ -122,21 +127,19 @@ class RegulatorTests(unittest.TestCase):
         regulator.observe_into(array("f"), array("d"), "test")
         self.assertEqual(list(regulator.progress), [])
 
-    def test_delayed_plasticity_feedback_stays_with_the_original_tuner(self) -> None:
-        regulator = LearnedPlasticity()
-        original = regulator.tuner
-        first = regulator.decide("one")
-        second = regulator.decide("two", changed=True)
-        regulator.choose("three")
-        regulator.tuner = LearnedPlasticity().tuner
-        second.report(2.0)
-        regulator.report(3.0)
-        first.report(1.0)
-        self.assertEqual(sum(original.bandit.counts), 3)
-        self.assertEqual(sum(regulator.tuner.bandit.counts), 0)
-        with self.assertRaises(RuntimeError):
-            first.report(4.0)
-        with self.assertRaises(RuntimeError):
+    def test_scores_go_to_the_choices_they_belong_to(self) -> None:
+        """Each choice waits for its score while others are made. Only full steps pay."""
+        regulator = LearnedPlasticity(confidence=1.0)
+        waiting = [regulator.decide("one"), regulator.decide("two", changed=True)]
+        for _ in range(200):
+            waiting.append(regulator.decide("one"))
+            decision = waiting.pop(0)
+            decision.report(decision.settings)
+        self.assertEqual(regulator.choose("one"), 1.0)
+        regulator.report(1.0)
+        with self.assertRaisesRegex(RuntimeError, "already"):
+            decision.report(4.0)
+        with self.assertRaisesRegex(RuntimeError, "choose"):
             regulator.report(4.0)
 
     def test_what_learning_calls_for(self) -> None:

@@ -1,0 +1,106 @@
+"""
+Rewards an agent gives itself wherever it is: what `intrinsic_rewards.elisa` keeps for
+one context, for as many as there turn out to be, and how fast the others improve while
+one is practised. How the errors of its predictions go is a record of the caller's,
+which other learners may use too. A context is any number of the caller's.
+"""
+include "./contextual_progress.elisa"
+include "./intrinsic_rewards.elisa"
+
+error CuriosityError:
+    # A weight is not finite, or failures were seen already.
+    Setting
+    # A stream does not have one number for each step.
+    Shape
+
+# Its memory goes with it, so it can be moved but not copied.
+struct ContextualCuriosity:
+    memory: owned region
+    # How much each source counts.
+    weights: mutable Progress::Contributions
+    # How failures have gone in every context that was visited, and `ContextCell::Count` numbers for each.
+    failures: mutable ContextualProgress
+    visits: mutable darray[f64] @memory
+    # What each source gave last and in all.
+    latest: mutable Progress::Contributions
+    totals: mutable Progress::Contributions
+
+module ContextualCuriosities:
+    private:
+        const Nothing: Progress::Contributions = Progress::Contributions{learning: 0.0, competence: 0.0, information: 0.0, novelty: 0.0, controllability: 0.0, transfer: 0.0}
+
+        def total(parts: Progress::Contributions) -> f64:
+            parts.learning + parts.competence + parts.information + parts.novelty + parts.controllability + parts.transfer
+
+        def together(first: Progress::Contributions, second: Progress::Contributions) -> Progress::Contributions:
+            Progress::Contributions{learning: first.learning + second.learning, competence: first.competence + second.competence, information: first.information + second.information, novelty: first.novelty + second.novelty, controllability: first.controllability + second.controllability, transfer: first.transfer + second.transfer}
+
+        # The number of a context, whose visits start at zero.
+        def visited(curiosity: mutable ContextualCuriosity&, context: u64) -> usize can[Abort.Panic, Memory.Allocate]:
+            own = ContextProgress::visited(&curiosity.failures, context)
+            while curiosity.visits.count < (own + 1) * ContextCell::Count |curiosity|:
+                curiosity.visits <- curiosity.visits.push(0.0)
+            own
+
+        def context_at(curiosity: mutable ContextualCuriosity&, place: usize) -> mutable view[f64] can[Abort.Panic]:
+            curiosity.visits[place * ContextCell::Count:(place + 1) * ContextCell::Count]
+
+        # What the others gain, where that counts.
+        def transfer(curiosity: ContextualCuriosity&, progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
+            ContextProgress::made_elsewhere(progress, context) if curiosity.weights.transfer != 0.0 else 0.0
+
+        def fits(values: view[f64], steps: usize) -> bool:
+            values.len == 0 or values.len == steps
+
+        def fitting(observed: Progress::Observations, steps: usize) -> bool:
+            return false if not fits(observed.errors, steps) or not fits(observed.successes, steps) or not fits(observed.before, steps)
+            observed.after.len == observed.before.len and fits(observed.blind, steps) and (observed.blind.len == 0 or observed.errors.len == steps)
+
+        def at(values: view[f64], step: usize) -> f64 can[Abort.Panic]:
+            values[step] if values.len > 0 else 0.0 / 0.0
+
+        def found_at(observed: Progress::Observations, step: usize) -> Discovery can[Abort.Panic]:
+            Discovery{error_seen: at(observed.errors, step), success: at(observed.successes, step), before: at(observed.before, step), after: at(observed.after, step), blind_error: at(observed.blind, step), transfer: 0.0}
+
+    public:
+        # Nothing seen anywhere yet. FAILURES, which is empty too, will follow how the failures of each context go.
+        def begin(weights: Progress::Contributions, failures: ContextualProgress) -> ContextualCuriosity error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
+            raise CuriosityError.Setting if total(weights) - total(weights) != 0.0 or ContextProgress::count(&failures) != 0
+            region memory(4096)
+            visits: mutable darray[f64] @memory = []
+            ContextualCuriosity{memory: move memory, weights: weights, failures: move failures, visits: move visits, latest: Nothing, totals: Nothing}
+
+        """
+        The reward for what was just done in a context. FOUND says what was seen there, and
+        what is not a number was not seen; its `transfer` is worked out here instead, from
+        how fast the errors fall in the other contexts of PROGRESS, which takes in this one's.
+        """
+        def reward(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, found: Discovery) -> f64 can[Abort.Panic, Memory.Allocate]:
+            earned: Progress::Contributions = |curiosity, progress|
+                own = visited(curiosity, context)
+                if found.error_seen == found.error_seen:
+                    _ = ContextProgress::visited(progress, context)
+                step = Discovery{..found, transfer: transfer(curiosity, progress, context)}
+                fresh: mutable f64[Progress::SIZE] = []
+                get IntrinsicRewards::once(ContextProgress::tracker_or(progress, context, fresh[:]), ContextProgress::tracker(&curiosity.failures, own), context_at(curiosity, own), step, curiosity.weights) else return 0.0
+            curiosity.latest <- earned
+            curiosity.totals <- together(curiosity.totals, earned)
+            total(earned)
+
+        """
+        The rewards for many steps in a row in one context. A stream of OBSERVED has a number
+        for each step, or none where nothing of the kind was seen. Refused streams change nothing.
+        """
+        def run(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, observed: Progress::Observations, rewards: mutable view[f64]) -> void error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
+            raise CuriosityError.Shape if not fitting(observed, rewards.len)
+            for step in 0..<rewards.len |curiosity, progress, rewards|:
+                rewards[step] <- reward(curiosity, progress, context, found_at(observed, step))
+
+        # How many contexts were visited.
+        def contexts(curiosity: ContextualCuriosity&) -> usize:
+            ContextProgress::count(&curiosity.failures)
+
+        # How often a context was visited.
+        def visits(curiosity: ContextualCuriosity&, context: u64) -> u64 can[Abort.Panic]:
+            own: usize = get ContextProgress::place(&curiosity.failures, context) else return 0
+            curiosity.visits[own * ContextCell::Count + ContextCell::Visits].u64()

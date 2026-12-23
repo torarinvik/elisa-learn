@@ -254,14 +254,30 @@ static void judged(World world) {
     double *state = calloc(2 * cells, sizeof *state), *random = calloc(2 * 627, sizeof *random), scores[2][PLANS];
     uint32_t choices[SEEN];
     float means[SEEN], variances[SEEN], rewards[SEEN], over[SEEN];
+    uint32_t lead[2 * AHEAD], best[AHEAD];
+    double looks[2], score;
+    float expected[2][MODELS * AHEAD] = {{0}, {0}}, unsure[AHEAD], reward[AHEAD], ending[AHEAD], alone[AHEAD];
     REQUIRE(state != NULL && random != NULL);
     for (int search_of = 0; search_of < 2; ++search_of)
         REQUIRE(elisa_learn_plans_seed(random + search_of * 627, 627, 4) == 0 &&
                 elisa_learn_plans_begin(state + search_of * cells, cells, &search) == 0);
 #define PLAN(worlds, search_of, judge) elisa_learn_worlds_plan(worlds, MODELS, trust, MODELS, state + (search_of) * cells, cells, \
-        random + (search_of) * 627, 627, 3, &worth, judge)
+        random + (search_of) * 627, 627, 3, &worth, judge, lead + (search_of) * AHEAD, AHEAD, NOTHING, looks + (search_of), 1, \
+        expected[search_of], MODELS * AHEAD)
     REQUIRE(PLAN(known, 0, NULL) == 0 && PLAN(told, 1, &judge) == 0 && caller.foreseen == 3 && caller.valued == 0);
     REQUIRE(memcmp(state, state + cells, cells * sizeof *state) == 0 && memcmp(random, random + 627, 627 * sizeof *random) == 0);
+    /* What the search says of its best plan is what asking for the plan, and then the model, says. A caller's own model is left out. */
+    REQUIRE(elisa_learn_plans_best(state, cells, best, AHEAD, NOTHING, &score, 1) == 0 && score == looks[0] && score == looks[1]);
+    REQUIRE(memcmp(best, lead, sizeof best) == 0 && memcmp(best, lead + AHEAD, sizeof best) == 0);
+    REQUIRE(elisa_learn_world_imagine(WHOLE(world), &rule, 1, best, AHEAD, NOTHING, alone, AHEAD, unsure, AHEAD, reward, AHEAD, ending,
+                                      AHEAD) == 0);
+    REQUIRE(memcmp(alone, expected[0], sizeof alone) == 0 && memcmp(alone, expected[0] + AHEAD, sizeof alone) == 0);
+    REQUIRE(memcmp(alone, expected[1], sizeof alone) == 0);
+    for (int step = 0; step < AHEAD; ++step) REQUIRE(expected[1][AHEAD + step] == 0);
+    REQUIRE(elisa_learn_worlds_plan(known, MODELS, trust, MODELS, state, cells, random, 627, 0, &worth, NULL, lead, AHEAD, NOTHING, looks, 1,
+                                    expected[0], AHEAD) == SHAPE);
+    REQUIRE(elisa_learn_worlds_plan(known, MODELS, trust, MODELS, state, cells, random, 627, 0, &worth, NULL, NOTHING, NOTHING, NOTHING,
+                                    NOTHING) == 0);
     /* Nobody answers for the second model, and then the caller gives up in the second round. */
     REQUIRE(PLAN(told, 0, NULL) == GIVEN_UP);
     caller.patience = 4;

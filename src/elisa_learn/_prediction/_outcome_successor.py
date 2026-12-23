@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Iterable
-from itertools import accumulate, zip_longest
-from math import isfinite
+from ctypes import Structure, addressof, byref, c_char, c_uint64, c_void_p
+from itertools import chain, zip_longest
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, SupportsIndex, Union
 
 from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay, keep_replay
 from .._layers import _cpu_backend
+from .._library_binding import explained
+from .._library_calls import lend, quick
 from .._planning._contingent import ObservationOutcome
 from ._successor import SuccessorPredictor
 
@@ -20,6 +22,9 @@ if TYPE_CHECKING:
     Rows = Iterable[Iterable[Union[SupportsIndex, None]]]
     EventRows = Iterable[Iterable[Union["SuccessorEvent", None]]]
 
+# What the library answers where an action leads to nothing or to one event twice, and where a number is not finite.
+_OFFER, _NONFINITE, _UNKNOWN = 11, 2, 24
+_INFINITE: Final = "events require finite observations and rewards"
 # Stands for an action or event of a row that is shorter than the other.
 _MISSING: Final[Any] = object()
 
@@ -63,15 +68,69 @@ class OutcomeReplay(NamedTuple):
 
 def _event(value: SuccessorEvent) -> SuccessorEvent:
     observation = tuple(map(float, value.observation))
-    reward = float(value.reward)
-    if not isfinite(reward) or not all(map(isfinite, observation)):
-        raise ValueError("events require finite observations and rewards")
     # Keep identity only for fully normalized immutable schema values.
     if (type(value) is SuccessorEvent and type(value.observation) is tuple
             and all(type(x) is float for x in value.observation)
             and type(value.reward) is float and type(value.terminal) is bool):
         return value
-    return SuccessorEvent(observation, reward, bool(value.terminal))
+    return SuccessorEvent(observation, float(value.reward), bool(value.terminal))
+
+
+class _Events(Structure):
+    """`ElisaLearnEvents`."""
+
+    _fields_ = [("observations", c_void_p), ("observation_length", c_uint64), ("widths", c_void_p), ("rewards", c_void_p),
+                ("terminals", c_void_p), ("count", c_uint64)]
+
+
+class _EventRows:
+    """Events packed one after another, as the library takes them."""
+
+    def __init__(self, events: Iterable[SuccessorEvent] = ()) -> None:
+        self._observations, self._widths = array("d"), array("Q")
+        self._rewards, self._terminals = array("d"), array("I")
+        for event in events:
+            self.add(*event)
+
+    def add(self, observation: Iterable[float], reward: float = 0.0, terminal: bool = False) -> None:
+        before = len(self._observations)
+        self._observations.extend(observation)
+        self._widths.append(len(self._observations) - before)
+        self._rewards.append(reward)
+        self._terminals.append(bool(terminal))
+
+    def lent(self) -> _Events:
+        """The rows where they lie, for one call."""
+        seen, *others = (addressof(c_char.from_buffer(part)) if part else None
+                         for part in (self._observations, self._widths, self._rewards, self._terminals))
+        return _Events(seen, len(self._observations), *others, len(self._widths))
+
+
+class _Schema:
+    """What each action can lead to, as the library numbers it."""
+
+    def __init__(self, events: tuple[tuple[SuccessorEvent, ...], ...]) -> None:
+        self._events, self._offered = _EventRows(chain.from_iterable(events)), array("Q", map(len, events))
+        count, distinct = sum(self._offered), array("Q", (0,))
+        self.offsets = array("Q", bytes(8 * (len(events) + 1)))
+        # Each action's events: by number from 0 as they were offered, and from 1 in ascending order.
+        self.columns, self.allowed = array("I", bytes(4 * count)), array("I", bytes(4 * count))
+        status = quick("outcomes_index")(byref(self._events.lent()), *lend(self._offered), *lend(self.offsets),
+                                         *lend(self.columns), *lend(self.allowed), *lend(distinct))
+        if status:
+            raise ValueError({_OFFER: "supply a nonempty set of distinct events for every action",
+                              _NONFINITE: _INFINITE}.get(status) or explained(status))
+        self.distinct = distinct[0]
+
+    def codes(self, executed: array[int], happened: _EventRows) -> array[int]:
+        """The code of what followed each action, which are counted from 1 and 0 where there was none."""
+        found = array("I", bytes(4 * len(executed)))
+        status = quick("outcomes_encode")(byref(self._events.lent()), *lend(self._offered), *lend(executed),
+                                          byref(happened.lent()), *lend(found))
+        if status:
+            raise ValueError({_UNKNOWN: "observed event is outside the action's event schema",
+                              _NONFINITE: _INFINITE}.get(status) or explained(status))
+        return found
 
 
 class OutcomeSuccessor:
@@ -84,21 +143,18 @@ class OutcomeSuccessor:
 
     def __init__(self, predictor: SuccessorPredictor, action_events: Iterable[Iterable[SuccessorEvent]]) -> None:
         events = tuple(tuple(map(_event, offered)) for offered in action_events)
-        if len(events) != predictor._actions or any(not offered or len(set(offered)) != len(offered) for offered in events):
+        schema = _Schema(events)
+        if len(events) != predictor._actions:
             raise ValueError("supply a nonempty set of distinct events for every action")
-        catalog = tuple(dict.fromkeys(event for offered in events for event in offered))
-        if len(catalog) != predictor._feature_width:
+        if schema.distinct != predictor._feature_width:
             raise ValueError("the predictor feature width must equal the number of distinct events")
-        positions = {event: position for position, event in enumerate(catalog)}
         self._predictor = predictor
         self._events = events
-        self._columns = tuple(tuple(positions[event] for event in offered) for offered in events)
-        self._packed_columns = tuple(array("I", offered) for offered in self._columns)
-        self._offsets = array("Q", accumulate(map(len, self._columns), initial=0))
-        self._allowed = array("I", (column + 1 for offered in self._columns for column in sorted(offered)))
+        self._schema, self._offsets, self._allowed = schema, schema.offsets, schema.allowed
+        self._packed_columns = tuple(schema.columns[first:end] for first, end in zip(schema.offsets, schema.offsets[1:]))
         # Match the sorted code order in _allowed, retaining each action's own objects.
-        self._offered = tuple(event for offered in events for event in sorted(offered, key=positions.__getitem__))
-        self._codes = {event: position + 1 for event, position in positions.items()}
+        self._offered = tuple(offered[place] for offered, columns in zip(events, self._packed_columns)
+                              for place in sorted(range(len(offered)), key=columns.__getitem__))
 
     @classmethod
     def from_widths(cls, batch: SupportsIndex, observation_width: SupportsIndex, hidden_widths: Iterable[SupportsIndex],
@@ -107,7 +163,7 @@ class OutcomeSuccessor:
                     action_descriptors: Iterable[Iterable[float]] | None = None) -> OutcomeSuccessor:
         """Build a predictor with one feature for each distinct event."""
         events = tuple(tuple(map(_event, offered)) for offered in action_events)
-        count = len({event for offered in events for event in offered})
+        count = _Schema(events).distinct
         predictor = SuccessorPredictor(batch, observation_width, hidden_widths, len(events), count,
                                        dt=dt, tau_m=tau_m, tau_r=tau_r, device=device, seed=index(seed),
                                        action_descriptors=action_descriptors)
@@ -226,7 +282,7 @@ class OutcomeSuccessor:
         scores = array("d", forecast)
         columns = self._packed_columns[action]
         chances = array("d", bytes(8 * len(columns)))
-        if len(scores) != len(self._codes) or _cpu_backend().successor_chances(scores, columns, chances):
+        if len(scores) != self._schema.distinct or _cpu_backend().successor_chances(scores, columns, chances):
             raise ValueError("forecast must supply one finite score per distinct event")
         return tuple(ObservationOutcome(event.observation, mass, event.reward, event.terminal)
                      for event, mass in zip(self._events[action], chances) if mass > 0.0)
@@ -272,8 +328,7 @@ class OutcomeSuccessor:
         if known is not None:
             return known
 
-        executed, targets = array("I"), array("I")
-        codes = self._codes
+        executed, happened = array("I"), _EventRows()
         choices = len(self._events)
         given: tuple[Any, Any] = actions, events
         for action_row, event_row in zip_longest(*given):
@@ -293,25 +348,17 @@ class OutcomeSuccessor:
                     if event is not None:
                         raise ValueError("an event requires an executed action")
                     executed.append(0)
-                    targets.append(0)
+                    happened.add(())
                     continue
                 selected = index(action)
                 if not 0 <= selected < choices:
                     raise ValueError("action is outside the event schema")
                 if event is None:
                     raise ValueError("an executed action requires an event")
-                try:
-                    code = codes[event]
-                except (KeyError, TypeError):
-                    code = codes.get(_event(event))
-                    if code is None:
-                        raise ValueError("observed event is outside the action's event schema") from None
-                targets.append(code)
+                happened.add(*(event if isinstance(event, tuple) else (event.observation, event.reward, event.terminal)))
                 executed.append(selected + 1)
             size = len(executed) - start
             rows = size if rows is None else rows
             if rows < 1 or size != rows:
                 raise ValueError("actions and events must align with the batch or history shape")
-        if executed:
-            self._validate(executed, targets)
-        return executed, targets, rows  # type: ignore[return-value]  # None for no rows at all, which its callers refuse
+        return executed, self._schema.codes(executed, happened), rows  # type: ignore[return-value]  # None for no rows at all, which its callers refuse

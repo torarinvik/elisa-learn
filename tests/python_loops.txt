@@ -40,7 +40,7 @@
 9 88 src/elisa_learn/_population_fit.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py
 4 61 src/elisa_learn/_prediction/_indexed_training.py
-20 81 src/elisa_learn/_prediction/_outcome_successor.py
+11 74 src/elisa_learn/_prediction/_outcome_successor.py
 15 64 src/elisa_learn/_prediction/_successor.py
 7 40 src/elisa_learn/_prediction/_successor_adaptation.py
 5 29 src/elisa_learn/_quickstart/delayed_reward.py
@@ -64,7 +64,7 @@
 7 17 src/elisa_learn/experts/_routes.py
 12 67 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
-6 66 src/elisa_learn/exploration/_curiosity.py
+6 24 src/elisa_learn/exploration/_curiosity.py
 3 9 src/elisa_learn/exploration/_horizons.py
 7 16 src/elisa_learn/exploration/_information.py
 11 28 src/elisa_learn/hierarchy/_predictive_coding.py
@@ -88,5 +88,4 @@
 1 2 src/elisa_learn/plasticity/_feature_gates.py
 2 10 src/elisa_learn/plasticity/_importance.py
 4 34 src/elisa_learn/plasticity/_neurons.py
-2 11 src/elisa_learn/plasticity/_regulator.py
-5 25 src/elisa_learn/plasticity/_rehearsal.py
+5 19 src/elisa_learn/plasticity/_rehearsal.py

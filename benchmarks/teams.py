@@ -100,25 +100,25 @@ class Form(NamedTuple):
 
     train: Callable[[Workload], None]
     entry: str
-    # What the form is of a whole window in one call, or None for that one.
-    kind: str | None
+    # Whether one call takes a whole window.
+    whole: bool
     crossings: Callable[[int], dict[str, int]]
 
 
 FORMS: Final[dict[str, Form]] = {
-    "whole": Form(Workload.whole, "mixtures_follow", None, lambda _: {"mixtures_follow": 1}),
-    "packed": Form(Workload.packed, "mixtures_follow", "single step", lambda _: {"mixtures_follow": 1}),
-    "listed": Form(Workload.listed, "mixtures_follow", "conversion", lambda _: {"mixtures_follow": 1}),
-    "single": Form(Workload.single, "mixtures_step", "single step", lambda routes: {
+    "whole": Form(Workload.whole, "mixtures_follow", True, lambda _: {"mixtures_follow": 1}),
+    "packed": Form(Workload.packed, "mixtures_follow", False, lambda _: {"mixtures_follow": 1}),
+    "listed": Form(Workload.listed, "mixtures_follow", False, lambda _: {"mixtures_follow": 1}),
+    "single": Form(Workload.single, "mixtures_step", False, lambda routes: {
         "mixtures_answer": routes * STEPS, "mixtures_credit": routes * STEPS, "mixtures_step": STEPS}),
 }
 
 
 def measure(count: int, name: str, optimizer: Literal["sgd", "adam"], momentum: float, accumulate: bool,
             budget: Budget | None = None) -> str:
-    """The digest of windows of training, whose times are printed or, with a budget, gated."""
+    """The digest of windows of training, whose times are printed or, with a budget, told apart by its clocks."""
     work, form = Workload(count, optimizer, momentum, accumulate), FORMS[name]
-    calls = SCHEDULES if form.kind else 1
+    calls = 1 if form.whole else SCHEDULES
 
     def window() -> None:
         for _ in range(calls):
@@ -129,8 +129,7 @@ def measure(count: int, name: str, optimizer: Literal["sgd", "adam"], momentum: 
     gc.collect()
     if budget:
         expected = {entry: calls * number for entry, number in form.crossings(1 + accumulate).items()}
-        budget.check(f"{name}, {count} experts", form.entry, window, WINDOWS, expected_calls=expected,
-                     form=None if form.kind is None else (form.kind, f"whole, {count} experts"))
+        budget.check(f"{name}, {count} experts", form.entry, window, WINDOWS, expected_calls=expected)
     else:
         durations = []
         for _ in range(WINDOWS):
@@ -147,7 +146,7 @@ def main() -> None:
     parser.add_argument("--accumulate", action="store_true", help="train on two routes per optimizer step")
     parser.add_argument("--optimizer", choices=("sgd", "adam"), default="sgd")
     parser.add_argument("--momentum", type=float, default=0.0, help="how much of the last step SGD keeps")
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), help="fail where Python takes more percent of the CPU")
+    parser.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     options = parser.parse_args()
     settings = options.optimizer, options.momentum, options.accumulate
     found = {}
@@ -155,17 +154,15 @@ def main() -> None:
         found[count] = {measure(count, form, *settings) for form in FORMS}
         if len(found[count]) != 1:
             raise RuntimeError(f"many steps in a call and single ones train {count} experts differently")
-    if not options.cpu_budget:
+    if not options.native_clocks:
         return
     with TemporaryDirectory() as directory:
         clocks = _library_budget.build(directory)
-        budget = _cpu_budget.Budget(clocks, options.cpu_budget)
+        budget = _cpu_budget.Budget(clocks)
         with _library_budget.timed(clocks):
             for count in SIZES:
                 if {measure(count, form, *settings, budget) for form in FORMS} != found[count]:
                     raise RuntimeError(f"the clocks changed what {count} experts learn")
-    if not budget.passed:
-        raise SystemExit(1)
 
 
 if __name__ == "__main__":

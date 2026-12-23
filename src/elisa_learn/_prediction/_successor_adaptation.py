@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex
 
 from .. import _library_binding
 from .._layers import _cpu_backend
+from .._live import LiveValues
 from .._library_calls import lend, lend_indices, lend_rows, quick
 from ._successor import _action_coefficients
 
@@ -72,6 +73,11 @@ def _indices(actions: Iterable[SupportsIndex]) -> array[int]:
         return array("Q", actions)  # type: ignore[arg-type]  # an array takes what has an index
     except OverflowError as error:
         raise ValueError("action index is outside the adapter's catalog") from error
+
+
+def _single(rates: object) -> bool:
+    """Whether a slice copies these into an array of single precision, as those of arrays and of live values do."""
+    return isinstance(rates, (array, LiveValues)) and rates.typecode == "f"
 
 
 class _Correction:
@@ -241,7 +247,7 @@ class SuccessorAdapter:
         """Read the most recent real observation without advancing the network."""
         activity, readout = self._predictor._network._layers[-2:]
         hidden, rates = activity.rates, readout.rates
-        if type(hidden) is not array or type(rates) is not array or not hidden.typecode == rates.typecode == "f":
+        if not (_single(hidden) and _single(rates)):
             return self._capture(hidden, rates)
         hidden, rates = hidden[:], rates[:]
         # Derive the tuples and the library's arrays from the same copies.
@@ -257,7 +263,7 @@ class SuccessorAdapter:
         """Copies of the last two layers' rates."""
         activity, readout = self._predictor._network._layers[-2:]
         hidden, rates = activity.rates, readout.rates
-        if type(hidden) is array and type(rates) is array and hidden.typecode == rates.typecode == "f":
+        if _single(hidden) and _single(rates):
             return hidden[:], rates[:]
         return array("d", hidden), array("d", rates)
 

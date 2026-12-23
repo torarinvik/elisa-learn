@@ -1,0 +1,219 @@
+"""A trainer that takes signals: against practice by blocks, against slopes that are measured, and out of turn."""
+include "../../src/dense.elisa"
+include "../../src/credit/block_practice.elisa"
+include "../../src/credit/signal_trainer.elisa"
+include "../../src/networks/owned_network.elisa"
+
+module SignalTrainerTests:
+    private:
+        const Rows: usize = 3
+        const Inputs: usize = 2
+        const Steps: usize = 4
+
+        def made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 2}]
+            try DenseNetworks::made(Rows, Inputs, layers[:], Descent.Plain, 7)
+
+        # One that remembers, and one whose rows stand alone.
+        def rule(remembers: bool) -> NetworkRule:
+            alone = DenseNetworks::rule_for_rows(0.5, Descent.Plain)
+            NetworkRule{..alone, dt: 0.2, tau_m: 0.6, tau_r: 0.4} if remembers else alone
+
+        def wave(count: usize, pace: f32) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [0.25 * ((place * 7 % 11).f32() - 5.0) * pace for place in 0..<count]
+
+        def shown(inputs: view[f32]) -> SignalBlock can[Abort.Panic]:
+            SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true}
+
+        def near(left: view[f32], right: view[f32], margin: f64) -> bool can[Abort.Panic]:
+            left.len == right.len and not any place, value in left.enumerate() where fabs(value.f64() - right[place].f64()) > margin
+
+        # What the answers to INPUTS are worth by SIGNALS, from rest.
+        def worth(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32], signals: view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(trainer, network, shown(inputs))
+            for place, answer in SignalTrainers::answers(trainer, network).enumerate() |sum: f64 = 0.0| -> sum:
+                sum <- sum + answer.f64() * signals[place].f64()
+
+        def exact(network: DenseNetwork, remembers: bool) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            nothing: darray[f32] = []
+            try SignalTrainers::begin(network, rule(remembers), nothing[:])
+
+        def nudged(values: view[f32], place: usize, change: f32) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [value + change if index == place else value for index, value in values.enumerate()]
+
+        # What signals ask of the inputs is how the worth changes with each of them.
+        def inputs_agree(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer = try exact(network, true)
+            inputs = wave(Steps * Rows * Inputs, 1.0)
+            signals = wave(Steps * Rows * 2, 0.5)
+            asked: mutable darray[f32] = [0.0 for _ in inputs]
+            _ = try worth(&trainer, network, inputs[:], signals[:])
+            try SignalTrainers::backward(&trainer, network, signals[:], asked[:])
+            for place, slope in asked.enumerate() |trainer| -> true:
+                measured = |trainer|
+                    above = nudged(inputs[:], place, 0.01)
+                    below = nudged(inputs[:], place, -0.01)
+                    ((try worth(&trainer, network, above[:], signals[:])) - (try worth(&trainer, network, below[:], signals[:]))) / 0.02
+                return false if fabs(measured - slope.f64()) > 2e-3
+
+        # Run a block from rest, and add what the signals ask to the gradients.
+        def sent_back(trainer: mutable SignalTrainer, network: DenseNetwork, block: SignalBlock, signals: view[f32]) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(&trainer, network, block)
+            _ = |trainer|
+                nowhere: mutable darray[f32] = []
+                try SignalTrainers::backward(&trainer, network, signals, nowhere[:])
+            trainer
+
+        # How the worth changes with one of the network's cells, which is left as it was.
+        def cell_slope(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32], signals: view[f32], cell: usize) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            before = network.cells[cell]
+            network.cells[cell] <- before + 0.01
+            above = try worth(trainer, network, inputs, signals)
+            network.cells[cell] <- before - 0.01
+            below = try worth(trainer, network, inputs, signals)
+            network.cells[cell] <- before
+            (above - below) / 0.02
+
+        # And so are the gradients with each weight and bias, one layer's weights and then its biases after another's.
+        def gradients_agree(network: DenseNetwork) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer = try exact(network, true)
+            inputs = wave(Steps * Rows * Inputs, 1.0)
+            signals = wave(Steps * Rows * 2, 0.5)
+            trainer <- try sent_back(trainer, network, shown(inputs[:]), signals[:])
+            for layer in 0..<2 |trainer, first: usize = 0| -> first == trainer.gradients.count:
+                weights = try DenseNetworks::place(network.counts, layer, NetworkPart::Weights)
+                bias = try DenseNetworks::place(network.counts, layer, NetworkPart::Bias)
+                for place in 0..<weights.count + bias.count |trainer|:
+                    cell = weights.first + place if place < weights.count else bias.first + place - weights.count
+                    return false if fabs((try cell_slope(&trainer, network, inputs[:], signals[:], cell)) - trainer.gradients[first + place].f64()) > 5e-3
+                first <- first + weights.count + bias.count
+
+        # Three rounds of two blocks, with signals of target less rate.
+        def taught_by_hand(network: DenseNetwork, inputs: view[f32], targets: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            for turn in 0..<6 |trainer: SignalTrainer = try exact(network, true), size: usize = Steps / 2 * Rows * 2|:
+                signals: darray[f32] = |trainer|
+                    first = turn % 2 * size
+                    try SignalTrainers::forward(&trainer, network, shown(inputs[first:first + size]))
+                    [targets[first + place] - answer for place, answer in SignalTrainers::answers(&trainer, network).enumerate()]
+                try SignalTrainers::learn(&trainer, network, signals[:], 0.05)
+
+        # The same rounds by squared errors, in one call.
+        def taught_by_practice(network: DenseNetwork, inputs: view[f32], targets: view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            practice =
+                goal = DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: inputs[0:0], floor: 0.0, even: 0.0, parts: 1, any_right: false}
+                settings =
+                    remembering = rule(true)
+                    NetworkRule{..remembering, eta: 0.05}
+                timing = DenseLayer::BlockTiming{batch: Rows, steps: Steps / 2, dt: settings.dt.f32(), tau_m: settings.tau_m.f32(), tau_r: settings.tau_r.f32(), elapsed: inputs[0:0], gates: inputs[0:0], threads: 1, fresh: true}
+                nobody: u32[1] = [0]
+                DenseLayer::BlockPractice{goal: goal, pace: DenseNetworks::lent_pace(network, settings), timing: timing, decays: inputs[0:0], partners: nobody[0:0]}
+            own = DenseNetworks::lent(network)
+            losses: mutable f64[3] = []
+            can Cancellation with Uncancelled():
+                return DenseLayer::practise_blocks_until(TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}, practice, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses[:], 0, 0.0) is not null
+
+        # Both teach the same to the last bit.
+        def practice_agrees(network: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            taught =
+                inputs = wave(Steps * Rows * Inputs, 1.0)
+                targets = wave(Steps * Rows * 2, 0.3)
+                try taught_by_hand(network, inputs[:], targets[:])
+                taught_by_practice(twin, inputs[:], targets[:])
+            taught and network.counts[2] == twin.counts[2] and near(network.cells, twin.cells, 0.0)
+
+        # A block of twice as many rows as the batch teaches the mean of what its halves teach.
+        def rows_average(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer = try exact(network, false)
+            apart: mutable SignalTrainer = try exact(network, false)
+            _ = |trainer, apart|
+                inputs = wave(2 * Rows * Inputs, 1.0)
+                signals = wave(2 * Rows * 2, 0.5)
+                trainer <- try sent_back(trainer, network, SignalBlock{inputs: inputs[:], rows: 2 * Rows, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true}, signals[:])
+                for half in 0..<2 |apart|:
+                    apart <- try sent_back(apart, network, shown(inputs[half * Rows * Inputs:(half + 1) * Rows * Inputs]), signals[half * Rows * 2:(half + 1) * Rows * 2])
+            mean: darray[f32] = [0.5 * gradient for gradient in apart.gradients]
+            apart.added == 2 and near(trainer.gradients[:], mean[:], 1e-6)
+
+        # Where one step is all there is, traces have nothing to forget and give exact credit.
+        def traces_agree(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            whole: mutable SignalTrainer = try exact(network, false)
+            traced: mutable SignalTrainer =
+                shares: f32[1] = [0.5]
+                try SignalTrainers::begin(network, rule(false), shares[:])
+            _ = |whole, traced|
+                inputs = wave(Rows * Inputs, 1.0)
+                signals = wave(Rows * 2, 0.5)
+                whole <- try sent_back(whole, network, shown(inputs[:]), signals[:])
+                traced <- try sent_back(traced, network, shown(inputs[:]), signals[:])
+            traced.asked.count == Rows * 6 and near(whole.gradients[:], traced.gradients[:], 1e-6)
+
+        def step_refused(trainer: mutable SignalTrainer&, network: DenseNetwork, eta: f64, wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch SignalTrainers::step(trainer, network, eta):
+                _: false
+                error reason: reason == wanted
+
+        def forward_refused(trainer: mutable SignalTrainer&, network: DenseNetwork, block: SignalBlock, wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch SignalTrainers::forward(trainer, network, block):
+                _: false
+                error reason: reason == wanted
+
+        def backward_refused(trainer: mutable SignalTrainer&, network: DenseNetwork, signals: view[f32], wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
+            nowhere: mutable darray[f32] = []
+            catch SignalTrainers::backward(trainer, network, signals, nowhere[:]):
+                _: false
+                error reason: reason == wanted
+
+        # Blocks that do not fit are refused, and the network stays as it was.
+        def refuses_blocks(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            before = network.cells.clone()
+            refused =
+                trainer: mutable SignalTrainer = try exact(network, true)
+                inputs = wave(Steps * Rows * Inputs, 1.0)
+                block = shown(inputs[:])
+                return false if not forward_refused(&trainer, network, shown(inputs[1:]), SignalError.Shape) or not forward_refused(&trainer, network, shown(inputs[0:0]), SignalError.Shape)
+                return false if not forward_refused(&trainer, network, SignalBlock{..block, elapsed: inputs[0:1]}, SignalError.Shape)
+                forward_refused(&trainer, network, SignalBlock{..block, elapsed: inputs[0:Steps]}, SignalError.Setting)
+            refused and near(before[:], network.cells, 0.0)
+
+        # So are calls out of turn.
+        def refuses_turns(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer = try exact(network, true)
+            _ = |trainer|
+                inputs = wave(Steps * Rows * Inputs, 1.0)
+                return false if not step_refused(&trainer, network, 0.1, SignalError.Unrun) or not backward_refused(&trainer, network, inputs[:], SignalError.Unrun)
+                try SignalTrainers::forward(&trainer, network, shown(inputs[:]))
+                return false if not step_refused(&trainer, network, 0.1, SignalError.Unrun) or not backward_refused(&trainer, network, inputs[1:], SignalError.Shape)
+            _ = |trainer|
+                signals = SignalTrainers::answers(&trainer, network).clone()
+                try SignalTrainers::learn(&trainer, network, signals[:], 0.1)
+            step_refused(&trainer, network, 0.1, SignalError.Unrun)
+
+        def held(number: i32, own: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+            match number:
+                1: try inputs_agree(own)
+                2: try gradients_agree(own)
+                3: try practice_agrees(own, twin)
+                4: try rows_average(own)
+                5: try traces_agree(own)
+                6: try refuses_blocks(own)
+                _: try refuses_turns(own)
+
+        def tried(number: i32) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made()
+            twin: mutable OwnedNetwork = try made()
+            try held(number, DenseNetworks::views(&own), DenseNetworks::views(&twin))
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
+            for number in 1..<8:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    SignalTrainerTests::run()

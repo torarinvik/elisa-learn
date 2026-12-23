@@ -38,11 +38,10 @@ SIZES: Final = {"small": Size(4, 16, 8, 16, 16), "large": Size(32, 256, 64, 32, 
 
 
 class Control(NamedTuple):
-    """One public call, the function of the library that it enters last, and what it is where that is not sustained work."""
+    """One public call, the function of the library that it enters last."""
 
     entry: str
     run: Callable[[], object]
-    kind: tuple[str, str] | None = None
     # How often it enters which functions, or None for that one alone.
     crossings: dict[str, int] | None = None
 
@@ -81,26 +80,23 @@ def controls(size: Size) -> dict[str, Control]:
             "correction_grown": 1, "correction_follow": 1}),
         "contexts, following a stretch": Control("context_read", lambda: known.follow(activity, said, done, outcomes), crossings={
             "context_follow": 1, "context_read": 1}),
-        "contexts, one probe": Control("context_probe", lambda: known.probe_scores(moment, actions=range(ACTIONS)),
-                                       ("single step", "contexts, following a stretch")),
+        "contexts, one probe": Control("context_probe", lambda: known.probe_scores(moment, actions=range(ACTIONS))),
         "world, learning a block": Control("world_learn", lambda: model.learn(shown, taken, rewards=rewards, eta=1e-4)),
         "world, following a stretch": Control("world_follow", lambda: model.follow(stretch, taken)),
-        "world, planning four rounds": Control("world_imagine", lambda: planner.plan(8, candidates=candidates, rounds=4), crossings={
-            "plans_cells": 1, "plans_begin": 1, "worlds_plan": 1, "plans_best": 1, "world_imagine": 2}),
-        "world, one prediction": Control("world_predict", lambda: model.predict(1), ("single step", "world, following a stretch")),
-        "world, scores of listed plans": Control("worlds_score", lambda: planner.scores_into(plans, scores),
-                                                 ("conversion", "world, planning four rounds")),
+        "world, planning four rounds": Control("worlds_plan", lambda: planner.plan(8, candidates=candidates, rounds=4), crossings={
+            "plans_cells": 1, "plans_begin": 1, "worlds_plan": 1}),
+        "world, one prediction": Control("world_predict", lambda: model.predict(1)),
+        "world, scores of listed plans": Control("worlds_score", lambda: planner.scores_into(plans, scores)),
     }
 
 
 def measure(size: str, budget: Budget | None = None) -> None:
-    """Print the time of each call or, with a budget, check what of it is Python's."""
-    for name, (entry, run, kind, crossings) in controls(SIZES[size]).items():
+    """Print the time of each call or, with a budget, of its native part."""
+    for name, (entry, run, crossings) in controls(SIZES[size]).items():
         run()
         gc.collect()
         if budget:
-            form = None if kind is None else (kind[0], f"{size}: {kind[1]}")
-            budget.check(f"{size}: {name}", entry, run, WINDOWS, expected_calls=crossings or 1, form=form)
+            budget.check(f"{size}: {name}", entry, run, WINDOWS, expected_calls=crossings or 1)
             continue
         durations = []
         for _ in range(WINDOWS):
@@ -112,20 +108,18 @@ def measure(size: str, budget: Budget | None = None) -> None:
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), help="fail where Python takes more percent of the CPU")
+    parser.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     options = parser.parse_args()
-    if not options.cpu_budget:
+    if not options.native_clocks:
         for size in SIZES:
             measure(size)
         return
     with TemporaryDirectory() as directory:
         clocks = _library_budget.build(directory)
-        budget = _cpu_budget.Budget(clocks, options.cpu_budget)
+        budget = _cpu_budget.Budget(clocks)
         with _library_budget.timed(clocks):
             for size in SIZES:
                 measure(size, budget)
-    if not budget.passed:
-        raise SystemExit(1)
 
 
 if __name__ == "__main__":

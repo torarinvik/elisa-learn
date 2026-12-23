@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
 HEADERS: Final = Path(__file__).resolve().parents[1] / "build"
+# A fit runs on a thread of its own, so what one thread adds has to show on the others.
+_SHARED_CLOCK: Final = _CLOCK.replace("static _Thread_local uint64_t", "static _Atomic uint64_t").replace(
+    "static _Thread_local const char *last_entry", "static const char *_Atomic last_entry")
 _FUNCTION: Final = re.compile(r"^(\w[\w ]*?[ *]+)elisa_learn_(\w+)\((.*)\);$", re.MULTILINE)
 
 
@@ -32,7 +35,7 @@ def wrapper(answer: str, name: str, parameters: str) -> str:
     given = ", ".join(re.findall(r"(\w+)(?:,|$)", "" if parameters == "void" else parameters))
     real, ends = f"real_{name}", f"elapsed += thread_ns() - start; ++calls; ++calls_{name}; last_entry = \"{name}\";"
     call = f"real({given}); {ends}" if answer.strip() == "void" else f"{answer}found = real({given}); {ends} return found;"
-    return (f"static uint64_t calls_{name};\nuint64_t learn_calls_{name}(void) {{ return calls_{name}; }}\n"
+    return (f"static _Atomic uint64_t calls_{name};\nuint64_t learn_calls_{name}(void) {{ return calls_{name}; }}\n"
             f"{answer}elisa_learn_{name}({parameters}) {{\n"
             f"    static __typeof__(elisa_learn_{name}) *{real};\n"
             f"    if (!{real}) {real} = (__typeof__({real}))found_in_library(\"elisa_learn_{name}\");\n"
@@ -45,7 +48,7 @@ def source(headers: Sequence[Path], library: Path) -> str:
     if not text:
         raise RuntimeError("the headers declare no functions: run `make library` first")
     return "\n".join(('#include <dlfcn.h>', '#include <stdio.h>', '#include <stdlib.h>',
-                      *(f'#include "{header}"' for header in headers), _CLOCK, f"""
+                      *(f'#include "{header}"' for header in headers), _SHARED_CLOCK, f"""
 static void *found_in_library(const char *name) {{
     static void *library;
     if (!library) library = dlopen("{library}", RTLD_NOW | RTLD_LOCAL);
@@ -70,7 +73,7 @@ def _forget() -> None:
     """Let every module look its functions up again."""
     for name, module in list(sys.modules.items()):
         if name.startswith("elisa_learn"):
-            for looked_up in ("library", "_library", "quick", "sizing"):
+            for looked_up in ("library", "_library", "_functions", "quick", "sizing", "measuring"):
                 clear = getattr(getattr(module, looked_up, None), "cache_clear", None)
                 if clear is not None:
                     clear()

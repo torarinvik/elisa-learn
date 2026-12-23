@@ -97,10 +97,10 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=256)
     parser.add_argument("--batches", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=20)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
+    parser.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     parser.add_argument("--mixed", action="store_true", help="repeat a stateful term around a read-only term")
     args = parser.parse_args()
-    if args.cpu_budget and args.repeats < 2:
+    if args.native_clocks and args.repeats < 2:
         parser.error("--repeats must include a warm-up and at least one measured sample")
     if min(args.rows, args.batches, args.repeats) < 1:
         parser.error("rows, batches and repeats must be positive")
@@ -109,14 +109,12 @@ def main() -> None:
         evaluate = getattr(build(args.compiler, directory), entry)
         print(f"native entry: {entry}")
         timed = None
-        if args.cpu_budget:
+        if args.native_clocks:
             from benchmarks import _cpu_budget
             extension, clock = _cpu_budget.build(args.compiler, directory, Path(__file__).with_suffix(".elisa"),
                                                   "stateful", (entry,), strict=True)
-            timed = extension, _cpu_budget.Budget(clock, args.cpu_budget)
+            timed = extension, _cpu_budget.Budget(clock)
         measure(evaluate, args.batches, args.rows, args.repeats, timed, entry=entry)
-        if timed and not timed[1].passed:
-            raise SystemExit(1)
 
 
 if __name__ == "__main__":

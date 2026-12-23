@@ -45,6 +45,10 @@ test-native-estimation:
 	./build/test_plan_scores
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
 	./build/test_bandits
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_curiosity tests/exploration/curiosity.elisa
+	./build/test_curiosity
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on tests/plasticity/learning_on.elisa
+	./build/test_learning_on
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -77,6 +81,10 @@ test-native-rows:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_practice tests/credit/practice.elisa
 	./build/test_practice
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_signal_trainer tests/credit/signal_trainer.elisa
+	./build/test_signal_trainer
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_guarded_steps tests/plasticity/guarded_steps.elisa
+	./build/test_guarded_steps
 
 .PHONY: test-native-objectives
 test-native-objectives:
@@ -263,7 +271,9 @@ CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protectio
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
-	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	src/interface/contextual_learners.elisa $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity rehearsal rehearsal_store) \
+	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
 	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling track)
@@ -274,7 +284,7 @@ MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert
 	$(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies outcomes) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
@@ -397,7 +407,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/hierarchy_consumer \
 	build/neuron_consumer \
 	build/adapter_consumer \
-	build/contingency_consumer
+	build/contingency_consumer \
+	build/outcome_consumer
 # The GPU backend built here, if any, and its folder: the C callers train on it too.
 BUILT_GPU = $(patsubst %,% src/elisa_learn,$(firstword $(foreach gpu,metal cuda rocm,$(if $(wildcard src/elisa_learn/_$(gpu).dylib src/elisa_learn/_$(gpu).so),$(gpu)))))
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
@@ -436,6 +447,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/neuron_consumer
 	./build/adapter_consumer
 	./build/contingency_consumer
+	./build/outcome_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \
