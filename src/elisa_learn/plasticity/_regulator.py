@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING
 from .._credit._buffers import flat
 from .._handles import Handle, done
 from .._library_calls import choice, lend, measuring, quick, real, whole
-from ..exploration._progress import SETTLE, LearningProgress
+from ..exploration._progress import SETTLE, VERDICTS, LearningProgress
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
 
-    from typing_extensions import Buffer
+    from typing_extensions import Buffer, Self
 
-    from .._types import Numbers
+    from .._types import FilePath, Numbers
     from ..exploration._progress import Verdict
 
 
@@ -36,7 +36,17 @@ class PlasticityRegulator:
         except ValueError as error:
             raise ValueError("preserve and doubt must be in [0, 1] and speed in (0, 1]") from error
         self.progress: LearningProgress = LearningProgress() if progress is None else progress
-        self._low = low
+
+    @classmethod
+    def load(cls, path: FilePath, *, progress: LearningProgress) -> Self:
+        """The regulator that a file holds. `progress` is its record of errors, saved at the same time in a file of its own."""
+        regulator = cls.__new__(cls)
+        regulator._handle, regulator.progress = Handle.load("regulator", path), progress
+        return regulator
+
+    def save(self, path: FilePath) -> None:
+        """Keep the regulator in a file, for load(). Save `progress` too."""
+        self._handle.save(path)
 
     def observe(self, errors: float | Numbers, key: Hashable = None) -> float:
         """Take in the errors of one lesson, made before learning from it, and return the share of a step to take."""
@@ -59,7 +69,9 @@ class PlasticityRegulator:
 
     def verdict(self, key: Hashable = None) -> Verdict:
         """ "learn", "preserve" or "doubt", as LearningProgress.verdict() says."""
-        return self.progress.verdict(key, low=self._low)
+        progress, found = self.progress, array("I", (0,))
+        done(quick("regulator_judge")(self._handle.number, progress._handle.number, progress._context(key), *lend(found)))
+        return VERDICTS[found[0]]
 
     def share(self, key: Hashable = None) -> float:
         """The share of a step to take in a context now."""
@@ -99,6 +111,17 @@ class LearnedPlasticity:
         self.progress: LearningProgress = LearningProgress() if progress is None else progress
         self._handle = Handle("share_chooser", *lend(array("d", shares)), real(confidence), whole(seed))
         self._decision: ShareDecision | None = None
+
+    @classmethod
+    def load(cls, path: FilePath, *, progress: LearningProgress) -> Self:
+        """What a file holds, without the choices that were waiting for a score. `progress` has a file of its own."""
+        learned = cls.__new__(cls)
+        learned._handle, learned.progress, learned._decision = Handle.load("share_chooser", path), progress, None
+        return learned
+
+    def save(self, path: FilePath) -> None:
+        """Keep what was learned in a file, for load(). Save `progress` too."""
+        self._handle.save(path)
 
     def decide(self, key: Hashable = None, *, changed: bool = False) -> ShareDecision:
         """Return a share that takes its own score, however late that comes."""

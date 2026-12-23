@@ -10,12 +10,14 @@ from .._handles import Handle, done
 from .._library_calls import lend, quick, real, sizing, whole
 
 SETTLE = 50
-_VERDICTS: Final[tuple[Verdict, Verdict, Verdict]] = ("learn", "preserve", "doubt")
+VERDICTS: Final[tuple[Verdict, Verdict, Verdict]] = ("learn", "preserve", "doubt")
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Iterator
+    from collections.abc import Hashable, Iterable, Iterator
 
-    from .._types import Numbers
+    from typing_extensions import Self
+
+    from .._types import FilePath, Numbers
 
     Verdict = Literal["learn", "preserve", "doubt"]
 
@@ -45,6 +47,31 @@ class LearningProgress:
             raise ValueError("LearningProgress needs 0 < slow < quick <= 1 and a confidence of at least zero") from error
         # The library knows a context by the place of its key here.
         self._places: dict[Hashable, int] = {}
+
+    @classmethod
+    def load(cls, path: FilePath, keys: Iterable[Hashable]) -> Self:
+        """The record that a file holds. The file does not name the contexts: `keys` are those of the record when it was saved."""
+        progress = cls.__new__(cls)
+        progress._handle = Handle.load("progress", path)
+        names = tuple(keys)
+        progress._places = dict(zip(names, range(len(names))))
+        if max(progress._seen(), default=-1) >= len(names):
+            raise ValueError("the record has seen more contexts than there are keys")
+        return progress
+
+    def save(self, path: FilePath) -> None:
+        """Keep the record in a file, for load(). Keep `keys` too."""
+        self._handle.save(path)
+
+    @property
+    def keys(self) -> tuple[Hashable, ...]:
+        """Every key that was asked about, in the order that load() needs."""
+        return tuple(self._places)
+
+    def _seen(self) -> array[int]:
+        found = array("Q", bytes(8 * sizing("progress_seen")(self._handle.number)))
+        done(quick("progress_contexts")(self._handle.number, *lend(found)))
+        return found
 
     def _context(self, key: Hashable) -> object:
         """What stands for a key in the library."""
@@ -79,9 +106,7 @@ class LearningProgress:
         return int(self._measures(key).count)
 
     def __iter__(self) -> Iterator[Hashable]:
-        found = array("Q", bytes(8 * sizing("progress_seen")(self._handle.number)))
-        done(quick("progress_contexts")(self._handle.number, *lend(found)))
-        return map(tuple(self._places).__getitem__, found)
+        return map(self.keys.__getitem__, self._seen())
 
     def verdict(self, key: Hashable = None, *, low: float, settle: int = SETTLE) -> Verdict:
         """What the errors call for.
@@ -90,6 +115,6 @@ class LearningProgress:
         "preserve" where the error is at most `low`, and "doubt" where it is
         higher and not falling: it may be noise, or more than the learner can hold.
         """
-        found = array("I", [0])
+        found = array("I", (0,))
         done(quick("progress_judge")(self._handle.number, self._context(key), real(low), whole(settle), *lend(found)))
-        return _VERDICTS[found[0]]
+        return VERDICTS[found[0]]

@@ -49,6 +49,8 @@ test-native-estimation:
 	./build/test_curiosity
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on tests/plasticity/learning_on.elisa
 	./build/test_learning_on
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on_checkpoints tests/plasticity/learning_on_checkpoints.elisa
+	./build/test_learning_on_checkpoints
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -272,7 +274,7 @@ CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protectio
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
 	src/interface/contextual_learners.elisa $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
-	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity rehearsal rehearsal_store) \
+	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity learning_on_checkpoints rehearsal rehearsal_store) \
 	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \

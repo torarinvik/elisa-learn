@@ -64,7 +64,7 @@
 7 17 src/elisa_learn/experts/_routes.py
 12 67 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
-6 24 src/elisa_learn/exploration/_curiosity.py
+5 18 src/elisa_learn/exploration/_curiosity.py
 3 9 src/elisa_learn/exploration/_horizons.py
 7 16 src/elisa_learn/exploration/_information.py
 11 28 src/elisa_learn/hierarchy/_predictive_coding.py

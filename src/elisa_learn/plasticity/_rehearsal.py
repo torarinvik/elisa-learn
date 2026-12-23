@@ -11,7 +11,9 @@ from .._handles import Handle, done
 from .._library_calls import choice, lend, quick, sizing, whole
 
 if TYPE_CHECKING:
-    from .._types import Numbers
+    from typing_extensions import Self
+
+    from .._types import FilePath, Numbers
 
 
 class Rehearsal:
@@ -27,6 +29,22 @@ class Rehearsal:
             raise ValueError("Rehearsal needs a capacity, and the width of every part of an example")
         self._widths = widths
         self._handle = Handle("rehearsal", whole(capacity), *lend(array("Q", widths.values())), choice(seed))
+
+    @classmethod
+    def load(cls, path: FilePath, *names: str) -> Self:
+        """The examples that a file holds, whose parts get these names, in the order they were made with."""
+        kept = cls.__new__(cls)
+        kept._handle = Handle.load("rehearsal", path)
+        widths = array("Q", bytes(8 * sizing("rehearsal_parts")(kept._handle.number)))
+        done(quick("rehearsal_widths")(kept._handle.number, *lend(widths)))
+        if len(set(names)) != len(widths) or len(names) != len(widths):
+            raise ValueError(f"name each of the {len(widths)} parts of an example")
+        kept._widths = dict(zip(names, widths))
+        return kept
+
+    def save(self, path: FilePath) -> None:
+        """Keep the examples in a file, for load()."""
+        self._handle.save(path)
 
     @property
     def seen(self) -> int:

@@ -44,6 +44,22 @@ module ContextProgress:
             tracks: mutable darray[f64] @memory = []
             ContextualProgress{memory: move memory, rule: rule, contexts: move contexts, tracks: move tracks}
 
+        # A record that goes on where another was, whose contexts and tracks these are.
+        def restored(rule: ProgressRule, contexts: view[u64], tracks: view[f64]) -> ContextualProgress error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            raise ProgressError.Setting if not valid(rule) or tracks.len / Progress::SIZE != contexts.len or tracks.len % Progress::SIZE != 0
+            raise ProgressError.Setting if any place in 0..<contexts.len where not whole(tracks[place * Progress::SIZE + 3])
+            region memory(4096)
+            table: mutable KeyTable = KeyTables::empty(1)
+            for place in 0..<contexts.len |table|:
+                raise ProgressError.Setting if KeyTables::find(&table, contexts[place:place + 1]) is not null
+                _ = KeyTables::add(&table, contexts[place:place + 1])
+            own: mutable darray[f64] @memory = tracks.clone()
+            ContextualProgress{memory: move memory, rule: rule, contexts: move table, tracks: move own}
+
+        # Whether a number read from a file counts something.
+        def whole(value: f64) -> bool:
+            value >= 0.0 and value < 9007199254740992.0 and value.u64().f64() == value
+
         # How many contexts were seen.
         def count(progress: ContextualProgress&) -> usize:
             progress.contexts.before.count

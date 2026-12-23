@@ -29,8 +29,8 @@ struct RegulatorRule:
 struct PlasticityRegulator:
     memory: owned region
     rule: RegulatorRule
-    # The share of a step to take in each context, by the context's number in the record of progress, and nothing for those not regulated yet.
-    shares: mutable darray[f64?] @memory
+    # The share of a step to take in each context, by the context's number in the record of progress: all of it before its first lesson.
+    shares: mutable darray[f64] @memory
 
 struct PlasticityChooser:
     memory: owned region
@@ -53,9 +53,7 @@ module PlasticityRegulators:
             share_like(rule.preserve) and share_like(rule.doubt) and rule.speed > 0.0 and rule.speed <= 1.0 and rule.low == rule.low
 
         def share_at(regulator: PlasticityRegulator&, place: usize) -> f64 can[Abort.Panic]:
-            return 1.0 if place >= regulator.shares.count
-            share: f64 = get regulator.shares[place] else return 1.0
-            share
+            regulator.shares[place] if place < regulator.shares.count else 1.0
 
         # Take in the errors of the context whose number is OWN, and work out the share after each.
         def followed(regulator: PlasticityRegulator&, tracker: Progress::Tracker, own: usize, errors: view[f32], shares: mutable view[f64]) -> bool can[Abort.Panic]:
@@ -69,7 +67,7 @@ module PlasticityRegulators:
 
         def keep(regulator: mutable PlasticityRegulator&, place: usize, share: f64) -> void can[Abort.Panic, Memory.Allocate]:
             while regulator.shares.count <= place |regulator|:
-                regulator.shares <- regulator.shares.push(null)
+                regulator.shares <- regulator.shares.push(1.0)
             regulator.shares[place] <- share
 
     public:
@@ -77,13 +75,24 @@ module PlasticityRegulators:
         def begin(rule: RegulatorRule) -> PlasticityRegulator error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
             raise PlasticityError.Setting if not valid(rule)
             region memory(4096)
-            shares: mutable darray[f64?] @memory = []
+            shares: mutable darray[f64] @memory = []
             PlasticityRegulator{memory: move memory, rule: rule, shares: move shares}
+
+        # A regulator that goes on where another was, whose shares these are.
+        def restored(rule: RegulatorRule, shares: view[f64]) -> PlasticityRegulator error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            raise PlasticityError.Setting if not valid(rule) or (any share in shares where not share_like(share))
+            region memory(4096)
+            own: mutable darray[f64] @memory = shares.clone()
+            PlasticityRegulator{memory: move memory, rule: rule, shares: move own}
 
         # The share of a step to take in a context now.
         def share(regulator: PlasticityRegulator&, progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
             own: usize = get ContextProgress::place(progress, context) else return 1.0
             share_at(regulator, own)
+
+        # What the errors of a context call for by this rule, as `ContextProgress::verdict` says.
+        def verdict(regulator: PlasticityRegulator&, progress: ContextualProgress&, context: u64) -> u32 can[Abort.Panic]:
+            ContextProgress::verdict(progress, context, regulator.rule.low, regulator.rule.settle)
 
         # Take in the errors of one lesson in a context, made before learning from it, and answer the share of a step to take now.
         def lesson(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
@@ -131,6 +140,15 @@ module PlasticityChoices:
                 error _: raise PlasticityError.Setting
             own: darray[f64] @memory = shares.clone()
             PlasticityChooser{memory: move memory, shares: move own, bandit: move cells}
+
+        # A chooser that goes on where another was, whose bandit has these cells.
+        def restored(shares: view[f64], cells: view[f64]) -> PlasticityChooser error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            chooser: mutable PlasticityChooser = try begin(shares, 0.0, 0)
+            raise PlasticityError.Shape if cells.len != chooser.bandit.count or cells[BanditCell::Arms] != shares.len.f64() or cells[BanditCell::Features] != Features.f64() or cells[BanditCell::Kind] != BanditKind::Linear.f64()
+            for place, cell in cells.enumerate() |chooser|:
+                chooser.bandit[place] <- cell
+            raise PlasticityError.Setting if not BanditLearners::usable(bandit(&chooser))
+            move chooser
 
         # Choose the share of a step to take in a context. CHANGED says that something is known to have changed there.
         def choose(chooser: mutable PlasticityChooser&, progress: ContextualProgress&, context: u64, changed: bool) -> PlasticityChoice error[PlasticityError] can[Abort.Panic, Memory.Allocate]:

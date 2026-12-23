@@ -489,6 +489,10 @@ To go on learning without losing what is known, include
 step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which
 keeps a fair sample of the examples seen.
 [`learning_on.elisa`](../tests/plasticity/learning_on.elisa) uses both.
+`src/exploration/contextual_checkpoints.elisa` and
+`src/plasticity/learning_on_checkpoints.elisa` save and load all of these, as
+[`learning_on_checkpoints.elisa`](../tests/plasticity/learning_on_checkpoints.elisa)
+shows.
 
 ## From Python
 
