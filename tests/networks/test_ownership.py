@@ -173,6 +173,16 @@ class OwnershipTests(unittest.TestCase):
         self.assertIs(model._owned, owned)
         self.assertEqual(model.state_dict()["layers"], reference.state_dict()["layers"])
 
+    def test_a_fit_learns_with_the_activation_that_a_layer_was_given(self) -> None:
+        inputs, targets = [[[0.5, -1.0, 0.25]]] * 3, [[[0.5, -0.25]]] * 3
+        losses = []
+        for first in ("tanh", "relu"):
+            network = MultilayerGLE.from_widths(1, [3, 5, 2], activation=first, seed=7)
+            network.layers[0].activation = "relu"
+            losses.append(list(network.fit(inputs, targets, epochs=3, dt=0.1, tau_m=0.4, tau_r=0.3, eta=0.05)))
+            self.assertEqual(network.copy().layers[0].activation, "relu")
+        self.assertEqual(*losses)
+
     def test_a_checkpoint_without_moments_starts_them_again(self) -> None:
         saved = network().state_dict()
         settings: dict[str, Any] = {"eta": 0.1, "momentum": 0.9, "reset_each_epoch": False, **TIMING}

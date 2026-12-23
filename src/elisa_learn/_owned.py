@@ -187,8 +187,11 @@ class OwnedNetwork:
             layer.__dict__["_home"] = self._owner
 
     def holds(self) -> bool:
-        """Whether every buffer of the layers lies here. Another owner may have taken them in, or a layer gained a part."""
-        return all(layer._lies_in_memory() for layer in self._layers) and all(
+        """Whether every buffer of the layers lies here, and they are what the library was told.
+
+        Another owner may have taken them in, or a layer have gained a part or another activation.
+        """
+        return all(layer._lies_in_memory() and layer.activation == told for layer, told in zip(self._layers, self._shape[2])) and all(
             getattr(layer, name) is view for layer, views in zip(self._layers, self._shown) for name, view in views.items())
 
     def remember(self, moments: int) -> None:
