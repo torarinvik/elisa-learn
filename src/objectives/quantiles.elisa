@@ -92,8 +92,7 @@ module Quantiles:
 
         def promise(following: view[f32], reward: f32, discount: f32, targets: mutable view[f32]) -> void:
             requires following.len == targets.len
-            for quantile in 0..<targets.len:
-                targets[quantile] <- reward + discount * following[quantile]
+            targets[:] <- [reward + discount * following_value for following_value in following[0:targets.len]]
 
         # For each quantile, the share of the targets that should fall below it, its loss, and how fast that falls as it rises.
         struct QuantileLesson:
@@ -103,8 +102,7 @@ module Quantiles:
 
         def prepare(room: mutable view[f32], count: usize) -> QuantileLesson:
             lesson: QuantileLesson = QuantileLesson{shares: room[0:count], losses: room[count:2 * count], pushes: room[2 * count:3 * count]}
-            for quantile in 0..<count:
-                lesson.shares[quantile] <- (quantile.f32() + 0.5) / count.f32()
+            lesson.shares[0:count] <- [(quantile.f32() + 0.5) / count.f32() for quantile in 0..<count]
             lesson
 
         def teach_taken(quantiles: view[f32], taken: view[u32], targets: view[f32], row: usize, knee: f32, weight: f32, lesson: QuantileLesson, signals: mutable view[f32]) -> f64:

@@ -90,8 +90,7 @@ module Grouping:
         # Epoch orders use wide indices even when a training set exceeds u32.
         def epoch_order(state: mutable view[u32], order: mutable view[u64]) -> bool:
             return false if not valid_shuffle(state)
-            for position in 0..<order.len:
-                order[position] <- position.u64()
+            order[:] <- [position.u64() for position in 0..<order.len]
             shuffle(state, order)
 
         def epoch_order_from_seed(seed: u64, order: mutable view[u64]) -> bool can[Abort.Panic]:
@@ -166,14 +165,14 @@ module Grouping:
 
         handler static DenseFeatures(features: view[f32]) for FeatureSource:
             def write(position: usize, output: mutable view[f32], start: usize, width: usize, present: bool) -> void:
-                for index, value in features[position * width:(position + 1) * width].enumerate() |output|:
-                    output[start + index] <- value if present else 0.0
+                output[start:start + width] <-
+                    [value if present else 0.0 for value in features[position * width:(position + 1) * width]]
 
         handler static EventFeatures(events: view[u32]) for FeatureSource:
             def write(position: usize, output: mutable view[f32], start: usize, width: usize, present: bool) -> void:
                 event = events[position].usize()
-                for column in 0..<width |output|:
-                    output[start + column] <- (1.0 if column + 1 == event else 0.0) if present else 0.0
+                output[start:start + width] <-
+                    [(1.0 if column + 1 == event else 0.0) if present else 0.0 for column in 0..<width]
 
         effect ReplayLayout:
             def write(position: usize, action: usize, width: usize) -> void can[FeatureSource]
@@ -181,8 +180,7 @@ module Grouping:
         handler static MaskedPrediction(output: mutable view[f32], choices: usize) for ReplayLayout:
             def write(position: usize, action: usize, width: usize) -> void can[FeatureSource]:
                 first = position * choices * width
-                for index in first..<first + choices * width:
-                    output[index] <- 0.0 / 0.0
+                output[first:first + choices * width] <- [0.0 / 0.0 for _ in 0..<choices * width]
                 if action != 0:
                     start = first + (action - 1) * width
                     FeatureSource.write(position, output, start, width, true)
@@ -198,11 +196,11 @@ module Grouping:
                 first = position * (width + groups)
                 if action != 0:
                     FeatureSource.write(position, output, first, width, true)
-                    for group in 0..<groups:
-                        output[first + width + group] <- catalog[(action - 1) * groups + group]
+                    output[first + width:first + width + groups] <-
+                        [catalog[(action - 1) * groups + group] for group in 0..<groups]
                 else:
-                    for column in 0..<width + groups:
-                        output[first + column] <- 0.0 / 0.0 if column < width else 0.0
+                    output[first:first + width + groups] <-
+                        [0.0 / 0.0 if column < width else 0.0 for column in 0..<width + groups]
 
         def validate_replay(actions: view[u32], features: view[f32], choices: usize, width: usize) -> void error[ReplayTargetError]:
             present: bool =
@@ -222,12 +220,11 @@ module Grouping:
 
         def pack_replay(actions: view[u32], width: usize, observed: mutable view[u32]) -> void can[FeatureSource, ReplayLayout]:
             steps = actions.len / observed.len
-            for example in 0..<observed.len |observed|:
-                observed[example] <- pack_rows(actions, width, example * steps, (example + 1) * steps).u32()
+            observed[:] <- [pack_rows(actions, width, example * steps, (example + 1) * steps).u32()
+                            for example in 0..<observed.len]
 
         def clear_row(row: mutable view[f32]) -> void:
-            for column in 0..<row.len |row|:
-                row[column] <- 0.0
+            row[:] <- [0.0 for _ in row]
 
     public:
         effect EventMembership:
@@ -510,15 +507,12 @@ module Grouping:
                     (inputs[origin * input_width:(origin + 1) * input_width],
                      targets[origin * target_width:(origin + 1) * target_width])
                 for step in (begin - first)..<(end - first) |frames, wanted|:
-                    for column, value in inputs_row.enumerate() |frames|:
-                        frames[step * input_width + column] <- value
-                    for column, value in targets_row.enumerate() |wanted|:
-                        wanted[step * target_width + column] <- value
+                    frames[step * input_width:step * input_width + inputs_row.len] <- inputs_row
+                    wanted[step * target_width:step * target_width + targets_row.len] <- targets_row
 
         def gather(source: view[f32], width: usize, output: mutable view[f32]) -> void can[BlockIndex]:
             requires width > 0
             for position in 0..<output.len / width |output|:
                 start = BlockIndex.at(position) * width
                 target = position * width
-                for offset in 0..<width |output|:
-                    output[target + offset] <- source[start + offset]
+                output[target:target + width] <- source[start:start + width]

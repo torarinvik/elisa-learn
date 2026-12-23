@@ -55,8 +55,7 @@ module Classification:
     public:
         def predict[Rate](rates: view[Rate], classes: usize, labels: mutable view[i64]) -> void error[ScoreError] can[Abort.Panic]:
             try checked(rates.len, classes, labels.len)
-            for row in 0..<labels.len |labels|:
-                labels[row] <- largest[Rate](rates[row * classes:(row + 1) * classes]).i64()
+            labels[:] <- [largest[Rate](rates[row * classes:(row + 1) * classes]).i64() for row in 0..<labels.len]
 
         # The share of rows whose label is among the row's `kept` largest rates. Equal rates
         # rank in class order. A label that names no class is a miss.
@@ -78,8 +77,7 @@ module Classification:
             raise ScoreError.Shape if counts.len % classes != 0 or counts.len / classes != classes
             for label in labels:
                 _ = try class_of(label, classes)
-            for index in 0..<counts.len |counts|:
-                counts[index] <- 0
+            counts[:] <- [0 for _ in counts]
             for row, label in labels.enumerate() |counts|:
                 cell = label.usize() * classes + largest[Rate](rates[row * classes:(row + 1) * classes])
                 counts[cell] <- counts[cell] + 1
@@ -145,5 +143,4 @@ module Classification:
             try checked(rows.len, classes, labels.len)
             for label in labels:
                 _ = try class_of(label, classes)
-            for index in 0..<rows.len |rows|:
-                rows[index] <- 1.0 if labels[index / classes] == (index % classes).i64() else 0.0
+            rows[:] <- [1.0 if labels[index / classes] == (index % classes).i64() else 0.0 for index in 0..<rows.len]
