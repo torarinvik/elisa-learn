@@ -281,6 +281,7 @@ module CreditInterface:
 include "./protection.elisa"
 include "./device_signals.elisa"
 include "./teaching.elisa"
+include "./neuron_paces.elisa"
 include "./trace_reaches.elisa"
 
 export fn elisa_learn_credit_sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 = CreditInterface::sizes

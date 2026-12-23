@@ -1,0 +1,77 @@
+"""
+Letting each neuron learn as freely as its gradients agree from step to step, as part of
+`elisa_learn_credit.elisa`. The library owns what it remembers, for which a program holds
+a number that `open` or `load` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_pace_open` begins for so many `neurons` with so many `parameters`, weights
+and biases, together. `rate`, over 0 and below 1, is how much the latest gradient counts,
+`least` the least share of a step that a neuron takes, and `full`, over 0, the agreement
+at which it learns freely, both up to 1. `weigh` takes the gradients, laid out as
+`elisa_learn_credit_reverse` leaves them, before the step they are for, and fills in the
+plasticity of the network, whose layers all need it, extra 8. `neurons` and `parameters`
+answer for how many it is. `save` keeps it in a file, and what `load` opens goes on as if
+it had never stopped; the network keeps its shares itself.
+
+Status 40 says that a setting is outside its range.
+"""
+include "./owned_learners.elisa"
+include "../plasticity/neuron_checkpoints.elisa"
+
+module NeuronPaceInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 40
+
+        def refused(reason: SignalError) -> i32:
+            Setting if reason == SignalError.Setting else Shape
+
+        def shaped(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::shaped(network):
+                _: true
+                error _: false
+
+    public:
+        def open(neurons: u64, parameters: u64, rate: f64, least: f64, full: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch NeuronPaces::for_neurons(neurons.usize(), parameters.usize(), NeuronRule{rate: rate, least: least, full: full}):
+                pace: return OwnedLearners::keep[NeuronPace](move pace, handle)
+                error reason: refused(reason)
+
+        def neurons(pace: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if pace == 0
+            Handles::at[NeuronPace](pace).powers.count.u64()
+
+        def parameters(pace: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if pace == 0
+            Handles::at[NeuronPace](pace).means.count.u64()
+
+        def weigh(pace: u64, counts: mutable view[u64], cells: mutable view[f32], gradients: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            return Shape if pace == 0 or not shaped(network)
+            catch NeuronPaces::weigh(Handles::at[NeuronPace](pace), network, gradients):
+                _: Success
+                error reason: refused(reason)
+
+        def save(pace: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if pace == 0
+            catch PaceCheckpoints::save(Handles::at[NeuronPace](pace), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch PaceCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[NeuronPace](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(pace: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[NeuronPace](pace)
+
+export fn elisa_learn_pace_open(neurons: u64, parameters: u64, rate: f64, least: f64, full: f64, handle: mutable view[u64]) -> i32 = NeuronPaceInterface::open
+export fn elisa_learn_pace_neurons(pace: u64) -> u64 = NeuronPaceInterface::neurons
+export fn elisa_learn_pace_parameters(pace: u64) -> u64 = NeuronPaceInterface::parameters
+export fn elisa_learn_pace_weigh(pace: u64, counts: mutable view[u64], cells: mutable view[f32], gradients: view[f32]) -> i32 = NeuronPaceInterface::weigh
+export fn elisa_learn_pace_save(pace: u64, path: cstr) -> i32 = NeuronPaceInterface::save
+export fn elisa_learn_pace_load(path: cstr, handle: mutable view[u64]) -> i32 = NeuronPaceInterface::load
+export fn elisa_learn_pace_close(pace: u64) -> i32 = NeuronPaceInterface::close

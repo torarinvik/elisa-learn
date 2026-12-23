@@ -31,10 +31,15 @@ module NeuronPaces:
     public:
         # A pace for the neurons of networks like this one, whose layers all need shares of their own.
         def begin(network: DenseNetwork, rule: NeuronRule) -> NeuronPace error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            track: f64[NeuronTrack::Count] = []
             raise SignalError.Shape if any layer in DenseNetworks::neuron_layers(network) where layer.plasticity.len == 0
-            means: darray[f32] = [0.0 for _ in 0..<(sum + layer.plasticity.len for layer in DenseNetworks::neuron_layers(network) with sum: usize = 0)]
-            powers: darray[f32] = [0.0 for _ in 0..<(sum + layer.neurons for layer in DenseNetworks::neuron_layers(network) with sum: usize = 0)]
+            try for_neurons((sum + layer.neurons for layer in DenseNetworks::neuron_layers(network) with sum: usize = 0), (sum + layer.plasticity.len for layer in DenseNetworks::neuron_layers(network) with sum: usize = 0), rule)
+
+        # A pace for so many neurons, which have so many weights and biases together.
+        def for_neurons(count: usize, parameters: usize, rule: NeuronRule) -> NeuronPace error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if parameters > 0xffffffff or count > parameters
+            track: f64[NeuronTrack::Count] = []
+            means: darray[f32] = [0.0 for _ in 0..<parameters]
+            powers: darray[f32] = [0.0 for _ in 0..<count]
             try restored(rule, means[:], powers[:], track[:])
 
         # The pace that remembers this.
@@ -47,10 +52,14 @@ module NeuronPaces:
             own_track: mutable darray[f64] @memory = track.clone()
             NeuronPace{memory: move memory, rule: rule, means: move own, powers: move own_powers, track: move own_track}
 
+        # Set the share of a step that every neuron of the network takes, by gradients laid out as a trainer's.
+        def weigh(pace: mutable NeuronPace&, network: DenseNetwork, gradients: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if not Neurons::weigh(DenseNetworks::neuron_layers(network), gradients, NeuronAverages{means: pace.means[:], powers: pace.powers[:]}, pace.track[:], pace.rule)
+
         # Weigh the gradients that wait in the trainer, and take its step: every neuron by the share that they allow it.
         def step(pace: mutable NeuronPace&, trainer: mutable SignalTrainer&, network: DenseNetwork, eta: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Unrun if trainer.added == 0
-            raise SignalError.Shape if not Neurons::weigh(DenseNetworks::neuron_layers(network), trainer.gradients[:], NeuronAverages{means: pace.means[:], powers: pace.powers[:]}, pace.track[:], pace.rule)
+            try weigh(pace, network, trainer.gradients[:])
             try SignalTrainers::step(trainer, network, eta)
 
         # The share of a step that each of a layer's neurons takes.

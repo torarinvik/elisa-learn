@@ -1,4 +1,4 @@
-include Makefile
+include Makefile scripts/compiler_identity.sh
 recursive-include src *.elisa
 recursive-include docs *.md *.html *.png
 recursive-include examples *.py

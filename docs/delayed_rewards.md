@@ -153,6 +153,13 @@ Where decisions take different lengths of time, pass `elapsed=` to
 A copied or pickled agent carries on with its network, traces and random
 numbers, also between an action and its reward.
 
+`agent.save(path)` writes what the agent has learned, seen and drawn, and
+`load(path)` carries on from it in an agent with as many environments, actions
+and critics. Save the model by itself, as with `model.state_dict()`, and make the
+new agent around it. Save between episodes where there are several environments:
+the file has no activity of the networks after the first, which a pickled agent
+keeps.
+
 ## Step many environments in one call
 
 `ActorCritic` crosses from Python into Elisa for every decision, which

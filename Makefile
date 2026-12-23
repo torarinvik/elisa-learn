@@ -11,8 +11,22 @@ CPU_MODULE := src/elisa_learn/_cpu$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # A Mac's own library takes the large matrix products.
 CPU_LIBRARIES := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-link "-framework Accelerate")
 
-$(CPU_MODULE): $(CPU_SOURCES)
+# Which compiler built what is there.
+COMPILER_STAMP := build/compiler
+
+$(CPU_MODULE): $(CPU_SOURCES) $(COMPILER_STAMP)
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -O2 -emit pymodule-so $(CPU_LIBRARIES) -o "$@" "$<"
+
+# The stamp changes only when the compiler does, and everything that the compiler writes depends on it. Where there is
+# no compiler, what was built stays as it is, so a stamp that is missing there gets an old date.
+.PHONY: look-at-compiler
+$(COMPILER_STAMP): look-at-compiler
+	@mkdir -p build
+	@if scripts/compiler_identity.sh "$(ELISAC)" > "$@.new"; then \
+		if cmp -s "$@.new" "$@"; then rm -f "$@.new"; else mv -f "$@.new" "$@"; fi; \
+	else \
+		rm -f "$@.new"; [ -f "$@" ] || touch -t 197001020000 "$@"; \
+	fi
 
 .PHONY: test-native-estimation
 test-native-estimation:
@@ -77,6 +91,8 @@ test-native-experts:
 	./build/test_expert_mixtures
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_teams tests/experts/teams.elisa
 	./build/test_teams
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_actor tests/reinforcement/owned_actor.elisa
+	./build/test_owned_actor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
 	./build/test_actor_teams
 
@@ -177,7 +193,7 @@ METAL_KERNEL_SOURCES := src/gpu/metal/metal_training_kernels.elisa src/gpu/metal
 # The kernels of block learning, which every GPU backend compiles from the same source.
 BLOCK_KERNEL_SOURCES := src/gpu/blocks/block_kernels.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/block_halves.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_tape.elisa src/gpu/blocks/block_wavefront.elisa src/gpu/blocks/block_span.elisa src/gpu/newton/newton_kernels.elisa src/gpu/newton/newton_inverse.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/block_credit.elisa src/gpu/blocks/block_activity.elisa src/gpu/blocks/block_gradient.elisa src/gpu/blocks/block_scratch.elisa src/gpu/blocks/block_layout.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 
-build/metal_host.o: $(METAL_HOST_SOURCES)
+build/metal_host.o: $(METAL_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
@@ -187,11 +203,11 @@ src/elisa_learn/_metal.dylib: build/metal_host.o build/training_kernels.metal bu
 	mkdir -p src/elisa_learn/_metal_sources
 	cp build/training_kernels.metal build/block_kernels.metal src/elisa_learn/_metal_sources/
 
-build/training_kernels.metal: $(METAL_KERNEL_SOURCES)
+build/training_kernels.metal: $(METAL_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -emit msl -o "$@" "$<"
 
-build/block_kernels.metal: $(BLOCK_KERNEL_SOURCES)
+build/block_kernels.metal: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -emit msl -o "$@" "$<"
 
@@ -208,7 +224,7 @@ CUDA_KERNEL_TARGET ?= sm_70
 .PHONY: cuda
 cuda: src/elisa_learn/_cuda.so src/elisa_learn/_cuda_kernels.ptx src/elisa_learn/_cuda_block_kernels.ptx
 
-build/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES)
+build/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
@@ -217,10 +233,10 @@ src/elisa_learn/_cuda.so: build/cuda_host.o
 
 # Kernel indices are unsigned and bounded by the 32-bit state size the host checks,
 # so wrapping arithmetic drops overflow traps the GPU has no use for.
-src/elisa_learn/_cuda_kernels.ptx: $(GPU_KERNEL_SOURCES)
+src/elisa_learn/_cuda_kernels.ptx: $(GPU_KERNEL_SOURCES) $(COMPILER_STAMP)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(CUDA_KERNEL_TARGET) -emit ptx -o "$@" "$<"
 
-src/elisa_learn/_cuda_block_kernels.ptx: $(BLOCK_KERNEL_SOURCES)
+src/elisa_learn/_cuda_block_kernels.ptx: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(CUDA_KERNEL_TARGET) -emit ptx -o "$@" "$<"
 
 # Where ROCm is installed, with HIP and hipBLAS in its lib folder.
@@ -234,17 +250,17 @@ ROCM_LINKER ?= $(firstword $(wildcard $(ROCM_PATH)/llvm/bin/ld.lld) ld.lld)
 .PHONY: rocm
 rocm: src/elisa_learn/_rocm.so src/elisa_learn/_rocm_kernels.hsaco src/elisa_learn/_rocm_block_kernels.hsaco
 
-build/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa src/gpu/newton/hip_inverse.elisa $(GPU_HOST_SOURCES)
+build/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa src/gpu/newton/hip_inverse.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
 src/elisa_learn/_rocm.so: build/rocm_host.o
 	$(CC) -shared -o "$@" "$<" -L"$(ROCM_LIBRARIES)" -Wl,-rpath,"$(ROCM_LIBRARIES)" -lhipblas -lrocsolver -lrocblas -lamdhip64
 
-src/elisa_learn/_rocm_kernels.hsaco: $(GPU_KERNEL_SOURCES)
+src/elisa_learn/_rocm_kernels.hsaco: $(GPU_KERNEL_SOURCES) $(COMPILER_STAMP)
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
-src/elisa_learn/_rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES)
+src/elisa_learn/_rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
 # Builds the CUDA and ROCm backends for Linux on x86-64 and ARM64 on any machine, to check that they compile where
@@ -257,27 +273,27 @@ zig_target = $(subst -unknown-,-,$(1))
 cross: build/cross/cuda_kernels.ptx build/cross/cuda_block_kernels.ptx build/cross/rocm_kernels.hsaco build/cross/rocm_block_kernels.hsaco \
 	$(foreach triple,$(CROSS_TRIPLES),build/cross/$(triple)/_cuda.so build/cross/$(triple)/_rocm.so)
 
-build/cross/cuda_kernels.ptx: $(GPU_KERNEL_SOURCES)
+build/cross/cuda_kernels.ptx: $(GPU_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	"$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(CUDA_KERNEL_TARGET) -emit ptx -o "$@" "$<"
 
-build/cross/cuda_block_kernels.ptx: $(BLOCK_KERNEL_SOURCES)
+build/cross/cuda_block_kernels.ptx: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	"$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(CUDA_KERNEL_TARGET) -emit ptx -o "$@" "$<"
 
-build/cross/rocm_kernels.hsaco: $(GPU_KERNEL_SOURCES)
+build/cross/rocm_kernels.hsaco: $(GPU_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
-build/cross/rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES)
+build/cross/rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
-build/cross/%/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES)
+build/cross/%/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -target-triple $* -emit obj -o "$@" "$<"
 
-build/cross/%/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa $(GPU_HOST_SOURCES)
+build/cross/%/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -target-triple $* -emit obj -o "$@" "$<"
 
@@ -306,8 +322,9 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
-	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
-CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching trace_reaches owned_learners) src/handles/handles.elisa \
+	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
+	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa $(NETWORK_SOURCES)
+CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches owned_learners) src/handles/handles.elisa \
 	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
 	$(NETWORK_SOURCES)
@@ -345,75 +362,75 @@ LINKED := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),otool -L,ldd)
 .PHONY: library test-library test-without-python
 library: $(LIBRARY) build/libelisa_learn.a $(LIBRARY_HEADERS)
 
-build/elisa_learn.o: $(LIBRARY_SOURCES)
+build/elisa_learn.o: $(LIBRARY_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_networks.o: $(NETWORK_SOURCES)
+build/elisa_learn_networks.o: $(NETWORK_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_policies.o: $(POLICY_SOURCES)
+build/elisa_learn_policies.o: $(POLICY_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_credit.o: $(CREDIT_SOURCES)
+build/elisa_learn_credit.o: $(CREDIT_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_exploration.o: $(EXPLORATION_SOURCES)
+build/elisa_learn_exploration.o: $(EXPLORATION_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_exploration.h: $(EXPLORATION_SOURCES)
+build/elisa_learn_exploration.h: $(EXPLORATION_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_estimation.o: $(ESTIMATION_SOURCES)
+build/elisa_learn_estimation.o: $(ESTIMATION_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_estimation.h: $(ESTIMATION_SOURCES)
+build/elisa_learn_estimation.h: $(ESTIMATION_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_mixtures.o: $(MIXTURE_SOURCES)
+build/elisa_learn_mixtures.o: $(MIXTURE_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_mixtures.h: $(MIXTURE_SOURCES)
+build/elisa_learn_mixtures.h: $(MIXTURE_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_predictions.o: $(PREDICTION_SOURCES)
+build/elisa_learn_predictions.o: $(PREDICTION_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_predictions.h: $(PREDICTION_SOURCES)
+build/elisa_learn_predictions.h: $(PREDICTION_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_objectives.o: $(OBJECTIVE_SOURCES)
+build/elisa_learn_objectives.o: $(OBJECTIVE_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-build/elisa_learn_objectives.h: $(OBJECTIVE_SOURCES)
+build/elisa_learn_objectives.h: $(OBJECTIVE_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_policies.h: $(POLICY_SOURCES)
+build/elisa_learn_policies.h: $(POLICY_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_credit.h: $(CREDIT_SOURCES)
+build/elisa_learn_credit.h: $(CREDIT_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn.h: $(LIBRARY_SOURCES)
+build/elisa_learn.h: $(LIBRARY_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
-build/elisa_learn_networks.h: $(NETWORK_SOURCES)
+build/elisa_learn_networks.h: $(NETWORK_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
@@ -426,7 +443,7 @@ $(LIBRARY): $(LIBRARY_OBJECTS)
 build/%_consumer: tests/interface/%_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
-build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
+build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES) $(COMPILER_STAMP)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
 LIBRARY_TESTS := build/ridge_direct \
@@ -535,7 +552,7 @@ python-free-run:
 .PHONY: ridge-qr test-ridge-qr
 ridge-qr: $(QR_MODULE)
 
-$(QR_MODULE): src/matrices/ridge_qr.elisa src/matrices/ridge_clock.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+$(QR_MODULE): src/matrices/ridge_qr.elisa src/matrices/ridge_clock.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa $(COMPILER_STAMP)
 	mkdir -p build
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so $(QR_LIBRARIES) -o "build/$(@F)" "$<"
 	cp "build/$(@F)" "$@"
@@ -548,14 +565,14 @@ CUDA_RIDGE_SOURCES := src/matrices/ridge_cuda.elisa src/matrices/ridge_clock.eli
 .PHONY: ridge-cuda cross-ridge-cuda test-ridge-cuda
 ridge-cuda: src/elisa_learn/ridge_cuda.so
 
-src/elisa_learn/ridge_cuda.so: $(CUDA_RIDGE_SOURCES)
+src/elisa_learn/ridge_cuda.so: $(CUDA_RIDGE_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so -link "-L$(CUDA_LIBRARIES)" -l cusolver -l cublas -l cuda -o "build/$(@F)" "$<"
 	cp "build/$(@F)" "$@"
 
 cross-ridge-cuda: $(foreach triple,$(CROSS_TRIPLES),build/cross/$(triple)/ridge_cuda.o)
 
-build/cross/%/ridge_cuda.o: $(CUDA_RIDGE_SOURCES)
+build/cross/%/ridge_cuda.o: $(CUDA_RIDGE_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -target-triple $* -emit obj -o "$@" "$<"
 

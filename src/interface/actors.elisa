@@ -44,6 +44,14 @@ that the critics read, and what each action shows where the plan has a layer for
 that. `choose` then takes no network, no observation and 0 threads. Rewards
 cannot teach the hidden layers there.
 
+The library can own an actor too. `elisa_learn_agent_open` copies the three arrays of
+one that has begun into memory of the library's, and writes the number that stands for
+it. `lend` says where they are then: the address and the length of the counts, of the
+cells and of the values, for every function that takes them. They stay there until
+`close`. `fading` is what a step leaves of the traces that fade the slowest, and less
+than 0 for no actor. `save` writes the file that `load` opens, in the format of
+`elisa_learn_actor_save`. One thread at a time uses an actor.
+
 `place` says which doubles hold a part: 0 settings, 1 discounts, 2 trace decays, 3
 learning rates and 4 weights of the critics, 5 every critic's latest error, 6
 random numbers, 7 the policy's weights (actions as rows, the bias last, or the
@@ -59,6 +67,8 @@ checkpoint: save them beside it.
 """
 include "../reward/actor_checkpoint.elisa"
 include "../reward/actor_calls.elisa"
+include "../reward/actor_networks.elisa"
+include "./owned_learners.elisa"
 include "./flag.elisa"
 
 # What an actor looks like beside its network.
@@ -90,65 +100,33 @@ module ActorInterface:
                 CheckpointError.Storage: 6
                 CheckpointError.Format: 7
 
-        # What the hidden layers up to TOP keep for each environment.
-        def beneath(network: view[u64], top: usize) -> (inputs: u64, parameters: u64) can[Abort.Panic]:
-            for layer in 0..<top + 1 |inputs: u64 = 0, parameters: u64 = 0| -> (inputs, parameters):
-                width = NetworkLayout::width(network, layer) + 1
-                inputs <- inputs + width
-                parameters <- parameters + width * NetworkLayout::width(network, layer + 1)
+        def planned(plan: ElisaLearnActorPlan&) -> ActorPlan:
+            ActorPlan{environments: plan.environments, actions: plan.actions, critics: plan.critics, layer: plan.layer, shows: plan.shows, features: plan.features, taught: plan.taught == 1}
 
-        # `ActorCount` for a network whose counts are known to be whole.
-        def shape(network: view[u64], plan: ElisaLearnActorPlan&) -> u64[ActorCount::Fixed]? can[Abort.Panic]:
-            return null if network[0] != 1 or plan.layer + 1 >= network[1] or plan.shows > network[1] or plan.taught > 1 or (plan.shows > 0 and plan.features > 0)
-            shown = NetworkLayout::width(network, plan.shows.usize()) / plan.actions if plan.shows > 0 and plan.actions > 0 else plan.features
-            return null if plan.shows > 0 and shown * plan.actions != NetworkLayout::width(network, plan.shows.usize())
-            return null if plan.taught == 1 and plan.features > 0
-            layers = 0.u64() if plan.taught == 0 else (plan.shows if plan.shows > 0 else plan.layer + 1)
-            kept: (inputs: u64, parameters: u64) = beneath(network, layers.usize() - 1) if layers > 0 else (inputs: 0, parameters: 0)
-            [plan.environments, NetworkLayout::width(network, plan.layer.usize() + 1), plan.actions, shown, plan.critics, plan.layer, plan.shows, layers, kept.inputs, kept.parameters]
-
-        # The network of one environment, with the first one's weights in the layers that rewards teach.
-        def lent(networks: DenseNetwork, actor: Actor, environment: u64) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            raise NetworkError.Shape if actor.counts.len < ActorCount::Fixed or environment >= (try DenseNetworks::networks(networks)).u64() or networks.counts[0] != 1
-            first, own =
-                size = try DenseNetworks::cells(networks.counts)
-                own = DenseNetworks::lent(DenseNetwork{counts: networks.counts, cells: networks.cells[environment.usize() * size:(environment.usize() + 1) * size]})
-                return own if environment == 0 or actor.counts[ActorCount::Layers] == 0
-                (DenseNetworks::lent_layers(DenseNetwork{counts: networks.counts, cells: networks.cells[0:size]}), own)
-            shared: darray[DenseLayer::LayerBuffers] = [DenseLayer::LayerBuffers{..layer, weights: first[position].weights, bias: first[position].bias, eta_scale: first[position].eta_scale, plasticity: first[position].plasticity} if position.u64() < actor.counts[ActorCount::Layers] else layer for position, layer in own.layers.enumerate()]
-            (shared, own.models)
-
-        # The networks of all environments.
-        def lent_all(networks: DenseNetwork, actor: Actor, threads: u32) -> darray[ActorNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            for environment in 0..<ActorLayout::environments(actor.counts) |all: darray[ActorNetwork] = []| -> all:
-                own = try lent(networks, actor, environment.u64())
-                all <- all.push(ActorNetwork{layers: own.layers, models: own.models, threads: threads.usize() if threads > 0 else 1})
-
-        # Give every network after the first what the first has learned, at rest.
-        def copied(networks: DenseNetwork, counts: view[u64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            raise NetworkError.Shape if counts.len < ActorCount::Fixed or (try DenseNetworks::networks(networks)).u64() != counts[ActorCount::Environments] or networks.counts[0] != 1
-            size = try DenseNetworks::cells(networks.counts)
-            for index in 1..<networks.cells.len / size |first: DenseNetwork = DenseNetwork{counts: networks.counts, cells: networks.cells[0:size]}|:
-                try DenseNetworks::copy_parameters(first, DenseNetwork{counts: networks.counts, cells: networks.cells[index * size:(index + 1) * size]})
+        # The network of one environment.
+        def lent(networks: DenseNetwork, actor: Actor, environment: u64) -> ActorNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if environment > 0xffffffff
+            try ActorNetworks::nth(networks, actor, environment.usize(), 1)
 
         # Count the steps of a call that ran the network, which one that found the policy diverged did too.
         def counted(networks: DenseNetwork, observations: view[f32], status: i32) -> i32 can[Abort.Panic]:
             if status == Success or status == Diverged:
-                networks.counts[2] <- networks.counts[2] + observations.len.u64() / NetworkLayout::width(networks.counts, 0)
+                ActorNetworks::count_steps(networks, observations)
             status
 
     public:
         def describe(counts: mutable view[u64], network_counts: view[u64], plan: ElisaLearnActorPlan&) -> i32 can[Abort.Panic]:
             catch DenseNetworks::cells(network_counts):
                 _:
-                    wanted = get shape(network_counts, plan) else return Setting
+                    return Setting if plan.taught > 1
+                    wanted = get ActorNetworks::shape(network_counts, planned(plan)) else return Setting
                     ActorCalls::describe(counts, wanted[:])
                 error _:
                     Shape
 
         def begin(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], rule: ElisaLearnPolicyRule&, critics: view[f64], seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
             networks = DenseNetwork{counts: network_counts, cells: network_cells}
-            catch copied(networks, counts):
+            catch ActorNetworks::alike(networks, counts):
                 _: pass
                 error _: return Shape
             _ =
@@ -184,7 +162,7 @@ module ActorInterface:
         def practise(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: ElisaLearnEnvironment&, threads: u32, gained: mutable view[f64], turns: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if counts.len < ActorCount::Fixed
             shown: mutable darray[u64] = [0 for _ in 0..<ActorLayout::environments(counts)]
-            catch lent_all(DenseNetwork{counts: network_counts, cells: network_cells}, actor(counts, cells, values), threads):
+            catch ActorNetworks::every(DenseNetwork{counts: network_counts, cells: network_cells}, actor(counts, cells, values), threads.usize()):
                 networks:
                     can Cancellation with Flagged(cancelled):
                         status = ActorCalls::practise(networks, counts, cells, values, environment, gained, shown[:], turns)
@@ -237,6 +215,58 @@ module ActorInterface:
                 _: Success
                 error reason: keeping(reason)
 
+# Actors that the library owns, by the numbers that stand for them.
+module AgentInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def address_of[Number](numbers: view[Number]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            0 if numbers.len == 0 else (&numbers[0]).uintptr().u64()
+
+        def lent(agent: u64) -> Actor can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedActors::lent(Handles::at[OwnedActor](agent))
+
+        def placed(actor: Actor) -> u64[6] can[Abort.Panic, Unsafe.PointerCast]:
+            [address_of(actor.counts), actor.counts.len.u64(), address_of(actor.cells), actor.cells.len.u64(), address_of(actor.values), actor.values.len.u64()]
+
+    public:
+        def open(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedActors::copied(Actor{counts: counts, cells: cells, values: values}):
+                owned: return OwnedLearners::keep[OwnedActor](move owned, handle)
+                error reason: ActorCalls::refused(reason)
+
+        def lend(agent: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if agent == 0 or found_at.len != 6
+            for index, number in places[:].enumerate() |found_at, places: u64[6] = placed(lent(agent))|:
+                found_at[index] <- number
+            Success
+
+        def fading(agent: u64) -> f64 can[Abort.Panic, Unsafe.PointerCast]:
+            -1.0 if agent == 0 else Actors::fading(lent(agent))
+
+        def save(agent: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if agent == 0
+            catch ActorCheckpoints::save(lent(agent), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch ActorCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[OwnedActor](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(agent: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[OwnedActor](agent)
+
+export fn elisa_learn_agent_open(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], handle: mutable view[u64]) -> i32 = AgentInterface::open
+export fn elisa_learn_agent_lend(agent: u64, found_at: mutable view[u64]) -> i32 = AgentInterface::lend
+export fn elisa_learn_agent_fading(agent: u64) -> f64 = AgentInterface::fading
+export fn elisa_learn_agent_save(agent: u64, path: cstr) -> i32 = AgentInterface::save
+export fn elisa_learn_agent_load(path: cstr, handle: mutable view[u64]) -> i32 = AgentInterface::load
+export fn elisa_learn_agent_close(agent: u64) -> i32 = AgentInterface::close
 export fn elisa_learn_actor_counts(environments: u64) -> u64 = ActorCalls::counts
 export fn elisa_learn_actor_describe(counts: mutable view[u64], network_counts: view[u64], plan: ElisaLearnActorPlan&) -> i32 = ActorInterface::describe
 export fn elisa_learn_actor_sizes(counts: view[u64], cells: mutable view[u64], values: mutable view[u64]) -> i32 = ActorCalls::sizes
