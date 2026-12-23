@@ -122,8 +122,8 @@ extend DenseLayer:
                         forget_hidden_row(hidden, row, rows, false)
 
         def clear_actor_row(values: mutable view[f32], row: usize, rows: usize) -> void:
-            for position in row * (values.len / rows)..<(row + 1) * (values.len / rows):
-                values[position] <- 0.0
+            width = values.len / rows
+            values[row * width:(row + 1) * width] <- [0.0 for _ in 0..<width]
 
         def credit_actor_rows(heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates) -> void:
             for row in 0..<batch.actions.len:
@@ -151,8 +151,7 @@ extend DenseLayer:
 
         # The decision's features stay with the row until its reward arrives.
         def choose_actor_row(batch: ActorBatch, feedback: ActorFeedback, row: usize, width: usize, choices: usize) -> bool can[ActionScore]:
-            for feature in row * width..<(row + 1) * width:
-                batch.features[feature] <- batch.next_features[feature]
+            batch.features[row * width:(row + 1) * width] <- batch.next_features[row * width:(row + 1) * width]
             chosen: i64 = sample_action(batch.features[row * width:(row + 1) * width], batch.menu, batch.probabilities[row * choices:(row + 1) * choices], actor_draw(feedback.seed, feedback.step, row))
             if chosen >= 0:
                 batch.actions[row] <- chosen.u32()

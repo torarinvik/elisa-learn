@@ -43,10 +43,8 @@ extend DenseLayer:
         def actor_policy(weights: view[f64], features: view[f64], effects: view[f64], menu: view[u32], probabilities: mutable view[f64], gradient: mutable view[f64], draw: f64) -> i64:
             return -1 if menu.len == 0 or probabilities.len == 0
             return -1 if any action in menu where action.usize() >= probabilities.len
-            for action in 0..<probabilities.len:
-                probabilities[action] <- 0.0
-            for feature in 0..<gradient.len:
-                gradient[feature] <- 0.0
+            probabilities[:] <- [0.0 for _ in probabilities]
+            gradient[:] <- [0.0 for _ in gradient]
             if menu.len == 1:
                 probabilities[menu[0].usize()] <- 1.0
                 return menu[0].i64()
@@ -66,8 +64,8 @@ extend DenseLayer:
 
         # Learns from one transition, whose parts have the sizes the heads ask for, and returns the error that taught the policy.
         def update_actor(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64:
-            for critic in 0..<rates.gamma.len:
-                transition.errors[critic] <- critic_error(heads, transition, rates, critic)
+            transition.errors[0:rates.gamma.len] <-
+                [critic_error(heads, transition, rates, critic) for critic in 0..<rates.gamma.len]
             delta: f64 = dot(rates.critic_weight, transition.errors)
             if transition.shared:
                 for feature in 0..<heads.actor.len:
@@ -245,8 +243,8 @@ extend DenseLayer:
         def record_actor_rows(recorded: view[f32], features: mutable view[f64], rows: usize) -> void:
             hidden: usize = recorded.len / rows
             for row in 0..<rows:
-                for feature in 0..<hidden:
-                    features[row * (hidden + 1) + feature] <- recorded[row * hidden + feature].f64()
+                features[row * (hidden + 1):row * (hidden + 1) + hidden] <-
+                    [recorded[row * hidden + feature].f64() for feature in 0..<hidden]
                 features[row * (hidden + 1) + hidden] <- 1.0
 
         def actor_times_valid(models: darray[LayerModel], dt: f32) -> bool:

@@ -60,6 +60,5 @@ extend Rollouts:
                 Matrices::fill(record.elapsed[first:first + rows], 1.0)
             else:
                 Matrices::copy_row(elapsed, record.elapsed[first:first + rows])
-            for row in 0..<rows:
-                record.ended[first + row] <- 0 if ended.len == 0 or ended[row] == 0 else 1
+            record.ended[first:first + rows] <- [0 if ended.len == 0 or ended[row] == 0 else 1 for row in 0..<rows]
             true

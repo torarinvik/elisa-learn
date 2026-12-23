@@ -99,8 +99,7 @@ module Actors:
             share >= 0.0 and share <= 1.0
 
         def copied(source: view[f64], target: mutable view[f64]) -> void can[Abort.Panic]:
-            for index, value in source.enumerate() |target|:
-                target[index] <- value
+            target[0:source.len] <- source
 
         def settings_valid(actor: Actor) -> bool can[Abort.Panic]:
             return false if:
@@ -122,8 +121,7 @@ module Actors:
                 effects = row(actor, places, ActorPart::Effects, environment)
                 shown = network.layers[position].rates
                 raise PolicyError.Shape if shown.len != effects.len
-                for index, rate in shown.enumerate():
-                    effects[index] <- rate.f64()
+                effects[0:shown.len] <- [rate.f64() for rate in shown]
 
         # Whether the network could take an observation in, and left the rates it led to in FEATURES.
         def ran(actor: Actor, network: ActorNetwork, environment: usize, observations: view[f32], features: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -231,8 +229,7 @@ module Actors:
         # Fill in the counts from their first `ActorCount::Fixed`.
         def describe(counts: mutable view[u64], shape: view[u64]) -> void error[PolicyError] can[Abort.Panic]:
             raise PolicyError.Shape if shape.len != ActorCount::Fixed or counts.len < ActorCount::Fixed
-            for index in 0..<counts.len |counts|:
-                counts[index] <- shape[index] if index < shape.len else 0
+            counts[:] <- [shape[index] if index < shape.len else 0 for index in 0..<counts.len]
             _ = try sizes(counts)
 
         def checked(actor: Actor, environment: usize) -> void error[PolicyError] can[Abort.Panic]:
@@ -265,8 +262,7 @@ module Actors:
             try checked(actor, 0)
             raise PolicyError.Shape if critics.len != 4 * actor.counts[ActorCount::Critics].usize()
             Matrices::fill(actor.cells, 0.0)
-            for index in 0..<actor.values.len:
-                actor.values[index] <- 0.0
+            actor.values[:] <- [0.0 for _ in actor.values]
             for environment in 0..<ActorLayout::environments(actor.counts):
                 actor.counts[ActorCount::Fixed + 2 * environment] <- ActorStage::Idle
                 actor.counts[ActorCount::Fixed + 2 * environment + 1] <- 0
@@ -420,8 +416,7 @@ module Actors:
             rows = ActorLayout::environments(actor.counts)
             raise PolicyError.Shape if networks.count != rows or gained.len % rows != 0 or shown.len != rows or turns.len != 1 or networks[0].layers.count == 0
             turns[0] <- 0
-            for index in 0..<rows |shown|:
-                shown[index] <- 0
+            shown[0:rows] <- [0 for _ in 0..<rows]
             critics = actor.counts[ActorCount::Critics].usize()
             inputs =
                 first = networks[0].layers[0]

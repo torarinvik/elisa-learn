@@ -77,8 +77,7 @@ module RolloutLearners:
         def chose(learner: RolloutLearner, chosen: mutable view[u32]) -> void can[Abort.Panic]:
             _ = |chosen|
                 frame = RolloutLayout::number(learner, RolloutCount::Frames)
-                for row, action in RolloutLayout::actions(learner)[frame * chosen.len:(frame + 1) * chosen.len].enumerate() |chosen|:
-                    chosen[row] <- action
+                chosen[:] <- RolloutLayout::actions(learner)[frame * chosen.len:(frame + 1) * chosen.len]
             learner.counts[RolloutCount::Drawn] <- (learner.counts[RolloutCount::Drawn] + 1) & 0xffffffff
             learner.counts[RolloutCount::Frames] <- learner.counts[RolloutCount::Frames] + 1
 
@@ -95,12 +94,10 @@ module RolloutLearners:
 
         # Copy a record into the first places of one with as much room or more.
         def copied(source: view[f32], target: mutable view[f32]) -> void can[Abort.Panic]:
-            for index, value in source.enumerate() |target|:
-                target[index] <- value
+            target[0:source.len] <- source
 
         def repeated(source: view[u32], target: mutable view[u32]) -> void can[Abort.Panic]:
-            for index, choice in source.enumerate() |target|:
-                target[index] <- choice
+            target[0:source.len] <- source
 
         # Move every layer's rates over FRAMES frames from where they are with room for OLD_ROOM frames to where they go with room for NEW_ROOM. SIZES says how many each has in a frame.
         def moved(sizes: view[usize], source: view[f32], target: mutable view[f32], old_room: usize, new_room: usize, frames: usize) -> void can[Abort.Panic]:
@@ -112,8 +109,8 @@ module RolloutLearners:
         def closed_up(network: TaughtNetwork, rates: mutable view[f32], room: usize, frames: usize) -> void can[Abort.Panic]:
             return if room == frames
             for layer in network.layers |below: usize = 0, rates|:
-                for index in 0..<frames * layer.rates.len |rates|:
-                    rates[frames * below + index] <- rates[room * below + index]
+                moving = frames * layer.rates.len
+                rates[frames * below:frames * below + moving] <- rates[room * below:room * below + moving]
                 below <- below + layer.rates.len
 
         # Run the whole rollout again.
@@ -155,10 +152,8 @@ module RolloutLearners:
         # Bring what a turn led to into the numbers of the record: the rewards first, and then the spans of time.
         def narrow(room: Environments::Room, outcome: mutable view[f32]) -> void can[Abort.Panic]:
             requires outcome.len == room.rewards.len + room.elapsed.len
-            for index, reward in room.rewards.enumerate() |outcome|:
-                outcome[index] <- reward.f32()
-            for index, span in room.elapsed.enumerate() |outcome|:
-                outcome[room.rewards.len + index] <- span.f32()
+            outcome[0:room.rewards.len] <- [reward.f32() for reward in room.rewards]
+            outcome[room.rewards.len:room.rewards.len + room.elapsed.len] <- [span.f32() for span in room.elapsed]
 
         # Begin a rollout with what there is to see, and act for STEPS steps. False where the call should end before that.
         def acted(environment: ElisaLearnEnvironment&, room: Environments::Room, outcome: mutable view[f32], steps: usize) -> bool error[RolloutError] can[Acting, Abort.Panic, Memory.Allocate, Cancellation]:
@@ -235,12 +230,9 @@ module RolloutLearners:
             _ =
                 needed = try sizes(shape, room)
                 raise RolloutError.Shape if learner.counts.len != RolloutCount::Fixed or learner.choices.len != needed.choices or learner.cells.len != needed.cells
-            for index in 0..<learner.counts.len:
-                learner.counts[index] <- shape[index] if index < shape.len else 0
-            for index in 0..<learner.choices.len:
-                learner.choices[index] <- 0
-            for index in 0..<learner.cells.len:
-                learner.cells[index] <- 0.0
+            learner.counts[:] <- [shape[index] if index < shape.len else 0 for index in 0..<learner.counts.len]
+            learner.choices[:] <- [0 for _ in learner.choices]
+            learner.cells[:] <- [0.0 for _ in learner.cells]
             for index, aim in wanted[:].enumerate() |wanted: f32[RolloutAim::Count] = [plan.aims.gamma, plan.aims.reach, plan.aims.entropy, plan.aims.guess, plan.aims.limit]|:
                 learner.cells[index] <- aim
             learner.counts[RolloutCount::Room] <- room
@@ -335,8 +327,7 @@ module RolloutLearners:
             try paired(network, learner)
             raise RolloutError.Shape if report.len != 4
             raise RolloutError.Unstarted if learner.counts[RolloutCount::Frames] < 2
-            for index in 0..<report.len |report|:
-                report[index] <- 0.0
+            report[:] <- [0.0 for _ in report]
             _ = |report|
                 answers = spread(learner)[(spread(learner).len - RolloutLayout::number(learner, RolloutCount::Frames) * RolloutLayout::number(learner, RolloutCount::Rows) * RolloutLayout::number(learner, RolloutCount::OutputNeurons)):]
                 advantages: mutable darray[f32] = unjudged(learner)

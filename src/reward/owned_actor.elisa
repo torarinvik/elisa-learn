@@ -45,8 +45,6 @@ module OwnedActors:
             owned: mutable OwnedActor = try empty(source.counts)
             _ =
                 own = lent(&owned)
-                for index, cell in source.cells.enumerate():
-                    own.cells[index] <- cell
-                for index, value in source.values.enumerate():
-                    own.values[index] <- value
+                own.cells[0:source.cells.len] <- source.cells
+                own.values[0:source.values.len] <- source.values
             move owned

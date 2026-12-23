@@ -155,8 +155,7 @@ module Rollouts:
             Choices{likely: likely, scores: scores, whole: whole}
 
         def teach_rows(rollout: Rollout, aims: Aims, judgement: Judgement, likely: mutable view[f32], found: mutable view[f64], signals: mutable view[f32]) -> void:
-            for place in 0..<found.len:
-                found[place] <- 0.0
+            found[:] <- [0.0 for _ in found]
             for row in 0..<rollout.rewards.len |scale: f32 = judgement.share * rollout.batch.f32()|:
                 if judgement.counts[row] != 0.0:
                     found[0] <- found[0] + (judgement.share * rollout.rewards[row]).f64()

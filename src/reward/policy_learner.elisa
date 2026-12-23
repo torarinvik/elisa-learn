@@ -116,12 +116,10 @@ module PolicyLearners:
             learner.counts[learner.counts.len - PolicyLayout::environments(learner.counts):]
 
         def cleared(cells: mutable view[f32]) -> void can[Abort.Panic]:
-            for index in 0..<cells.len |cells|:
-                cells[index] <- 0.0
+            cells[:] <- [0.0 for _ in cells]
 
         def forgotten(values: mutable view[f64]) -> void can[Abort.Panic]:
-            for index in 0..<values.len |values|:
-                values[index] <- 0.0
+            values[:] <- [0.0 for _ in values]
 
         # Run the kernel, which credits CHOSEN where actions are pending and replaces it. False says the policy has diverged.
         def stepped(learner: PolicyLearner, outcome: PolicyOutcome, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -156,8 +154,7 @@ module PolicyLearners:
         def set(values: mutable view[f64], rule: PolicyRule, critics: view[f64]) -> void can[Abort.Panic]:
             requires critics.len % 4 == 0 and values.len >= PolicySetting::Count + critics.len
             settings: f64[PolicySetting::Count] = [rule.dt, rule.tau_m, rule.tau_r, rule.actor_rate, rule.actor_decay, rule.hidden_rate, rule.hidden_decay, rule.hidden_limit]
-            for index, value in settings[:].enumerate() |values|:
-                values[index] <- value
+            values[0:settings.len] <- settings[:]
             for index, value in critics.enumerate() |values|:
                 values[PolicySetting::Count + index % 4 * (critics.len / 4) + index / 4] <- value
 
@@ -184,14 +181,12 @@ module PolicyLearners:
         def describe(counts: mutable view[u64], network: view[u64], environments: u64, actions: u64, critics: u64, layer: u64, taught: bool) -> void error[PolicyError] can[Abort.Panic]:
             _ = try network_cells(network)
             raise PolicyError.Shape if environments == 0 or counts.len != PolicyLearners::counts(network[1], environments)
-            for index in 0..<counts.len |counts|:
-                counts[index] <- 0
+            counts[:] <- [0 for _ in counts]
             counts[PolicyCount::Actions] <- actions
             counts[PolicyCount::Critics] <- critics
             counts[PolicyCount::Layer] <- layer
             counts[PolicyCount::Taught] <- 1 if taught else 0
-            for index, value in network.enumerate() |counts|:
-                counts[PolicyCount::Fixed + index] <- value
+            counts[PolicyCount::Fixed:PolicyCount::Fixed + network.len] <- network
             counts[PolicyCount::Fixed] <- environments
             _ = try sizes(counts)
 
@@ -299,6 +294,5 @@ module PolicyLearners:
             for turn in 0..<gained.len / rows |chosen, gained, turns| -> true:
                 return false if not Environments::answered(environment, room, turn + 1)
                 try learn(learner, PolicyOutcome{rewards: room.rewards, elapsed: room.elapsed, ended: room.ended}, room.observations, threads, chosen)
-                for index in 0..<rows |gained|:
-                    gained[turn * rows + index] <- room.rewards[index * critics]
+                gained[turn * rows:(turn + 1) * rows] <- [room.rewards[index * critics] for index in 0..<rows]
                 turns[0] <- (turn + 1).u64()
