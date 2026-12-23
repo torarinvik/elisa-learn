@@ -58,8 +58,6 @@ struct ElisaLearnSuccessorAim layout(c):
 
 extend SuccessorInterface:
     private:
-        const Cancelled: i32 = 5
-
         def abandoned(reason: SuccessorSearchError) -> i32:
             match reason:
                 SuccessorSearchError.Shape: Shape

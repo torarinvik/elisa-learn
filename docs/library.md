@@ -415,6 +415,13 @@ finds the numbers of what followed. `elisa_learn_successor_chances` then turns a
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
 
+`elisa_learn_device_replay_keep` leaves a whole history on a GPU, and
+`elisa_learn_device_replay_train` teaches a network's copy there from batches of it that
+are picked by number. [`device_replays.elisa`](../src/interface/device_replays.elisa) is
+the contract, and
+[`device_replay_consumer.c`](../tests/interface/device_replay_consumer.c) a complete
+program.
+
 To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
 state on by one observation each, all in one call, while the network stays
 where it is. `elisa_learn_successor_plan` looks for the best path by itself, as
