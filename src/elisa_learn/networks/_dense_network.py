@@ -20,6 +20,7 @@ from ctypes import (
 )
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
+from operator import index
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar
 
 from .. import _library_binding
@@ -196,8 +197,19 @@ def described_counts(batch: int, widths: Sequence[int], kinds: Sequence[int], ex
     return counts
 
 
+@lru_cache(maxsize=128)
+def _description(batch: int, widths: tuple[int, ...], kinds: tuple[int, ...], extras: tuple[int, ...],
+                 moments: int) -> tuple[bytes, int, dict[tuple[int, str], tuple[int, int]]]:
+    """The counts of networks of one shape, how many cells one has, and where its parts lie, as they are asked for."""
+    counts = described_counts(batch, widths, kinds, extras, moments)
+    return counts.tobytes(), _sizes()["cells"](*_library_binding.lent(counts, c_uint64, "Q")), {}
+
+
 class NetworkArrays(Generic[Loss]):
     """The counts and cells of networks of one shape, and the library's calls on them."""
+
+    # Where each part of a layer lies in the first network, once it has been asked for.
+    _places: dict[tuple[int, str], tuple[int, int]]
 
     def _started(self, count: int, batch: int, widths: Sequence[int], activations: Sequence[str], seed: int,
                  optimizer: str, extras: Sequence[Collection[str]] | None) -> None:
@@ -218,9 +230,11 @@ class NetworkArrays(Generic[Loss]):
 
     def _describe(self, count: int, batch: int, widths: Sequence[int], activations: Sequence[str],
                   extras: Sequence[Collection[str]], moments: int) -> None:
-        self._counts = described_counts(batch, widths, [_ACTIVATIONS.index(name) for name in activations],
-                                        [sum(EXTRAS[name] for name in set(names)) for names in extras], moments)
-        self._lend(count * _sizes()["cells"](*self._lent_counts()))
+        counts, cells, self._places = _description(
+            index(batch), tuple(map(index, widths)), tuple(_ACTIVATIONS.index(name) for name in activations),
+            tuple(sum(EXTRAS[name] for name in set(names)) for names in extras), moments)
+        self._counts, self._networks = array("Q", counts), count
+        self._keep_in(self._counts, array("f", bytes(4 * count * cells)))
 
     @classmethod
     def _described(cls, count: int, batch: int, widths: Sequence[int], activations: Sequence[str],
@@ -232,11 +246,6 @@ class NetworkArrays(Generic[Loss]):
 
     def _lent_counts(self) -> tuple[Any, int]:
         return _library_binding.lent(self._counts, c_uint64, "Q")
-
-    def _lend(self, cells: int) -> None:
-        # Where each part of a layer lies in the first network, once it has been asked for.
-        self._places: dict[tuple[int, str], tuple[int, int]] = {}
-        self._keep_in(self._counts, array("f", bytes(4 * cells)))
 
     def _keep_in(self, counts: array[int] | memoryview, cells: array[float] | memoryview) -> None:
         """Keep the state in these arrays, or in parts of a team's, from now on."""
@@ -251,7 +260,8 @@ class NetworkArrays(Generic[Loss]):
         _call("saved", name, byref(layers), 1, byref(cells), 1)
         network = cls.__new__(cls)
         network._counts = array("Q", bytes(8 * _sizes()["counts"](layers.value)))
-        network._lend(cells.value)
+        network._places = {}
+        network._keep_in(network._counts, array("f", bytes(4 * cells.value)))
         _call("load", *network._network, name)
         return network
 
