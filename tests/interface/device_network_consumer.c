@@ -413,7 +413,7 @@ static void moves_learning(uint32_t curvature, double floor) {
 }
 
 /* A copy goes on from its file as it would have without, and the block learner here can read it. */
-static void goes_on_from(const char *path, uint32_t curvature, double floor) {
+static void goes_on_from(const char *path, uint32_t curvature, double floor, int mixed) {
     const uint64_t network = owned(1), copy = copied(network);
     ElisaLearnBlockPlan plan = planned(curvature, floor), other = planned(!curvature, floor);
     uint64_t numbers[2], sizes[3];
@@ -424,8 +424,13 @@ static void goes_on_from(const char *path, uint32_t curvature, double floor) {
     REQUIRE(elisa_learn_blocks_saved(path, sizes, 3) == 0 && sizes[0] == LAYERS && sizes[1] == lent(network).size);
     REQUIRE(elisa_learn_device_network_dampings(copy, &before, 1) == 0 && elisa_learn_device_network_dampings(numbers[1], &damping, 1) == 0);
     REQUIRE(damping == before);
-    REQUIRE(curvature == 0 || taught(numbers[1], &other, 0.05, &loss, &nobody) == SETTING);
-    REQUIRE(taught(copy, &plan, 0.04, &expected, &nobody) == 0 && taught(numbers[1], &plan, 0.04, &loss, &nobody) == 0 && loss == expected);
+    /* Blocks of the other kind may come first. A curvature of the file rests meanwhile. */
+    for (int turn = 0; turn < 4; ++turn) {
+        ElisaLearnBlockPlan *next = turn < 2 && mixed ? &other : &plan;
+        REQUIRE(taught(copy, next, 0.04, &expected, &nobody) == 0 && taught(numbers[1], next, 0.04, &loss, &nobody) == 0 && loss == expected);
+        REQUIRE(elisa_learn_device_network_dampings(copy, &before, 1) == 0);
+        REQUIRE(elisa_learn_device_network_dampings(numbers[1], &damping, 1) == 0 && damping == before);
+    }
     REQUIRE(furthest(lent(network).cells, lent(numbers[0]).cells, lent(network).size) == 0);
     close_both(copy, network);
     close_both(numbers[1], numbers[0]);
@@ -929,9 +934,11 @@ int main(int count, char **values) {
     moves_learning(0, 0);
     moves_learning(1, 0.01);
     moves_learning(1, 0.0001);
-    goes_on_from(values[3], 0, 0);
-    goes_on_from(values[3], 1, 0.01);
-    goes_on_from(values[3], 1, 0.0001);
+    for (int mixed = 0; mixed < 2; ++mixed) {
+        goes_on_from(values[3], 0, 0, mixed);
+        goes_on_from(values[3], 1, 0.01, mixed);
+        goes_on_from(values[3], 1, 0.0001, mixed);
+    }
     refuses_files(values[3]);
     is_watched();
     is_read();

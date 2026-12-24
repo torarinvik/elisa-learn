@@ -108,9 +108,9 @@ module BlockRules:
         def first_damping(rule: CurvatureRule) -> f64:
             rule.damping if rule.damping > rule.floor else rule.floor
 
-        # A rule for more blocks along the curvature whose FIRST step settled what stays as it is.
+        # A rule for more blocks along the curvature whose FIRST step settled what stays as it is, if there was one.
         def going_on(rule: BlockRule, first: CurvatureRule) -> BlockRule:
-            return rule if not divides(rule.curvature)
+            return rule if not divides(rule.curvature) or not divides(first)
             BlockRule{..rule, curvature: CurvatureRule{..rule.curvature, damping: first.damping, floor: first.floor, decay: first.decay, bound: first.bound, invert_every: first.invert_every, block: first.block}}
 
         def calibrated(rule: BlockRule) -> bool:
