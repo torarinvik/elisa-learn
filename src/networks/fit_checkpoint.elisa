@@ -51,13 +51,11 @@ module FitCheckpoints:
 
         # Read words from FIRST on into COUNTS, and answer the place after them.
         def counted(bytes: view[u8], first: usize, counts: mutable view[u64]) -> usize can[Abort.Panic]:
-            for index in 0..<counts.len |counts|:
-                counts[index] <- word(bytes, first + index)
+            counts[:] <- [word(bytes, first + index) for index in 0..<counts.len]
             first + counts.len
 
         def measured(bytes: view[u8], first: usize, values: mutable view[f64]) -> usize can[Abort.Panic]:
-            for index in 0..<values.len |values|:
-                values[index] <- f64_from_bits(word(bytes, first + index))
+            values[:] <- [f64_from_bits(word(bytes, first + index)) for index in 0..<values.len]
             first + values.len
 
         def celled(bytes: view[u8], first: usize, cells: mutable view[f32]) -> usize can[Abort.Panic, Unsafe.PointerCast]:

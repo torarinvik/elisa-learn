@@ -72,8 +72,7 @@ module FitCourse:
                     WeightedSum{total: sums[index].total + share, weight: sums[index].weight + weight}
 
         def means_of(sums: view[WeightedSum], means: mutable view[f64]) -> void can[Abort.Panic]:
-            for index, sum in sums.enumerate() |means|:
-                means[index] <- sum.total / sum.weight
+            means[0:sums.len] <- [sum.total / sum.weight for sum in sums]
 
         # Whether the pass is the best so far, which the record then notes.
         def judged(plan: NetworkFitting::FitPlan, record: NetworkFitting::FitRecord, scores: mutable view[f64], pass_number: usize) -> bool can[Abort.Panic]:

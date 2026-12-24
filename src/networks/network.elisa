@@ -211,12 +211,10 @@ module DenseNetworks:
                     copied(span(one, sources[layer], NetworkPart::LearningScale, NetworkPart::Velocity), span(copy, place, NetworkPart::LearningScale, NetworkPart::Velocity))
 
         def copied(source: view[f32], copy: mutable view[f32]) -> void can[Abort.Panic]:
-            for index, value in source.enumerate() |copy|:
-                copy[index] <- value
+            copy[0:source.len] <- source
 
         def filled(cells: mutable view[f32], value: f32) -> void can[Abort.Panic]:
-            for index in 0..<cells.len |cells|:
-                cells[index] <- value
+            cells[:] <- [value for _ in cells]
 
         def without_learning(rule: NetworkRule) -> NetworkRule:
             NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0}
@@ -321,8 +319,7 @@ module DenseNetworks:
             raise NetworkError.Shape if activations.len == 0 or widths.len != activations.len + 1 or extras.len != activations.len or counts.len != NetworkLayout::count(activations.len)
             for index, value in fixed[:].enumerate() |counts, fixed: u64[NetworkLayout::Fixed] = [batch, activations.len.u64(), 0, 0, moments]|:
                 counts[index] <- value
-            for index, width in widths.enumerate() |counts|:
-                counts[NetworkLayout::Fixed + index] <- width
+            counts[NetworkLayout::Fixed:NetworkLayout::Fixed + widths.len] <- widths
             for index, number in activations.enumerate() |counts|:
                 counts[NetworkLayout::Fixed + widths.len + index] <- number
             for index, extra in extras.enumerate() |counts|:

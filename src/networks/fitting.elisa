@@ -182,10 +182,8 @@ module NetworkFitting:
             Kept{counts: [0 for _ in 0..<(network.counts.len if plan.restored else 0)], cells: [0.0 for _ in 0..<(network.cells.len if plan.restored else 0)]}
 
         def copied(source: DenseNetwork, copy: DenseNetwork) -> void can[Abort.Panic]:
-            for index, count in source.counts.enumerate() |copy|:
-                copy.counts[index] <- count
-            for index, cell in source.cells.enumerate() |copy|:
-                copy.cells[index] <- cell
+            copy.counts[0:source.counts.len] <- source.counts
+            copy.cells[0:source.cells.len] <- source.cells
 
         def checked(network: DenseNetwork, rule: NetworkRule) -> void error[FitError] can[Abort.Panic, Memory.Allocate]:
             catch DenseNetworks::checked(network, rule):
