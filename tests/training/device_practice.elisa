@@ -137,7 +137,7 @@ handler static There(copy: u64, rule: NetworkRule, message: mutable view[u8]) fo
                 error _: false
 
 # What an environment answers before it has a recording.
-def silent(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32:
+def silent(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]:
     1
 
 # Act where some frames come again and again, and learn from every rollout. REPORTS receives what each reports.

@@ -30,7 +30,7 @@ struct ElisaLearnEnvironment layout(c):
     # Handed to `answer` as it is.
     context: mutable void&?
     # Answers 0, or anything else to end the call before this turn counts.
-    answer: mutable fn(mutable void&?, mutable ElisaLearnTurn&) -> i32
+    answer: mutable fn(mutable void&?, mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]
 
 # What some environments show turn after turn, whatever is done, and what each action would have earned.
 struct ElisaLearnRecording layout(c):
@@ -81,6 +81,20 @@ module Environments:
             for index, mark in frame[u32](marks, recording.position, turn.environments).enumerate() |ended: mutable view[u32] = view_from_parts[u32](turn.ended.cast[void&], turn.environments.usize())|:
                 ended[index] <- mark
 
+        # Answer a turn from the `ElisaLearnRecording` that CONTEXT points to, and move on to its next frame. Only `of_recording`
+        # hands this function out, together with a recording that its caller keeps in place, so what is read here is there.
+        def answer_recorded(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]:
+            trusted Unsafe.PointerCast:
+                recording: mutable ElisaLearnRecording& =
+                    place: mutable void& = get context else return Refused
+                    place.cast[mutable ElisaLearnRecording&]
+                return Refused if not alike(recording, turn)
+                if turn.number > 0:
+                    return Refused if not paid(recording, turn)
+                    closed(recording, turn)
+                    recording.position <- (recording.position + 1) % recording.turns
+                shown(recording, turn)
+
     public:
         # What the environments do in a turn, and room for what that leads to, an environment after another.
         struct Room:
@@ -111,15 +125,3 @@ module Environments:
             environment.context <- recording.cast[mutable void&]
             environment.answer <- answer_recorded
             true
-
-        # Answer a turn from the `ElisaLearnRecording` that CONTEXT points to, and move on to its next frame.
-        def answer_recorded(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
-            recording: mutable ElisaLearnRecording& =
-                place: mutable void& = get context else return Refused
-                place.cast[mutable ElisaLearnRecording&]
-            return Refused if not alike(recording, turn)
-            if turn.number > 0:
-                return Refused if not paid(recording, turn)
-                closed(recording, turn)
-                recording.position <- (recording.position + 1) % recording.turns
-            shown(recording, turn)
