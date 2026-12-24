@@ -79,6 +79,22 @@ extend DenseLayer:
             for layer in layers |count: usize = 0| -> count:
                 count <- count + layer.bias.len
 
+        # Whether `run_block` takes a block that has room for COUNT rates.
+        def takes_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], count: usize, timing: BlockTiming) -> bool:
+            return false if:
+                layers.count == 0 or timing.batch == 0 or timing.steps == 0 or not models_valid(layers, models)
+                inputs.len / timing.steps < timing.batch or inputs.len % timing.steps != 0
+                (timing.elapsed.len != 0 and timing.elapsed.len != timing.steps)
+                not stands_alone(layers, models, inputs, timing) and not sequence_shape_valid(layers, inputs[0:inputs.len / timing.steps], layers[layers.count - 1].rates, timing.batch)
+            # At least one input per row bounds the product. Account for each
+            # layer against the remaining tape before constructing any slices.
+            rows = timing.batch * timing.steps
+            return false if count % rows != 0
+            remaining = for layer in layers |left: usize = count / rows| -> left:
+                return false if layer.bias.len > left
+                left <- left - layer.bias.len
+            remaining == 0 and gates_fit(layers, timing.gates, rows)
+
     private:
         struct BlockTape:
             inputs: view[f32]
@@ -133,19 +149,7 @@ extend DenseLayer:
                 widest <- layers[position].bias.len if layers[position].bias.len > widest else widest
 
         def block_fits(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], timing: BlockTiming) -> bool:
-            return false if:
-                layers.count == 0 or timing.batch == 0 or timing.steps == 0 or not models_valid(layers, models)
-                inputs.len / timing.steps < timing.batch or inputs.len % timing.steps != 0
-                (timing.elapsed.len != 0 and timing.elapsed.len != timing.steps)
-                not stands_alone(layers, models, inputs, timing) and not sequence_shape_valid(layers, inputs[0:inputs.len / timing.steps], layers[layers.count - 1].rates, timing.batch)
-            # At least one input per row bounds the product. Account for each
-            # layer against the remaining tape before constructing any slices.
-            rows = timing.batch * timing.steps
-            return false if rates.len % rows != 0
-            remaining = for layer in layers |left: usize = rates.len / rows| -> left:
-                return false if layer.bias.len > left
-                left <- left - layer.bias.len
-            remaining == 0 and gates_fit(layers, timing.gates, rows)
+            takes_block(layers, models, inputs, rates.len, timing)
 
         # Whether every row can be answered on its own, so that a block may have any number of them.
         def stands_alone(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], timing: BlockTiming) -> bool:

@@ -56,6 +56,27 @@ module SignalTrainerTests:
                     ((try worth(&trainer, network, above[:], signals[:])) - (try worth(&trainer, network, below[:], signals[:]))) / 0.02
                 return false if fabs(measured - slope.f64()) > 2e-3
 
+        # Where the trainer's rates and inputs lie.
+        def places(trainer: SignalTrainer&) -> usize[2] can[Abort.Panic, Unsafe.PointerCast]:
+            [(&trainer.rates[0]).uintptr().usize(), (&trainer.inputs[0]).uintptr().usize()]
+
+        # However many blocks run, they lie where the longest did. One whose gates do not fit leaves the latest as it was.
+        def reuses_memory(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            trainer: mutable SignalTrainer = try exact(network, true)
+            inputs = wave(Steps * Rows * Inputs, 1.0)
+            try SignalTrainers::forward(&trainer, network, shown(inputs[:]))
+            before = trainer.rates.clone()
+            wrong =
+                catch SignalTrainers::forward(&trainer, network, SignalBlock{inputs: inputs[0:Rows * Inputs], rows: 0, elapsed: inputs[0:0], gates: inputs[0:1], fresh: true}):
+                    _: false
+                    error reason: reason == SignalError.Shape and near(trainer.rates[:], before[:], 0.0) and trainer.inputs.count == inputs.count
+            _ = |trainer|
+                first = places(&trainer)
+                for steps in [1, Steps, 2, Steps] |trainer|:
+                    try SignalTrainers::forward(&trainer, network, shown(inputs[0:steps * Rows * Inputs]))
+                    return false if places(&trainer)[0] != first[0] or places(&trainer)[1] != first[1]
+            wrong and near(trainer.rates[:], before[:], 0.0)
+
         # Run a block from rest, and add what the signals ask to the gradients.
         def sent_back(trainer: mutable SignalTrainer, network: DenseNetwork, block: SignalBlock, signals: view[f32]) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
             try SignalTrainers::forward(&trainer, network, block)
@@ -188,7 +209,7 @@ module SignalTrainerTests:
                 try SignalTrainers::learn(&trainer, network, signals[:], 0.1)
             step_refused(&trainer, network, 0.1, SignalError.Unrun)
 
-        def held(number: i32, own: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+        def held(number: i32, own: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             match number:
                 1: try inputs_agree(own)
                 2: try gradients_agree(own)
@@ -196,24 +217,25 @@ module SignalTrainerTests:
                 4: try rows_average(own)
                 5: try traces_agree(own)
                 6: try refuses_blocks(own)
-                _: try refuses_turns(own)
+                7: try refuses_turns(own)
+                _: try reuses_memory(own)
 
-        def tried(number: i32) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+        def tried(number: i32) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             own: mutable OwnedNetwork = try made()
             twin: mutable OwnedNetwork = try made()
             try held(number, DenseNetworks::views(&own), DenseNetworks::views(&twin))
 
-        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate]:
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             catch tried(number):
                 good: good
                 error _: false
 
     public:
         # The number of the first test that fails, or 0.
-        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
-            for number in 1..<8:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for number in 1..<9:
                 return number if not passes(number)
             0
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     SignalTrainerTests::run()

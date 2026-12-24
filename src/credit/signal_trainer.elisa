@@ -107,18 +107,19 @@ module SignalTrainers:
             raise SignalError.Shape if block.gates.len != 0 and trainer.decays.count > 0
             raise SignalError.Setting if any span in block.elapsed where not lasting(span)
 
-        # Every layer's rates over a block that the network runs through.
-        def ran(trainer: SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            rates: mutable darray[f32] = [0.0 for _ in 0..<block.inputs.len / width(network) * neurons(network)]
-            _ = |rates|
-                taught = try lent(trainer.rule, network)
-                raise SignalError.Shape if DenseLayer::parameter_count(taught.layers) != trainer.gradients.count or not TaughtNetworks::run(taught, block.inputs, rates[:], timing(trainer.rule, network, block))
-            rates
+        # Run the network through a block, whose rates take the place of the ones before. A block that does not fit leaves those.
+        def ran(trainer: mutable SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            taught = try lent(trainer.rule, network)
+            _ = |trainer|
+                count = block.inputs.len / width(network) * neurons(network)
+                raise SignalError.Shape if DenseLayer::parameter_count(taught.layers) != trainer.gradients.count or not DenseLayer::takes_block(taught.layers, taught.models, block.inputs, count, timing(trainer.rule, network, block))
+                trainer.rates <- trainer.rates.resize(count)
+            raise SignalError.Shape if not TaughtNetworks::run(taught, block.inputs, trainer.rates[:], timing(trainer.rule, network, block))
 
-        # Make room for as many numbers, and keep what is there where it is as many already.
-        def roomy(values: mutable darray[f32], count: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
-            return values if values.count == count
-            [0.0 for _ in 0..<count]
+        # Put these values in the memory of the ones before, which grows only for more than it ever held.
+        def hold(values: mutable darray[f32]&, source: view[f32]) -> void can[Abort.Panic, Memory.Allocate]:
+            values <- values.resize(source.len)
+            values[:] <- source
 
         # Credit the block: by traces where there are decays for them, and otherwise exactly.
         def credited(trainer: mutable SignalTrainer&, taught: TaughtNetwork, signals: mutable view[f32], input_signals: mutable view[f32], timing: DenseLayer::BlockTiming) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -165,11 +166,11 @@ module SignalTrainers:
         # Run a block, whose rates the trainer then has. A refused block leaves the network and the trainer as they were.
         def forward(trainer: mutable SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             try sound(trainer, network, block)
-            trainer.rates <- try ran(trainer, network, block)
+            try ran(trainer, network, block)
             trainer.rows <- rows_of(network, block)
-            trainer.inputs <- block.inputs.clone()
-            trainer.elapsed <- block.elapsed.clone()
-            trainer.gates <- block.gates.clone()
+            hold(&trainer.inputs, block.inputs)
+            hold(&trainer.elapsed, block.elapsed)
+            hold(&trainer.gates, block.gates)
 
         # The last layer's rates over the latest block, a row for each row of its inputs.
         def answers(trainer: SignalTrainer&, network: DenseNetwork) -> view[f32] can[Abort.Panic]:
@@ -188,6 +189,12 @@ module SignalTrainers:
             first = frames * (sum + NetworkLayout::width(network.counts, below + 1).usize() for below in 0..<layer with sum: usize = 0)
             trainer.rates[first:first + frames * NetworkLayout::width(network.counts, layer + 1).usize()]
 
+        # Let traces keep other shares of themselves from now on: one for all neurons, or one for each. Credit stays by traces, or exact.
+        def fade_by(trainer: mutable SignalTrainer&, network: DenseNetwork, decays: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if (decays.len == 0) != (trainer.decays.count == 0) or (any share in decays where not kept(share))
+            raise SignalError.Shape if decays.len > 1 and decays.len != neurons(network)
+            hold(&trainer.decays, decays)
+
         # Begin anew with a network whose layers have changed. Decays of their own for each neuron become their average for all.
         def refit(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             trainer.decays <- [(sum + decay for decay in trainer.decays with sum: f32 = 0.0) / trainer.decays.count.f32()] if trainer.decays.count > 1 and trainer.decays.count != neurons(network)
@@ -205,7 +212,7 @@ module SignalTrainers:
         def backward(trainer: mutable SignalTrainer&, network: DenseNetwork, signals: view[f32], input_signals: mutable view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Unrun if trainer.rows == 0
             raise SignalError.Shape if signals.len != answers(trainer, network).len or (input_signals.len != 0 and input_signals.len != trainer.inputs.count)
-            trainer.asked <- roomy(trainer.asked, trainer.rates.count if trainer.decays.count > 0 else trainer.gates.count)
+            trainer.asked <- trainer.asked.resize(trainer.rates.count if trainer.decays.count > 0 else trainer.gates.count)
             _ = |trainer, input_signals|
                 # A step divides by the network's batch.
                 share = Amounts::ratio(network.counts[0].f64(), trainer.rows.f64())

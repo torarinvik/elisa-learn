@@ -107,4 +107,5 @@ module TraceReaches:
         def update(reach: mutable TraceReach&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Setting if trainer.decays.count == 0
             raise SignalError.Unrun if trainer.added == 0
-            trainer.decays <- try choose(reach, widths(network)[:], trainer.rows, trainer.rates[:], trainer.asked[:])
+            best = try choose(reach, widths(network)[:], trainer.rows, trainer.rates[:], trainer.asked[:])
+            try SignalTrainers::fade_by(trainer, network, best[:])
