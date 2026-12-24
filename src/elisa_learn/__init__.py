@@ -17,6 +17,7 @@ from ._metrics import (accuracy, balanced_accuracy, class_scores, confusion_matr
                        predicted_labels, roc_auc, top_k_accuracy)
 from ._network import MultilayerGLE, _adam_count
 from ._regression_metrics import mean_absolute_error, mean_squared_error, r2_score
+from ._data._sample_sets import SampleScale, SampleSet
 from ._data._tables import encode_labels, read_csv
 from ._data._toy_datasets import spirals, two_moons
 from ._schedules import (cosine_decay, cosine_restarts, exponential_decay, linear_decay, reduce_on_plateau,
@@ -40,7 +41,7 @@ __all__ = [
     "GLEPopulation", "HeldOutScore", "LoopTrainer", "MultilayerGLE", "NativeEnvironment", "ObservationBranch",
     "ObservationOutcome", "OutcomeReplay", "OutcomeSuccessor", "PlannedSuccessor", "PolicyReport",
     "PolicyTrainer", "PopulationFitting", "PythonEnvironment", "QuantileCritic", "RecordedEnvironment",
-    "ReplayBatches", "RowTrainer", "SignalTrainer", "SlowCopy", "SuccessorAdapter", "SuccessorContextFilter",
+    "ReplayBatches", "RowTrainer", "SampleScale", "SampleSet", "SignalTrainer", "SlowCopy", "SuccessorAdapter", "SuccessorContextFilter",
     "SuccessorEvent", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay", "SuccessorSnapshot",
     "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint", "class_scores",
     "confusion_matrix", "cosine_decay", "cosine_restarts", "cross_entropy", "device_count", "encode_labels",

@@ -46,11 +46,21 @@ class Handle:
         handle._hold(kind, "load", c_char_p(fsencode(path)))
         return handle
 
+    @classmethod
+    def adopted(cls, kind: str, key: int) -> Self:
+        """The learner that a function of the library has just made, whose own refusals the caller has read."""
+        handle = cls.__new__(cls)
+        handle._keep(kind, key)
+        return handle
+
     def _hold(self, kind: str, how: str, *settings: Any) -> None:  # noqa: ANN401 - what ctypes passes as it is
         number = array("Q", (0,))
         done(quick(f"{kind}_{how}")(*settings, *lend(number)))
+        self._keep(kind, number[0])
+
+    def _keep(self, kind: str, key: int) -> None:
         # The number itself, and as `quick` functions take it.
-        self.key = number[0]
+        self.key = key
         self.number: c_uint64 = whole(self.key)
         self._kind = kind
         self._close: Callable[..., int] = quick(f"{kind}_close")
