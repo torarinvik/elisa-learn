@@ -19,6 +19,10 @@ include "../passes.elisa"
 
 module Session:
     public:
+        # Whether a span can keep its tape of rates in half precision.
+        def keeps_half_rates() -> i32:
+            0
+
         # A trainer of the model state `initial` holds, or zero with `message` describing the failure.
         def create(source: cstr, initial: view[f32], message: mutable view[u8]) -> uintptr can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             return refused(message) if not Views::countable(initial)
@@ -287,6 +291,7 @@ module Session:
 
         # Trains on sequences as `train_sequences` says, or on replayed predictions of `features` values where that is positive.
         def sequence_source(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, BlockPhases::single_rates_only()) if plan[0].rates == ScanGroups::Rates.Half
             trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
             return Message::fail(message, "a sequence needs at least one step, and the sequences must fill the chunk") if plan[0].length == 0 or steps == 0 or steps % plan[0].length != 0
             return Message::fail(message, "block learning needs the block kernels, which were not compiled") if trainer.pipelines.blocks.per_sample.forward.state == 0
@@ -295,6 +300,7 @@ module Session:
             Message::fail(message, misfit) if misfit.len != 0 else SequenceRun::run(trainer, layers, shape, BlockRun::settled(trainer, layers, shape, plan[0]), given[0], schedule[0], found, features, message)
 
         def blocks_from(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, BlockPhases::single_rates_only()) if plan[0].rates == ScanGroups::Rates.Half
             pool: uintptr = objc_autoreleasePoolPush()
             trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
             shape: Shape::ChunkShape = Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, plan[0].record_layer, plan[0].supervised, Shape::Integration{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: weight_keep, alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}, taken: taken})
@@ -469,3 +475,4 @@ export fn elisa_gpu_train_sequences_apart(handle: uintptr, layers: Layout::Layer
 export fn elisa_gpu_run_networks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, kept: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_apart
 export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets
 export fn elisa_gpu_supports_composed_targets() -> i32 = BlockHost::supports_composed_targets
+export fn elisa_gpu_keeps_half_rates() -> i32 = Session::keeps_half_rates

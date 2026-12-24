@@ -152,11 +152,21 @@ class HalfTape(unittest.TestCase):
         self.assertIn("tape_precision", self.refusal(matrix_precision="half", tape_precision="double"))
 
     def test_half_rates_name_every_need_the_call_lacks(self) -> None:
-        """Single-precision products over blocks too short for spans lack two needs, and on Metal a third."""
-        message = self.refusal(block=TOO_FEW_STEPS, matrix_precision="single", tape_precision="half")
-        self.assertIn('matrix_precision="half" or "plain_half"', message)
-        self.assertIn(f"at least {_blocks._SHORTEST_SPAN} steps", message)
-        self.assertEqual("CUDA or ROCm" in message, not KEEPS_HALF_RATES)
+        """Neither single-precision products nor blocks too short for spans can keep them, and Metal never does."""
+        lacking: tuple[dict[str, int | str], ...] = ({"matrix_precision": "single"}, {"matrix_precision": "half", "passes": _blocks._LAYER_PASSES},
+                                                     {"matrix_precision": "half", "block": TOO_FEW_STEPS, "passes": _blocks._FASTEST_PASSES})
+        for options in lacking:
+            with self.subTest(**options), mock.patch.object(_blocks, "_PASSES", options.get("passes", _blocks._SPAN_PASSES)):
+                message = self.refusal(tape_precision="half", **{name: value for name, value in options.items() if name != "passes"})
+                self.assertIn("CUDA or ROCm", message)
+                self.assertEqual("half-precision products" in message, KEEPS_HALF_RATES)
+                self.assertEqual("at least 64 steps" in message, KEEPS_HALF_RATES)
+
+    def test_a_network_learns_on_after_half_rates_were_refused(self) -> None:
+        model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
+        with self.assertRaises(ValueError):
+            model.train_blocks(inputs_of(), targets_of(), block=STEPS, eta=.02, tape_precision="half", **INTEGRATION)
+        model.train_blocks(inputs_of(), targets_of(), block=STEPS, eta=.02, **INTEGRATION)
 
     @unittest.skipIf(KEEPS_HALF_RATES, f"{BLOCK_DEVICE} keeps a span's rates as halves")
     def test_a_backend_that_keeps_its_rates_in_single_precision_refuses_half_rates(self) -> None:

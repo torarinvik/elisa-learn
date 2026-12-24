@@ -65,6 +65,7 @@ extend DeviceNetworks:
         # what the first step of that settled takes the place of RULE's.
         def settled_for(held: mutable DeviceNetwork&, rule: BlockRule, message: mutable view[u8]) -> BlockRule error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try usable_blocks(held, message)
+            try tape_kept(held, network_of(held), GpuBlocks::settings_of(rule), message)
             raise BlockError.Setting if not BlockRules::valid(rule) or held.learning.waiting.count > 0
             if BlockRules::divides(rule.curvature) and not curved(held):
                 try curve(held, rule.curvature)

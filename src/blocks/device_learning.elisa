@@ -183,6 +183,7 @@ extend DeviceNetworks:
                 ended(held)
             steps = |held, message|
                 network = network_of(held)
+                try tape_kept(held, network, GpuBlocks::settings_of(rule), message)
                 try followable(network, network_rule, rule, lessons.rates, message)
                 try suits(held, network, NetworkRule{..network_rule, eta: 0.0}, message)
                 try lesson_steps(network, rule, lessons, order, losses.len)

@@ -83,18 +83,18 @@ def _settings(block: int, boundary: Boundary, forgetting: float, whiten: float, 
 
 def _tape_precision(tape_precision: TapePrecision, matrix_precision: MatrixPrecision, block: int,
                     gpu: Trainer) -> int:
-    """How a span's tape keeps its rates, as the backend numbers the choice, checked. Rates kept as halves need
-    blocks that run as spans, on CUDA or ROCm, whose products read half-precision operands."""
+    """`_half_rates` for a caller that takes blocks with a trainer of its own, which the library refuses nothing."""
+    rates = _half_rates(tape_precision)
+    if rates and not (gpu.keeps_half_rates and matrix_precision in ("half", "plain_half") and block >= _SHORTEST_SPAN):
+        raise ValueError(f'tape_precision="half" needs a CUDA or ROCm device, matrix_precision="half" or "plain_half", and '
+                         f"blocks of at least {_SHORTEST_SPAN} steps, which run as spans")
+    return rates
+
+
+def _half_rates(tape_precision: TapePrecision) -> int:
+    """How a span's tape keeps its rates, as the library numbers the choice. It says itself what halves need."""
     if tape_precision not in _TAPE_PRECISIONS:
         raise ValueError(f"unknown tape_precision {tape_precision!r}; choose single or half")
-    if tape_precision == "half":
-        missing = [need for need, met in (
-            ("a CUDA or ROCm device, since Metal keeps its rates in single precision", gpu.keeps_half_rates),
-            ('matrix_precision="half" or "plain_half"', matrix_precision in ("half", "plain_half")),
-            (f"blocks of at least {_SHORTEST_SPAN} steps, which run as spans", block >= _SHORTEST_SPAN)) if not met]
-        if missing:
-            raise ValueError('tape_precision="half" keeps the rates of blocks that run as spans in half precision, '
-                             "so it needs " + "; ".join(missing))
     return _TAPE_PRECISIONS[tape_precision]
 
 
@@ -294,7 +294,7 @@ def _train(owner: Trained, frames: Floats, wanted: Floats, batch: int, steps: in
         raise TypeError("before_step expects a function that takes a BlockPause")
     settings = _settings(block, boundary, forgetting, whiten, whiten_cut, whiten_band, dt, matrix_precision,
                          _samples(first_sample, whole_batch, batch),
-                         _tape_precision(tape_precision, matrix_precision, block, gpu))
+                         _half_rates(tape_precision))
     plan = _block_plan(settings, optimizer, damping, curvature_decay, trust, probe_seed, probe_every, damping_floor, step_bound,
                        curvature_block, invert_every)
     rule = _rule((dt, tau_m, tau_r, eta), weight_decay, owner, optimizer, momentum, nesterov, betas, epsilon)

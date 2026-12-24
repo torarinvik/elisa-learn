@@ -1,0 +1,110 @@
+"""
+What a network's copy on a GPU refuses, with a reason, before anything has
+changed: tapes that its device cannot keep as asked. The copy learns on afterwards. The arguments are the device's name
+and the folder of its backend. Without them there is nothing to test.
+"""
+include "../../src/blocks/device_learning.elisa"
+include "std:elisacore_program.elisa"
+
+module DeviceRefusalTests:
+    private:
+        const Batch: usize = 4
+        const Inputs: usize = 3
+        const Outputs: usize = 2
+        # Blocks long enough to run as spans, and too short for that.
+        const Long: usize = 80
+        const Short: usize = 16
+
+        # What became of a call that may be refused.
+        enum Answer:
+            Taken
+            # With a reason in the message, and a device that has not failed.
+            Explained
+            Unexplained
+
+        def network() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[1] = [LayerPlan{outputs: Outputs.u64()}]
+            try DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], Descent.Plain, 3)
+
+        def paced() -> NetworkRule:
+            rows = DenseNetworks::rule_for_rows(0.0, Descent.Plain)
+            NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+        def halved(length: usize, products: BlockHost::Products) -> BlockRule:
+            fastest = BlockRules::fastest()
+            plain = BlockRules::plain(length, 0.1)
+            BlockRule{..plain, device: PassRule{..fastest, products: products, rates: ScanGroups::Rates.Half}}
+
+        def answer(held: DeviceNetwork&, reason: BlockError, message: view[u8]) -> Answer can[Abort.Panic]:
+            Answer.Explained if reason == BlockError.Setting and message[0] != 0 and not held.report.failed else Answer.Unexplained
+
+        # What the copy says to one block that follows RULE.
+        def taught(held: mutable DeviceNetwork&, rule: BlockRule, message: mutable view[u8]) -> Answer can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message[0] <- 0
+            inputs: darray[f32] = [(index % 7).f32() * 0.125.f32() for index in 0..<rule.length * Batch * Inputs]
+            targets: darray[f32] = [0.25.f32() for _ in 0..<rule.length * Batch * Outputs]
+            rates: f64[1] = [0.05]
+            losses: mutable f64[1] = []
+            can Cancellation with Uncancelled():
+                can BlockPauses with Unwatched():
+                    catch DeviceNetworks::trained(held, paced(), rule, BlockLessons{rates: rates[:], inputs: inputs[:], targets: targets[:]}, losses[:], message):
+                        _: Answer.Taken
+                        error reason: answer(held, reason, message)
+
+        # The same where the blocks only answer.
+        def answered(held: mutable DeviceNetwork&, rule: BlockRule, message: mutable view[u8]) -> Answer can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message[0] <- 0
+            inputs: darray[f32] = [0.5.f32() for _ in 0..<rule.length * Batch * Inputs]
+            signals: darray[f32] = [0.0.f32() for _ in 0..<rule.length * Batch * Outputs]
+            losses: mutable f32[1] = []
+            chunk = DeviceChunk{frames: ChunkFrames.Here(inputs[:], signals[:]), supervised: false, recording: DenseNetworks::Recording.Nothing, pace: Pace.Blocks(rule.length, rule.device)}
+            catch DeviceNetworks::ran(held, paced(), &chunk, losses[:], message):
+                _: Answer.Taken
+                error reason: answer(held, reason, message)
+
+        # Rates in half precision are kept or refused, never left out.
+        def tapes_keep_what_is_asked(held: mutable DeviceNetwork&, message: mutable view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            _ =
+                able = Answer.Taken if DeviceNetworks::keeps_half_rates(held) else Answer.Explained
+                return false if taught(held, halved(Long, BlockHost::Products.Half), message) != able
+                return false if answered(held, halved(Long, BlockHost::Products.Half), message) != able
+            return false if taught(held, halved(Long, BlockHost::Products.Single), message) != Answer.Explained
+            return false if taught(held, halved(Short, BlockHost::Products.Half), message) != Answer.Explained
+            return false if answered(held, halved(Short, BlockHost::Products.Half), message) != Answer.Explained
+            taught(held, BlockRules::plain(Long, 0.1), message) == Answer.Taken
+
+        def failing_on(held: mutable DeviceNetwork&, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            0 if tapes_keep_what_is_asked(held, message) else 1
+
+    public:
+        # The number of the first test that fails, or zero.
+        def failing(device: uintptr, message: mutable view[u8]) -> i32 error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            lent = try NetworkHandles::held(try network())
+            copy = try DeviceNetworks::lent(lent, device, message)
+            defer block:
+                DeviceNetworks::released(copy)
+                catch NetworkHandles::release(lent):
+                    _: pass
+                    error _: pass
+            failing_on(DeviceNetworks::lying_at(copy), message)
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch DeviceRefusalTests::failing(device, message[:]):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

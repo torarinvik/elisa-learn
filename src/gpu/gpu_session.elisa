@@ -505,3 +505,4 @@ export fn elisa_gpu_run_blocks(handle: uintptr, layers: Layout::LayerLayout&, la
 export fn elisa_gpu_run_blocks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 = Session::run_blocks_apart
 export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets
 export fn elisa_gpu_supports_composed_targets() -> i32 = BlockHost::supports_composed_targets
+export fn elisa_gpu_keeps_half_rates() -> i32 = BlockHost::keeps_half_rates

@@ -32,6 +32,10 @@ module BlockHost:
         def supports_composed_targets() -> i32:
             1
 
+        # Whether the backend's spans can keep a tape of rates in half precision: for CUDA and ROCm, whose session exports this one.
+        def keeps_half_rates() -> i32:
+            1
+
         # How a plan's passes run: as the host finds fastest, always a layer at a time, as spans where the host has them, or as wavefronts where the network fits them and else a layer at a time.
         const enum Passes of u32:
             Fastest = 0
@@ -189,6 +193,10 @@ module BlockPhases:
         # Why a plan whose rates `keeps_rates` refuses was refused.
         def half_rates_refusal() -> sview:
             "a tape of rates in half precision needs blocks that run as spans, of at least 64 steps on CUDA or ROCm, with half-precision products and no recorded layer"
+
+        # Why a backend refused half rates that keeps every tape in single precision.
+        def single_rates_only() -> sview:
+            "Metal keeps a tape of rates in single precision; one in half precision needs a CUDA or ROCm device"
 
         """
         Whether a settled plan's spans take each layer's gradient inside the

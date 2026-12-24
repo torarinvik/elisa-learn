@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._block_calls import Lessons, taught
-from ._blocks import _block_plan, _check_learns_blocks, _details, _rule, _settings, _tape_precision
+from ._blocks import _block_plan, _check_learns_blocks, _details, _half_rates, _rule, _settings
 from .._layers import _sequence_buffer
 from .._live import as_view
 
@@ -80,7 +80,7 @@ def train_source(model: Trained, source: Packed | _Gathered, steps: int, *, dt: 
     _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
     _weight_keep(max(rates), weight_decay)
     settings = _settings(steps, "zero", 1.0, whiten, whiten_cut, whiten_band, dt, matrix_precision,
-                         rates=_tape_precision(tape_precision, matrix_precision, steps, gpu))
+                         rates=_half_rates(tape_precision))
     plan = _block_plan(settings, optimizer, damping, curvature_decay, False, probe_seed, probe_every, damping_floor, step_bound,
                        curvature_block, invert_every, sequence=steps)
     rule = _rule((dt, tau_m, tau_r, 0.0), weight_decay, model, optimizer, momentum, nesterov, betas, epsilon)

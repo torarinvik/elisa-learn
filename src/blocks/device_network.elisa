@@ -237,6 +237,7 @@ module DeviceNetworks:
 
         # Take a chunk that leaves the weights still in blocks of steps.
         def forward(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: BlockHost::Plan, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Time.Read]:
+            try tape_kept(held, network, plan, message)
             started = monotonic_microseconds()
             try taped(held, network, count, rule, plan, chunk, steps, losses, message)
             held.report <- DeviceReport{..held.report, seconds: (monotonic_microseconds() - started).f64() / 1000000.0, phases: [0.0, 0.0, 0.0]}
@@ -263,6 +264,17 @@ module DeviceNetworks:
                 whole_batch: 0,
                 rates: device.rates
             }
+
+        # Refuse blocks whose tape of rates the device could not keep as PLAN asks. MESSAGE receives what that needs.
+        def tape_kept(held: DeviceNetwork&, network: DenseNetwork, plan: BlockHost::Plan, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return if plan.rates == ScanGroups::Rates.Single
+            raise BlockError.Device if not GpuLibrary::knows(device_of(held), "elisa_gpu_keeps_half_rates", message)
+            if not keeps_half_rates(held):
+                GpuLibrary::say(message, BlockPhases::single_rates_only())
+                raise BlockError.Setting
+            if not BlockPhases::keeps_rates(BlockPhases::settled(plan, true), NetworkLayout::layers(network.counts).u32()):
+                GpuLibrary::say(message, BlockPhases::half_rates_refusal())
+                raise BlockError.Setting
 
         # Run a plan's phases on every block of a chunk. LOSSES receives each network's mean squared failure.
         def taped(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: BlockHost::Plan, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -533,6 +545,11 @@ module DeviceNetworks:
         def replaced_boundary(held: mutable DeviceNetwork&, index: usize, values: view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try usable(held, message)
             try copied(held, "elisa_gpu_write_blocks", values, try boundary_place(held, index, values.len), message)
+
+        # Whether the device can keep a span's tape of rates in half precision.
+        def keeps_half_rates(held: DeviceNetwork&) -> bool can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return false if not GpuLibrary::offers(device_of(held), "elisa_gpu_keeps_half_rates")
+            GpuLibrary::entry(device_of(held), "elisa_gpu_keeps_half_rates").call_as[fn() -> i32]() != 0
 
         # The bytes of every buffer that the copy holds on its device.
         def held_bytes(held: DeviceNetwork&) -> u64 can[Unsafe.PointerCast, Unsafe.IndirectCall]:

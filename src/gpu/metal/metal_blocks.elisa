@@ -182,8 +182,8 @@ module BlockRun:
         takes spans for long blocks. A span's products read half-precision
         operands where the plan asks for that and the device has the
         kernels that narrow them, else single-precision ones. Its tape keeps
-        the rates in single precision: the Python layer refuses half rates
-        on Metal.
+        the rates in single precision; a call that asks for halves is refused
+        before it gets here.
         """
         def settled(trainer: Host::Trainer&, layers: Layout::LayerLayout&, shape: Shape::ChunkShape, plan: BlockHost::Plan) -> BlockHost::Plan:
             fits: bool = plan.passes == BlockHost::Passes.Fastest and fits_wavefronts(trainer, BlockBuffer::sizes(layers, Blocks::plan_of(shape), plan))
