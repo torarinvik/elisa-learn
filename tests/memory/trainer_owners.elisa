@@ -1,0 +1,149 @@
+"""
+A trainer that takes signals from outside stays as large as it was, however many blocks
+it takes, and so does what watches over its steps, or is made of several trainers.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/credit/signal_trainer.elisa"
+include "../../src/plasticity/guarded_steps.elisa"
+include "../../src/plasticity/neuron_learning.elisa"
+include "../../src/plasticity/adaptive_capacity.elisa"
+include "../../src/prediction/codes/predictive_encoder.elisa"
+include "../../src/prediction/codes/goal_habits.elisa"
+include "./growth.elisa"
+
+module TrainerOwnerTests:
+    private:
+        const Rows: usize = 4
+        const Inputs: usize = 3
+        const Outputs: usize = 2
+        # Nothing, cut from something.
+        const Some: f32[1] = [0.0]
+        const Hidden: u64[1] = [6]
+        const Shown: f32[12] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75, -0.25, 0.5, 1.0, 0.0, 0.5, -0.75]
+        const Asked: f32[8] = [0.1, -0.2, 0.05, 0.1, -0.1, 0.2, 0.0, -0.05]
+
+        def adam() -> Descent:
+            Descent.Adam(0.9, 0.999, 1e-8)
+
+        def rule() -> NetworkRule:
+            DenseNetworks::rule_for_rows(0.001, adam())
+
+        def network_made(rows: usize, inputs: usize, outputs: usize, extras: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: Hidden[0], activation: Activation::Kind.HyperbolicTangent, extras: extras}, LayerPlan{outputs: outputs.u64(), extras: extras}]
+            try DenseNetworks::made(rows.u64(), inputs.u64(), layers[:], adam(), 7)
+
+        def trainer_made(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::begin(network, rule(), Some[0:0])
+
+        def shown(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: Shown[:], rows: 0, elapsed: Some[0:0], gates: Some[0:0], fresh: true})
+
+        # A trainer with gradients to step along.
+        def ready(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |trainer|
+                try shown(trainer, network)
+            _ = |trainer|
+                nowhere: mutable f32[1] = []
+                try SignalTrainers::backward(trainer, network, Asked[:], nowhere[0:0])
+
+        def trainer_blocks(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try trainer_made(network)
+            for _ in 0..<rounds |trainer|:
+                _ = |trainer|
+                    try shown(&trainer, network)
+                try SignalTrainers::learn(&trainer, network, Asked[:], 0.001)
+
+        def guard_steps(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try trainer_made(network)
+            guard: mutable GuardedSteps = try GuardedLearning::begin(network, 1.0, 0.01, true)
+            for turn in 0..<rounds |trainer, guard|:
+                _ = |trainer|
+                    try ready(&trainer, network)
+                _ = try GuardedLearning::step(&guard, &trainer, network, 0.001)
+                if turn % 10 == 9:
+                    try GuardedLearning::hold_gained(&guard, network, 0.1, 0.5)
+
+        def pace_steps(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, NetworkExtra::Plasticity)
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try trainer_made(network)
+            pace: mutable NeuronPace = try NeuronPaces::begin(network, NeuronRule{rate: 0.1, least: 0.1, full: 0.3})
+            for _ in 0..<rounds |trainer, pace|:
+                _ = |trainer|
+                    try ready(&trainer, network)
+                try NeuronPaces::step(&pace, &trainer, network, 0.001)
+
+        def reach_blocks(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try SignalTrainers::begin(network, rule(), [0.5.f32()][:])
+            reach: mutable TraceReach = try TraceReaches::begin(network, [0.0.f32(), 0.5, 0.75][:], 0.95)
+            for _ in 0..<rounds |trainer, reach|:
+                _ = |trainer|
+                    try ready(&trainer, network)
+                try TraceReaches::update(&reach, &trainer, network)
+                try SignalTrainers::step(&trainer, network, 0.001)
+
+        # The layer keeps its size, since its error is neither good nor stays as it is.
+        def capacity_blocks(rounds: usize) -> void error[NetworkError, SignalError, CapacityError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            trainer: mutable SignalTrainer = try trainer_made(DenseNetworks::views(&own))
+            capacity: mutable LayerCapacity = try LayerCapacities::begin(DenseNetworks::views(&own), 0, CapacityRule{good: 0.0, least: 6, most: 6, grow: 1, idle: 0.0, gain: 0.1, settle: 100.0}, 3)
+            for _ in 0..<rounds |own, trainer, capacity|:
+                _ = |trainer|
+                    try shown(&trainer, DenseNetworks::views(&own))
+                try SignalTrainers::learn(&trainer, DenseNetworks::views(&own), Asked[:], 0.001)
+                _ = try LayerCapacities::follow(&capacity, &trainer, &own, [1.0.f32()][:])
+
+        # Two steps in two worlds, of three actions, with a slow copy and a head of each kind.
+        def encoder_lessons(rounds: usize) -> void error[NetworkError, SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(2, 2, 2, 0)
+            slow: mutable OwnedNetwork = try network_made(2, 2, 2, 0)
+            forward: mutable OwnedNetwork = try network_made(2, 5, 2, 0)
+            inverse: mutable OwnedNetwork = try network_made(2, 4, 3, 0)
+            heads: DenseNetwork[2] = [DenseNetworks::views(&forward), DenseNetworks::views(&inverse)]
+            networks = EncoderNetworks{encoder: DenseNetworks::views(&own), heads: heads[:], slow: DenseNetworks::views(&slow)}
+            plans: HeadPlan[2] = [HeadPlan{task: HeadTask.Foresee}, HeadPlan{task: HeadTask.Infer}]
+            encoder: mutable PredictiveEncoder = try PredictiveEncoders::begin(networks, EncoderRule{encoder: rule(), heads: rule(), actions: ActionForm{width: 3, guesses: 0}}, plans[:])
+            choices: u32[4] = [1, 3, 0, 2]
+            can CodeJudgement with AnyCodes:
+                for _ in 0..<rounds |encoder|:
+                    _ = try PredictiveEncoders::learn(&encoder, networks, Shown[:], WorldActions{choices: choices[:], vectors: Some[0:0]}, 0.001)
+
+        def habit_ways(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, 4, 6, 0)
+            habit: mutable GoalHabit = try GoalHabits::begin(DenseNetworks::views(&own), 2, 3, ActionForm{width: 1, guesses: 2}, rule())
+            nothing: darray[u32] = []
+            for _ in 0..<rounds |own, habit|:
+                _ = try GoalHabits::practise(&habit, DenseNetworks::views(&own), Shown[:], WorldActions{choices: nothing[:], vectors: Asked[0:5]}, 0.001)
+                _ = try GoalHabits::choose(&habit, DenseNetworks::views(&own), Shown[0:4], Shown[4:8])
+
+        def taken(owner: usize, rounds: usize) -> void error[NetworkError, SignalError, CapacityError, EncoderError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match owner:
+                0: try trainer_blocks(rounds)
+                1: try guard_steps(rounds)
+                2: try pace_steps(rounds)
+                3: try reach_blocks(rounds)
+                4: try capacity_blocks(rounds)
+                5: try encoder_lessons(rounds)
+                _: try habit_ways(rounds)
+
+        handler static Kept for Lasting:
+            def lasts(owner: usize, rounds: usize) -> bool:
+                catch taken(owner, rounds):
+                    _: true
+                    error _: false
+
+    public:
+        # The number of the first that fails or grows, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Lasting with Kept:
+                return MemoryGrowth::first_to_grow(7)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    TrainerOwnerTests::run()

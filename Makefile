@@ -166,6 +166,8 @@ test-native-memory:
 	./build/test_owned_worlds
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_acting_owners tests/memory/acting_owners.elisa
 	./build/test_acting_owners
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_trainer_owners tests/memory/trainer_owners.elisa
+	./build/test_trainer_owners
 
 .PHONY: test-native-blocks
 test-native-blocks:
