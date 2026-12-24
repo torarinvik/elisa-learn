@@ -1,5 +1,6 @@
 /* Runs and trains the library's networks through their copy on a GPU. The backend's name, its folder and a file to write are the arguments.
  * The processor and the block learner that visits a device for each call say what is right. */
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -411,6 +412,37 @@ static void practises(void) {
     REQUIRE(elisa_learn_network_disown(other) == 0);
 }
 
+/* What is done to the state of a trainer that was lent is what the network has learned. */
+static void is_lent(size_t count) {
+    enum { WORDS = 64 * LAYERS };
+    const uint64_t network = owned(count), copy = copied(network);
+    const size_t words = (size_t)elisa_learn_device_network_lent_words(copy);
+    uint32_t layers[WORDS], ranges[2 * LAYERS * NETWORKS];
+    ElisaLearnLentTrainer trainer = {0};
+    ElisaLearnOutsideWork work = {.steps = 5, .adam_steps = 2};
+    float loss[NETWORKS];
+    REQUIRE(words > 0 && words <= WORDS);
+    REQUIRE(elisa_learn_device_network_lend(copy, 1, &trainer, layers, words - 1, ranges, 2 * LAYERS * count, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_lend(copy, 1, &trainer, layers, words, ranges, 2 * LAYERS * count, message, sizeof message) == 0);
+    REQUIRE(trainer.library != 0 && trainer.trainer != 0 && trainer.state == lent(network).size && layers[0] == INPUTS && layers[1] == HIDDEN);
+    float *state = malloc(lent(network).size * sizeof *state);
+    /* The library that holds the functions by the backend's names is the borrower's to ask. */
+    int32_t (*write)(uint64_t, const float *, size_t, uint32_t, uint8_t *, size_t);
+    void *entry = dlsym((void *)(uintptr_t)trainer.library, "elisa_gpu_write");
+    REQUIRE(state != NULL && entry != NULL);
+    memcpy(&write, &entry, sizeof write);
+    memcpy(state, lent(network).cells, lent(network).size * sizeof *state);
+    state[0] = 42;
+    REQUIRE(write(trainer.trainer, state, lent(network).size, 0, message, sizeof message) == 1);
+    REQUIRE(elisa_learn_device_network_return(copy, &work) == 0);
+    REQUIRE(lent(network).cells[0] == 42 && lent(network).counts[2] == 5 && lent(network).counts[3] == 2);
+    free(state);
+    work.failed = 1;
+    REQUIRE(elisa_learn_device_network_return(copy, &work) == 0);
+    REQUIRE(ran(copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, count, loss, NULL, 0) == DEVICE);
+    close_both(copy, network);
+}
+
 /* Cells that the program changes reach the copy with `send`, and a network has one copy at a time. */
 static void is_written_to(void) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -462,6 +494,8 @@ int main(int count, char **values) {
     fits();
     practises();
     is_written_to();
+    is_lent(1);
+    is_lent(NETWORKS);
     elisa_learn_device_close(device);
     return 0;
 }
