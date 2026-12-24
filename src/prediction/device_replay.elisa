@@ -68,6 +68,8 @@ module DeviceReplays:
         # The most numbers a call may lay out on the device unless its caller says otherwise: 64 MiB of them.
         const Scratch: usize = 16777216
         const Largest: u64 = 0xffffffff
+        # The compact targets tell an action by a number in single precision, which is exact up to here.
+        const MostActions: usize = 16777216
 
         def target_refused(reason: ReplayTargetError) -> ReplayError:
             match reason:
@@ -97,6 +99,7 @@ module DeviceReplays:
             raise ReplayError.Shape if form.features == 0 or form.actions == 0 or form.catalog.len % form.actions != 0
             raise ReplayError.Shape if history.steps == 0 or history.actions.len == 0 or history.actions.len % history.steps != 0
             raise ReplayError.Shape if history.inputs.len == 0 or history.inputs.len % history.actions.len != 0
+            raise ReplayError.Setting if form.catalog.len == 0 and form.actions > MostActions
             raise ReplayError.Setting if history.inputs.len.u64() > Largest or form.features.u64() > Largest or stored_width(form) >= Largest.usize() / history.actions.len
 
         # The targets as the device reads them. OBSERVED receives how many steps of each example count.
@@ -194,6 +197,15 @@ module DeviceReplays:
         def released(replay: mutable DeviceReplay&) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             FramesOnDevice::released(&replay.inputs)
             FramesOnDevice::released(&replay.targets)
+
+        # How much of the device's memory the history takes.
+        def bytes(replay: DeviceReplay&) -> u64:
+            4 * (replay.inputs.count + replay.targets.count).u64()
+
+        # Refuse batches of BATCH examples that `trained` would refuse.
+        def checked(replay: DeviceReplay&, batches: view[u32], batch: usize) -> void error[ReplayError] can[Abort.Panic, Memory.Allocate]:
+            raise ReplayError.Shape if batch == 0
+            _ = try scales(replay, batches, batch)
 
         """
         Learn from batches of the history's examples in turn, each from rest and

@@ -9,9 +9,9 @@ from struct import iter_unpack
 from typing import TYPE_CHECKING, Literal, SupportsIndex
 
 from .._arguments import _matrix, _step_parameters
-from .._gpu_training._prediction_replay import keep_replay, replay_batches, train_replay
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
+from ._device_replay import keep_replay, replay_batches, train_replay
 from ._device_training import Followed, Schedule, train_on_device
 from ._indexed_training import _executed_actions, train_indexed
 from ._learning_rules import LearningRules
@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
-    from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
     from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, FilePath, Floats, Matrix,
                           MatrixPrecision, NetworkFrames, Optimizer)
+    from ._device_replay import ReplayBatches, SuccessorReplay
 
 # The library's status for an action there is none of.
 _NO_ACTION = 24
@@ -72,9 +72,6 @@ class SuccessorPredictor:
         self._wide_catalog = array("d", self._catalog)
         # The readout's weights and biases, once a forecast has asked for them.
         self._head: tuple[Floats, Floats] | None = None
-        # Buffers that uploads leave for the next one.
-        self._replay_staging: Floats
-        self._replay_input_staging: list[bytearray | None]
 
     @property
     def network(self) -> MultilayerGLE:
@@ -119,7 +116,7 @@ class SuccessorPredictor:
         """The predictor that `save`, or a program in Elisa or C, wrote.
 
         Training calls name their optimizer anew. The one that the file names keeps the file's settings, such as Adam's
-        decays, on a GPU too, where only `train_replay` refuses others than the default ones.
+        decays, on a GPU too.
         """
         model, settings, learning = loaded(path)
         predictor = cls(**settings)
@@ -281,9 +278,8 @@ class SuccessorPredictor:
                      optimizer: Optimizer = "adam", matrix_precision: MatrixPrecision = "single",
                      max_batches: SupportsIndex | None = None) -> tuple[float, ...]:
         """Replay indexed GPU histories, with one update per batch and a loss per batch."""
-        self._rules.check_device(optimizer)
-        before = self._network._adam_steps
-        losses = train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
+        rule, before = self._rules.rule(optimizer), self._network._adam_steps
+        losses = train_replay(self, replay, batches, eta, rule, matrix_precision, max_batches)
         self._rules.learned(optimizer, before, self._network._adam_steps)
         return losses
 

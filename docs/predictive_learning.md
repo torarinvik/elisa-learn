@@ -98,7 +98,7 @@ moments, and one optimizer with its settings that such a program goes on learnin
 
 The file does not hold a learning rate, which every training call names. A training call in
 Python names its optimizer too, and `"adam"` or `"sgd"` keep the settings that a loaded file
-has for them. A GPU trains by them too, but `train_replay` takes only the default ones.
+has for them, on a GPU too.
 
 ## Generalize to new action combinations
 

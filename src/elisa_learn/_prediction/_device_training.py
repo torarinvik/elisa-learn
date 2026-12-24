@@ -60,18 +60,27 @@ class Schedule(NamedTuple):
     reset: bool
 
 
+def rule_there(predictor: SuccessorPredictor, eta: float, rule: LearningRule) -> _Rule:
+    """The rule of a call, once the network keeps the moments that it needs."""
+    timing = dict(zip(("dt", "tau_m", "tau_r", "eta"), _step_parameters(1, **predictor._timing, eta=eta)[1:]))
+    predictor.network._start_moments(_MOMENTS[:rule.moments])
+    return _Rule(**timing, momentum=rule.momentum, second_decay=rule.second_decay, epsilon=rule.epsilon, adam=rule.optimizer == "adam")
+
+
+def way_there(block: int, dt: float, matrix_precision: MatrixPrecision, most: int = 0) -> _Way:
+    """How the device takes its blocks."""
+    device = _passes(_settings(block, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision))
+    return _Way(most, device.passes, device.products, device.input_halves, device.half_rates)
+
+
 def train_on_device(predictor: SuccessorPredictor, frames: Floats, followed: Followed, schedule: Schedule, eta: float,
                     rule: LearningRule, matrix_precision: MatrixPrecision) -> float:
     """Learn from the histories on the network's GPU, and return the mean squared error of the features."""
-    model = predictor.network
-    gpu = _check_learns_blocks(model._gpu)
-    timing = dict(zip(("dt", "tau_m", "tau_r", "eta"), _step_parameters(1, **predictor._timing, eta=eta)[1:]))
-    device = _passes(_settings(schedule.block, "zero", 1.0, 0.0, None, 0.0, timing["dt"], matrix_precision))
-    model._start_moments(_MOMENTS[:rule.moments])
-    own = _Rule(**timing, momentum=rule.momentum, second_decay=rule.second_decay, epsilon=rule.epsilon, adam=rule.optimizer == "adam")
+    gpu = _check_learns_blocks(predictor.network._gpu)
+    way = way_there(schedule.block, predictor._timing["dt"], matrix_precision)
+    own = rule_there(predictor, eta, rule)
     plan = _Plan(features=predictor._feature_width, actions=predictor._actions, block=schedule.block, passes=schedule.passes,
                  start=schedule.start, reset=schedule.reset)
-    way = _Way(0, device.passes, device.products, device.input_halves, device.half_rates)
     events, (offsets, allowed) = followed.events or array("I"), followed.schema or (array("Q"), array("I"))
     given = (*lend(as_view(frames)), *lend(followed.actions), *lend(followed.features), *lend(events), *lend(offsets), *lend(allowed),
              *lend(predictor._catalog), *lend(followed.precision))

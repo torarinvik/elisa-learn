@@ -10,11 +10,11 @@ from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, SupportsIndex, Union
 
 from .._callers import refuse_own
-from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay, keep_replay
 from .._layers import _cpu_backend
 from .._library_binding import explained
 from .._library_calls import lend, quick
 from .._planning._contingent import ObservationOutcome
+from ._device_replay import ReplayBatches, SuccessorReplay, keep_replay
 from ._successor import SuccessorPredictor
 
 if TYPE_CHECKING:

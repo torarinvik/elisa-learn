@@ -178,14 +178,6 @@ class SuccessorFileTests(unittest.TestCase):
                 self.assertEqual(_kept(self.path)[0], optimizer)
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-    def test_a_gpu_refuses_the_settings_that_it_would_not_follow(self) -> None:
-        _learned(adam=1, momentum=0.5, second_decay=0.75, epsilon=0.125).save(self.path)
-        found = SuccessorPredictor.load(self.path, device=BLOCK_DEVICE)  # type: ignore[arg-type]
-        replay = found.keep_replay([[(0.1,), (0.2,)]] * 2, [(0, 1)] * 2, [[(0.3,), (0.1,)]] * 2)
-        with self.assertRaisesRegex(ValueError, "only the CPU"):
-            found.train_replay(replay, [(0, 1)], eta=0.01)
-
-    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
     def test_a_gpu_goes_on_by_the_settings_of_the_file(self) -> None:
         device: Any = BLOCK_DEVICE
         for optimizer, settings in (("adam", dict(adam=1, momentum=0.5, second_decay=0.75, epsilon=0.125)), ("sgd", dict(momentum=0.75))):
@@ -201,6 +193,13 @@ class SuccessorFileTests(unittest.TestCase):
                     for row, expected in zip(found, wanted):
                         for value, other in zip(row, expected):
                             self.assertAlmostEqual(value, other, places=5)
+                replay = there.keep_replay([[(0.1,), (0.2,)]] * 2, [(0, 1)] * 2, [[(0.3,), (0.1,)]] * 2)
+                found, = there.train_replay(replay, [(0, 1)], eta=0.05, optimizer=optimizer)  # type: ignore[arg-type]  # one of the two
+                wanted = here.train_blocks([[(0.1,)] * 2, [(0.2,)] * 2], [(0, 0), (1, 1)], [[(0.3,)] * 2, [(0.1,)] * 2],
+                                           **{**options, "block": 2, "start": True})
+                self.assertAlmostEqual(found, wanted, places=5)
+                self.assertAlmostEqual(there.train_blocks(SEEN, ACTIONS, AFTER, **options),
+                                       here.train_blocks(SEEN, ACTIONS, AFTER, **options), places=5)
                 there.save(self.path)
                 self.assertEqual(_kept(self.path), kept)
 

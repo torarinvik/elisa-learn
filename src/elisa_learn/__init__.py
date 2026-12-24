@@ -3,7 +3,6 @@
 from ._credit import LoopTrainer, RowTrainer, SignalTrainer, SlowCopy
 from ._gpu_training._examples import DeviceExamples
 from ._gpu_training._pause import BlockMemory, BlockPause
-from ._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
 from ._build import build_fingerprint
 from ._device_chunk import DeviceChunk
 from ._devices import available_devices, device_count
@@ -28,8 +27,8 @@ from ._population_fit import PopulationFitting
 from ._two_layer import TwoLayerGLE
 from ._planning import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner, ObservationBranch,
                         ObservationOutcome, PlannedSuccessor, SuccessorPlanner)
-from ._prediction import (AdaptiveForecast, ContextBelief, EncodedOutcomes, OutcomeReplay, OutcomeSuccessor,
-                          SuccessorAdapter, SuccessorContextFilter, SuccessorEvent, SuccessorPredictor,
+from ._prediction import (AdaptiveForecast, ContextBelief, EncodedOutcomes, OutcomeReplay, OutcomeSuccessor, ReplayBatches,
+                          SuccessorAdapter, SuccessorContextFilter, SuccessorEvent, SuccessorPredictor, SuccessorReplay,
                           SuccessorSnapshot)
 from ._reward import (ActionDecision, ActorCritic, BatchActorCritic, Critic, EnvironmentTurn, NativeEnvironment,
                       PolicyReport, PolicyTrainer, PythonEnvironment, QuantileCritic, RecordedEnvironment)

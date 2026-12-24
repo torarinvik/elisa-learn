@@ -12,9 +12,8 @@ the host's copy.
 from __future__ import annotations
 
 from array import array
-from ctypes import c_uint
 from itertools import chain
-from typing import TYPE_CHECKING, Literal, Union, overload
+from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 from ._block_calls import Picked
@@ -23,16 +22,11 @@ from ._sequences import train_source
 from .._live import as_view
 
 if TYPE_CHECKING:
-    from ctypes import Array
 
     from typing_extensions import Unpack
 
-    from .._types import Batches, Codes, Device, Examples, Floats, Losses, SequenceSettings, Trained
+    from .._types import Batches, Device, Examples, Floats, Losses, SequenceSettings, Trained
     from ._gpu import DeviceFrames
-
-    # The host's frames and targets, and in their place the addresses of the kept ones, how many examples there are and the
-    # number of each sample's.
-    Given = tuple[tuple[Union[Floats, None], Union[Floats, None]], Union[tuple[int, int, int, Array[c_uint]], None]]
 
 # The buffer formats of integers, which a batch of example numbers may take.
 _INTEGER_FORMATS = frozenset("bBhHiIlLqQnN")
@@ -66,22 +60,9 @@ class DeviceExamples:
 class _Gathered:
     """Sequences gathered from kept examples: `numbers` lists, sequence by sequence, each sample's example."""
 
-    def __init__(self, examples: DeviceExamples, numbers: Codes, batch: int, storage: object = None) -> None:
-        self._storage = storage
+    def __init__(self, examples: DeviceExamples, numbers: array[int], batch: int) -> None:
         self.examples, self.numbers, self.batch = examples, numbers, batch
         self.count = len(numbers) // batch
-
-    def given(self) -> Given:
-        """No host frames or targets, and the kept examples with the numbers of each sequence's: the device
-        gathers the sequences."""
-        assert self.examples._kept is not None  # a replay's always are
-        frames, targets = self.examples._kept
-        indices = (c_uint * len(self.numbers)).from_buffer(self.numbers)
-        # The buffer export pins the allocation. Keep its replay lease too, so
-        # another schedule cannot overwrite the contents during a submission.
-        if self._storage is not None:
-            indices._storage = self._storage  # type: ignore[attr-defined]  # a ctypes array takes attributes
-        return (None, None), (frames.address, targets.address, len(self.examples), indices)
 
     def lessons(self) -> tuple[Floats, Floats]:
         """The frames and the targets of the examples, which the library gathers where the device does not."""
@@ -89,7 +70,7 @@ class _Gathered:
 
     def picked(self) -> Picked:
         """Which examples make up the sequences."""
-        return Picked(self.examples._kept, self.numbers)  # type: ignore[arg-type]  # numbers that `_numbers` packed
+        return Picked(self.examples._kept, self.numbers)
 
 
 def keep_examples(model: Trained, inputs: Examples, targets: Examples) -> DeviceExamples:
@@ -125,8 +106,7 @@ def train_examples(model: Trained, examples: DeviceExamples, batches: Batches,
     return train_source(model, _Gathered(examples, numbers, first.batch), examples.shape[1], **options)
 
 
-def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot: bool = False,
-                 scratch: list[bytearray | None] | None = None, slot: int = 0) -> tuple[Floats, tuple[int, int]]:
+def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot: bool = False) -> tuple[Floats, tuple[int, int]]:
     """Flat native FP32 data and the example and step counts.
 
     Buffer inputs can use an immutable snapshot. A contiguous view backed
@@ -166,14 +146,6 @@ def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot:
             if immutable_snapshot:
                 if view.c_contiguous and type(view.obj) is bytes:
                     return view.cast("B").cast("f"), shape
-                if view.c_contiguous and scratch is not None:
-                    storage = scratch[slot]
-                    if storage is None or len(storage) < view.nbytes:
-                        storage = scratch[slot] = bytearray(view.nbytes)
-                    destination = memoryview(storage)[:view.nbytes]
-                    if not _cpu_backend().copy_replay_input(view.cast("B"), destination):
-                        raise RuntimeError("replay snapshot length changed")
-                    return destination.cast("f"), shape
                 if not view.c_contiguous:
                     slabs: list[bytes] = []
                     if _cpu_backend().snapshot_fp32_slabs(view, slabs):
@@ -185,16 +157,9 @@ def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot:
     return copied, shape
 
 
-@overload
-def _numbers(batches: Batches, examples: int | None, batch: int) -> array[int]: ...
-@overload
-def _numbers(batches: Batches, examples: int | None, batch: int, *,
-             for_replay: Literal[True]) -> bytes | bytearray | memoryview[int]: ...
-def _numbers(batches: Batches, examples: int | None, batch: int, *,
-             for_replay: bool = False) -> array[int] | bytes | bytearray | memoryview[int]:
+def _numbers(batches: Batches, examples: int, batch: int) -> array[int]:
     """The example numbers `batches` lists, of shape (sequences, batch), as native 32-bit unsigned integers, each
-    checked to name one of `examples` examples. Without `examples` the caller checks the upper end.
-    Replay checks can borrow contiguous buffers until the caller takes a snapshot."""
+    checked to name one of `examples` examples."""
     try:
         view = (batches if type(batches) is memoryview
                 else memoryview(batches))  # type: ignore[arg-type]  # a TypeError says that it is no buffer
@@ -227,18 +192,12 @@ def _numbers(batches: Batches, examples: int | None, batch: int, *,
         if view.format not in _INTEGER_FORMATS:
             raise TypeError(f"batches expects integers, received format {view.format!r}")
         if view.c_contiguous and view.format == "I":
-            if for_replay and examples is None and view.nbytes:
-                if type(view.obj) is bytes and len(view.obj) == view.nbytes:
-                    return view.obj
-                return view.cast("B")
             packed = array("I")
             packed.frombytes(view.cast("B"))
         elif view.c_contiguous and view.itemsize == 8 and view.nbytes:
             numbers = view.cast("B").cast("Q")
-            if for_replay:
-                return numbers
             storage = array("I", [0]) * len(numbers)
-            limit = _UINT_MAX + 1 if examples is None else max(0, min(examples, _UINT_MAX + 1))
+            limit = min(examples, _UINT_MAX + 1)
             if not _cpu_backend().narrow_example_indices(numbers, limit, storage):
                 raise ValueError(_outside(examples))
             return storage
@@ -249,10 +208,10 @@ def _numbers(batches: Batches, examples: int | None, batch: int, *,
                 raise ValueError(_outside(examples)) from None
     if not packed:
         raise ValueError("batches must name the examples of at least one sequence")
-    if examples is not None and not _cpu_backend().valid_examples(packed, examples):
+    if not _cpu_backend().valid_examples(packed, examples):
         raise ValueError(_outside(examples))
-    return bytearray(packed) if for_replay else packed
+    return packed
 
 
-def _outside(examples: int | None) -> str:
-    return "batches must name examples from 0" + ("" if examples is None else f" to {examples - 1}")
+def _outside(examples: int) -> str:
+    return f"batches must name examples from 0 to {examples - 1}"

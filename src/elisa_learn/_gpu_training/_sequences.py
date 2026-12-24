@@ -11,46 +11,21 @@ them from examples it keeps.
 from __future__ import annotations
 
 from array import array
-from ctypes import Structure, addressof, byref, c_float, c_uint, c_void_p, create_string_buffer
 from numbers import Real
-from typing import TYPE_CHECKING, Any, SupportsIndex
+from typing import TYPE_CHECKING, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._block_calls import Lessons, taught
 from ._blocks import _block_plan, _check_learns_blocks, _details, _rule, _settings, _tape_precision
 from .._layers import _sequence_buffer
-from ._native import _View, _view
 from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from .._types import (BlockOptimizer, DescentRule, Floats, Losses, MatrixPrecision, NetworkSequences,
+    from .._types import (BlockOptimizer, Floats, Losses, MatrixPrecision, NetworkSequences,
                           PopulationSequences, TapePrecision, Trained)
     from ._examples import _Gathered
-    from ._gpu import GPUTraining
-    from ._trainer import BlockPlan
-
-    # The sequences, their batch, the steps of all of them together, and the time that they take.
-    Chunk = tuple[_Gathered, int, int, "_Time"]
-
-
-class _Time(Structure):
-    """A call's step and time constants, its learning rate before each sequence's share, and what an update
-    multiplies the weights by first, as the backend's `Sequences::Time` lays them out."""
-    _fields_ = [("dt", c_float), ("tau_m", c_float), ("tau_r", c_float), ("eta", c_float), ("weight_keep", c_float)]
-
-
-class _Kept(Structure):
-    """The kept examples a call gathers its sequences from, as the backend's `Sequences::Kept` lays them out: none
-    where `batches` is empty."""
-    _fields_ = [("inputs", c_void_p), ("targets", c_void_p), ("examples", c_uint), ("batches", _View)]
-
-
-class _Given(Structure):
-    """What the host hands a call, as the backend's `Sequences::Given` lays it out."""
-    _fields_ = [("inputs", _View), ("signals", _View), ("shares", _View), ("ranges", _View), ("dampings", _View),
-                ("kept", _Kept)]
 
 
 class Packed:
@@ -65,23 +40,6 @@ class Packed:
 
     def picked(self) -> None:
         """These sequences are whole, and gathered from no examples."""
-
-
-class _Schedule(Structure):
-    """What a call's curvature steps follow, as the backend's `Sequences::Schedule` lays it out."""
-    _fields_ = [("probe_every", c_uint), ("blocks_before", c_uint), ("probes_before", c_uint), ("seed", c_uint),
-                ("decay", c_float), ("bound", c_float), ("stale", c_uint), ("resumes", c_uint), ("block", c_uint),
-                ("invert_every", c_uint), ("curvature", c_uint)]
-
-
-class _Outcome(Structure):
-    """What a call came to, as the backend's `Sequences::Outcome` lays it out."""
-    _fields_ = [("blocks", c_uint), ("probes", c_uint), ("refused", c_uint)]
-
-
-class _Found(Structure):
-    """What a call hands back, as the backend's `Sequences::Found` lays it out."""
-    _fields_ = [("losses", _View), ("outcome", _Outcome)]
 
 
 def train_sequences(model: Trained, inputs: PopulationSequences, targets: PopulationSequences, *, dt: float,
@@ -224,45 +182,3 @@ def _per_sequence(losses: Sequence[float], networks: int) -> Sequence[Losses]:
     """Losses laid out sequence by sequence, network by network within one: as they are for one network, else a
     tuple of each network's loss for each sequence."""
     return losses if networks == 1 else [tuple(losses[at:at + networks]) for at in range(0, len(losses), networks)]
-
-
-def _device_call(gpu: GPUTraining, chunk: Chunk, plan: BlockPlan, newton: tuple[array[float], _Schedule, array[float]],
-                 descent: DescentRule, *, replay_width: int | None = None, lent: dict[str, Any] | None = None,
-                 collect: array[float] | None = None) -> tuple[Sequence[float], _Outcome]:
-    """One call of the device's sequence entry. Returns every block's losses, network by network within a block,
-    and what the call came to. A caller that repeats the same chunk and shares passes the same `lent` dictionary,
-    which keeps what the call hands the device between calls. With an FP32
-    collector, append the losses before releasing the reusable device buffer
-    and return the collector in place of a list of Python floats."""
-    source, batch, steps, time = chunk
-    shares, schedule, dampings = newton
-    count = steps // plan.length * gpu.networks
-    # What a trainer's networks keep lies elsewhere once they keep more, and its ranges are others then.
-    if lent and lent["dynamic"] is gpu._dynamic and len(lent["losses"]) == count:
-        given, losses, found, error = lent["given"], lent["losses"], lent["found"], lent["error"]
-    else:
-        (frames, wanted), kept = source.given()
-        # Each view with the ctypes object that owns its memory, which stays alive through the call.
-        views = [_view(values) for values in (frames, wanted, shares, gpu._dynamic, dampings)]
-        given = _Given(*(view for view, _owner in views),
-                       _Kept() if kept is None else _Kept(*kept[:3], _View(addressof(kept[3]), len(kept[3]))))
-        losses = (c_float * count)()
-        found, error = _Found(_View(addressof(losses), count)), create_string_buffer(1024)
-        if lent is not None:
-            lent.update(dynamic=gpu._dynamic, given=given, losses=losses, found=found, error=error,
-                        owners=(views, kept, shares, dampings))
-    with gpu._lock:
-        gpu._check_state()
-        gpu._hold_blocks()
-        gpu._set_descent(*descent)
-        run = (gpu._library.elisa_gpu_train_sequences if replay_width is None
-               else gpu._library.elisa_gpu_train_prediction_replay)
-        extra = () if replay_width is None else (replay_width,)
-        if not run(gpu._handle, gpu._layout, gpu._layer_count, gpu.networks, batch, steps,
-                   byref(time), byref(plan), byref(given), byref(schedule), byref(found), *extra, error, len(error)):
-            gpu._failed = True
-            raise RuntimeError(error.value.decode(errors="replace"))
-        if collect is not None:
-            collect.frombytes(memoryview(losses).cast("B"))
-            return collect, found.outcome
-        return losses[:], found.outcome

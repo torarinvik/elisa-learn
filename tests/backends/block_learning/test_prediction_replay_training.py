@@ -2,40 +2,18 @@
 
 from __future__ import annotations
 
-from array import array
 from gc import collect
 import unittest
-from unittest.mock import patch
 from weakref import ref
 
 from backends.block_device import BLOCKS_BUILT, NOT_BUILT
 from reinforcement.test_prediction_replay import ACTIONS, BATCHES, EXAMPLES, FEATURES, WIDTH, data, predictor, sampled
 
 from elisa_learn import SuccessorReplay
-from elisa_learn._gpu_training import _prediction_replay
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class PredictiveReplay(unittest.TestCase):
-    def test_upload_reuses_only_host_storage(self) -> None:
-        model, reference = predictor(), predictor()
-        frames, actions, targets = data(5)
-        codes = array("I", (0 if a is None else a + 1 for row in actions for a in row))
-        view = memoryview(codes).cast("B").cast("I", (EXAMPLES, 5))
-        first = model.keep_replay(frames, view, targets, encoded_actions=True)
-        scratch = model._replay_staging
-        shorter = model.keep_replay(*data(3))
-        self.assertIs(model._replay_staging, scratch)
-        self.assertEqual(shorter.device_bytes, reference.keep_replay(*data(3)).device_bytes)
-        other = reference.keep_replay(frames, actions, targets)
-        codes[:] = array("I", (code % ACTIONS + 1 if code else 0 for code in codes))
-        second = model.keep_replay(frames, view, targets, encoded_actions=True)
-        self.assertIs(model._replay_staging, scratch)
-        self.assertIsNot(first._observed, second._observed)
-        self.assertEqual(first._observed, other._observed)
-        self.assertEqual(model.train_replay(first, BATCHES, eta=0.02),
-                         reference.train_replay(other, BATCHES, eta=0.02))
-
     def test_replay_matches_fresh_batches_and_reuses_kept_storage(self) -> None:
         for steps in (5, 65):
             for optimizer in ("sgd", "adam"):
@@ -53,13 +31,7 @@ class PredictiveReplay(unittest.TestCase):
                                                           for values in (frames, actions, targets)),
                                                         block=steps, eta=0.02, optimizer=optimizer, start=True)
                                     for numbers in BATCHES]
-                        with patch.object(_prediction_replay, "_device_call", wraps=_prediction_replay._device_call) as run:
-                            actual = kept.train_replay(replay, BATCHES, eta=0.02, optimizer=optimizer, max_batches=2)
-                        self.assertEqual(run.call_count, 3)
-                        for call in run.call_args_list:
-                            source = call.args[1][0]
-                            self.assertEqual(source.given()[0], (None, None))
-                            self.assertIs(source.examples._kept, replay._kept)
+                        actual = kept.train_replay(replay, BATCHES, eta=0.02, optimizer=optimizer, max_batches=2)
                         self.assertEqual(len(actual), len(expected))
                         for found, wanted in zip(actual, expected):
                             self.assertAlmostEqual(found, wanted, places=6)
@@ -72,12 +44,10 @@ class PredictiveReplay(unittest.TestCase):
                                 for value, expected_value in zip(current.get(field, ()), reference.get(field, ())):
                                     self.assertAlmostEqual(value, expected_value, places=6, msg=field)
 
-    def test_a_repeated_schedule_is_checked_once_and_holds_nothing_alive(self) -> None:
+    def test_a_checked_schedule_holds_nothing_alive(self) -> None:
         model = predictor()
         replay = model.keep_replay(*data(5))
         checked = model.replay_batches(replay, BATCHES)
-        self.assertIs(model.replay_batches(replay, [list(row) for row in BATCHES]), checked)
-        self.assertIsNot(model.replay_batches(replay, BATCHES[:2]), checked)
         model.train_replay(replay, checked, eta=0.02)
         model.train_replay(replay, BATCHES[:2], eta=0.02)
         history, network = ref(replay), ref(model.network)

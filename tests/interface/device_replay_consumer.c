@@ -143,6 +143,11 @@ static void refuses(void) {
     wrong = history, memset(wrong.actions, 0, sizeof wrong.actions);
     REQUIRE(kept(&wrong, DENSE, 0, ROWS, &replay) == EMPTY && replay == 0);
     REQUIRE(kept(&history, DENSE, 0, ROWS, &replay) == 0);
+    REQUIRE(elisa_learn_device_replay_bytes(replay) == 4 * (1 + ROWS * (INPUTS + FEATURES + 1)) && elisa_learn_device_replay_bytes(0) == 0);
+    REQUIRE(elisa_learn_device_replay_check(replay, batches, BATCHES * BATCH, BATCH) == 0);
+    REQUIRE(elisa_learn_device_replay_check(replay, batches, BATCH - 1, BATCH) == SHAPE);
+    REQUIRE(elisa_learn_device_replay_check(replay, batches, BATCH, 0) == SHAPE && elisa_learn_device_replay_check(0, batches, BATCH, BATCH) == SHAPE);
+    REQUIRE(elisa_learn_device_replay_check(replay, beyond, BATCH, BATCH) == NO_SUCH);
     REQUIRE(elisa_learn_device_network_open(network, device, &copy, 1, message, sizeof message) == 0);
     REQUIRE(trained(0, replay, batches, BATCH, fastest, losses, NULL) == SHAPE && trained(copy, 0, batches, BATCH, fastest, losses, NULL) == SHAPE);
     REQUIRE(trained(copy, replay, batches, BATCH - 1, fastest, losses, NULL) == SHAPE);
