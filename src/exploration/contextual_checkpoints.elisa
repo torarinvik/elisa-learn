@@ -53,7 +53,7 @@ module CuriosityCheckpoints:
     public:
         def save(curiosity: ContextualCuriosity&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words: darray[u64] =
-                started = for parts in [curiosity.weights, curiosity.latest, curiosity.totals] |words: darray[u64] = []| -> words:
+                started: mutable darray[u64] = for parts in [curiosity.weights, curiosity.latest, curiosity.totals] |words: darray[u64] = []| -> words:
                     numbers: f64[6] = numbers_of(parts)
                     words <- WordFiles::with_numbers(words, numbers[:])
                 WordFiles::with_numbers(ProgressCheckpoints::with_progress(started, &curiosity.failures), curiosity.visits[:])

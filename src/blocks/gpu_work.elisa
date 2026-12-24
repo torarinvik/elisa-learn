@@ -5,16 +5,16 @@ include "./device_layout.elisa"
 # The memory of a learner at work on a GPU.
 struct GpuRoom:
     shapes: darray[HostFactors::Shape]
-    layout: darray[Layout::LayerLayout]
+    layout: mutable darray[Layout::LayerLayout]
     # What a fresh state zeroes, as pairs of a first cell and a count.
     ranges: darray[u32]
-    losses: darray[f32]
+    losses: mutable darray[f32]
     # One block of every network's inputs and targets, one network after another, where there is more than one.
-    inputs: darray[f32]
-    targets: darray[f32]
+    inputs: mutable darray[f32]
+    targets: mutable darray[f32]
     # Every network's gradient, where the processor divides it.
-    held: darray[f32]
-    settled: darray[u32]
+    held: mutable darray[f32]
+    settled: mutable darray[u32]
 
 # How the targets of kept examples say what the last layer should have answered.
 enum KeptTargets:

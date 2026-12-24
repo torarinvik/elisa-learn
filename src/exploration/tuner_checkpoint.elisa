@@ -30,9 +30,9 @@ module TunerCheckpoints:
                 error _: raise CheckpointError.Format
 
         def words_of(tuner: SettingsTuner&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            words =
-                waiting =
-                    named = WordFiles::with_words(WordFiles::with_letters([tuner.decided], tuner.names[:]), tuner.name_ends[:])
+            words: mutable darray[u64] =
+                waiting: mutable darray[u64] =
+                    named: mutable darray[u64] = WordFiles::with_words(WordFiles::with_letters([tuner.decided], tuner.names[:]), tuner.name_ends[:])
                     options: darray[u64] = [option.u64() for option in tuner.options]
                     WordFiles::with_words(WordFiles::with_words(named, tuner.tickets[:]), options[:])
                 WordFiles::with_counted(WordFiles::with_counted(waiting, tuner.contexts[:]), tuner.cells[:])

@@ -166,10 +166,10 @@ module WorldModels:
         # What a run through a block leaves behind.
         struct WorldTape:
             steps: usize
-            rates: darray[f32]
+            rates: mutable darray[f32]
             # Which output fills in each input that is missing, and where that was done.
             partners: darray[u32]
-            filled: darray[u32]
+            filled: mutable darray[u32]
 
         # Room for a run of ROWS rows through as many values of frames, by a network of so many neurons.
         def tape_of(shape: WorldShape, neurons: usize, values: usize, rows: usize) -> WorldTape can[Abort.Panic, Memory.Allocate]:

@@ -69,7 +69,7 @@ module FitCheckpoints:
             _ =
                 bytes =
                     counts =
-                        known: darray[u64] = [value for value in header(network, record, memory)[:]]
+                        known: mutable darray[u64] = [value for value in header(network, record, memory)[:]]
                         numbers: darray[u64] = [f64_to_bits(value) for values in noted(record, memory, record.passes[0].usize()) for value in values]
                         known.extend(network.counts).extend(memory.best.counts).extend(numbers[:])
                     cells: darray[f32] = [cell for each in [network.cells, memory.best.cells] for cell in each]
