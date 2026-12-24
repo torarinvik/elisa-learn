@@ -98,8 +98,7 @@ module FittedContextTests:
             owned: mutable OwnedNetwork = try made()
             network = DenseNetworks::views(&owned)
             # Both weights, so that every gate has as much to say.
-            for place in 0..<Inputs:
-                network.cells[place] <- 1.0
+            network.cells[0:Inputs] <- [1.0 for _ in 0..<Inputs]
             match number:
                 1: try learns(network)
                 2: try goes_on(network)

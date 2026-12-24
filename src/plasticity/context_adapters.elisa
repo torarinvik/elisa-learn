@@ -79,8 +79,7 @@ module ContextAdapters:
                 own: mutable darray[f32] = [1.0 for _ in 0..<read_by_all(network.counts) * contexts.len]
                 raise AdapterError.Shape if not DenseLayer::gather_contexts(owned, contexts, own[:], read_by_all(network.counts))
                 try answered(network, own[:], contexts.len, inputs, threads)
-            for place, rate in rates[rates.count - answers.len:].enumerate() |answers|:
-                answers[place] <- rate
+            answers[:] <- rates[rates.count - answers.len:]
 
         # Learn the gates of the contexts that the rows are in, and nothing else, from one batch after another. Every batch
         # has a loss.

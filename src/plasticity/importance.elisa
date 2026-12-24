@@ -68,8 +68,7 @@ extend DenseLayer:
 
         def take_sizes(values: view[f32], own: mutable view[f32], sizes: bool) -> void:
             requires values.len == own.len
-            for position in 0..<values.len:
-                own[position] <- fabsf(values[position]) if sizes else values[position] * values[position]
+            own[0:values.len] <- [fabsf(value) if sizes else value * value for value in values]
 
         # A sample's gradient is gathered from its own steps alone.
         def weigh_samples(part: BlockLayer, credits: view[f32], sizes: bool, timing: BlockTiming) -> void:
@@ -93,8 +92,7 @@ extend DenseLayer:
 
         def add_importance(importance: mutable view[f32], gradient: view[f32], sizes: bool) -> void:
             requires importance.len == gradient.len
-            for position in 0..<gradient.len:
-                importance[position] <- importance[position] + (fabsf(gradient[position]) if sizes else gradient[position] * gradient[position])
+            importance[0:gradient.len] += [(fabsf(value) if sizes else value * value) for value in gradient]
 
         def draw_choice(scores: view[f32], draw: f32, signals: mutable view[f32]) -> void:
             Matrices::copy_row(scores, signals)
@@ -103,10 +101,8 @@ extend DenseLayer:
                 if left >= 0.0 and left < signals[option]:
                     chosen <- option
                 left <- left - signals[option]
-            for option in 0..<signals.len:
-                signals[option] <- (1.0 if option == chosen else 0.0) - signals[option]
+            signals[:] <- [(1.0 if option == chosen else 0.0) - signals[option] for option in 0..<signals.len]
 
         # Fills in plus or minus one, each as often.
         def draw_signs(stream: u32, signs: mutable view[f32]) -> void:
-            for place in 0..<signs.len:
-                signs[place] <- 1.0 if Noise::fraction(stream, place.u32()) < 0.5 else -1.0
+            signs[:] <- [1.0 if Noise::fraction(stream, place.u32()) < 0.5 else -1.0 for place in 0..<signs.len]

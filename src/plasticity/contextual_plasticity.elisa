@@ -145,8 +145,7 @@ module PlasticityChoices:
         def restored(shares: view[f64], cells: view[f64]) -> PlasticityChooser error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
             chooser: mutable PlasticityChooser = try begin(shares, 0.0, 0)
             raise PlasticityError.Shape if cells.len != chooser.bandit.count or cells[BanditCell::Arms] != shares.len.f64() or cells[BanditCell::Features] != Features.f64() or cells[BanditCell::Kind] != BanditKind::Linear.f64()
-            for place, cell in cells.enumerate() |chooser|:
-                chooser.bandit[place] <- cell
+            chooser.bandit[0:cells.len] <- cells
             raise PlasticityError.Setting if not BanditLearners::usable(bandit(&chooser))
             move chooser
 

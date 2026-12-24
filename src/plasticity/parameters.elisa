@@ -96,8 +96,8 @@ extend DenseLayer:
 
         def shorten_row(values: mutable view[f32], before: view[f32], kept: f32) -> void:
             requires values.len == before.len
-            for position in 0..<values.len:
-                values[position] <- before[position] + kept * (values[position] - before[position])
+            values[:] <- [before_value + kept * (value - before_value)
+                          for before_value, value in before[0:values.len].zip(values)]
 
         def squared_distance(left: view[f32], right: view[f32]) -> f64:
             requires left.len == right.len

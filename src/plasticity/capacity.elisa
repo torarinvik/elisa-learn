@@ -154,8 +154,7 @@ module Capacity:
 
         def begin(state: mutable view[f64], rule: CapacityRule, width: usize) -> bool can[Abort.Panic]:
             return false if rule.least == 0 or rule.least > rule.most or rule.grow == 0 or not (rule.settle >= 1.0) or width == 0 or state.len < cells(width)
-            for place in 0..<state.len:
-                state[place] <- 0.0
+            state[:] <- [0.0 for _ in state]
             state[CapacityCell::Good] <- rule.good
             state[CapacityCell::Least] <- rule.least.f64()
             state[CapacityCell::Most] <- rule.most.f64()
@@ -202,6 +201,5 @@ module Capacity:
             return false if width == 0 or state.len < cells(width)
             state[CapacityCell::Width] <- width.f64()
             state[CapacityCell::Seen] <- 0.0
-            for place in CapacityCell::Track..<state.len:
-                state[place] <- 0.0
+            state[CapacityCell::Track:state.len] <- [0.0 for _ in CapacityCell::Track..<state.len]
             true
