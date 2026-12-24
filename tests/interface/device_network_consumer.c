@@ -159,7 +159,9 @@ static void is_tried(size_t count, uint32_t onward, uint64_t copies) {
 
 static uint64_t kept(const float *values, size_t count) {
     uint64_t frames = 0;
+    uint64_t address = 0;
     REQUIRE(elisa_learn_device_frames_keep(device, values, count, &frames, 1, message, sizeof message) == 0 && frames != 0);
+    REQUIRE(elisa_learn_device_frames_address(frames, &address, 1) == 0 && address != 0);
     return frames;
 }
 

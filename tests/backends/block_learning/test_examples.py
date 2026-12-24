@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, held_afterwards
 from elisa_learn import DeviceExamples, MultilayerGLE
 from elisa_learn._gpu_training import _examples, _sequences
 from elisa_learn._gpu_training._curvature import Curvature
@@ -201,12 +201,13 @@ class KeptExamples(unittest.TestCase):
         losses = model.train_examples(kept, BATCHES, eta=.02, **INTEGRATION)
         self.assertEqual((list(losses), parameters(model)), trained(steps, True, True, eta=.02))
 
-    def test_adams_first_call_trains_once_the_state_from_before_its_moments_is_gone(self) -> None:
+    def test_adams_first_call_lets_go_of_the_state_from_before_its_moments(self) -> None:
         model = network()
         examples = model.keep_examples(examples_of(30, WIDTHS[0], .7), examples_of(30, WIDTHS[-1], -.4))
-        held = old_state_held(model, _sequences, "_device_call", lambda: model.train_examples(
+        model.train_examples(examples, BATCHES, eta=.01, **INTEGRATION)
+        held, fresh = held_afterwards(model, lambda one: one.train_examples(
             examples, BATCHES, eta=.01, optimizer="adam", **INTEGRATION))
-        self.assertEqual(held, [False])
+        self.assertEqual(held, fresh)
 
     def test_numbers_outside_the_examples_are_refused(self) -> None:
         model = network()

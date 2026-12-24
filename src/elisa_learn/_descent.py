@@ -97,14 +97,6 @@ def _is_moment_buffer(layer: DenseGLE, name: str, value: object) -> bool:
     )
 
 
-def _start_entry_moments(entry: LayerState, names: tuple[str, ...]) -> None:
-    """Give a checkpoint entry zero moments `names` where it keeps none yet."""
-    for name in names:
-        if entry.get(name) is None:
-            moments = _ZERO * (entry["inputs"] * entry["outputs"] + entry["outputs"])
-            entry[name] = moments  # type: ignore[literal-required]  # `names` are fields of an entry
-
-
 def _restore_moments(layer: DenseGLE, state: LayerState, position: int) -> None:
     """Give a layer built from checkpoint entry `state` the moments the entry keeps."""
     for name in _MOMENTS:

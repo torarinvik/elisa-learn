@@ -17,7 +17,6 @@ from array import array
 from ctypes import Structure, addressof, byref, c_float, c_uint, c_void_p, create_string_buffer
 from numbers import Real
 from typing import TYPE_CHECKING, Any, SupportsIndex, Union
-from weakref import ref
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._blocks import (_CURVATURES, _STEP, _bounds, _check_learns_blocks, _credit_phases,
@@ -35,7 +34,8 @@ if TYPE_CHECKING:
     from .._types import (BlockOptimizer, CurvatureSettings, DescentRule, Floats, Losses, MatrixPrecision,
                           NetworkSequences, PlanSettings, PopulationSequences, TapePrecision, Trained)
     from ._examples import _Gathered, Given
-    from ._gpu import BlockPlan, GPUTraining
+    from ._gpu import GPUTraining
+    from ._trainer import BlockPlan
 
     # The sequences, their batch, the steps of all of them together, and the time that they take.
     Chunk = tuple[Union["Packed", _Gathered], int, int, "_Time"]
@@ -382,7 +382,8 @@ def _device_call(gpu: GPUTraining, chunk: Chunk, plan: BlockPlan, newton: tuple[
     source, batch, steps, time = chunk
     shares, schedule, dampings = newton
     count = steps // plan.length * gpu.networks
-    if lent and lent["gpu"]() is gpu and len(lent["losses"]) == count:
+    # What a trainer's networks keep lies elsewhere once they keep more, and its ranges are others then.
+    if lent and lent["dynamic"] is gpu._dynamic and len(lent["losses"]) == count:
         given, losses, found, error = lent["given"], lent["losses"], lent["found"], lent["error"]
     else:
         (frames, wanted), kept = source.given()
@@ -393,7 +394,7 @@ def _device_call(gpu: GPUTraining, chunk: Chunk, plan: BlockPlan, newton: tuple[
         losses = (c_float * count)()
         found, error = _Found(_View(addressof(losses), count)), create_string_buffer(1024)
         if lent is not None:
-            lent.update(gpu=ref(gpu), given=given, losses=losses, found=found, error=error,
+            lent.update(dynamic=gpu._dynamic, given=given, losses=losses, found=found, error=error,
                         owners=(views, kept, shares, dampings))
     with gpu._lock:
         gpu._check_state()

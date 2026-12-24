@@ -23,7 +23,8 @@ if TYPE_CHECKING:
     from .._prediction._successor import SuccessorPredictor
     from .._types import Actions, AdamRule, Batches, Codes, Device, EventSchema, Examples, Floats, MatrixPrecision
     from ._examples import DeviceExamples
-    from ._gpu import BlockPlan, DeviceFrames, GPUTraining
+    from ._gpu import DeviceFrames, GPUTraining
+    from ._trainer import BlockPlan
 
     Made = TypeVar("Made")
     # A submission's first batch, its examples, their shares, and what it lends the device from call to call.

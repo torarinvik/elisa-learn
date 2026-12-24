@@ -499,8 +499,11 @@ class Trained(Protocol):
     """What block learning needs of a network or of a population."""
     _gpu: GPUTraining | None
     _block_learner: BlockLearner
-    _steps: int
 
+    @property
+    def _steps(self) -> int: ...
+    @_steps.setter
+    def _steps(self, value: int) -> None: ...
     @property
     def _adam_steps(self) -> int: ...
     @_adam_steps.setter

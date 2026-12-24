@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, held_afterwards
 from elisa_learn import GLEPopulation, MultilayerGLE
 from elisa_learn._gpu_training import _sequences
 from elisa_learn._gpu_training._curvature import Curvature
@@ -226,12 +226,13 @@ class Sequences(unittest.TestCase):
                 for one, other in zip(weights, fallback_weights):
                     self.assert_close(one, other, 5, "parameters of a call per sequence")
 
-    def test_adams_first_call_trains_once_the_state_from_before_its_moments_is_gone(self) -> None:
+    def test_adams_first_call_lets_go_of_the_state_from_before_its_moments(self) -> None:
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         inputs, targets = sequences_of(30, WIDTHS[0], .7), sequences_of(30, WIDTHS[-1], -.4)
-        held = old_state_held(model, _sequences, "_device_call", lambda: model.train_sequences(
+        model.train_sequences(inputs, targets, eta=.01, **INTEGRATION)
+        held, fresh = held_afterwards(model, lambda one: one.train_sequences(
             inputs, targets, eta=.01, optimizer="adam", **INTEGRATION))
-        self.assertEqual(held, [False])
+        self.assertEqual(held, fresh)
 
     def test_the_device_refuses_a_buffer_that_does_not_fit_the_call(self) -> None:
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)

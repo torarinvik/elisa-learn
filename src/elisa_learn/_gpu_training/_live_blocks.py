@@ -43,8 +43,8 @@ if TYPE_CHECKING:
 
     from .._types import CurvatureSettings
     from ._curvature import Preconditioner
-    from ._gpu import BlockPlan as DevicePlan
     from ._gpu import GPUTraining
+    from ._trainer import BlockPlan as DevicePlan
 
 Made = TypeVar("Made")
 _UNSOLVED: Final = 20

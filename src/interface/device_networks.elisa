@@ -35,7 +35,8 @@ nothing changed. Its cells stay for whoever still reads them, until
 `elisa_learn_network_disown`. Blocks and curvature start anew.
 
 `elisa_learn_device_frames_keep` copies numbers to a device once and answers a
-number for them, which lasts until `elisa_learn_device_frames_release`. `run_kept`
+number for them, which lasts until `elisa_learn_device_frames_release`. `address`
+answers where they lie on the device, for a library with work of its own there. `run_kept`
 takes a chunk whose inputs and signals such numbers stand for, on the device that
 the copy is on, a step at a time.
 
@@ -270,6 +271,11 @@ module DeviceNetworkInterface:
                 error _:
                     BlockInterface::refused(BlockError.Device)
 
+        def frames_address(frames: u64, address: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if frames == 0 or address.len != 1
+            address[0] <- FramesOnDevice::address(FramesOnDevice::lying_at(frames)).u64()
+            Success
+
         def release(frames: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             FramesOnDevice::let_go(frames) if frames != 0
 
@@ -355,6 +361,7 @@ export fn elisa_learn_device_network_remember(copy: u64, moments: u64, former: m
 export fn elisa_learn_device_network_rest(copy: u64, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::rest
 export fn elisa_learn_device_network_scale(copy: u64, layer: u64, scale: f64, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::scale
 export fn elisa_learn_device_frames_keep(device: u64, values: view[f32], frames: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::keep
+export fn elisa_learn_device_frames_address(frames: u64, address: mutable view[u64]) -> i32 = DeviceNetworkInterface::frames_address
 export fn elisa_learn_device_frames_release(frames: u64) -> void = DeviceNetworkInterface::release
 export fn elisa_learn_device_network_run_kept(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: u64, signals: u64, losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run_kept
 export fn elisa_learn_device_network_run(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run

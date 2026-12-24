@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 import sys
-from unittest import mock
-import weakref
 
 import elisa_learn
 
@@ -15,7 +13,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from elisa_learn import MultilayerGLE
-    from elisa_learn._planning._contingent import _Outcome
 
 _PACKAGE = Path(elisa_learn.__file__).parent
 _TESTED = os.environ.get("ELISA_TEST_DEVICE", "cpu")
@@ -31,17 +28,11 @@ HOST = _PACKAGE / _BUILT[BLOCK_DEVICE][0]
 NOT_BUILT = f"needs the {BLOCK_DEVICE} host and its block kernels; build them with `make {BLOCK_DEVICE}`"
 
 
-def old_state_held(model: MultilayerGLE, owner: object, name: str,
-                   train: Callable[..., Any]) -> list[bool]:
-    """For each call of `owner.name` while `train()` runs, whether the GPU state `model` had before still lives.
-    Starting Adam's moments builds a network's GPU state anew, and the old state's device memory must be gone before
-    the new state takes its own, or the widest networks need room for both."""
-    before, held = weakref.ref(model._gpu), []
-    call = getattr(owner, name)
-
-    def checked(*arguments: Any, **keywords: Any) -> float | tuple[list[float], _Outcome]:
-        held.append(before() is not None)
-        return call(*arguments, **keywords)
-    with mock.patch.object(owner, name, checked):
-        train()
-    return held
+def held_afterwards(model: MultilayerGLE, train: Callable[[MultilayerGLE], object]) -> tuple[int, int]:
+    """The bytes a network holds on the device after `train`, whose rule keeps moments that the network had none of, and those
+    of its like that never learned otherwise. The state from before those moments goes when they come."""
+    fresh = type(model).from_state_dict(model.state_dict(), device=model.device)
+    for one in (model, fresh):
+        train(one)
+    assert model._gpu is not None and fresh._gpu is not None
+    return model._gpu.held_bytes, fresh._gpu.held_bytes

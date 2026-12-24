@@ -17,7 +17,7 @@ from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from .._descent import _descent, _wanted_moments
 from .._layers import _sequence_buffer
 from ._curvature import Curvature, preconditioner_for
-from ._gpu import BlockPlan
+from ._trainer import BlockPlan
 from ._live_blocks import LearnerCounts, Lessons, follow, watched
 from ._pause import paused
 

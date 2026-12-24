@@ -63,6 +63,10 @@ module FramesOnDevice:
         def lying_at(frames: u64) -> DeviceFrames& can[Unsafe.PointerCast]:
             held_at(frames)
 
+        # Where the numbers lie on the device.
+        def address(frames: DeviceFrames&) -> uintptr:
+            frames.memory.address
+
         def let_go(frames: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             released(held_at(frames))
             free(frames.uintptr().cast[heap void&])

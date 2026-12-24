@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from array import array
 from math import sin
+import os
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, held_afterwards
 from elisa_learn import MultilayerGLE, _sequence_buffer
 from elisa_learn._gpu_training import _blocks
 
@@ -193,17 +194,15 @@ class BlockLearning(unittest.TestCase):
         self.assertLess(losses[-1], .5 * losses[0])
 
     def test_a_chunk_that_leaves_the_weights_still_runs_forward_in_blocks(self) -> None:
-        """Its loss, recorded rates and end state match running it step by step. Metal runs such a chunk in blocks
-        by itself; the other backends are told to here."""
-        backend, results = type(network()._gpu), []
-        for in_blocks in (False, True):
-            with (mock.patch.object(backend, "_FORWARDS_IN_BLOCKS", (BLOCK_DEVICE,) if in_blocks else ()),
-                  mock.patch.object(backend, "_run_forward", autospec=True,
-                                    side_effect=backend._run_forward) as forward):
+        """Its loss, recorded rates and end state match running it step by step, as a chunk whose phases are timed runs.
+        Metal runs such a chunk in blocks; the other backends take steps either way."""
+        results = []
+        for timed in (True, False):
+            with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": str(int(timed))}):
                 model = MultilayerGLE.from_widths(BATCH, WIDTHS, output_activation="softmax", device=BLOCK_DEVICE)
                 loss, rates = model.train(INPUTS, TARGETS, eta=0.0, record_layer=-1, **INTEGRATION)
                 hidden = model.run(INPUTS, TARGETS, eta=0.0, record_layer=0, **INTEGRATION)
-            self.assertEqual(forward.call_count, 2 if in_blocks else 0)
+            self.assertEqual(model.device_metrics["phase_seconds"] is not None, timed)
             state = [value for layer in model.state_dict()["layers"] for name in ("soma", "rates", "errors")
                      for value in layer[name]]
             results.append((loss, list(rates.cast("B").cast("f")), list(hidden.cast("B").cast("f")), state))
@@ -252,12 +251,12 @@ class BlockLearning(unittest.TestCase):
         model.train_blocks(INPUTS[:4], TARGETS[:4], block=2, eta=.01, **INTEGRATION)
         self.assertTrue(model._gpu._holds_blocks)
 
-    def test_adams_first_call_trains_once_the_state_from_before_its_moments_is_gone(self) -> None:
+    def test_adams_first_call_lets_go_of_the_state_from_before_its_moments(self) -> None:
         model = network()
         model.train_blocks(INPUTS, TARGETS, block=4, eta=.01, **INTEGRATION)
-        held = old_state_held(model, model._block_learner, "train", lambda: model.train_blocks(
+        held, fresh = held_afterwards(model, lambda one: one.train_blocks(
             INPUTS, TARGETS, block=4, eta=.01, optimizer="adam", **INTEGRATION))
-        self.assertEqual(held, [False])
+        self.assertEqual(held, fresh)
 
     def test_what_block_learning_cannot_do_is_refused(self) -> None:
         model = network()

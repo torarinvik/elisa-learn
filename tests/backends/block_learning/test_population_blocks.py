@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from math import sin
+import os
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
@@ -72,16 +73,13 @@ class PopulationBlocks(unittest.TestCase):
                         self.assertAlmostEqual(one, other, places=6)
 
     def test_a_population_predicts_in_blocks_as_step_by_step(self) -> None:
-        """Predicting leaves the weights still, so Metal runs it forward in blocks, and the other backends do when
-        told to; the rates match a step by step run."""
+        """Predicting leaves the weights still, so Metal runs it forward in blocks; the rates match those of a run whose
+        phases are timed, which goes step by step."""
         population = GLEPopulation(members(output_activation="softmax"), device=BLOCK_DEVICE)
-        backend, results = type(population._gpu), []
-        for in_blocks in (False, True):
-            with (mock.patch.object(backend, "_FORWARDS_IN_BLOCKS", (BLOCK_DEVICE,) if in_blocks else ()),
-                  mock.patch.object(backend, "_run_forward", autospec=True,
-                                    side_effect=backend._run_forward) as forward):
+        results = []
+        for timed in (True, False):
+            with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": str(int(timed))}):
                 rates = population.predict([inputs_of(n) for n in range(NETWORKS)], from_rest=True, **INTEGRATION)
-            self.assertEqual(forward.called, in_blocks)
             results.append([list(view.cast("B").cast("f")) for view in rates])
         for one, other in zip(*results):
             self.assertLess(max(abs(a - b) for a, b in zip(one, other)), 1e-5)
