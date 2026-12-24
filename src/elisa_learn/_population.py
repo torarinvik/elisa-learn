@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from functools import partial
+from itertools import chain
 import json
 from operator import attrgetter, index
 import os
@@ -442,10 +443,15 @@ class GLEPopulation(Uncopied, PopulationFitting):
             chunk = 4 * self._count * plan["chunk_steps"] * self._shape[0][0] * (self._shape[0][1] + self._shape[-1][2])
             threads = _fitting_threads(settings, lambda given: _population_thread_count(given, chunk, self._count))
             native = threads and _native_fit.native_fit(self, lambda: self._members, epochs, schedule, plan["seed"], steps,
-                                                        threads, timing, settings, population=True)
+                                                        threads, timing, settings, population=True,
+                                                        kept="between" in plan and plan["between"].resume is not None)
         if not native:
             return None
         return partial(native.run, *self._joined(lessons, sequences), validation, **plan)
+
+    def _unkept(self, epochs: int, schedule: Schedule | None, steps: int, timing: Timing, settings: PopulationStep) -> ValueError:
+        layers = self._layers or tuple(chain.from_iterable(map(attrgetter("_layers"), self._members)))
+        return _native_fit.unkept(self, layers, epochs, schedule, steps, timing, settings)
 
     def _held_out(self, lessons: tuple[PopulationFrames, PopulationFrames]) -> tuple[Floats, Floats]:
         """Inputs and targets of at least one frame as two flat buffers."""

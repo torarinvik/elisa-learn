@@ -278,6 +278,20 @@ class ObservedFitTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "the library takes"):
             self.fit(network(), (), native=False, resume=path)
 
+    def test_a_fit_that_cannot_be_kept_says_why_before_it_begins(self) -> None:
+        def own(model: Model) -> Model:
+            model.train = model.train  # type: ignore[method-assign]
+            return model
+
+        seen: list[int] = []
+        other: dict[str, Any]
+        for model, other, reason in ((own(network()), {}, "train is not"), (network(), {"epochs": 0}, "no passes"),
+                                     (network(), {"eta_backwards": 0.1}, "no setting eta_backwards"),
+                                     (network(), {"momentum": 2.0}, "momentum")):
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                self.fit(model, (), resume=self.folder / "fit", callback=lambda epoch, _: seen.append(epoch), **other)
+        self.assertEqual((seen, os.listdir(self.folder)), ([], []))
+
     def test_a_callback_that_adds_parts_hands_the_fit_to_python(self) -> None:
         def settings(model: Model, heard: list[Any], leading: tuple[int, ...]) -> dict[str, Any]:
             def callback(epoch: int, loss: Losses) -> None:
