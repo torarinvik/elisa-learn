@@ -10,13 +10,13 @@ include "./host_phases.elisa"
 # The memory of a learner at work on the processor.
 struct HostRoom:
     layers: darray[HostLayers::Layer]
-    rates: darray[f32]
-    credits: darray[f32]
-    shown: darray[f32]
-    smooth: darray[f32]
-    gradients: darray[f32]
-    held: darray[f32]
-    boundary: darray[f32]
+    rates: mutable darray[f32]
+    credits: mutable darray[f32]
+    shown: mutable darray[f32]
+    smooth: mutable darray[f32]
+    gradients: mutable darray[f32]
+    held: mutable darray[f32]
+    boundary: mutable darray[f32]
 
 # A learner at work on the processor, with the tapes of its blocks, which lie in a `HostRoom`.
 struct HostWork:

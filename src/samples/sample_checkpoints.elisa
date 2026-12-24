@@ -44,7 +44,7 @@ module SampleCheckpoints:
     public:
         def save(set: SampleSet&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words: darray[u64] =
-                named =
+                named: mutable darray[u64] =
                     classes: darray[u64] = [class.u64() for class in set.classes]
                     letters: darray[u64] = [letter.u64() for letter in set.names]
                     WordFiles::with_words(WordFiles::with_words([set.width.u64()], classes[:]), letters[:])

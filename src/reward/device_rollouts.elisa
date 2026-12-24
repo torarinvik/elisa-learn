@@ -17,8 +17,8 @@ extend RolloutLearners:
     private:
         # Room for the outputs of every frame of a record.
         struct DeviceRoom:
-            rates: darray[f32]
-            signals: darray[f32]
+            rates: mutable darray[f32]
+            signals: mutable darray[f32]
 
         def device_room(learner: RolloutLearner, frames: usize) -> DeviceRoom can[Abort.Panic, Memory.Allocate]:
             size = frames * RolloutLayout::number(learner, RolloutCount::Rows) * RolloutLayout::number(learner, RolloutCount::OutputNeurons)
@@ -33,7 +33,7 @@ extend RolloutLearners:
             GpuWork{..work, lessons: BlockLessons{rates: work.lessons.rates, inputs: inputs, targets: inputs[0:0]}}
 
         # What the network, which goes on from where it was, answers to one frame.
-        def answered_there(work: GpuWork, observations: view[f32], room: DeviceRoom) -> view[f32] error[RolloutError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def answered_there(work: GpuWork, observations: view[f32], room: mutable DeviceRoom) -> view[f32] error[RolloutError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             _ =
                 taken: mutable view[u64] = work.learner.network.counts
                 taken[2] <- taken[2] + 1
@@ -41,7 +41,7 @@ extend RolloutLearners:
             raise RolloutError.Device if not GpuBlocks::recorded(shown_there(work, observations), Stretch{first: 0, steps: 1}, room.signals[0:size], room.rates[0:size])
             room.rates[0:size]
 
-        handler static OnDevice(work: GpuWork, learner: RolloutLearner, room: DeviceRoom) for Acting:
+        handler static OnDevice(work: GpuWork, learner: RolloutLearner, room: mutable DeviceRoom) for Acting:
             def started(observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]:
                 raise RolloutError.Device if not GpuBlocks::rest(work)
                 none = learner.cells[0:0]

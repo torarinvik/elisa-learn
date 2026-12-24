@@ -104,7 +104,7 @@ module Classification:
                     share: f64 =
                         inside: usize = (count + 1 if label == column.i64() else count for label in labels with count: usize = 0)
                         continue if inside == 0 or inside == labels.len
-                        entries: darray[Ranked] = [Ranked{rate: rates[row * classes + column].f64(), member: labels[row] == column.i64()} for row in 0..<labels.len]
+                        entries: mutable darray[Ranked] = [Ranked{rate: rates[row * classes + column].f64(), member: labels[row] == column.i64()} for row in 0..<labels.len]
                         area(entries, inside)
                     areas += 1
                     total += share

@@ -25,9 +25,9 @@ module HistoryCheckpoints:
                 error _: raise CheckpointError.Format
 
         def words_of(history: FitHistory&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            times =
-                measures =
-                    known: darray[u64] = [history.networks.u64(), history.passes[0], history.passes[1]]
+            times: mutable darray[u64] =
+                measures: mutable darray[u64] =
+                    known: mutable darray[u64] = [history.networks.u64(), history.passes[0], history.passes[1]]
                     WordFiles::with_counted(WordFiles::with_counted(known, history.losses[:]), history.validation[:])
                 WordFiles::with_counted(WordFiles::with_counted(measures, history.scores[:]), history.seconds[:])
             WordFiles::with_singles(WordFiles::with_words(times, history.best_counts[:]), history.best_cells[:])

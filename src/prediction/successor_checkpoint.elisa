@@ -79,8 +79,8 @@ module SuccessorCheckpoints:
                 error _: raise CheckpointError.Format
 
         def words_of(model: SuccessorPredictor&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            described =
-                settings =
+            described: mutable darray[u64] =
+                settings: mutable darray[u64] =
                     times: f64[3] = [model.timing.dt, model.timing.membrane, model.timing.prospective]
                     WordFiles::with_numbers([model.features.u64(), model.actions.u64()], times[:])
                 WordFiles::with_singles(with_descent(settings, model.descent), model.catalog[:])
@@ -126,7 +126,7 @@ module SuccessorCheckpoints:
 
         def save_schema(schema: OutcomeSchema&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words: darray[u64] =
-                counted: darray[u64] =
+                counted: mutable darray[u64] =
                     offered: darray[u64] = [schema.offsets[action + 1] - schema.offsets[action] for action in 0..<OutcomeSchemas::actions(schema)]
                     WordFiles::with_words([], offered[:])
                 with_events(counted.push(schema.columns.count.u64()), schema)

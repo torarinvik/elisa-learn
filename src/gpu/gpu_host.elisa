@@ -81,7 +81,7 @@ module KernelSets:
             split: mutable uintptr
             unpad: mutable uintptr
             alpha: mutable uintptr
-            from_halves: FromHalves
+            from_halves: mutable FromHalves
 
         """
         The kernels of block learning, one for each phase of a block, from their
@@ -198,10 +198,10 @@ module Host:
         the work queued before it.
         """
         struct SolverLanes:
-            solvers: uintptr[Driver::SOLVER_LANES]
-            streams: uintptr[Driver::SOLVER_LANES]
-            finished: uintptr[Driver::SOLVER_LANES]
-            started: uintptr
+            solvers: mutable uintptr[Driver::SOLVER_LANES]
+            streams: mutable uintptr[Driver::SOLVER_LANES]
+            finished: mutable uintptr[Driver::SOLVER_LANES]
+            started: mutable uintptr
 
         # One model on one device: the device's stream and libraries, the loaded kernels, and the model's memory.
         struct Trainer:

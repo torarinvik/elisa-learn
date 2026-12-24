@@ -49,7 +49,7 @@ module NetworkText:
         # A finite number as Python's `repr` writes it.
         def with_number(text: mutable darray[u8], value: f64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             decimal = f64_shortest(value)
-            signed = text.with_word("-") if decimal.negative else text
+            signed: mutable darray[u8] = text.with_word("-") if decimal.negative else text
             return signed.with_word("0.0") if decimal.digits == 0
             count = f64_fmt_digit_count(decimal.digits)
             signed.with_decimal(decimal.digits, count, count.i64() + decimal.exponent.i64())
@@ -58,7 +58,7 @@ module NetworkText:
             text.with_word(", \"").with_word(name).with_word("\": ")
 
         def with_numbers(text: mutable darray[u8], name: sview, values: view[f32]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            listed = for index, value in values.enumerate() |listed: mutable darray[u8] = text.with_name(name).with_word("[")| -> listed:
+            listed: mutable darray[u8] = for index, value in values.enumerate() |listed: mutable darray[u8] = text.with_name(name).with_word("[")| -> listed:
                 listed <- (listed if index == 0 else listed.with_word(", ")).with_number(value.f64())
             listed.with_word("]")
 
@@ -80,24 +80,24 @@ module NetworkText:
             text if scale == 1.0 else text.with_name("eta_scale").with_number(scale)
 
         def with_layer(text: mutable darray[u8], network: DenseNetwork, layer: usize, place: LayerPlace) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            scaled =
-                stated = for number, name in State.enumerate() |stated: mutable darray[u8] = text.with_sizes(network, layer)| -> stated:
+            scaled: mutable darray[u8] =
+                stated: mutable darray[u8] = for number, name in State.enumerate() |stated: mutable darray[u8] = text.with_sizes(network, layer)| -> stated:
                     stated <- stated.with_numbers(name, part(network, place, number))
                 stated.with_extras(network, layer, place).with_scale(part(network, place, NetworkPart::LearningScale)[0].f64())
             (scaled if part(network, place, NetworkPart::TimeState).len == 0 else scaled.with_name("learns_time_constants").with_word("true")).with_word("}")
 
         # The steps taken, and the Adam steps once there are any.
         def with_steps(text: mutable darray[u8], steps: u64, adam_steps: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            counted = text.with_name("steps").with_count(steps)
+            counted: mutable darray[u8] = text.with_name("steps").with_count(steps)
             counted if adam_steps == 0 else counted.with_name("adam_steps").with_count(adam_steps)
 
         def with_network(text: mutable darray[u8], network: DenseNetwork) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            layers = for layer, place in NetworkLayout::places(network.counts).enumerate() |layers: mutable darray[u8] = text.with_word("{\"version\": 1").with_steps(network.counts[2], network.counts[3]).with_name("layers").with_word("[")| -> layers:
+            layers: mutable darray[u8] = for layer, place in NetworkLayout::places(network.counts).enumerate() |layers: mutable darray[u8] = text.with_word("{\"version\": 1").with_steps(network.counts[2], network.counts[3]).with_name("layers").with_word("[")| -> layers:
                 layers <- (layers if layer == 0 else layers.with_word(", ")).with_layer(network, layer, place)
             layers.with_word("]}")
 
         def with_population(text: mutable darray[u8], network: DenseNetwork, size: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            networks = for index in 0..<network.cells.len / size |networks: mutable darray[u8] = text.with_word("{\"version\": 1").with_name("networks").with_word("[")| -> networks:
+            networks: mutable darray[u8] = for index in 0..<network.cells.len / size |networks: mutable darray[u8] = text.with_word("{\"version\": 1").with_name("networks").with_word("[")| -> networks:
                 networks <- (networks if index == 0 else networks.with_word(", ")).with_network(DenseNetwork{counts: network.counts, cells: network.cells[index * size:(index + 1) * size]})
             networks.with_word("]}")
 
@@ -109,7 +109,7 @@ module NetworkText:
                     raise CheckpointError.Format if count != 1 and not listed
                     raise CheckpointError.Format if any value in network.cells where value - value != 0.0
                     written =
-                        text: darray[u8] = []
+                        text: mutable darray[u8] = []
                         text.with_population(network, network.cells.len / count) if listed else text.with_network(network)
                     try CheckpointFiles::replace(written[:], path)
                 error _:

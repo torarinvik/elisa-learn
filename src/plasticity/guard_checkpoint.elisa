@@ -25,7 +25,7 @@ module GuardCheckpoints:
     public:
         def save(guard: GuardedSteps&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words: darray[u64] =
-                held =
+                held: mutable darray[u64] =
                     rule: f64[2] = [guard.strength, guard.limit]
                     WordFiles::with_singles(WordFiles::with_numbers([], rule[:]), guard.importance[:])
                 WordFiles::with_singles(WordFiles::with_singles(WordFiles::with_singles(held, guard.anchors[0:guard.anchors.count if guard.holds else 0]), guard.start[:]), guard.path[:])

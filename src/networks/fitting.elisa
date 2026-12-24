@@ -95,8 +95,8 @@ module NetworkFitting:
     private:
         # The network as it was after the best pass so far.
         struct Kept:
-            counts: darray[u64]
-            cells: darray[f32]
+            counts: mutable darray[u64]
+            cells: mutable darray[f32]
 
         def translated(reason: NetworkError) -> FitError:
             match reason:

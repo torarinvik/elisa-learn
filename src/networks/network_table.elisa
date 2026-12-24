@@ -15,12 +15,12 @@ extend NetworkText:
         # A word in a column, two spaces after the one before.
         def with_cell(text: mutable darray[u8], column: usize, word: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             spaces = Widths[column] - word.len if word.len < Widths[column] else 0
-            begun = text if column == 0 else text.with_spaces(2)
+            begun: mutable darray[u8] = text if column == 0 else text.with_spaces(2)
             begun.with_word(word).with_spaces(spaces) if column == Named else begun.with_spaces(spaces).with_word(word)
 
         def with_counted(text: mutable darray[u8], column: usize, number: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             digits = f64_fmt_digit_count(number)
-            begun = text if column == 0 else text.with_spaces(2)
+            begun: mutable darray[u8] = text if column == 0 else text.with_spaces(2)
             begun.with_spaces(Widths[column] - digits if digits < Widths[column] else 0).with_count(number)
 
         def heads() -> darray[u8] can[Memory.Allocate, Abort.Panic]:

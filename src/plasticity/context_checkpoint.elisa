@@ -27,7 +27,7 @@ module ContextCheckpoints:
     public:
         def save(fitted: FittedContexts&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words: darray[u64] =
-                layers = WordFiles::with_words([fitted.contexts], fitted.widths[:])
+                layers: mutable darray[u64] = WordFiles::with_words([fitted.contexts], fitted.widths[:])
                 WordFiles::with_singles(WordFiles::with_words(layers, fitted.chosen[:]), fitted.gates[:])
             try WordFiles::save(words[:], magic(), path)
 

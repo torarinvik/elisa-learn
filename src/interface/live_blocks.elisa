@@ -53,11 +53,11 @@ extend BlockInterface:
     private:
         # Room for one block of every network, where there are several, and for what the trust region reads.
         struct LiveRoom:
-            losses: darray[f32]
-            inputs: darray[f32]
-            targets: darray[f32]
-            cells: darray[f32]
-            held: darray[f32]
+            losses: mutable darray[f32]
+            inputs: mutable darray[f32]
+            targets: mutable darray[f32]
+            cells: mutable darray[f32]
+            held: mutable darray[f32]
             shapes: darray[HostFactors::Shape]
 
         # HELD is how many numbers of a gradient each network needs room for.
