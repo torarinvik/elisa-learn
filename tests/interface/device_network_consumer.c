@@ -1,4 +1,4 @@
-/* Runs and trains the library's networks through their copy on a GPU, whose backend's name and folder are the arguments.
+/* Runs and trains the library's networks through their copy on a GPU. The backend's name, its folder and a file to write are the arguments.
  * The processor and the block learner that visits a device for each call say what is right. */
 #include <math.h>
 #include <stdio.h>
@@ -11,7 +11,7 @@
 
 enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, NETWORKS = 2, PROGRESS = 8 };
 enum { LENGTH = 5 + 3 * LAYERS + 1, FRAMES = STEPS * BATCH, PARAMETERS = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS };
-enum { SHAPE = 1, CANCELLED = 5, SETTING = 11, DEVICE = 21, FOLLOWED = 53 };
+enum { SHAPE = 1, CANCELLED = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, DEVICE = 21, FOLLOWED = 53 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -132,6 +132,30 @@ static void answers(void) {
     close_both(copy, network);
 }
 
+/* A trial says what the network here says and leaves the copy as it is. */
+static void is_tried(size_t count, uint32_t onward, uint64_t copies) {
+    const uint64_t network = owned(count), copy = copied(network);
+    ElisaLearnNetworkTrial trial = {.onward = onward, .copies = copies};
+    static float rates[2 * NETWORKS * FRAMES], expected[2 * NETWORKS * FRAMES];
+    double losses[NETWORKS], wanted[NETWORKS];
+    float loss[NETWORKS];
+    const size_t steps = count * FRAMES * copies;
+    REQUIRE(ran(copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, count, loss, NULL, 0) == 0);
+    REQUIRE(elisa_learn_device_network_answer(copy, &rule, &trial, inputs, count * FRAMES * INPUTS, rates, steps, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_judge(copy, &rule, &trial, inputs, count * FRAMES * INPUTS, targets, count * FRAMES, losses, count,
+                                             message, sizeof message) == 0);
+    const Lent host = lent(network);
+    REQUIRE(host.counts[2] == STEPS);
+    REQUIRE(elisa_learn_network_answer(host.counts, LENGTH, host.cells, host.size, &rule, &trial, inputs, count * FRAMES * INPUTS, expected, steps) == 0);
+    REQUIRE(elisa_learn_network_judge(host.counts, LENGTH, host.cells, host.size, &rule, &trial, inputs, count * FRAMES * INPUTS, targets,
+                                      count * FRAMES, wanted, count) == 0);
+    REQUIRE(furthest(rates, expected, steps) < 1e-5);
+    for (size_t index = 0; index < count; index++) REQUIRE(fabs(losses[index] - wanted[index]) < 1e-5);
+    REQUIRE(elisa_learn_device_network_answer(copy, &rule, &trial, inputs, 1, rates, steps, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_judge(0, &rule, &trial, inputs, 0, targets, 0, losses, count, message, sizeof message) == SHAPE);
+    close_both(copy, network);
+}
+
 static uint64_t kept(const float *values, size_t count) {
     uint64_t frames = 0;
     REQUIRE(elisa_learn_device_frames_keep(device, values, count, &frames, 1, message, sizeof message) == 0 && frames != 0);
@@ -216,6 +240,35 @@ static void learns_in_blocks(uint32_t curvature, double floor) {
     free(values);
     close_both(copy, network);
     REQUIRE(elisa_learn_network_disown(other) == 0);
+}
+
+/* A copy goes on from its file as it would have without, and the block learner here can read it. */
+static void goes_on_from(const char *path, uint32_t curvature, double floor) {
+    const uint64_t network = owned(1), copy = copied(network);
+    ElisaLearnBlockPlan plan = planned(curvature, floor), other = planned(!curvature, floor);
+    uint64_t numbers[2], sizes[3];
+    double loss, expected, damping, before;
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0);
+    REQUIRE(elisa_learn_device_network_save(copy, path, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_load(path, device, numbers, 2, message, sizeof message) == 0 && numbers[0] != 0 && numbers[1] != 0);
+    REQUIRE(elisa_learn_blocks_saved(path, sizes, 3) == 0 && sizes[0] == LAYERS && sizes[1] == lent(network).size);
+    REQUIRE(elisa_learn_device_network_dampings(copy, &before, 1) == 0 && elisa_learn_device_network_dampings(numbers[1], &damping, 1) == 0);
+    REQUIRE(damping == before);
+    REQUIRE(taught(numbers[1], &other, 0.05, &loss, &nobody) == SETTING);
+    REQUIRE(taught(copy, &plan, 0.04, &expected, &nobody) == 0 && taught(numbers[1], &plan, 0.04, &loss, &nobody) == 0 && loss == expected);
+    REQUIRE(furthest(lent(network).cells, lent(numbers[0]).cells, lent(network).size) == 0);
+    close_both(copy, network);
+    close_both(numbers[1], numbers[0]);
+}
+
+/* A file that is not there or no checkpoint makes nothing. */
+static void refuses_files(const char *path) {
+    uint64_t numbers[2] = {7, 7};
+    REQUIRE(elisa_learn_device_network_load("no/such/file", device, numbers, 2, message, sizeof message) == STORAGE && numbers[0] == 0 && numbers[1] == 0);
+    FILE *file = fopen(path, "wb");
+    REQUIRE(file != NULL && fputs("nothing of the kind", file) >= 0 && fclose(file) == 0);
+    REQUIRE(elisa_learn_device_network_load(path, device, numbers, 2, message, sizeof message) == FORMAT && numbers[1] == 0);
+    REQUIRE(elisa_learn_device_network_save(0, path, message, sizeof message) == SHAPE);
 }
 
 /* A gradient made twice as long moves the weights as twice the rate does, and a training given up says so. */
@@ -374,7 +427,7 @@ static void is_written_to(void) {
 }
 
 int main(int count, char **values) {
-    if (count < 3) return 0;
+    if (count < 4) return 0;
     for (size_t step = 0; step < NETWORKS * STEPS; step++)
         for (size_t row = 0; row < BATCH; row++) {
             const size_t place = step * BATCH + row;
@@ -390,11 +443,17 @@ int main(int count, char **values) {
     learns_as_the_processor(NETWORKS, 0);
     learns_as_the_processor(1, 1);
     answers();
+    is_tried(1, 0, 1);
+    is_tried(NETWORKS, 1, 2);
     reads_kept_frames(1);
     reads_kept_frames(NETWORKS);
     learns_in_blocks(0, 0);
     learns_in_blocks(1, 0.01);
     learns_in_blocks(1, 0.0001);
+    goes_on_from(values[3], 0, 0);
+    goes_on_from(values[3], 1, 0.01);
+    goes_on_from(values[3], 1, 0.0001);
+    refuses_files(values[3]);
     is_watched();
     takes_each_sequence(0);
     takes_each_sequence(1);

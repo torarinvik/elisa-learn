@@ -16,21 +16,33 @@ enum LessonOrder:
     # As `Each`, by sequences that the device gathers from examples it has.
     Picked(examples: PickedExamples)
 
+# How what block learning keeps crosses between a device and a whole `BlockLearner`.
+struct Crossing:
+    # The rules of the blocks that lay it out on the device.
+    network_rule: NetworkRule
+    rule: BlockRule
+    # Whether the device keeps the curvature.
+    apart: bool
+    # Whether it comes from the device rather than going there.
+    brings: bool
+
 extend DeviceNetworks:
     private:
+        # The networks with what the processor has of their block learning.
         def learner_of(held: mutable DeviceNetwork&) -> BlockLearner can[Abort.Panic, Unsafe.PointerCast]:
-            BlockLearner{network: network_of(held), progress: held.learning.progress[:], values: held.learning.values[:]}
+            BlockLearner{network: network_of(held), progress: held.learning.progress[:], values: held.learning.waiting[:] if held.learning.waiting.count > 0 else held.learning.values[:]}
 
-        def curved(held: DeviceNetwork&) -> bool:
-            BlockRules::divides(held.learning.curvature)
+        def curved(held: DeviceNetwork&) -> bool can[Abort.Panic]:
+            BlockRules::divides(held.learning.curvature) or (held.learning.waiting.count > 0 and held.learning.progress[BlockProgress::Curved] != 0)
 
         # Keep a curvature from now on.
         def curve(held: mutable DeviceNetwork&, rule: CurvatureRule) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            continues = held.learning.progress[BlockProgress::Continues]
+            continues, calibrated = (held.learning.progress[BlockProgress::Continues], held.learning.calibrated)
             held.learning <-
                 network = network_of(held)
                 curving(network, try count_of(network), rule, GpuBlocks::keeps_curvature(device_of(held), held.trainer, rule))
             held.learning.progress[BlockProgress::Continues] <- continues
+            held.learning.calibrated <- calibrated
 
         # A curvature of nothing yet, whose matrices the device has where APART says so.
         def curving(network: DenseNetwork, count: usize, rule: CurvatureRule, apart: bool) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
@@ -41,7 +53,46 @@ extend DeviceNetworks:
             progress: mutable darray[u64] @memory = [0.u64() for _ in 0..<BlockProgress::Count]
             progress[BlockProgress::Curved] <- BlockProgress::Apart if apart else BlockProgress::Beside
             progress[BlockProgress::Block] <- rule.block.u64()
-            DeviceLearning{memory: move memory, progress: move progress, values: move values, curvature: rule}
+            waiting: mutable darray[f64] @memory = []
+            DeviceLearning{memory: move memory, progress: move progress, values: move values, curvature: rule, latest: LatestBlocks.Nobody, calibrated: false, waiting: move waiting}
+
+        # Give the device what a checkpoint kept of block learning, before the first blocks that go on from it.
+        def resumed(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return if held.learning.waiting.count == 0
+            apart = GpuBlocks::keeps_curvature(device_of(held), held.trainer, rule.curvature)
+            try answered(held, try arrived(held, network_rule, rule, apart, message))
+            held.learning <- resuming(learner_of(held), try count_of(network_of(held)), rule.curvature, apart)
+
+        # Give the device what a checkpoint kept, and answer 0 where it refused.
+        def arrived(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, apart: bool, message: mutable view[u8]) -> i32 error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            learner = learner_of(held)
+            if BlockRules::divides(rule.curvature) != BlockLearners::curved(learner) or (BlockLearners::curved(learner) and rule.curvature.block.u64() != learner.progress[BlockProgress::Block]):
+                GpuLibrary::say(message, "the checkpoint goes on with the curvature that it was saved with")
+                raise BlockError.Setting
+            1 if crossed(held, learner, try count_of(learner.network), Crossing{network_rule: network_rule, rule: rule, apart: apart, brings: false}, message) else 0
+
+        # What goes on from LEARNER, whose curvature the device has where APART says so.
+        def resuming(learner: BlockLearner, count: usize, rule: CurvatureRule, apart: bool) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
+            learning: mutable DeviceLearning = curving(learner.network, count, rule, apart) if BlockLearners::curved(learner) else beginning(count)
+            learning.calibrated <- true
+            for place in 0..<BlockProgress::Curved |learning|:
+                learning.progress[place] <- learner.progress[place]
+            for index in 0..<count |learning|:
+                own = BlockLearners::member(learner, index)
+                width = learning.values.count / count
+                learning.values[index * width] <- own[BlockLearners::Damping]
+                learning.values[index * width + 1:(index + 1) * width] <- own[own.len - (width - 1):own.len]
+            move learning
+
+        # Take what LEARNER, of so many NETWORKS, keeps besides their cells to the device or from there.
+        def crossed(held: DeviceNetwork&, learner: BlockLearner, networks: usize, crossing: Crossing, message: mutable view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            seconds: mutable f64[2] = []
+            rates: f64[1] = [0.0]
+            room: mutable GpuRoom = GpuBlocks::room(learner, crossing.rule, networks)
+            inputs: darray[f32] = silence(networks * crossing.rule.length * input_frame(learner.network))
+            targets: darray[f32] = silence(networks * crossing.rule.length * output_frame(learner.network, NetworkLayout::layers(learner.network.counts) - 1))
+            work = GpuBlocks::over(&room, learner, crossing.network_rule, crossing.rule, BlockLessons{rates: rates[:], inputs: inputs[:], targets: targets[:]}, networks, held.device, held.trainer, seconds[:], message)
+            GpuBlocks::gathered(work, crossing.apart) if crossing.brings else GpuBlocks::handed(work, crossing.apart)
 
         # The rule with what the first step of the curvature settled.
         def going_on(held: DeviceNetwork&, rule: BlockRule) -> BlockRule:
@@ -109,8 +160,11 @@ extend DeviceNetworks:
                 try followable(network, network_rule, rule, lessons.rates, message)
                 try suits(held, network, NetworkRule{..network_rule, eta: 0.0}, message)
                 try lesson_steps(network, rule, lessons, order, losses.len)
+            try resumed(held, network_rule, rule, message)
             if BlockRules::divides(rule.curvature) and not curved(held):
                 try curve(held, rule.curvature)
+            held.learning.latest <- LatestBlocks.Taken(network_rule, rule)
+            held.learning.calibrated <- held.learning.calibrated or BlockRules::calibrated(rule)
             NetworkHandles::mark(held.network, true)
             catch taught(held, network_rule, going_on(held, rule), lessons, order, steps, losses, message):
                 _: pass
@@ -151,9 +205,9 @@ extend DeviceNetworks:
             learner = learner_of(held)
             raise BlockError.Setting if not curved(held)
             raise BlockError.Shape if index >= (try count_of(learner.network)) or values.len != HostFactors::count(learner.network.counts)
-            if learner.progress[BlockProgress::Curved] == BlockProgress::Beside:
-                for place, value in BlockLearners::member(learner, index)[1:1 + values.len].enumerate() |values|:
-                    values[place] <- value
+            if learner.progress[BlockProgress::Curved] != BlockProgress::Apart:
+                own = BlockLearners::member(learner, index)
+                values[:] <- own[own.len - 2 * values.len:own.len - values.len]
             else:
                 read: mutable darray[f32] = silence(values.len)
                 try copied(held, "elisa_gpu_read_curvature", read[:], index * GpuBlocks::curvature_stride(learner.network.counts), message)

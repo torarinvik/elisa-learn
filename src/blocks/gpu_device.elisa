@@ -362,7 +362,15 @@ module GpuBlocks:
         # Give the device what the learner keeps besides its networks' cells.
         def begin(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return true if not BlockRules::calibrated(work.rule) and not work.curves
-            lend_boundary(work) and (not work.curves or lend_curvature(work))
+            handed(work, work.curves)
+
+        # Give the device the boundary, and the curvature where CURVED says that the device keeps it.
+        def handed(work: GpuWork, curved: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            lend_boundary(work) and (not curved or lend_curvature(work))
+
+        # Bring both back.
+        def gathered(work: GpuWork, curved: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            give_boundary(work) and (not curved or give_curvature(work))
 
         # Bring the learner back.
         def finish(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:

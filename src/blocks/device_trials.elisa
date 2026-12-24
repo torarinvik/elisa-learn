@@ -1,0 +1,88 @@
+"""
+What a network's copy on a GPU answers, how far it misses and how good that is,
+without learning from it, as `networks/trials.elisa` has it on the processor. The
+copy stays as it is, and its next block follows the last one as it would have.
+"""
+include "./device_learning.elisa"
+include "../networks/held_out_score.elisa"
+
+extend DeviceNetworks:
+    private:
+        # What the processor refuses, a copy refuses too.
+        def trial_refused(_reason: NetworkError) -> BlockError:
+            BlockError.Shape
+
+        # How many numbers the last layer answers at a step.
+        def answer_frame(network: DenseNetwork) -> usize can[Abort.Panic]:
+            output_frame(network, NetworkLayout::layers(network.counts) - 1)
+
+        def lasting_frames(values: view[f32], copies: usize, frame: usize) -> darray[f32] error[BlockError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::lasting(values, copies, frame):
+                lasting: lasting
+                error reason: raise trial_refused(reason)
+
+        # Run a chunk without learning, and let every network take up its trajectory again, whose cells are up to date.
+        def visited(held: mutable DeviceNetwork&, rule: NetworkRule, rested: bool, chunk: DeviceChunk&, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if rested:
+                try quieted(held, message)
+            catch taken(held, network_of(held), rule, chunk, losses, message):
+                _: pass
+                error reason:
+                    if not held.report.failed:
+                        try restored(held, message)
+                    raise reason
+            try restored(held, message)
+
+        # Give the device every trajectory as the networks' cells have it.
+        def restored(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            network = network_of(held)
+            count = try count_of(network)
+            ranges: darray[u32] = DeviceLayouts::trajectory(network, count)
+            for number in 0..<ranges.count / 2 |size: usize = network.cells.len / count, stride: usize = network.cells.len / count + DeviceLayouts::room(network.counts)|:
+                first = ranges[2 * number].usize()
+                cell = first / stride * size + first % stride
+                try copied(held, "elisa_gpu_write", network.cells[cell:cell + ranges[2 * number + 1].usize()], first, message)
+
+        # Take the trial's frames. LOSSES receives how far every network is from the targets where the chunk is supervised.
+        def tried(held: mutable DeviceNetwork&, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], signals: view[f32], supervised: bool, recording: Recording, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise BlockError.Setting if trial.copies == 0
+            try current(held, message)
+            still = DenseNetworks::without_learning(rule)
+            _ = |held, message|
+                network = network_of(held)
+                try suits(held, network, still, message)
+            chunk = DeviceChunk{frames: ChunkFrames.Here(inputs, signals), supervised: supervised, recording: recording, pace: Pace.Steps if held.learning.calibrated else Pace.Fastest}
+            try visited(held, still, trial.rested, &chunk, losses, message)
+
+    public:
+        # The last layer's rates at every step, one network after another.
+        def answer(held: mutable DeviceNetwork&, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], rates: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if trial.copies > 1:
+                lasting: darray[f32] = try lasting_frames(inputs, trial.copies, input_frame(network_of(held)))
+                try answer(held, rule, NetworkTrial{..trial, copies: 1}, lasting[:], rates, message)
+                return
+            silence: darray[f32] = silence(rates.len)
+            losses: mutable darray[f32] = silence(try count_of(network_of(held)))
+            last = NetworkLayout::layers(network_of(held).counts) - 1
+            try tried(held, rule, trial, inputs, silence[:], false, Recording.Layer(last, rates), losses[:], message)
+
+        # Each network's mean squared error.
+        def judge(held: mutable DeviceNetwork&, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], targets: view[f32], losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if trial.copies > 1:
+                lasting: darray[f32] = try lasting_frames(inputs, trial.copies, input_frame(network_of(held)))
+                wanted: darray[f32] = try lasting_frames(targets, trial.copies, answer_frame(network_of(held)))
+                try judge(held, rule, NetworkTrial{..trial, copies: 1}, lasting[:], wanted[:], losses, message)
+                return
+            found: mutable darray[f32] = silence(losses.len)
+            try tried(held, rule, trial, inputs, targets, true, Recording.Nothing, found[:], message)
+            losses[:] <- [loss.f64() for loss in found]
+
+        # Let the networks answer from rest, each frame for COPIES steps, and fill in the score of each.
+        def scored(held: mutable DeviceNetwork&, rule: NetworkRule, score: HeldOutScore, copies: usize, scores: mutable view[f64], message: mutable view[u8]) -> void error[BlockError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            network = network_of(held)
+            raise ScoreError.Shape if scores.len != try count_of(network)
+            raise BlockError.Shape if copies == 0 or score.hold == 0 or score.inputs.len == 0 or score.inputs.len % (scores.len * score.hold * input_frame(network)) != 0
+            rates: mutable darray[f32] = silence(score.inputs.len / input_frame(network) * copies * answer_frame(network))
+            try answer(held, rule, NetworkTrial{copies: copies}, score.inputs, rates[:], message)
+            last: darray[f32] = HeldOut::last_of(rates[:], copies * score.hold * answer_frame(network), answer_frame(network))
+            try HeldOutScores::of_all(score, last[:], NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize(), scores)

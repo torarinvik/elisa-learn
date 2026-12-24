@@ -216,9 +216,6 @@ module DenseNetworks:
         def filled(cells: mutable view[f32], value: f32) -> void can[Abort.Panic]:
             cells[:] <- [value for _ in cells]
 
-        def without_learning(rule: NetworkRule) -> NetworkRule:
-            NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0}
-
         # The next seed Python's `getrandbits(64)` would draw.
         def drawn_seed(generator: mutable MT19937&) -> u64:
             low = mt_genrand_uint32(generator).u64()
@@ -261,6 +258,10 @@ module DenseNetworks:
             number < Activations and (number != 4 or last)
 
     public:
+        # RULE for networks that learn nothing.
+        def without_learning(rule: NetworkRule) -> NetworkRule:
+            NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0}
+
         # What activation a count names. Those `cells` refuses are linear.
         def kind_of(number: u64) -> Activation::Kind:
             match number:

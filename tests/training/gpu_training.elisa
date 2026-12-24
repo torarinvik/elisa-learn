@@ -1,0 +1,191 @@
+"""
+A training on a GPU as one value: it is made, learns, is saved and loaded, and goes
+on from the file bit for bit as it would have without. The processor goes on from
+the same file. The arguments are the device's name, the folder of its backend and
+a file to write. Without them there is nothing to test.
+"""
+include "../../src/blocks/gpu_training.elisa"
+include "../../src/blocks/block_training.elisa"
+include "../../src/blocks/host_device.elisa"
+include "std:elisacore_program.elisa"
+
+const Batch: usize = 4
+const Inputs: usize = 3
+const Hidden: usize = 10
+const Outputs: usize = 2
+const Steps: usize = 24
+const Near: f64 = 0.0005
+
+# Anything that a test runs into besides a wrong number.
+error Mishap:
+    Refused
+
+struct Frames:
+    inputs: darray[f32]
+    targets: darray[f32]
+
+# One way to learn in blocks.
+struct Lesson:
+    descent: Descent
+    rule: BlockRule
+
+def frames() -> Frames can[Abort.Panic, Memory.Allocate]:
+    inputs: darray[f32] = [(((index * 7919 + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<Steps * Batch * Inputs]
+    Frames{targets: [inputs[index / Outputs * Inputs] * 0.5 for index in 0..<Steps * Batch * Outputs], inputs: inputs}
+
+def pace(descent: Descent) -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(0.0, descent)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+# Blocks that follow each other in time, whose boundary goes on from one to the next.
+def blocks(curvature: CurvatureRule) -> BlockRule:
+    BlockRule{length: 6, sequence: 0, boundary: BlockLayout::Boundary.Calibrated, forgetting: 0.99, whitening: BlockLayout::Whitening{strength: 0.0, cut: 0.1, band: 0.0}, curvature: curvature, samples: SampleRange{first: 0, whole: 0}, device: BlockRules::fastest()}
+
+# A curvature whose damping never falls below FLOOR. The device keeps it where that is not too small.
+def curved(floor: f64, trust: bool) -> CurvatureRule:
+    CurvatureRule{source: CurvatureSource.GaussNewton, damping: 0.1, floor: floor, decay: 0.95, bound: 0.05, probe_every: 1, invert_every: 2, block: 0, seed: 4, trust: trust}
+
+def network(descent: Descent) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64()}]
+    catch DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], descent, 3):
+        made: move made
+        error _: raise Mishap.Refused
+
+def begun(descent: Descent, device: uintptr, message: mutable view[u8]) -> GpuTraining error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch GpuTrainings::made(try network(descent), device, message):
+        training: training
+        error _: raise Mishap.Refused
+
+def loaded(path: cstr, device: uintptr, message: mutable view[u8]) -> GpuTraining error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch GpuTrainings::loaded(path, device, message):
+        training: training
+        error _: raise Mishap.Refused
+
+def returned(training: GpuTraining, message: mutable view[u8]) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch GpuTrainings::returned(training, message):
+        network: move network
+        error _: raise Mishap.Refused
+
+# Two passes over the frames. Answers what the second one lost.
+def taught(training: GpuTraining&, lesson: Lesson, message: mutable view[u8]) -> f64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames()
+    rates: f64[2] = [0.05, 0.03]
+    losses: mutable f64[2] = []
+    can Cancellation with Uncancelled():
+        can BlockPauses with Unwatched():
+            catch DeviceNetworks::trained(GpuTrainings::copy(training), pace(lesson.descent), lesson.rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[:], message):
+                _: losses[1]
+                error _: raise Mishap.Refused
+
+def saved(training: GpuTraining&, path: cstr, message: mutable view[u8]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch DeviceNetworks::saved(GpuTrainings::copy(training), path, message):
+        _: pass
+        error _: raise Mishap.Refused
+
+def same(left: OwnedNetwork&, right: OwnedNetwork&) -> bool can[Abort.Panic]:
+    return false if left.cells.count != right.cells.count or left.counts[2] != right.counts[2] or left.counts[3] != right.counts[3]
+    all place, cell in left.cells.enumerate() where cell == right.cells[place]
+
+def sizes_at(path: cstr) -> (layers: u64, cells: u64, values: u64) error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch BlockCheckpoints::sizes(path):
+        sizes: sizes
+        error _: raise Mishap.Refused
+
+# What the processor loses on the second pass from the file at PATH on.
+def on_processor(path: cstr, lesson: Lesson) -> f64 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames()
+    rates: f64[2] = [0.05, 0.03]
+    losses: mutable f64[2] = []
+    values: mutable darray[f64] = []
+    progress: mutable u64[8] = []
+    owned: mutable OwnedNetwork = |values|
+        sizes = try sizes_at(path)
+        values <- [0.0 for _ in 0..<sizes.values]
+        counts: darray[u64] = [0.u64() for _ in 0..<DenseNetworks::counts(sizes.layers)]
+        DenseNetworks::holding(counts[:], sizes.cells.usize())
+    learner = BlockLearner{network: DenseNetworks::views(&owned), progress: progress[:], values: values[:]}
+    catch BlockCheckpoints::resume(learner, path):
+        _: pass
+        error _: raise Mishap.Refused
+    lessons = BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}
+    can Cancellation with Uncancelled():
+        can BlockPauses with Unwatched():
+            catch HostBlocks::trained(learner, pace(lesson.descent), lesson.rule, lessons, losses[:]):
+                _: losses[1]
+                error _: raise Mishap.Refused
+
+# Whether both networks came to the same, bit for bit.
+def alike(left: GpuTraining&, right: GpuTraining&, message: mutable view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch GpuTrainings::network(left, message):
+        first:
+            catch GpuTrainings::network(right, message):
+                second: same(first, second)
+                error _: false
+        error _: false
+
+# A training goes on from its file as it does without, wherever it is saved again in between, and the processor nearly does.
+def goes_on(device: uintptr, path: cstr, lesson: Lesson, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    first = try begun(lesson.descent, device, message)
+    defer block:
+        GpuTrainings::released(first)
+    undisturbed = try begun(lesson.descent, device, message)
+    defer block:
+        GpuTrainings::released(undisturbed)
+    _ = try taught(&first, lesson, message)
+    _ = try taught(&undisturbed, lesson, message)
+    try saved(&first, path, message)
+    second = try loaded(path, device, message)
+    defer block:
+        GpuTrainings::released(second)
+    # What nobody has taught again is saved as it was read.
+    try saved(&second, path, message)
+    loss = try taught(&undisturbed, lesson, message)
+    return false if (try taught(&first, lesson, message)) != loss or (try taught(&second, lesson, message)) != loss
+    alike(&first, &undisturbed, message) and alike(&second, &undisturbed, message) and fabs(loss - try on_processor(path, lesson)) < Near
+
+# A training that never learned in blocks is saved as a network. Whoever gives it up has the network again.
+def saves_a_network(device: uintptr, path: cstr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    training = try begun(Descent.Plain, device, message)
+    defer block:
+        GpuTrainings::released(training)
+    try saved(&training, path, message)
+    plain =
+        catch BlockCheckpoints::named(path):
+            named: not named
+            error _: false
+    read = try returned(try loaded(path, device, message), message)
+    expected = try network(Descent.Plain)
+    plain and same(&read, &expected)
+
+# The number of the first test that fails, or zero.
+def failing(device: uintptr, path: cstr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    return 1 if not try saves_a_network(device, path, message)
+    lessons: Lesson[4] = [
+        Lesson{descent: Descent.Adam(0.9, 0.999, 0.00000001), rule: blocks(BlockRules::undivided())},
+        Lesson{descent: Descent.Plain, rule: blocks(curved(0.01, false))},
+        Lesson{descent: Descent.Plain, rule: blocks(curved(0.01, true))},
+        Lesson{descent: Descent.Plain, rule: blocks(curved(0.0001, false))}
+    ]
+    for number, lesson in lessons[:].enumerate() |failed: i32 = 0| -> failed:
+        failed <- number.i32() + 2 if failed == 0 and not try goes_on(device, path, lesson, message)
+
+def tested(name: cstr, folder: cstr, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch failing(device, path, message[:]):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 4
+    tested(given[1], given[2], given[3])

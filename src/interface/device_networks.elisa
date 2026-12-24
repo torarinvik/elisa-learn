@@ -18,6 +18,12 @@ that each start from rest and learn at a rate of their own, which takes the
 place of the rule's. `losses` receives what every network lost on the first
 sequence, then on the second.
 
+`save` writes the networks to a file with all that they need to go on as if they had
+never stopped: what `elisa_learn_blocks_save` writes for a copy that has learned in
+blocks, and else what `elisa_learn_network_save` does. `load` makes a copy on DEVICE
+from either, and answers in NUMBERS the network's number and then the copy's. The
+next plan settles the curvature anew, but for its damping and its diagonal blocks.
+
 `elisa_learn_device_network_fit` is `elisa_learn_network_fit_observed` on the copy.
 Its place says only what no plan has room for and names no device or trainer.
 Between two passes the network's cells are up to date, for an observer to read
@@ -48,8 +54,8 @@ sums of squares, then the gains. Both are of use in an `ElisaLearnBlockWatcher`.
 their address, how many floats there are for all networks, and the stream or
 command queue that orders the work on them.
 
-Every call answers 0, 1 for arrays that do not fit, 5 for a training given up,
-11 for a setting out of range, 12 where a loss is infinite or not a number, 20
+Every call answers 0, 1 for arrays that do not fit, 5 for a training given up, 6
+where a file could not be read or written, 7 where it is no whole checkpoint, 11 for a setting out of range, 12 where a loss is infinite or not a number, 20
 where a damped curvature has no inverse, 21 where the device refused or failed,
 or 52 where there is no memory. MESSAGE, which may be empty, receives a device's own
 words. After the device has failed the copy answers 21 to everything but `report`
@@ -58,6 +64,7 @@ and `close`, and the cells are as they were last brought back.
 include "./blocks.elisa"
 include "./owned_networks.elisa"
 include "../blocks/device_examples.elisa"
+include "../blocks/gpu_training.elisa"
 
 # How `run` takes a chunk. Zeros for the fastest way, with nothing written down and the signals driving the last layer.
 struct ElisaLearnDeviceChunk layout(c):
@@ -121,6 +128,10 @@ module DeviceNetworkInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Device: i32 = 21
         const Memory: i32 = 52
 
         def recording_of(chunk: ElisaLearnDeviceChunk&, rates: mutable view[f32]) -> Recording:
@@ -174,6 +185,34 @@ module DeviceNetworkInterface:
                         error reason: BlockInterface::refused(reason)
 
     public:
+        def save(copy: u64, path: cstr, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::saved(DeviceNetworks::lying_at(copy), path, message):
+                _: Success
+                error reason:
+                    match reason:
+                        CheckpointError.Storage: Storage
+                        CheckpointError.Format: Format
+                        BlockError.Shape: Shape
+                        BlockError.Setting: Setting
+                        _: Device
+
+        def load(path: cstr, device: u64, numbers: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if numbers.len != 2
+            numbers[:] <- [0 for _ in numbers]
+            catch GpuTrainings::loaded(path, device.uintptr(), message):
+                training:
+                    numbers[0] <- training.network
+                    numbers[1] <- training.copy
+                    Success
+                error reason:
+                    match reason:
+                        CheckpointError.Storage: Storage
+                        CheckpointError.Format: Format
+                        BlockError.Shape: Shape
+                        BlockError.Setting: Setting
+                        _: Device
+
         def open(network: u64, device: u64, copy: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy.len != 1
             copy[0] <- 0
@@ -329,4 +368,6 @@ export fn elisa_learn_device_network_replace_boundary(copy: u64, index: u64, val
 export fn elisa_learn_device_network_block_memory(copy: u64, place: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::block_memory
 export fn elisa_learn_device_network_factors(copy: u64, index: u64, values: mutable view[f64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::factors
 export fn elisa_learn_device_network_dampings(copy: u64, values: mutable view[f64]) -> i32 = DeviceNetworkInterface::dampings
+export fn elisa_learn_device_network_save(copy: u64, path: cstr, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::save
+export fn elisa_learn_device_network_load(path: cstr, device: u64, numbers: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::load
 export fn elisa_learn_device_network_report(copy: u64, found: mutable ElisaLearnDeviceReport&) -> i32 = DeviceNetworkInterface::report

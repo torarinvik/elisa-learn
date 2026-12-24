@@ -22,12 +22,6 @@ extend DenseNetworks:
                 for layer, place in places.enumerate():
                     copied(span(one, sources[layer], NetworkPart::Weights, NetworkPart::Velocity), span(copy, place, NetworkPart::Weights, NetworkPart::Velocity))
 
-        # Every frame COPIES times in a row, where FRAME numbers make one.
-        def lasting(values: view[f32], copies: usize, frame: usize) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            repeated: mutable darray[f32] = [0.0 for _ in 0..<(values.len * copies)]
-            raise NetworkError.Shape if values.len % frame != 0 or not Grouping::repeat_frames(values, 0, values.len / frame * copies, copies, frame, repeated[:])
-            repeated
-
         def input_frame(network: DenseNetwork) -> usize can[Abort.Panic]:
             network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
 
@@ -36,6 +30,12 @@ extend DenseNetworks:
             raise NetworkError.Setting if trial.copies == 0
 
     public:
+        # Every frame COPIES times in a row, where FRAME numbers make one.
+        def lasting(values: view[f32], copies: usize, frame: usize) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            repeated: mutable darray[f32] = [0.0 for _ in 0..<(values.len * copies)]
+            raise NetworkError.Shape if values.len % frame != 0 or not Grouping::repeat_frames(values, 0, values.len / frame * copies, copies, frame, repeated[:])
+            repeated
+
         # The last layer's rates at every step, one network after another.
         def answer(network: DenseNetwork, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try trial_checked(network, rule, trial)

@@ -1,0 +1,93 @@
+"""
+Networks that learn on a GPU, as one value: a network or a population and its copy
+on a device. A program makes one or loads it from a file, has the copy run and learn
+by the functions of `DeviceNetworks`, saves it, and gives it up for the network with
+all that it has learned.
+"""
+include "./device_checkpoint.elisa"
+
+# It lasts until `returned` or `released`, which only one of its copies may be given to.
+struct GpuTraining:
+    # The network's number among `NetworkHandles`, and the copy's among `DeviceNetworks`.
+    network: u64
+    copy: u64
+
+module GpuTrainings:
+    private:
+        def refuse_memory(_reason: NetworkHandleError) -> BlockError:
+            BlockError.Setting
+
+        # A copy of the network behind the number NETWORK, or no such network any more.
+        def copied(network: u64, device: uintptr, message: mutable view[u8]) -> GpuTraining error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch DeviceNetworks::lent(network, device, message):
+                copy: GpuTraining{network: network, copy: copy}
+                error reason:
+                    forgotten(network)
+                    raise reason
+
+        # How large the networks at PATH are, and what their block learning kept.
+        def sizes_at(path: cstr) -> (layers: u64, cells: u64, values: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return try BlockCheckpoints::sizes(path) if try BlockCheckpoints::named(path)
+            plain = try NetworkCheckpoints::sizes(path)
+            (layers: plain.layers, cells: plain.cells, values: 0)
+
+        # The networks at PATH. PROGRESS and WAITING receive what their block learning goes on from, if they learned in blocks.
+        def read_back(path: cstr, progress: mutable view[u64], waiting: mutable darray[f64]&) -> OwnedNetwork error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = |waiting|
+                sizes = try sizes_at(path)
+                waiting <- [0.0 for _ in 0..<sizes.values]
+                room_for(sizes.layers.usize(), sizes.cells.usize())
+            try DeviceNetworks::reloaded(path, DenseNetworks::views(&owned), progress, waiting[:])
+            move owned
+
+        # Networks of so many LAYERS, still to be filled.
+        def room_for(layers: usize, cells: usize) -> OwnedNetwork can[Abort.Panic, Memory.Allocate]:
+            counts: darray[u64] = [0.u64() for _ in 0..<DenseNetworks::counts(layers)]
+            DenseNetworks::holding(counts[:], cells)
+
+        # Free a network without a copy.
+        def forgotten(network: u64) -> void can[Unsafe.PointerCast, Memory.Release]:
+            catch NetworkHandles::release(network):
+                _: pass
+                error _: pass
+
+    public:
+        # Copy a network to a device that `GpuLibrary::open` opened. MESSAGE receives why not, and the network is gone then.
+        def made(owned: OwnedNetwork, device: uintptr, message: mutable view[u8]) -> GpuTraining error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch NetworkHandles::held(move owned):
+                network: try copied(network, device, message)
+                error reason: raise refuse_memory(reason)
+
+        # Go on from the file at PATH, which `DeviceNetworks::saved` wrote, or `NetworkCheckpoints` or `BlockCheckpoints` on the
+        # processor.
+        def loaded(path: cstr, device: uintptr, message: mutable view[u8]) -> GpuTraining error[BlockError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            progress: mutable u64[8] = []
+            waiting: mutable darray[f64] = []
+            training = try made(try read_back(path, progress[:], &waiting), device, message)
+            DeviceNetworks::awaiting(copy(&training), progress[:], waiting[:]) if waiting.count > 0
+            training
+
+        # The copy, for whatever `DeviceNetworks` does with one.
+        def copy(training: GpuTraining&) -> mutable DeviceNetwork& can[Unsafe.PointerCast]:
+            DeviceNetworks::lying_at(training.copy)
+
+        # The network with all that the copy has learned. Whoever writes to its cells calls `DeviceNetworks::sent`.
+        def network(training: GpuTraining&, message: mutable view[u8]) -> mutable OwnedNetwork& error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try DeviceNetworks::current(copy(training), message)
+            NetworkHandles::network(training.network)
+
+        # Give the copy up for the network with all that it has learned. Where the device failed there is neither any more.
+        def returned(training: GpuTraining, message: mutable view[u8]) -> OwnedNetwork error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch DeviceNetworks::current(copy(&training), message):
+                _: DeviceNetworks::released(training.copy)
+                error reason:
+                    released(training)
+                    raise reason
+            catch NetworkHandles::taken(training.network):
+                network: move network
+                error reason: raise refuse_memory(reason)
+
+        # Give up both.
+        def released(training: GpuTraining) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            DeviceNetworks::released(training.copy)
+            forgotten(training.network)
