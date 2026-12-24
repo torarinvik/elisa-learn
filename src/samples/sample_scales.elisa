@@ -1,0 +1,56 @@
+"""
+Scales that make the features of a data set alike. They are found in one set, usually the
+one to learn from, and then used on every other that the network sees, and on what it
+answers. They own their numbers.
+"""
+include "./sample_sets.elisa"
+
+# Each feature less its centre, divided by its scale, plus FLOOR. It can be moved but not copied.
+struct SampleScale:
+    memory: owned region
+    centres: darray[f64] @memory
+    scales: darray[f64] @memory
+    floor: f64
+
+module SampleScales:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+    public:
+        # Take these numbers, one centre and one scale for each feature.
+        def made(centres: view[f64], scales: view[f64], floor: f64) -> SampleScale error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Shape if centres.len == 0 or scales.len != centres.len
+            raise SampleError.Setting if not finite(floor) or (any centre in centres where not finite(centre)) or (any scale in scales where not (scale > 0.0 and finite(scale)))
+            region memory(4096)
+            own_centres: darray[f64] @memory = centres.clone()
+            own_scales: darray[f64] @memory = scales.clone()
+            SampleScale{memory: move memory, centres: move own_centres, scales: move own_scales, floor: floor}
+
+        # Give every feature that varies the mean 0 and the deviation 1. One that does not is only moved.
+        def standard(set: SampleSet&) -> SampleScale error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            means: mutable darray[f64] = [0.0 for _ in 0..<set.width]
+            deviations: mutable darray[f64] = [0.0 for _ in 0..<set.width]
+            raise SampleError.Shape if not Samples::moments(set.values[:], 2.0, means[:], deviations[:])
+            try made(means[:], deviations[:], 0.0)
+
+        # Map the least value of every feature to LOW and its greatest to HIGH. One that does not vary becomes LOW.
+        def between(set: SampleSet&, low: f64, high: f64) -> SampleScale error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Setting if not low < high
+            lowest: mutable darray[f64] = [0.0 for _ in 0..<set.width]
+            scales: darray[f64] = |lowest|
+                spans: mutable darray[f64] = [0.0 for _ in 0..<set.width]
+                raise SampleError.Shape if not Samples::ranges(set.values[:], lowest[:], spans[:])
+                [span / (high - low) if span > 0.0 else 1.0 for span in spans]
+            try made(lowest[:], scales[:], low)
+
+        # Scale samples of as many features in place.
+        def apply(scale: SampleScale&, values: mutable view[f64]) -> void error[SampleError] can[Abort.Panic]:
+            raise SampleError.Shape if not Samples::scale(values, scale.centres[:], scale.scales[:])
+            values[:] += [scale.floor for _ in values]
+
+        # Bring scaled samples, or what a network answers in their units, back to the units they had.
+        def undo(scale: SampleScale&, values: mutable view[f64]) -> void error[SampleError] can[Abort.Panic]:
+            raise SampleError.Shape if values.len % scale.centres.count != 0
+            values[:] -= [scale.floor for _ in values]
+            raise SampleError.Shape if not Samples::unscale(values, scale.centres[:], scale.scales[:])

@@ -1,0 +1,70 @@
+"""
+Checkpoints of data sets and of their scales, in the format of `checkpoints/words.elisa`.
+"""
+include "../checkpoints/words.elisa"
+include "./sample_scales.elisa"
+
+module SampleCheckpoints:
+    private:
+        def set_magic() -> sview:
+            "ELSAMPLE"
+
+        def scale_magic() -> sview:
+            "ELSCALES"
+
+        # Words after how many there are.
+        def listed(left: mutable WordsLeft&) -> view[u64] error[CheckpointError] can[Abort.Panic]:
+            count = try WordFiles::one(left)
+            try WordFiles::take(left, count)
+
+        def set_taken(left: mutable WordsLeft&) -> SampleSet error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            width = try WordFiles::one(left)
+            classes: darray[u32] = |left|
+                kept = try listed(left)
+                raise CheckpointError.Format if any class in kept where class > 0xffffffff
+                [class.u32() for class in kept]
+            names: darray[u8] = |left|
+                letters = try listed(left)
+                raise CheckpointError.Format if any letter in letters where letter > 255
+                [letter.u8() for letter in letters]
+            ends = try listed(left)
+            values = try WordFiles::counted(left)
+            catch SampleSets::made(SampleParts{values: values[:], width: width.usize(), classes: classes[:], names: Texts{bytes: names[:], ends: ends}}):
+                set: return move set
+                error _: raise CheckpointError.Format
+
+        def scale_taken(left: mutable WordsLeft&) -> SampleScale error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            floor = try WordFiles::numbers(left, 1)
+            centres = try WordFiles::counted(left)
+            scales = try WordFiles::counted(left)
+            catch SampleScales::made(centres[:], scales[:], floor[0]):
+                scale: return move scale
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(set: SampleSet&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                named =
+                    classes: darray[u64] = [class.u64() for class in set.classes]
+                    letters: darray[u64] = [letter.u64() for letter in set.names]
+                    WordFiles::with_words(WordFiles::with_words([set.width.u64()], classes[:]), letters[:])
+                WordFiles::with_counted(WordFiles::with_words(named, set.name_ends[:]), set.values[:])
+            try WordFiles::save(words[:], set_magic(), path)
+
+        def load(path: cstr) -> SampleSet error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(set_magic(), path)
+            set = try set_taken(&left)
+            try WordFiles::finish(&left)
+            move set
+
+        def save_scale(scale: SampleScale&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                floor: f64[1] = [scale.floor]
+                WordFiles::with_counted(WordFiles::with_counted(WordFiles::with_numbers([], floor[:]), scale.centres[:]), scale.scales[:])
+            try WordFiles::save(words[:], scale_magic(), path)
+
+        def load_scale(path: cstr) -> SampleScale error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(scale_magic(), path)
+            scale = try scale_taken(&left)
+            try WordFiles::finish(&left)
+            move scale

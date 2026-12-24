@@ -34,6 +34,7 @@ include "./evaluation.elisa"
 include "./schedules.elisa"
 include "./samples.elisa"
 include "./tables.elisa"
+include "./sample_sets.elisa"
 
 module LearnInterface:
     private:

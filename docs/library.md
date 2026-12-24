@@ -521,6 +521,12 @@ What learns need not be a network of these: answer the effect `FitLearner` of
 does for a line through points, and `LearnerFitting::fit` takes the passes with the
 same order, best pass and patience. From C that is `elisa_learn_learner_fit`, which
 [`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c) calls.
+The samples to learn from can be a value too. Include `src/samples/sample_checkpoints.elisa`:
+`SampleSets` reads a table or draws points, divides them into parts to learn from
+and to hold out, and lays them out as the frames of a network. `SampleScales` finds
+what makes the features alike, and `SampleCheckpoints` saves both.
+[`sample_sets.elisa`](../tests/samples/sample_sets.elisa) goes from a table to a
+network that is right about samples it never saw.
 To teach a network from signals of your own, include
 `src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
 at its output into gradients and takes the steps, as
@@ -626,6 +632,12 @@ such as CSV, as `read_csv` does in Python, and `elisa_learn_labels_*` number the
 labels by class. [`tables.elisa`](../src/interface/tables.elisa) is the contract.
 [`table_consumer.c`](../tests/interface/table_consumer.c) trains a classifier from a
 file that way.
+
+`elisa_learn_sample_set_*` do all of this for a data set that the library owns: read or
+draw it, divide it, number its classes as another's, turn it into frames and keep it in a
+file. `elisa_learn_sample_scale_*` do so for the scale of its features.
+[`sample_sets.elisa`](../src/interface/sample_sets.elisa) describes them, and
+[`sample_set_consumer.c`](../tests/interface/sample_set_consumer.c) uses them all.
 
 ## Learning-rate schedules
 

@@ -53,6 +53,13 @@ module Drawing:
             points[2 * index + 1] <- y + normal(source, noise)
 
     public:
+        # The state that SEED starts from, which is that of Python's `random.Random(seed)`.
+        def seeded(seed: u64) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            state: mutable darray[u32] = [0 for _ in 0..<MT_N + 1]
+            _ = mt_seed_words(state[0:MT_N], seed)
+            state[MT_N] <- MT_N.u32()
+            state
+
         def uniforms(state: view[u32], limit: f64, values: mutable view[f32]) -> bool can[Abort.Panic]:
             return false if not usable(state)
             for index in 0..<values.len |values, source: mutable Source = source_of(state)| -> true:

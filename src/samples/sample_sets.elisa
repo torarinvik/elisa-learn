@@ -1,0 +1,252 @@
+"""
+Data sets for programs that train: samples of equally many features, and a class for each
+where they have one, whose names go with them. A set is read from a table, drawn or made
+of numbers, divided into parts to learn from and to hold out, and laid out as the frames
+that a network takes. It owns what it holds.
+"""
+include "../checkpoints/files.elisa"
+include "./preparation.elisa"
+include "./drawing.elisa"
+include "./labels.elisa"
+include "./tables.elisa"
+
+error SampleError:
+    # The numbers are no whole samples, or the parts do not belong together.
+    Shape
+    Setting
+    # The file could not be read.
+    Storage
+    # The table has no such column, or no feature besides the labels.
+    NoColumn
+    # The row in this line of the table has so many columns, and not as many as the first.
+    Ragged(line: usize, columns: usize, expected: usize)
+    # A field in this line of the table is no number.
+    NotANumber(line: usize)
+    # This sample has a class that the other set has none of.
+    UnknownClass(sample: usize)
+
+# Its memory goes with it, so it can be moved but not copied.
+struct SampleSet:
+    memory: owned region
+    # How many features each sample has.
+    width: usize
+    # The features, one sample after another.
+    values: mutable darray[f64] @memory
+    # Each sample's class, or none for samples without.
+    classes: darray[u32] @memory
+    # The classes' names one after the other, and where each ends.
+    names: darray[u8] @memory
+    name_ends: darray[u64] @memory
+
+# What a set is made of. Without CLASSES, there are no names either.
+struct SampleParts:
+    values: view[f64]
+    width: usize
+    classes: view[u32]
+    names: Texts
+
+# Which samples to learn from, and which to hold out.
+struct Division:
+    kept: darray[u64]
+    held: darray[u64]
+
+module SampleSets:
+    private:
+        # What a table held: the features side by side, and the labels' text with where each ends.
+        struct TableCells:
+            width: usize
+            values: mutable darray[f64]
+            labels: mutable darray[u8]
+            label_ends: mutable darray[u64]
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def names_of(set: SampleSet&) -> Texts can[Abort.Panic]:
+            Texts{bytes: set.names[:], ends: set.name_ends[:]}
+
+        # The numbers of the classes, from zero on, as their names.
+        def numerals(count: usize) -> (bytes: darray[u8], ends: darray[u64]) can[Abort.Panic, Memory.Allocate]:
+            for number in 0..<count |bytes: darray[u8] = [], ends: darray[u64] = []| -> (bytes, ends):
+                bytes <- bytes.extend(digits(number)[:])
+                ends <- ends.push(bytes.count.u64())
+
+        def digits(number: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            written: mutable darray[u8] = digits(number / 10) if number >= 10 else []
+            written <- written.push((48 + number % 10).u8())
+            written
+
+        # Drawn points that take turns between so many classes.
+        def turns(points: view[f64], arms: usize) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            named = numerals(arms)
+            classes: darray[u32] = [(place % arms).u32() for place in 0..<points.len / 2]
+            try made(SampleParts{values: points, width: 2, classes: classes[:], names: Texts{bytes: named.bytes[:], ends: named.ends[:]}})
+
+        def text_of(path: cstr) -> darray[u8] error[SampleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch CheckpointFiles::read(path):
+                bytes: bytes
+                error _: raise SampleError.Storage
+
+        def measured(text: view[u8], format: TableFormat) -> TableSize error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            match Tables::measure(text, format):
+                Measured.Sized(size): size
+                Measured.Ragged(fault, columns, expected): raise SampleError.Ragged(fault.row, columns, expected)
+                Measured.Unlabelled(_): raise SampleError.NoColumn
+
+        # Room for a table of this size.
+        def empty(size: TableSize, labelled: bool) -> TableCells can[Abort.Panic, Memory.Allocate]:
+            width = size.columns - (1 if labelled else 0)
+            TableCells{width: width, values: [0.0 for _ in 0..<size.rows * width], labels: [0 for _ in 0..<size.label_bytes], label_ends: [0 for _ in 0..<(size.rows if labelled else 0)]}
+
+        def cells_of(text: view[u8], format: TableFormat) -> TableCells error[SampleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            size = try measured(text, format)
+            raise SampleError.Shape if size.rows == 0
+            try filled(text, format, size, empty(size, format.labelled))
+
+        def filled(text: view[u8], format: TableFormat, size: TableSize, cells: mutable TableCells) -> TableCells error[SampleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match Tables::fill(text, format, size, TableRoom{samples: cells.values[:], numbers: cells.label_ends[0:0], label_ends: cells.label_ends[:], label_bytes: cells.labels[:]}):
+                Filled.Whole: cells
+                Filled.NotANumber(fault): raise SampleError.NotANumber(fault.row)
+                Filled.Unfit: raise SampleError.Shape
+
+        # The samples of a table with these labels, whose classes come in the order of their letters.
+        def labelled(values: view[f64], width: usize, labels: Texts) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            codes: mutable darray[u32] = [0 for _ in labels.ends]
+            named = |codes|
+                examples: mutable darray[u64] = [0 for _ in labels.ends]
+                count = get Labels::number(labels, codes[:], examples[:]) else raise SampleError.Shape
+                chosen(labels, examples[:count])
+            try made(SampleParts{values: values, width: width, classes: codes[:], names: Texts{bytes: named.bytes[:], ends: named.ends[:]}})
+
+        # The texts at these places, one after the other.
+        def chosen(texts: Texts, places: view[u64]) -> (bytes: darray[u8], ends: darray[u64]) can[Abort.Panic, Memory.Allocate]:
+            for place in places |bytes: darray[u8] = [], ends: darray[u64] = []| -> (bytes, ends):
+                bytes <- bytes.extend(Labels::text(texts, place.usize()))
+                ends <- ends.push(bytes.count.u64())
+
+        # Rows of so many numbers in so many frames.
+        def framed(rows: view[f32], width: usize, frame_count: usize, batch: usize, steps: usize) -> darray[f32] error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            frames: mutable darray[f32] = [0.0 for _ in 0..<frame_count * batch * width]
+            raise SampleError.Shape if not Samples::present(rows, width, batch, steps, frames[:])
+            frames
+
+    public:
+        # A set of its own of these numbers. Every class needs a name.
+        def made(parts: SampleParts) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Shape if parts.width == 0 or parts.values.len == 0 or parts.values.len % parts.width != 0
+            raise SampleError.Shape if parts.classes.len not in [0, parts.values.len / parts.width] or not Labels::whole(parts.names)
+            raise SampleError.Shape if any class in parts.classes where class.usize() >= parts.names.ends.len
+            region memory(4096)
+            values: mutable darray[f64] @memory = parts.values.clone()
+            classes: darray[u32] @memory = parts.classes.clone()
+            names: darray[u8] @memory = parts.names.bytes.clone()
+            name_ends: darray[u64] @memory = parts.names.ends.clone()
+            SampleSet{memory: move memory, width: parts.width, values: move values, classes: move classes, names: move names, name_ends: move name_ends}
+
+        # Samples without classes.
+        def unlabelled(values: view[f64], width: usize) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            classes: darray[u32] = []
+            bytes: darray[u8] = []
+            ends: darray[u64] = []
+            try made(SampleParts{values: values, width: width, classes: classes[:], names: Texts{bytes: bytes[:], ends: ends[:]}})
+
+        # The table in the file at PATH, whose labels say each sample's class where the format has some.
+        def read(path: cstr, format: TableFormat) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise SampleError.Setting if not Tables::separates(format.delimiter.u32())
+            cells =
+                text = try text_of(path)
+                try cells_of(text[:], format)
+            return try unlabelled(cells.values[:], cells.width) if not format.labelled
+            try labelled(cells.values[:], cells.width, Texts{bytes: cells.labels[:], ends: cells.label_ends[:]})
+
+        # So many points on two interleaved half circles, whose classes take turns, moved by noise of this deviation.
+        def moons(points: usize, noise: f64, seed: u64) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Setting if points == 0 or not (noise >= 0.0 and finite(noise))
+            values: mutable darray[f64] = [0.0 for _ in 0..<2 * points]
+            raise SampleError.Shape if not Drawing::moons(Drawing::seeded(seed)[:], noise, values[:])
+            try turns(values[:], 2)
+
+        # So many points on arms that wind WOUND times out from the origin, whose classes take turns.
+        def spirals(points: usize, arms: usize, wound: f64, noise: f64, seed: u64) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Setting if points == 0 or arms < 2 or not (wound > 0.0 and finite(wound)) or not (noise >= 0.0 and finite(noise))
+            values: mutable darray[f64] = [0.0 for _ in 0..<2 * points]
+            raise SampleError.Shape if not Drawing::spirals(Drawing::seeded(seed)[:], arms.u64(), wound, noise, values[:])
+            try turns(values[:], arms)
+
+        def count(set: SampleSet&) -> usize:
+            set.values.count / set.width
+
+        def class_count(set: SampleSet&) -> usize:
+            set.name_ends.count
+
+        def sample(set: SampleSet&, place: usize) -> view[f64] can[Abort.Panic]:
+            set.values[place * set.width:(place + 1) * set.width]
+
+        def class_name(set: SampleSet&, class: usize) -> view[u8] can[Abort.Panic]:
+            Labels::text(names_of(set), class)
+
+        # The samples at these places in a set of their own, with all the names.
+        def taken(set: SampleSet&, places: view[u64]) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Shape if any place in places where place >= count(set).u64()
+            values: darray[f64] = [value for place in places for value in sample(set, place.usize())]
+            classes: darray[u32] = [set.classes[place.usize()] for place in places if set.classes.count > 0]
+            try made(SampleParts{values: values[:], width: set.width, classes: classes[:], names: names_of(set)})
+
+        """
+        The places of all samples in an order that SEED draws. With STRATIFIED, any stretch
+        of it has every class in proportion.
+        """
+        def order(set: SampleSet&, seed: u64, stratified: bool) -> darray[u64] error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Setting if stratified and set.classes.count == 0
+            places: mutable darray[u64] = [0 for _ in 0..<count(set)]
+            raise SampleError.Shape if not Drawing::order(Drawing::seeded(seed)[:], places[:])
+            _ = |places|
+                groups: darray[u64] = [class.u64() for class in set.classes]
+                raise SampleError.Shape if stratified and not Drawing::stratify(places[:], groups[:], class_count(set))
+            places
+
+        # Hold out this share of the samples, at least one and not all.
+        def divided(set: SampleSet&, share: f64, seed: u64, stratified: bool) -> Division error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Setting if not (share > 0.0 and share < 1.0) or count(set) < 2
+            places = try order(set, seed, stratified)
+            held = clamp((count(set).f64() * share + 0.5).usize(), 1, count(set) - 1)
+            Division{kept: places[held:].clone(), held: places[:held].clone()}
+
+        # Hold out part PART of so many PARTS, which between them hold out every sample once and differ by one at most.
+        def fold(set: SampleSet&, part: usize, parts: usize, seed: u64, stratified: bool) -> Division error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Setting if parts < 2 or parts > count(set) or part >= parts
+            places = try order(set, seed, stratified)
+            first = count(set) * part / parts
+            last = count(set) * (part + 1) / parts
+            Division{kept: [place for index, place in places.enumerate() if index < first or index >= last], held: places[first:last].clone()}
+
+        # The same samples with their classes numbered as those of OTHER, which have the same names.
+        def numbered_as(set: SampleSet&, other: SampleSet&) -> SampleSet error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Shape if set.classes.count == 0 or class_count(other) == 0
+            codes: mutable darray[u32] = [0 for _ in 0..<class_count(set)]
+            # A class that no sample has need not be there, so it gets a number that none has.
+            for class in 0..<codes.count |codes|:
+                codes[class] <- (get Labels::place(names_of(other), class_name(set, class)) else class_count(other)).u32()
+            for place, class in set.classes.enumerate():
+                raise SampleError.UnknownClass(place) if codes[class.usize()].usize() == class_count(other)
+            classes: darray[u32] = [codes[class.usize()] for class in set.classes]
+            try made(SampleParts{values: set.values[:], width: set.width, classes: classes[:], names: names_of(other)})
+
+        # How many frames hold every sample for so many steps.
+        def frame_count(set: SampleSet&, batch: usize, steps: usize) -> usize error[SampleError]:
+            raise SampleError.Setting if batch == 0 or steps == 0
+            (count(set) + batch - 1) / batch * steps
+
+        """
+        The samples as a network with BATCH rows takes them, each batch for STEPS frames. A
+        last batch that is not full goes on with the first samples again.
+        """
+        def inputs(set: SampleSet&, batch: usize, steps: usize) -> darray[f32] error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            singles: darray[f32] = [value.f32() for value in set.values]
+            try framed(singles[:], set.width, try frame_count(set, batch, steps), batch, steps)
+
+        # What the network should answer to `inputs`: ON for the sample's class and OFF for the others.
+        def targets(set: SampleSet&, batch: usize, steps: usize, on: f32 = 1.0, off: f32 = 0.0) -> darray[f32] error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            raise SampleError.Shape if set.classes.count == 0
+            rows: darray[f32] = [on if class.usize() == column else off for class in set.classes for column in 0..<class_count(set)]
+            try framed(rows[:], class_count(set), try frame_count(set, batch, steps), batch, steps)
