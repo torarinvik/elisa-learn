@@ -1,0 +1,130 @@
+"""
+A planner that follows one world with several models and owns what it knows of them: how
+far each is trusted, by how well it has expected what came, and the state of its random
+numbers. The models stay the caller's. Some may be of the caller's own making, for which
+`PlanJudgement` answers.
+"""
+include "./world_planning.elisa"
+include "../estimation/beliefs.elisa"
+
+struct PlannerRule:
+    # How many numbers an observation has.
+    features: usize
+    # How much a reward counts that comes a step later, how much a doubtful outcome costs, and how much it is worth to learn which model is right.
+    discount: f64
+    caution: f64 = 0.0
+    curiosity: f64 = 0.0
+    # The chance, at each step, that another model is the right one from now on.
+    switching: f64 = 0.0
+    # Whether plans are worth what `PlanJudgement` says in place of the rewards to expect.
+    valued: bool = false
+
+# A model of a world and how its network runs.
+struct FollowedWorld:
+    model: WorldModel
+    rule: NetworkRule
+
+# Its memory goes with it, so it can be moved but not copied.
+struct WorldPlanner:
+    memory: owned region
+    rule: PlannerRule
+    trust: mutable darray[f64] @memory
+    random: mutable darray[f64] @memory
+
+# The best plan that a search found. The steps' actions are choices, each one more than its number, or vectors one after
+# the other. MEANS holds a row of features for each step, as the first model expects them, then as the second does; it is
+# zero for a model of the caller's own.
+struct BestPlan:
+    choices: mutable darray[u32]
+    vectors: mutable darray[f64]
+    score: f64
+    means: mutable darray[f32]
+
+module WorldPlanners:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def sound(rule: PlannerRule) -> bool:
+            rule.features > 0 and rule.switching >= 0.0 and rule.switching < 1.0 and finite(rule.discount) and finite(rule.caution) and finite(rule.curiosity)
+
+        def aim_of(rule: PlannerRule) -> PlanAim:
+            PlanAim{scoring: Planning::PlanScoring{gamma: rule.discount, caution: rule.caution, curiosity: rule.curiosity, width: rule.features}, valued: rule.valued}
+
+        # What a SEARCH has found in STATE, by the models it was made with.
+        def best_of(models: darray[PlanningModel]&, state: mutable view[f64], search: PlanRule, features: usize) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            choices: mutable darray[u32] = [0 for _ in 0..<(search.steps if search.choosing else 0)]
+            vectors: mutable darray[f64] = [0.0 for _ in 0..<(0 if search.choosing else search.steps * search.width)]
+            means: mutable darray[f32] = [0.0 for _ in 0..<models.count * search.steps * features]
+            score: mutable f64[1] = []
+            try WorldPlanning::lead(models, state, features, PlanFound{choices: choices[:], vectors: vectors[:], score: score[:], means: means[:]})
+            BestPlan{choices: choices, vectors: vectors, score: score[0], means: means}
+
+    public:
+        # A planner for so many models, all trusted alike.
+        def begin(models: usize, rule: PlannerRule, seed: u64) -> WorldPlanner error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if models == 0
+            random: mutable darray[f64] = [0.0 for _ in 0..<KeptRandom::Cells]
+            KeptRandom::begin(KeptRandom::lent(random[:]), seed)
+            trust: darray[f64] = [1.0 / models.f64() for _ in 0..<models]
+            try restored(rule, trust[:], random[:])
+
+        # The planner that trusts its models as TRUST says, and draws on from RANDOM.
+        def restored(rule: PlannerRule, trust: view[f64], random: mutable view[f64]) -> WorldPlanner error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Setting if not sound(rule) or not Beliefs::weighs(trust)
+            raise WorldError.Shape if random.len != KeptRandom::Cells or not KeptRandom::valid(KeptRandom::lent(random))
+            region memory(4096)
+            own_trust: mutable darray[f64] @memory = trust.clone()
+            own_random: mutable darray[f64] @memory = random.clone()
+            WorldPlanner{memory: move memory, rule: rule, trust: move own_trust, random: move own_random}
+
+        # How likely each model is to be the right one.
+        def trust(planner: WorldPlanner&) -> view[f64] can[Abort.Panic]:
+            planner.trust[:]
+
+        # A step goes by, after which another model may be the right one. `predict` does this too.
+        def pass_step(planner: mutable WorldPlanner&) -> void can[Abort.Panic]:
+            Beliefs::switch_trust(planner.trust[:], planner.rule.switching)
+
+        # Trust every model by the logarithm of how likely it held what came, and answer that of them all together.
+        # Evidence that no trust can follow from is refused, and changes nothing.
+        def weigh(planner: mutable WorldPlanner&, evidence: view[f64]) -> f64 error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if evidence.len != planner.trust.count
+            trusted: mutable darray[f64] = evidence.clone()
+            together = Beliefs::combine_evidence(planner.trust[:], trusted[:])
+            raise WorldError.Nonfinite if together != together or not Beliefs::weighs(trusted[:])
+            planner.trust[:] <- trusted[:]
+            together
+
+        # Tell every model what is being done and how long it takes.
+        def predict(planner: mutable WorldPlanner&, worlds: view[FollowedWorld], action: WorldActions, length: f64) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if worlds.len != planner.trust.count
+            for world in worlds:
+                try WorldModels::predict(world.model, world.rule, action, length)
+            pass_step(planner)
+
+        # Tell every model what was observed, and trust each by how far it expected that.
+        def correct(planner: mutable WorldPlanner&, worlds: view[FollowedWorld], observation: view[f32]) -> f64 error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if worlds.len != planner.trust.count
+            evidence: darray[f64] = for world in worlds |evidence: darray[f64] = []| -> evidence:
+                evidence <- evidence.push(try WorldModels::correct(world.model, observation))
+            try weigh(planner, evidence[:])
+
+        # The models where they stand, for `plan` and `scores`. A caller with models of its own adds `PlanningModel.Told` for each.
+        def standing(worlds: view[FollowedWorld]) -> darray[PlanningModel] error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            for world in worlds |found: darray[PlanningModel] = []| -> found:
+                found <- found.push(PlanningModel.Standing(stand: try WorldModels::standing(world.model, WorldModels::pace_of(world.rule))))
+
+        # The best plan of ROUNDS rounds. Every round draws new plans like the best before them. The models stay where they stand.
+        def plan(planner: mutable WorldPlanner&, models: darray[PlanningModel]&, search: PlanRule, rounds: usize) -> BestPlan error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+            raise WorldError.Setting if rounds == 0
+            state: mutable darray[f64] = [0.0 for _ in 0..<PlanSearches::cells(search)]
+            raise WorldError.Setting if not PlanSearches::begin(state[:], search)
+            try WorldPlanning::plan(models, planner.trust[:], state[:], planner.random[:], rounds, aim_of(planner.rule))
+            try best_of(models, state[:], search, planner.rule.features)
+
+        # How good each plan of ROUND looks, which are as PLANS says.
+        def scores(planner: WorldPlanner&, models: darray[PlanningModel]&, plans: PlanRule, round: PlanRound) -> darray[f64] error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+            totals: mutable darray[f64] = [0.0 for _ in 0..<plans.candidates]
+            try WorldPlanning::score(models, planner.trust[:], plans, round, aim_of(planner.rule), totals[:])
+            totals

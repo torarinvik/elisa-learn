@@ -1,0 +1,143 @@
+"""
+A program in Elisa that learns how a world goes on, follows it with two models, plans by the
+one it can trust, and goes on after its planner was in a file. In this world the second choice
+is seen as 1 and pays 1, and the first is seen as -1 and costs 1.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/prediction/planner_checkpoint.elisa"
+
+error Failure:
+    Case(number: i32)
+
+module PlannerTests:
+    private:
+        const Path: cstr = "build/test_planner.checkpoint"
+        const Rows: usize = 8
+        const Steps: usize = 6
+        const Shape: WorldShape = WorldShape{features: 1, state: 2, actions: 2, parts: 0, floor: 0.01, timed: false}
+        const Search: PlanRule = PlanRule{steps: 3, width: 2, choosing: true, candidates: 32, elite: 5}
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def rule() -> NetworkRule:
+            DenseNetworks::rule_for_rows(0.01, Descent.Adam(0.9, 0.999, 1e-8), 0.0)
+
+        def network_made(seed: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 12, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: WorldFrames::says(Shape).u64()}]
+            try DenseNetworks::made(Rows.u64(), WorldFrames::reads(Shape).u64(), layers[:], Descent.Adam(0.9, 0.999, 1e-8), seed)
+
+        def drawn(place: usize, turn: usize) -> usize:
+            (place * 7 + turn * 5 + place * turn) % 11 % 2
+
+        # Learn from the world, or from one where everything is seen and paid the other way round.
+        def taught(model: WorldModel, sign: f32) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            try WorldModels::begin(model, WorldRule{shape: Shape, withhold: 0.0, seed: 1})
+            for turn in 0..<400:
+                choices: darray[u32] = [drawn(place, turn).u32() + 1 for place in 0..<Rows * Steps]
+                paid: darray[f32] = [sign if choice == 2 else -sign for choice in choices]
+                seen: darray[f32] = [0.0 if place < Rows else paid[place - Rows] for place in 0..<Rows * (Steps + 1)]
+                ended: darray[f32] = [0.0 for _ in choices]
+                losses: mutable f64[WorldLoss::Count] = []
+                lengths: darray[f64] = []
+                nothing: darray[f32] = []
+                try WorldModels::learn(model, rule(), WorldLesson{observations: seen[:], actions: WorldActions{choices: choices[:], vectors: nothing[:]}, lengths: lengths[:], rewards: paid[:], ended: ended[:]}, losses[:])
+
+        # Follow the world for some steps, whose observations are what the first model has learned.
+        def followed(planner: mutable WorldPlanner, worlds: view[FollowedWorld], steps: usize) -> WorldPlanner error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            for step in 0..<steps |planner| -> move planner:
+                choice: u32[1] = [(step % 2).u32() + 1]
+                seen: f32[1] = [1.0 if choice[0] == 2 else -1.0]
+                _ = |planner|
+                    nothing: darray[f32] = []
+                    try WorldPlanners::predict(&planner, worlds, WorldActions{choices: choice[:], vectors: nothing[:]}, 1.0)
+                _ = try WorldPlanners::correct(&planner, worlds, seen[:])
+
+        def planned(planner: mutable WorldPlanner&, worlds: view[FollowedWorld]) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            models = try WorldPlanners::standing(worlds)
+            can PlanJudgement with Unjudged:
+                try WorldPlanners::plan(planner, &models, Search, 3)
+
+        def same(left: BestPlan&, right: BestPlan&) -> bool can[Abort.Panic]:
+            left.score == right.score and not (any place, choice in left.choices.enumerate() where choice != right.choices[place]) and not (any place, mean in left.means.enumerate() where mean != right.means[place])
+
+        # The trusted model says which choice pays, and what will be seen.
+        def plans_well(best: BestPlan&) -> bool can[Abort.Panic]:
+            best.choices.count == 3 and best.means.count == 6 and (all choice in best.choices where choice == 2) and best.score > 2.0 and (all mean in best.means[0:3] where mean > 0.8 and mean < 1.2)
+
+        # A caller's own model, which holds that the first choice pays.
+        handler static Contrary for PlanJudgement:
+            def foresee(place: usize, round: PlanRound, forecast: WorldForecast) -> bool:
+                forecast.means[:] <- [0.0 for _ in forecast.means]
+                forecast.variances[:] <- [1.0 for _ in forecast.variances]
+                forecast.ended[:] <- [0.0 for _ in forecast.ended]
+                forecast.rewards[:] <- [1.0 if choice == 1 else 0.0 for choice in round.choices]
+                true
+
+            def value(place: usize, forecast: WorldForecast, values: mutable view[f64]) -> bool:
+                false
+
+        def contrary(planner: mutable WorldPlanner&, models: darray[PlanningModel]&) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            can PlanJudgement with Contrary:
+                try WorldPlanners::plan(planner, models, Search, 4)
+
+        def asks_the_caller() -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            best =
+                planner: mutable WorldPlanner = try WorldPlanners::begin(1, PlannerRule{features: 1, discount: 0.5}, 3)
+                models: darray[PlanningModel] = [PlanningModel.Told]
+                try contrary(&planner, &models)
+            (all choice in best.choices where choice == 1) and best.score == 1.75
+
+        def refuses(planner: mutable WorldPlanner&) -> bool can[Abort.Panic, Memory.Allocate]:
+            kept =
+                before = planner.trust.clone()
+                impossible: f64[2] = [-1.0 / 0.0, -1.0 / 0.0]
+                catch WorldPlanners::weigh(planner, impossible[:]):
+                    _: false
+                    error reason: reason == WorldError.Nonfinite and planner.trust[0] == before[0] and planner.trust[1] == before[1]
+            wrong =
+                catch WorldPlanners::begin(2, PlannerRule{features: 1, discount: 0.9, switching: 1.0}, 1):
+                    _: false
+                    error reason: reason == WorldError.Setting
+            kept and wrong
+
+        # The planner from the file plans what the first one does, draw for draw.
+        def goes_on(planner: mutable WorldPlanner&, worlds: view[FollowedWorld]) -> bool error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try PlannerCheckpoints::save(planner, Path)
+            loaded: mutable WorldPlanner = try PlannerCheckpoints::load(Path)
+            first = try planned(planner, worlds)
+            second = try planned(&loaded, worlds)
+            same(&first, &second) and loaded.trust[0] == planner.trust[0] and loaded.rule.switching == planner.rule.switching
+
+        def tested(worlds: view[FollowedWorld]) -> void error[Failure, WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            planner: mutable WorldPlanner = try followed(try WorldPlanners::begin(2, PlannerRule{features: 1, discount: 0.95, switching: 0.01}, 5), worlds, 6)
+            try require(WorldPlanners::trust(&planner)[0] > 0.95, 1)
+            _ = |planner|
+                best = try planned(&planner, worlds)
+                try require(plans_well(&best), 2)
+            try require(try goes_on(&planner, worlds), 3)
+            try require(refuses(&planner), 4)
+
+        def learned(network: mutable OwnedNetwork&, memory: mutable view[f64], sign: f32) -> FollowedWorld error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            world = FollowedWorld{model: WorldModel{network: DenseNetworks::views(network), memory: memory}, rule: rule()}
+            try taught(world.model, sign)
+            world
+
+    public:
+        def run() -> void error[Failure, NetworkError, WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(try asks_the_caller(), 5)
+            right: mutable OwnedNetwork = try network_made(7)
+            wrong: mutable OwnedNetwork = try network_made(8)
+            right_memory: mutable darray[f64] = [0.0 for _ in 0..<WorldModels::memory(right.counts[:], Shape)]
+            wrong_memory: mutable darray[f64] = right_memory.clone()
+            worlds: FollowedWorld[2] = [try learned(&right, right_memory[:], 1.0), try learned(&wrong, wrong_memory[:], -1.0)]
+            try tested(worlds[:])
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch PlannerTests::run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 99

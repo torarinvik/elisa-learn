@@ -109,6 +109,8 @@ test-native-experts:
 	./build/test_owned_actor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_critics tests/reinforcement/critics.elisa
 	./build/test_critics
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_world_planner tests/models/world_planner.elisa
+	./build/test_world_planner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
 	./build/test_actor_teams
 

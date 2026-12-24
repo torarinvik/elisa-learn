@@ -554,6 +554,11 @@ memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, 
 each adds up, such as the task's or the agent's own curiosity; `CriticCheckpoints` of
 `src/reward/critic_checkpoint.elisa` keeps them, as
 [`critics.elisa`](../tests/reinforcement/critics.elisa) shows.
+To plan with learned models of a world, include `src/prediction/planner_checkpoint.elisa`.
+`WorldPlanners` follows a world with one model or several, trusts each by how well it
+expected what came, and searches for the best plan; a model or a score of your own answers
+through the effect `PlanJudgement`. `PlannerCheckpoints` keeps the planner, as
+[`world_planner.elisa`](../tests/models/world_planner.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which
