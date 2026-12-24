@@ -50,12 +50,11 @@ module Teaching:
             raise TeachingError.Shape if not TaughtNetworks::run(own, inputs, rates, timing)
             signals: mutable darray[f32] = [0.0 for _ in 0..<timing.steps * own.layers[own.layers.count - 1].rates.len]
             loss = BlockJudge.judged(rates[rates.len - signals.count:rates.len], signals[:])
-            if loss != loss:
+            # The network's own dynamics go through the block again as they learn.
+            if loss != loss or way == Way.Dynamics:
                 DenseNetworks::go_back(network, before[:])
                 network.counts[2] <- network.counts[2] - timing.steps.u64()
-                raise TeachingError.Unjudged
-            if way == Way.Dynamics:
-                DenseNetworks::go_back(network, before[:])
+            raise TeachingError.Unjudged if loss != loss
             try learned(network, own, rule, way, decays, inputs, Judged{rates: rates, signals: signals[:], loss: loss}, timing)
 
     private:

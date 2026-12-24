@@ -536,6 +536,7 @@ class CollectionTests(unittest.TestCase):
                 losses = [teach(model, inputs, objectives, eta=0.02, method=method, targets=targets, **TIMING)
                           for _ in range(120)]
                 self.assertLess(losses[-1], 0.7 * losses[0])
+                self.assertEqual(model._steps, 120 * 5)
         with self.assertRaisesRegex(ValueError, "method"):
             teach(model, inputs, objectives, eta=0.1, method="backward", targets=targets, **TIMING)
 

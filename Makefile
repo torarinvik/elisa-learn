@@ -144,6 +144,8 @@ test-native-experts:
 	./build/test_critics
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_quantile_learner tests/reinforcement/quantile_learner.elisa
 	./build/test_quantile_learner
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_teaching tests/credit/teaching.elisa
+	./build/test_teaching
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_world_planner tests/models/world_planner.elisa
 	./build/test_world_planner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_goal_search tests/models/goal_search.elisa
