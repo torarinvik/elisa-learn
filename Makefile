@@ -3,6 +3,9 @@
 ELISAC ?= elisac-stage1
 PYTHON ?= python3
 
+# A source file and every file that it includes, so that a change to one of them builds again what is made of it.
+included = $(or $(shell sh scripts/included_sources.sh $(1)),$(error cannot read what $(1) includes))
+
 CPU_SOURCES := src/cpu.elisa $(wildcard src/*.elisa) $(filter-out src/gpu/%,$(wildcard src/*/*.elisa))
 
 # Python loads extension modules named .pyd on Windows and .so elsewhere.
@@ -223,11 +226,11 @@ sanitize-cuda: cuda
 .PHONY: metal
 metal: src/elisa_learn/_metal.dylib
 
-METAL_HOST_SOURCES := src/gpu/metal/metal.elisa src/gpu/passes.elisa src/gpu/pass_plan.elisa src/objectives/grouping.elisa src/control/cancellation.elisa src/gpu/metal/metal_host.elisa src/gpu/metal/metal_kernels.elisa src/gpu/metal/metal_schedule.elisa src/gpu/metal/metal_commands.elisa src/gpu/metal/metal_matrices.elisa src/gpu/metal/metal_spans.elisa src/gpu/metal/metal_halves.elisa src/gpu/metal/metal_blocks.elisa src/gpu/metal/metal_newton.elisa src/gpu/metal/metal_newton_halves.elisa src/gpu/metal/metal_newton_covers.elisa src/gpu/metal/metal_newton_inverse.elisa src/gpu/metal/metal_newton_lapack.elisa src/gpu/metal/metal_kept.elisa src/gpu/metal/metal_examples.elisa src/gpu/metal/metal_sequences.elisa src/gpu/metal/metal_segments.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/span_plan.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/metal/objc_runtime.elisa src/gpu/host_views.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+METAL_HOST_SOURCES := $(call included,src/gpu/metal/metal.elisa)
 # The Metal kernels of training, which share the work of training with the CUDA and ROCm kernels.
-METAL_KERNEL_SOURCES := src/gpu/metal/metal_training_kernels.elisa src/gpu/metal/metal_segments.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+METAL_KERNEL_SOURCES := $(call included,src/gpu/metal/metal_training_kernels.elisa)
 # The kernels of block learning, which every GPU backend compiles from the same source.
-BLOCK_KERNEL_SOURCES := src/gpu/blocks/block_kernels.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/block_halves.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_tape.elisa src/gpu/blocks/block_wavefront.elisa src/gpu/blocks/block_span.elisa src/gpu/newton/newton_kernels.elisa src/gpu/newton/newton_inverse.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/block_credit.elisa src/gpu/blocks/block_activity.elisa src/gpu/blocks/block_gradient.elisa src/gpu/blocks/block_scratch.elisa src/gpu/blocks/block_layout.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+BLOCK_KERNEL_SOURCES := $(call included,src/gpu/blocks/block_kernels.elisa)
 
 build/metal_host.o: $(METAL_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
@@ -249,8 +252,9 @@ build/block_kernels.metal: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 
 # The GPU host and kernels the CUDA and ROCm backends share. The block kernels are compiled apart, and a trainer
 # loads them the first time it learns in blocks.
-GPU_HOST_SOURCES := src/gpu/gpu_session.elisa src/gpu/passes.elisa src/gpu/pass_plan.elisa src/objectives/grouping.elisa src/control/cancellation.elisa src/gpu/gpu_copies.elisa src/gpu/host_views.elisa src/gpu/gpu_sequences.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/gpu_host.elisa src/gpu/gpu_matrices.elisa src/gpu/gpu_blocks.elisa src/gpu/gpu_spans.elisa src/gpu/blocks/span_plan.elisa src/gpu/gpu_halves.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/newton/newton_host.elisa src/gpu/newton/newton_lanes.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
-GPU_KERNEL_SOURCES := src/gpu/gpu_kernels.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+CUDA_HOST_SOURCES := $(call included,src/gpu/cuda.elisa)
+ROCM_HOST_SOURCES := $(call included,src/gpu/rocm.elisa)
+GPU_KERNEL_SOURCES := $(call included,src/gpu/gpu_kernels.elisa)
 
 # Where the CUDA toolkit keeps cuBLAS.
 CUDA_LIBRARIES ?= /usr/local/cuda/lib64
@@ -260,7 +264,7 @@ CUDA_KERNEL_TARGET ?= sm_70
 .PHONY: cuda
 cuda: src/elisa_learn/_cuda.so src/elisa_learn/_cuda_kernels.ptx src/elisa_learn/_cuda_block_kernels.ptx
 
-build/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
+build/cuda_host.o: $(CUDA_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
@@ -286,7 +290,7 @@ ROCM_LINKER ?= $(firstword $(wildcard $(ROCM_PATH)/llvm/bin/ld.lld) ld.lld)
 .PHONY: rocm
 rocm: src/elisa_learn/_rocm.so src/elisa_learn/_rocm_kernels.hsaco src/elisa_learn/_rocm_block_kernels.hsaco
 
-build/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa src/gpu/newton/hip_inverse.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
+build/rocm_host.o: $(ROCM_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
@@ -325,11 +329,11 @@ build/cross/rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
-build/cross/%/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
+build/cross/%/cuda_host.o: $(CUDA_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -target-triple $* -emit obj -o "$@" "$<"
 
-build/cross/%/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa $(GPU_HOST_SOURCES) $(COMPILER_STAMP)
+build/cross/%/rocm_host.o: $(ROCM_HOST_SOURCES) $(COMPILER_STAMP)
 	mkdir -p "$(@D)"
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -target-triple $* -emit obj -o "$@" "$<"
 
@@ -343,48 +347,15 @@ build/cross/%/_rocm.so: build/cross/%/rocm_host.o
 QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accelerate",-l lapack)
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
-LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoint.elisa src/estimation/ridge_learner.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa \
-	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa src/interface/tables.elisa src/interface/sample_sets.elisa src/interface/owned_learners.elisa src/handles/handles.elisa src/checkpoints/words.elisa $(wildcard src/samples/*.elisa) src/estimation/exact_sum.elisa src/objectives/grouping.elisa src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/control/cancellation.elisa
-# The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
-NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) $(wildcard src/evaluation/*.elisa) src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/interface/devices.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/interface/fit_histories.elisa src/interface/owned_learners.elisa src/handles/handles.elisa src/checkpoints/words.elisa src/interface/learner_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
-	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
-	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons neuron_layers) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
-	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
-	src/interface/blocks.elisa src/interface/processor.elisa src/interface/live_blocks.elisa src/interface/device_networks.elisa src/interface/device_trials.elisa src/interface/lent_copies.elisa src/interface/network_trials.elisa src/interface/device_fits.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
-	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
-	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
-# The policies step networks, and fuse as they do.
-POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/heard_environment.elisa src/interface/actors.elisa src/interface/critic_sets.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa src/objectives/signals.elisa \
-	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
-	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa src/samples/labels.elisa $(NETWORK_SOURCES)
-CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches guards growths gatings importances signal_statuses owned_learners) src/handles/handles.elisa \
-	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints guarded_steps guard_checkpoint adaptive_capacity capacity_checkpoint capacity picking gate_learning gate_checkpoints importance_learning importance_checkpoint) \
-	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
-	$(NETWORK_SOURCES)
-# Exploration fuses as the module Python loads does.
-EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
-	$(patsubst %,src/interface/%.elisa,contextual_learners horizons owned_learners tuners) src/samples/labels.elisa $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
-	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity learning_on_checkpoints rehearsal rehearsal_store) \
-	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
-	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
-ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling situation_filter situations track watching) \
-	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
-MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
-	$(patsubst %,src/interface/%.elisa,turns teams actor_teams) $(wildcard src/reward/*.elisa) src/handles/handles.elisa \
-	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \
-	$(NETWORK_SOURCES)
-OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/objective_tables.elisa $(filter-out src/cpu.elisa src/python_%,$(wildcard src/*.elisa)) \
-	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
-# The predictions step networks too, and their corrections fuse as in the module Python loads.
-PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search listener contexts context_filters worlds plans world_plans planners goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
-	$(patsubst %,src/estimation/%.elisa,beliefs distances exact_sum linear planning square_root_ridge) \
-	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
+LIBRARY_SOURCES := $(call included,src/interface/elisa_learn.elisa)
+NETWORK_SOURCES := $(call included,src/interface/elisa_learn_networks.elisa)
+POLICY_SOURCES := $(call included,src/interface/elisa_learn_policies.elisa)
+CREDIT_SOURCES := $(call included,src/interface/elisa_learn_credit.elisa)
+EXPLORATION_SOURCES := $(call included,src/interface/elisa_learn_exploration.elisa)
+ESTIMATION_SOURCES := $(call included,src/interface/elisa_learn_estimation.elisa)
+MIXTURE_SOURCES := $(call included,src/interface/elisa_learn_mixtures.elisa)
+OBJECTIVE_SOURCES := $(call included,src/interface/elisa_learn_objectives.elisa)
+PREDICTION_SOURCES := $(call included,src/interface/elisa_learn_predictions.elisa)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_credit.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
 	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h build/elisa_learn_objectives.h
@@ -402,6 +373,7 @@ build/elisa_learn.o: $(LIBRARY_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit obj -o "$@" "$<"
 
+# The parts below may fuse a product and a sum, as the module that Python loads does. The part above must not.
 build/elisa_learn_networks.o: $(NETWORK_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
@@ -609,7 +581,7 @@ test-ridge-qr: ridge-qr $(CPU_MODULE)
 	PYTHONPATH=src "$(PYTHON)" -m unittest discover -s tests/estimation -p test_ridge_qr.py
 
 # CUDA panel QR is independent of the neural training PTX modules.
-CUDA_RIDGE_SOURCES := src/matrices/ridge_cuda.elisa src/matrices/ridge_clock.elisa src/gpu/cuda_driver.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+CUDA_RIDGE_SOURCES := $(call included,src/matrices/ridge_cuda.elisa)
 .PHONY: ridge-cuda cross-ridge-cuda test-ridge-cuda
 ridge-cuda: src/elisa_learn/ridge_cuda.so
 
