@@ -114,6 +114,14 @@ test-native-experts:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
 	./build/test_actor_teams
 
+.PHONY: test-native-memory
+test-native-memory:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_learning_owners tests/memory/learning_owners.elisa
+	./build/test_learning_owners
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_acting_owners tests/memory/acting_owners.elisa
+	./build/test_acting_owners
+
 .PHONY: test-native-blocks
 test-native-blocks:
 	mkdir -p build

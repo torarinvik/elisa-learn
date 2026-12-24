@@ -1,0 +1,138 @@
+"""
+What a program keeps while a network learns stays as large as it was, however many
+blocks it takes: networks, histories, models of what actions lead to, and what learns
+beside a network.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/networks/fit_history.elisa"
+include "../../src/credit/signal_trainer.elisa"
+include "../../src/prediction/successor_predictor.elisa"
+include "../../src/plasticity/importance_learning.elisa"
+include "../../src/plasticity/gate_learning.elisa"
+include "../../src/plasticity/fitted_contexts.elisa"
+include "../../src/plasticity/rehearsal_store.elisa"
+include "./growth.elisa"
+
+module LearningOwnerTests:
+    private:
+        const Rows: usize = 4
+        const Inputs: usize = 3
+        const Outputs: usize = 2
+        # Nothing, cut from something.
+        const Some: f32[1] = [0.0]
+        const Hidden: u64[1] = [6]
+        const Shown: f32[12] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75, -0.25, 0.5, 1.0, 0.0, 0.5, -0.75]
+        const Asked: f32[8] = [0.1, -0.2, 0.05, 0.1, -0.1, 0.2, 0.0, -0.05]
+
+        def adam() -> Descent:
+            Descent.Adam(0.9, 0.999, 1e-8)
+
+        def rule() -> NetworkRule:
+            DenseNetworks::rule_for_rows(0.001, adam())
+
+        def network_made(rows: usize, inputs: usize, outputs: usize, extras: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: Hidden[0], activation: Activation::Kind.HyperbolicTangent, extras: extras}, LayerPlan{outputs: outputs.u64(), extras: extras}]
+            try DenseNetworks::made(rows.u64(), inputs.u64(), layers[:], adam(), 7)
+
+        def network_steps(rounds: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            for _ in 0..<rounds |own|:
+                loss: mutable f64[1] = []
+                try DenseNetworks::train(DenseNetworks::views(&own), rule(), Shown[:], Asked[:], loss[:])
+
+        # A round is a pass, for which the history has room from the beginning.
+        def history_passes(rounds: usize) -> void error[NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            network = DenseNetworks::views(&own)
+            history: mutable FitHistory = try FitHistories::begin(network, HistoryPlan{passes: rounds, validated: false, scored: false, keeps_best: false})
+            rates: darray[f64] = [0.001 for _ in 0..<rounds]
+            plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 0, copies: 2, shuffled: true, hold: 1, seed: 3, below: false, rested: true, patience: 0, margin: 0.0, restored: false}
+            can Cancellation with Uncancelled():
+                can Companions with Alone():
+                    try FitHistories::fit(&history, network, rule(), plan, NetworkFitting::Lessons{inputs: Shown[:], targets: Asked[:]}, NetworkFitting::Lessons{inputs: Shown[0:0], targets: Asked[0:0]})
+
+        # Learn, see and foresee.
+        def successor_round(model: mutable SuccessorPredictor&) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            _ = |model|
+                actions: u32[Rows] = [1, 2, 1, 2]
+                _ = try SuccessorPredictors::learn(model, 0.001, SuccessorPlan{features: 1, actions: 1, block: 1, checkpoint: 0, start: true, reset: true, forward: false, passes: 1}, SuccessorLessons{observations: Shown[0:Rows], actions: actions[:], followed: Followed.Features(Shown[Rows:2 * Rows]), precision: Shown[0:0]})
+            try SuccessorPredictors::rest(model)
+            try SuccessorPredictors::observe(model, Shown[0:Rows])
+            _ = |model|
+                every: u64[2] = [0, 1]
+                _ = try SuccessorPredictors::expected(model, 0, every[:])
+
+        def successor_rounds(rounds: usize) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try SuccessorPredictors::made(SuccessorDesign{batch: Rows.u64(), inputs: 1, hidden: Hidden[:], actions: 2, features: 1, descriptors: Some[0:0], timing: SuccessorTiming{dt: 0.1, membrane: 0.1, prospective: 0.1}, descent: adam(), seed: 3})
+            for _ in 0..<rounds |model|:
+                _ = |model|
+                    try successor_round(&model)
+
+        def trainer_made(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::begin(network, rule(), Some[0:0])
+
+        def shown(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: Shown[:], rows: 0, elapsed: Some[0:0], gates: Some[0:0], fresh: true})
+
+        def importance_blocks(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try trainer_made(network)
+            _ = |trainer|
+                try shown(&trainer, network)
+            found: mutable FoundImportance = try ImportanceLearning::begin(DenseLayer::parameter_count(DenseNetworks::lent_layers(network)), ImportanceRule{lengths: false, choices: false, seed: 1})
+            for _ in 0..<rounds |found|:
+                try ImportanceLearning::observe(&found, &trainer, network, Some[0:0])
+
+        def gate_lessons(rounds: usize) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            gates: mutable LearnedGates = try GateLearning::begin(Outputs, 1.0, GateRule{price: 0.05, spread: 0.5, seed: 3})
+            for _ in 0..<rounds |gates|:
+                drawn: mutable f32[Rows * Outputs] = []
+                try GateLearning::draw(&gates, drawn[:])
+                try GateLearning::learn(&gates, drawn[:], Asked[:], 0.5)
+
+        def context_fits(rounds: usize) -> void error[NetworkError, AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
+            network = DenseNetworks::views(&own)
+            everything: u64[1] = []
+            fitted: mutable FittedContexts = try ContextFitting::begin(network.counts, 2, everything[0:0])
+            practice = AdapterPractice{goal: DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: Some[0:0], floor: 0.0, even: 0.0, parts: 0, any_right: false}, rows: Rows, eta: 0.001, threads: 1}
+            for _ in 0..<rounds |fitted|:
+                contexts: u32[Rows] = [0, 1, 0, 1]
+                losses: mutable f64[1] = []
+                done: mutable usize = 0
+                try ContextFitting::fit(&fitted, network, contexts[:], Shown[:], Asked[:], practice, losses[:], &done)
+
+        def rehearsals(rounds: usize) -> void error[RehearsalError] can[Abort.Panic, Memory.Allocate]:
+            store: mutable RehearsalStore = try RehearsalStores::begin(10, [Inputs, Outputs][:], 3)
+            for _ in 0..<rounds |store|:
+                try RehearsalStores::add(&store, [Shown[:], Asked[:]][:])
+                inputs: mutable f32[2 * Inputs] = []
+                targets: mutable f32[2 * Outputs] = []
+                try RehearsalStores::sample(&store, [inputs[:], targets[:]][:])
+
+        def taken(owner: usize, rounds: usize) -> void error[NetworkError, FitError, SignalError, SuccessorLearningError, AdapterError, RehearsalError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match owner:
+                0: try network_steps(rounds)
+                1: try history_passes(rounds)
+                2: try successor_rounds(rounds)
+                3: try importance_blocks(rounds)
+                4: try gate_lessons(rounds)
+                5: try context_fits(rounds)
+                _: try rehearsals(rounds)
+
+        handler static Kept for Lasting:
+            def lasts(owner: usize, rounds: usize) -> bool:
+                catch taken(owner, rounds):
+                    _: true
+                    error _: false
+
+    public:
+        # The number of the first that fails or grows, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Lasting with Kept:
+                return MemoryGrowth::first_to_grow(7)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    LearningOwnerTests::run()

@@ -1,0 +1,204 @@
+"""
+What a program keeps while it acts stays as large as it was, however many steps it
+takes: actors, critics, models of the world, planners, tuners, curiosity and mixtures.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/reward/critics.elisa"
+include "../../src/reward/owned_actor.elisa"
+include "../../src/reward/actor_networks.elisa"
+include "../../src/prediction/world_planner.elisa"
+include "../../src/exploration/settings_tuner.elisa"
+include "../../src/exploration/contextual_curiosity.elisa"
+include "../../src/exploration/horizon_choice.elisa"
+include "../../src/plasticity/contextual_plasticity.elisa"
+include "../../src/experts/mixtures/owned.elisa"
+include "../../src/experts/mixtures/tree.elisa"
+include "./growth.elisa"
+
+module ActingOwnerTests:
+    private:
+        const Rows: usize = 4
+        const Inputs: usize = 3
+        const Unseen: f64 = 0.0 / 0.0
+        # Nothing, cut from something.
+        const Some: f32[1] = [0.0]
+        const SomeNumber: f64[1] = [0.0]
+        const Hidden: u64[1] = [6]
+        const Shown: f32[12] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75, -0.25, 0.5, 1.0, 0.0, 0.5, -0.75]
+        const Asked: f32[8] = [0.1, -0.2, 0.05, 0.1, -0.1, 0.2, 0.0, -0.05]
+        const Shape: WorldShape = WorldShape{features: 1, state: 2, actions: 2, parts: 0, floor: 0.01, timed: false}
+        const Search: PlanRule = PlanRule{steps: 3, width: 2, choosing: true, candidates: 8, elite: 2}
+
+        def adam() -> Descent:
+            Descent.Adam(0.9, 0.999, 1e-8)
+
+        def rule() -> NetworkRule:
+            DenseNetworks::rule_for_rows(0.001, adam())
+
+        def network_made(rows: usize, inputs: usize, outputs: usize, extras: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: Hidden[0], activation: Activation::Kind.HyperbolicTangent, extras: extras}, LayerPlan{outputs: outputs.u64(), extras: extras}]
+            try DenseNetworks::made(rows.u64(), inputs.u64(), layers[:], adam(), 7)
+
+        # After an open step the actor has already seen what comes next.
+        def actor_step(actor: Actor, network: ActorNetwork, seen: view[f32], ending: ActorEnding) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            menu: u32[2] = [0, 1]
+            _ = try Actors::choose(actor, network, 0, seen, menu[:], SomeNumber[0:0])
+            rewards: f64[1] = [1.0]
+            next = Shown[Inputs:2 * Inputs] if ending == ActorEnding.Open else Shown[0:0]
+            _ = try Actors::reward(actor, network, 0, ActorOutcome{rewards: rewards[:], elapsed: 1.0, ending: ending}, next)
+
+        def actor_episode(actor: Actor, network: DenseNetwork) -> void error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            lent = try ActorNetworks::nth(network, actor, 0, 1)
+            try actor_step(actor, lent, Shown[0:Inputs], ActorEnding.Open)
+            try actor_step(actor, lent, Shown[0:0], ActorEnding.Ended)
+
+        def actor_episodes(rounds: usize) -> void error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try network_made(1, Inputs, 1, 0)
+            network = DenseNetworks::views(&own)
+            counts = try ActorNetworks::described(network.counts, ActorPlan{environments: 1, actions: 2, critics: 1, layer: 0, taught: true})
+            critic: f64[4] = [0.95, 0.9, 0.05, 1.0]
+            made: mutable OwnedActor = try OwnedActors::begun(counts[:], PolicyRule{dt: 0.125, tau_m: 0.125, tau_r: 0.125, actor_rate: 0.01, actor_decay: 0.9, hidden_rate: 0.01, hidden_decay: 0.8, hidden_limit: 0.5}, critic[:], 1)
+            actor = OwnedActors::lent(&made)
+            for _ in 0..<rounds |made|:
+                try actor_episode(actor, network)
+
+        def bytes(text: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            [letter for letter in text]
+
+        def critic_shares(rounds: usize) -> void error[CriticError] can[Abort.Panic, Memory.Allocate]:
+            ends: u64[2] = [1, 2]
+            rules: CriticRule[2] = [CriticRule{discount: 0.95, trace_decay: 0.9, rate: 0.05, weight: 1.0}, CriticRule{discount: 0.5, trace_decay: 0.8, rate: 0.1}]
+            critics = try CriticSets::begin(Texts{bytes: bytes("ab")[:], ends: ends[:]}, Texts{bytes: bytes("cd")[:], ends: ends[:]}, rules[:])
+            for _ in 0..<rounds:
+                paid: f64[4] = [1.0, 0.25, -2.0, 0.5]
+                rewards: mutable f64[4] = []
+                try CriticSets::share_out(&critics, paid[:], rewards[:])
+
+        def world_made(network: mutable OwnedNetwork&, memory: mutable view[f64]) -> FollowedWorld error[WorldError] can[Abort.Panic]:
+            world = FollowedWorld{model: WorldModel{network: DenseNetworks::views(network), memory: memory}, rule: rule()}
+            try WorldModels::begin(world.model, WorldRule{shape: Shape, withhold: 0.0, seed: 1})
+            world
+
+        def world_lesson(world: FollowedWorld) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            choices: u32[2 * Rows] = [(place % 2).u32() + 1 for place in 0..<2 * Rows]
+            seen: f32[3 * Rows] = [(place % 3).f32() for place in 0..<3 * Rows]
+            zeros: f32[2 * Rows] = [0.0 for _ in 0..<2 * Rows]
+            losses: mutable f64[WorldLoss::Count] = []
+            try WorldModels::learn(world.model, world.rule, WorldLesson{observations: seen[:], actions: WorldActions{choices: choices[:], vectors: Some[0:0]}, lengths: SomeNumber[0:0], rewards: zeros[:], ended: zeros[:]}, losses[:])
+
+        def world_lessons(rounds: usize) -> void error[NetworkError, WorldError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, WorldFrames::reads(Shape), WorldFrames::says(Shape), 0)
+            memory: mutable darray[f64] = [0.0 for _ in 0..<WorldModels::memory(own.counts[:], Shape)]
+            world = try world_made(&own, memory[:])
+            for _ in 0..<rounds |memory|:
+                try world_lesson(world)
+
+        # Act, look at what came of it, and plan.
+        def planned_step(planner: mutable WorldPlanner&, worlds: view[FollowedWorld]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            _ = |planner|
+                choice: u32[1] = [1]
+                seen: f32[1] = [0.5]
+                try WorldPlanners::predict(planner, worlds, WorldActions{choices: choice[:], vectors: Some[0:0]}, 1.0)
+                _ = try WorldPlanners::correct(planner, worlds, seen[:])
+            _ = |planner|
+                models = try WorldPlanners::standing(worlds)
+                can PlanJudgement with Unjudged:
+                    _ = try WorldPlanners::plan(planner, &models, Search, 1)
+
+        def planner_steps(rounds: usize) -> void error[NetworkError, WorldError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try network_made(Rows, WorldFrames::reads(Shape), WorldFrames::says(Shape), 0)
+            memory: mutable darray[f64] = [0.0 for _ in 0..<WorldModels::memory(own.counts[:], Shape)]
+            worlds: FollowedWorld[1] = [try world_made(&own, memory[:])]
+            planner: mutable WorldPlanner = try WorldPlanners::begin(1, PlannerRule{discount: 0.9}, 3)
+            for _ in 0..<rounds |planner, memory|:
+                _ = |planner|
+                    try planned_step(&planner, worlds[:])
+
+        def tuner_turns(rounds: usize) -> void error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            ends: u64[2] = [1, 2]
+            tuner: mutable SettingsTuner = try SettingsTuners::begin(Texts{bytes: bytes("ab")[:], ends: ends[:]}, BanditRule{kind: BanditKind::Linear, arms: 2, features: 2, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 0.1, prior: 1.0, drift: 0.0}, 5)
+            for turn in 0..<rounds |tuner|:
+                context: f64[2] = [1.0, (turn % 2).f64()]
+                every: u32[1] = []
+                decision = try SettingsTuners::decide(&tuner, context[:], every[0:0])
+                try SettingsTuners::report(&tuner, decision.ticket, decision.option.f64(), 0.0)
+
+        def followed() -> ContextualProgress error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            try ContextProgress::begin(ProgressRule{quick: 0.3, slow: 0.05, confidence: 0.5})
+
+        # Three contexts take turns.
+        def curious_turns(rounds: usize) -> void error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            curiosity: mutable ContextualCuriosity = try ContextualCuriosities::begin(Progress::Contributions{learning: 1.0, competence: 0.5, information: 2.0, novelty: 0.25, controllability: 3.0, transfer: 1.0}, try followed())
+            progress: mutable ContextualProgress = try followed()
+            for turn in 0..<rounds |curiosity, progress|:
+                _ = ContextualCuriosities::reward(&curiosity, &progress, (turn % 3).u64(), Discovery{error_seen: 1.0 / (1 + turn).f64(), success: 1.0, before: Unseen, after: Unseen, blind_error: Unseen, transfer: 0.5})
+
+        def horizon_episodes(rounds: usize) -> void error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            choice: mutable HorizonChoice = try HorizonChoices::begin(3, 0.5, 4)
+            for _ in 0..<rounds |choice|:
+                mix: mutable f64[3] = []
+                _ = try HorizonChoices::start(&choice, mix[:])
+                try HorizonChoices::reward(&choice, 1.0, 2.0)
+                _ = try HorizonChoices::finish(&choice)
+
+        def mixture_lesson(team: view[ExpertMixture], rules: view[NetworkRule]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                answers: mutable f32[Rows] = []
+                try ExpertMixtures::answer_all(team, 1, Shown[:], true, answers[:])
+            _ =
+                below: mutable f32[1] = []
+                try ExpertMixtures::credit(team, 1, Rows.f64(), Asked[0:Rows], below[0:0])
+            _ = try ExpertMixtures::reward(team, 1, Asked[Rows:2 * Rows])
+            try ExpertMixtures::step(team, rules)
+
+        def mixture_lessons(rounds: usize) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: Hidden[0], activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+            router: LayerPlan[1] = [LayerPlan{outputs: 2}]
+            experts: ExpertPlan[2] = [ExpertPlan.Network(layers[:]), ExpertPlan.Network(layers[1:])]
+            plan = MixturePlan{rows: Rows.u64(), inputs: Inputs.u64(), outputs: 1, kept: 1, descent: adam(), rule: MixtureRule{price: 0.0, entropy: 0.01, seed: 7}, seed: 5}
+            own: mutable OwnedMixture = try ExpertMixtures::made(&plan, router[:], experts[:])
+            team: ExpertMixture[1] = [ExpertMixtures::views(&own)]
+            rules: NetworkRule[1] = [rule()]
+            for _ in 0..<rounds |own|:
+                try mixture_lesson(team[:], rules[:])
+
+        def plasticity_turns(rounds: usize) -> void error[PlasticityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(RegulatorRule{low: 0.1, preserve: 0.05, doubt: 0.3, speed: 0.2, settle: 50})
+            chooser: mutable PlasticityChooser = try PlasticityChoices::begin([0.0, 0.3, 1.0][:], 1.0, 7)
+            progress: mutable ContextualProgress = try followed()
+            for turn in 0..<rounds |regulator, chooser, progress|:
+                choice =
+                    context = (turn % 3).u64()
+                    shares: mutable f64[2] = []
+                    try PlasticityRegulators::observe(&regulator, &progress, context, Shown[0:2], shares[:])
+                    _ = PlasticityRegulators::lesson(&regulator, &progress, context, Shown[0:2])
+                    try PlasticityChoices::choose(&chooser, &progress, context, false)
+                try PlasticityChoices::report(&chooser, choice, choice.share)
+
+        def taken(owner: usize, rounds: usize) -> void error[NetworkError, PolicyError, CriticError, WorldError, TunerError, CuriosityError, ProgressError, HorizonError, MixtureError, PlasticityError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match owner:
+                0: try actor_episodes(rounds)
+                1: try critic_shares(rounds)
+                2: try world_lessons(rounds)
+                3: try planner_steps(rounds)
+                4: try tuner_turns(rounds)
+                5: try curious_turns(rounds)
+                6: try horizon_episodes(rounds)
+                7: try mixture_lessons(rounds)
+                _: try plasticity_turns(rounds)
+
+        handler static Kept for Lasting:
+            def lasts(owner: usize, rounds: usize) -> bool:
+                catch taken(owner, rounds):
+                    _: true
+                    error _: false
+
+    public:
+        # The number of the first that fails or grows, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Lasting with Kept:
+                return MemoryGrowth::first_to_grow(9)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    ActingOwnerTests::run()
