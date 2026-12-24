@@ -1,0 +1,93 @@
+"""
+Corrections of a successor predictor with memory of their own: made, lent, kept in a file and
+loaded. They grow by themselves when another action begins to learn. A file does not hold the
+predictor, which has to be the one the correction learned with.
+"""
+include "../handles/owned_values.elisa"
+include "./correction_checkpoint.elisa"
+include "./successor_predictor.elisa"
+
+impl LiesInArrays for Correction:
+    def over(arrays: LentArrays) -> Correction can[Abort.Panic]:
+        Correction{counts: arrays.counts, values: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        needed = try CorrectionCheckpoints::sizes(path)
+        ArraySizes{counts: needed.counts, doubles: needed.values}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try CorrectionCheckpoints::resume(Correction{counts: arrays.counts, values: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try CorrectionCheckpoints::save(self, path)
+
+# What a correction is made for.
+struct CorrectionDesign:
+    # How many rates the predictor's last hidden layer has, and which of them the correction reads.
+    hidden: u64
+    selected: view[u64]
+    actions: u64
+    # How many features a prediction has.
+    features: u64
+    # A row of coefficients for each action, its intercept of 1 first, or none where every action learns for itself.
+    catalog: view[f64]
+    rule: CorrectionRule
+
+module OwnedCorrections:
+    private:
+        # Room for one head that has learned nothing.
+        def described(design: CorrectionDesign, groups: u64) -> Owned[Correction] error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [0 for _ in 0..<CorrectionLayout::counts_length(design.selected.len.u64(), design.actions if groups == 0 else 1, 1)]
+            try Corrections::describe(counts[:], design.hidden, design.selected, groups, design.actions, design.features, 1)
+            owned: mutable Owned[Correction] = OwnedValues::empty[Correction](ArraySizes{counts: counts.count, doubles: try Corrections::values(counts[:])})
+            owned.counts[:] <- counts[:]
+            move owned
+
+        # Move to larger arrays where one of ACTIONS has no room to learn.
+        def make_room(owned: mutable Owned[Correction]&, actions: view[u64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            larger: mutable Owned[Correction] =
+                needed = try Corrections::grown(owned.counts[:], actions)
+                return if needed.counts == owned.counts.count
+                OwnedValues::empty[Correction](ArraySizes{counts: needed.counts, doubles: needed.values})
+            _ = |larger|
+                try Corrections::grow(OwnedValues::lent[Correction](owned), OwnedValues::lent[Correction](&larger))
+            _ =
+                outgrown: Owned[Correction] = move owned[0]
+                destroy outgrown
+            owned[0] <- move larger
+
+        # Whether there was room to learn it.
+        def learned(correction: Correction, activity: SuccessorActivity, action: u64, features: view[f64]) -> bool error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            catch Corrections::update(correction, activity.hidden, activity.rates, action, features):
+                _:
+                    true
+                error reason:
+                    raise reason if reason != CorrectionError.Full
+                    false
+
+    public:
+        def made(design: CorrectionDesign) -> Owned[Correction] error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            raise CorrectionError.Shape if design.actions == 0 or design.catalog.len.u64() % design.actions != 0
+            owned: mutable Owned[Correction] = try described(design, design.catalog.len.u64() / design.actions)
+            _ = |owned|
+                try Corrections::begin(OwnedValues::lent[Correction](&owned), design.rule, design.catalog)
+            move owned
+
+        # One for the actions and the features of MODEL, which reads the hidden rates SELECTED.
+        def made_for(model: mutable SuccessorPredictor&, selected: view[u64], rule: CorrectionRule) -> Owned[Correction] error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            hidden = (try SuccessorPredictors::activity(model, 0)).hidden.len.u64()
+            catalog: darray[f64] = [coefficient.f64() for coefficient in model.catalog]
+            try made(CorrectionDesign{hidden: hidden, selected: selected, actions: model.actions.u64(), features: model.features.u64(), catalog: catalog[:], rule: rule})
+
+        # Learn which features ACTION led to after ACTIVITY.
+        def learn(owned: mutable Owned[Correction]&, activity: SuccessorActivity, action: u64, features: view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            return if try learned(OwnedValues::lent[Correction](owned), activity, action, features)
+            _ = |owned|
+                taken: u64[1] = [action]
+                try make_room(owned, taken[:])
+            try Corrections::update(OwnedValues::lent[Correction](owned), activity.hidden, activity.rates, action, features)
+
+        # Learn from the steps of STRETCH in turn, as `Corrections::follow` does.
+        def follow(owned: mutable Owned[Correction]&, stretch: CorrectionStretch, taken: mutable view[u64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            try make_room(owned, stretch.actions)
+            try Corrections::follow(OwnedValues::lent[Correction](owned), stretch, taken)

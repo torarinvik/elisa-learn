@@ -274,20 +274,25 @@ for step in range(400):
   it was chance.
 
 `NoiseEstimate`, `ChangeDetector` and `Calibration` have `save(path)` and
-`load(path)`, and go on from a file as if they had never stopped. In Elisa they are
-`NoiseEstimates`, `ChangeDetectors` and `Calibrations`, whose values a program
-keeps in an array of its own:
+`load(path)`, and go on from a file as if they had never stopped. In Elisa they and the
+report are values that hold their own memory:
 
 ```elisa
-include "src/estimation/estimate_checkpoints.elisa"
+include "src/estimation/uncertainty/owned_estimates.elisa"
 
-cells: mutable darray[f64] = [0.0 for _ in 0..<NoiseEstimates::cells(2)]
-noise = NoiseEstimate{rate: 0.01, cells: cells[:]}
+owned: mutable Owned[NoiseEstimate] = try OwnedEstimates::noise(2, 0.01)
+noise = OwnedValues::lent[NoiseEstimate](&owned)      # what every function of NoiseEstimates takes
 try NoiseEstimates::observe(noise, errors)
-try EstimateCheckpoints::save_noise(noise, "noise.checkpoint")
+try OwnedValues::save[NoiseEstimate](&owned, "noise.checkpoint")
+again = try OwnedValues::load[NoiseEstimate]("noise.checkpoint")
 ```
 
-[`watching.elisa`](../tests/estimation/watching.elisa) is a complete program.
+`OwnedEstimates::detector`, `calibration` and `report` make the other three, for the
+functions of `ChangeDetectors`, `Calibrations` and `UncertaintyReports`. Python cannot read a
+report's file yet; it reads and writes the other three.
+[`owned_estimates.elisa`](../tests/estimation/owned_estimates.elisa) is a complete program.
+A program can also lend cells of its own, as
+[`watching.elisa`](../tests/estimation/watching.elisa) does.
 
 Four questions are easy to mix up, and each has a setting of its own.
 *Can I trust it?* is precision. *Should I change?* is

@@ -40,6 +40,8 @@ test-native-estimation:
 	./build/test_trust
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_watching tests/estimation/watching.elisa
 	./build/test_watching
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_estimates tests/estimation/owned_estimates.elisa
+	./build/test_owned_estimates
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_keeping tests/estimation/keeping.elisa
 	./build/test_keeping
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
@@ -88,6 +90,8 @@ test-native-estimation:
 	./build/test_fit_history
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_successor_predictor tests/prediction/successor_predictor.elisa
 	./build/test_successor_predictor
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_corrections tests/prediction/owned_corrections.elisa
+	./build/test_owned_corrections
 
 .PHONY: test-native-matrices
 test-native-matrices:

@@ -14,6 +14,7 @@ include "../../src/plasticity/fitted_contexts.elisa"
 include "../../src/plasticity/rehearsal_store.elisa"
 include "../../src/hierarchy/owned_hierarchies.elisa"
 include "../../src/exploration/owned_bandits.elisa"
+include "../../src/estimation/uncertainty/owned_estimates.elisa"
 include "./growth.elisa"
 
 module LearningOwnerTests:
@@ -128,7 +129,22 @@ module LearningOwnerTests:
                 option = try BanditLearners::choose(OwnedValues::lent[BanditLearner](&own), NoContext[0:0], Options[:])
                 try BanditLearners::learn(OwnedValues::lent[BanditLearner](&own), option.u64(), option.f64(), 0.0, NoContext[0:0])
 
-        def taken(owner: usize, rounds: usize) -> void error[NetworkError, FitError, SignalError, SuccessorLearningError, AdapterError, RehearsalError, HierarchyError, BanditError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def followed(rounds: usize) -> void error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            noise: mutable Owned[NoiseEstimate] = try OwnedEstimates::noise(Inputs.u64(), 0.01)
+            detector: mutable Owned[ChangeDetector] = try OwnedEstimates::detector(Inputs.u64(), Averages::Alarm{rate: 0.005, settle: 50.0, slack: 0.5, limit: 10.0, spike: 3.0})
+            for _ in 0..<rounds |noise, detector|:
+                changed: mutable u32[Inputs] = []
+                try NoiseEstimates::observe(OwnedValues::lent[NoiseEstimate](&noise), Shown[:])
+                _ = try ChangeDetectors::observe(OwnedValues::lent[ChangeDetector](&detector), Shown[:], changed[:])
+
+        def reported(rounds: usize) -> void error[UncertaintyError] can[Abort.Panic, Memory.Allocate]:
+            report: mutable Owned[UncertaintyReport] = try OwnedEstimates::report(0.02)
+            for _ in 0..<rounds |report|:
+                try UncertaintyReports::expect(OwnedValues::lent[UncertaintyReport](&report), UncertaintyKind.Model, 0.5)
+                try UncertaintyReports::learn(OwnedValues::lent[UncertaintyReport](&report), UncertaintyKind.Model, 1.0)
+                _ = try UncertaintyReports::figure(OwnedValues::lent[UncertaintyReport](&report), UncertaintyKind.Model)
+
+        def taken(owner: usize, rounds: usize) -> void error[NetworkError, FitError, SignalError, SuccessorLearningError, AdapterError, RehearsalError, HierarchyError, BanditError, WatchingError, UncertaintyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             match owner:
                 0: try network_steps(rounds)
                 1: try history_passes(rounds)
@@ -138,7 +154,9 @@ module LearningOwnerTests:
                 5: try context_fits(rounds)
                 6: try rehearsals(rounds)
                 7: raise HierarchyError.Setting if not (try hierarchies(rounds))
-                _: try bandits(rounds)
+                8: try bandits(rounds)
+                9: try followed(rounds)
+                _: try reported(rounds)
 
         handler static Kept for Lasting:
             def lasts(owner: usize, rounds: usize) -> bool:
@@ -150,7 +168,7 @@ module LearningOwnerTests:
         # The number of the first that fails or grows, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             can Lasting with Kept:
-                return MemoryGrowth::first_to_grow(9)
+                return MemoryGrowth::first_to_grow(11)
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     LearningOwnerTests::run()
