@@ -94,10 +94,6 @@ module SuccessorPredictors:
             requires actions > 0
             catalog.len / actions if catalog.len > 0 else actions
 
-        def rule(model: SuccessorPredictor&, eta: f64) -> NetworkRule:
-            plain = DenseNetworks::rule_for_rows(eta, model.descent)
-            NetworkRule{..plain, dt: model.timing.dt, tau_m: model.timing.membrane, tau_r: model.timing.prospective}
-
         # ANYWHERE is empty: features are not events that only some actions can lead to.
         def targets(model: SuccessorPredictor&, lessons: SuccessorLessons, anywhere: view[u64]) -> DenseLayer::IndexedTargets can[Abort.Panic]:
             nothing = lessons.actions[0:0]
@@ -147,6 +143,15 @@ module SuccessorPredictors:
             width = descriptor_width(model) + 1
             [value for place, value in model.catalog.enumerate() if place % width != 0]
 
+        # How the network goes from step to step, and how far one of them moves its weights.
+        def rule(model: SuccessorPredictor&, eta: f64) -> NetworkRule:
+            plain = DenseNetworks::rule_for_rows(eta, model.descent)
+            NetworkRule{..plain, dt: model.timing.dt, tau_m: model.timing.membrane, tau_r: model.timing.prospective}
+
+        # The row of coefficients of each action, for `SuccessorModel`, or nothing where each is learned on its own.
+        def catalog(model: SuccessorPredictor&) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            [coefficient.f64() for coefficient in model.catalog]
+
         # The network, on which every operation on networks works too.
         def network(model: mutable SuccessorPredictor&) -> DenseNetwork can[Abort.Panic]:
             DenseNetworks::views(&model.network)
@@ -173,8 +178,8 @@ module SuccessorPredictors:
         that it was made for.
         """
         def expected(model: mutable SuccessorPredictor&, row: usize, actions: view[u64]) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
-            catalog: darray[f64] = [coefficient.f64() for coefficient in model.catalog]
-            try composed(model, row, catalog[:], actions)
+            coefficients = catalog(model)
+            try composed(model, row, coefficients[:], actions)
 
         # The same for actions that DESCRIPTORS describe, which the model may never have seen.
         def expected_of(model: mutable SuccessorPredictor&, row: usize, descriptors: view[f32]) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:

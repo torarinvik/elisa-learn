@@ -94,6 +94,8 @@ test-native-estimation:
 	./build/test_successor_predictor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_corrections tests/prediction/owned_corrections.elisa
 	./build/test_owned_corrections
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_contingent_planner tests/prediction/contingent_planner.elisa
+	./build/test_contingent_planner
 
 .PHONY: test-native-matrices
 test-native-matrices:
