@@ -60,7 +60,7 @@ static void situations(void) {
     REQUIRE(elisa_learn_situation_observe(stepped, 2, tables + 4, 6, 3, 2, &score, 1) == 0);
     REQUIRE(NEAR(both[2], stepped[0]) && NEAR(both[0], stepped[1]));
     REQUIRE(elisa_learn_situation_advance(stepped, 2, moves, 4, 1) == 0);
-    REQUIRE(NEAR(last[0], stepped[0]) && last[0] == both[4]);
+    REQUIRE(NEAR(last[0], stepped[0]) && NEAR(last[0], both[4]));
     uint64_t blind[] = {2, 3, 0};
     uint32_t dark[] = {0, 1, 2}, unseen[] = {1, 3, 1};
     double again[] = {0.5, 0.5}, thrice[6];

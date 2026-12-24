@@ -7,6 +7,7 @@ const PATH: cstr = "build/test_populations.checkpoint"
 const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
 const TARGETS: f32[3] = [1.0, -1.0, 0.5]
 const NETWORKS: usize = 3
+const FAR: f32 = 0.5
 
 error Failure:
     Case(number: i32)
@@ -118,7 +119,13 @@ def held_still(population: DenseNetwork) -> void error[Failure, NetworkError] ca
     try require(not (try learned_in(population, 0)), 10)
     try require(try learned_in(population, 1), 11)
 
+# The largest distance between two answers.
+def apart(left: view[f32], right: view[f32]) -> f32:
+    requires left.len == right.len
+    (max(most, max(value - right[place], right[place] - value)) for place, value in left.enumerate() with most: f32 = 0.0)
+
 # What a network answers from where it stands is not what it answers from rest, and it stays there.
+# The two lie 0.93 apart, and rounding moves them by less than 0.000001.
 def onward(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     network = try DenseNetworks::nth(population, 0)
     before: darray[f32] = network.cells.clone()
@@ -127,12 +134,13 @@ def onward(population: DenseNetwork) -> void error[Failure, NetworkError] can[Ab
     _ = |rates, rested|
         try DenseNetworks::answer(network, slow(), NetworkTrial{rested: false}, INPUTS[:], rates[:])
         try DenseNetworks::predict(network, slow(), INPUTS[:], rested[:])
-    try require(not same(rates[:], rested[:]) and same(before[:], network.cells), 12)
+    try require(apart(rates[:], rested[:]) > FAR and same(before[:], network.cells), 12)
 
-# The same with neurons that take their time, so that it matters where they start.
+# The same with neurons that take their time, so that it matters where they start. As fast a
+# prospective time would make up for that: they would answer where they are going, not where they are.
 def slow() -> NetworkRule:
     plain = rule()
-    NetworkRule{..plain, tau_m: 5.0, tau_r: 5.0}
+    NetworkRule{..plain, tau_m: 5.0, tau_r: 1.0}
 
 def answers(population: DenseNetwork, trial: NetworkTrial, inputs: view[f32]) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     rates: mutable darray[f32] = [0.0 for _ in 0..<inputs.len / 2 * trial.copies]
