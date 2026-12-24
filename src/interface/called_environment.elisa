@@ -1,0 +1,110 @@
+"""
+Environments from other languages: a function with its context, or a recording that
+lies in the caller's memory. Both answer the `EnvironmentTurns` of the learners.
+"""
+include "../reward/environment_turns.elisa"
+
+# One turn of every environment, lent to whoever answers it until that returns.
+struct ElisaLearnTurn layout(c):
+    # How many turns of actions the call or the rollout has asked for so far, this one included, or 0 to ask what there is to see before any action.
+    number: u64
+    environments: u64
+    # How many numbers an environment shows, and how many rewards it gives, one for each critic.
+    inputs: u64
+    critics: u64
+    # What each environment does. All 0 where the number is 0.
+    actions: u32&
+    # To fill in, an environment after another. Rewards are 0 at first, every action takes 1 discounted step, and no episode ends.
+    rewards: mutable f64&
+    elapsed: mutable f64&
+    ended: mutable u32&
+    # What each environment shows next, which must be filled in. Where an episode ended, that is the first observation of a new one.
+    observations: mutable f32&
+
+# Who answers the turns.
+struct ElisaLearnEnvironment layout(c):
+    # Handed to `answer` as it is.
+    context: mutable void&?
+    # Answers 0, or anything else to end the call before this turn counts.
+    answer: mutable fn(mutable void&?, mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]
+
+# What some environments show turn after turn, whatever is done, and what each action would have earned.
+struct ElisaLearnRecording layout(c):
+    # `turns` frames, each an environment after another.
+    observations: f32&
+    # For each turn and environment a row of every action's reward, and with several critics a row for each of them in turn.
+    payoffs: f64&
+    # Other than 0 where an episode ends with the turn's action, or null where none does.
+    ended: u32&?
+    turns: u64
+    environments: u64
+    inputs: u64
+    actions: u64
+    critics: u64
+    # The frame shown last. After the last frame comes the first again.
+    position: mutable u64
+
+extend Environments:
+    private:
+        const Answered: i32 = 0
+        const Refused: i32 = 1
+
+        # Whether the recording is of environments like those that the turn is about.
+        def alike(recording: ElisaLearnRecording&, turn: ElisaLearnTurn&) -> bool:
+            recording.position < recording.turns and recording.environments == turn.environments and recording.inputs == turn.inputs and recording.critics == turn.critics
+
+        # The COUNT numbers that a caller has from FIRST on.
+        def lent[Value](first: Value&, count: u64) -> view[Value] can[Unsafe.PointerCast]:
+            view_from_parts[Value](first.cast[void&], count.usize())
+
+        def room_of(turn: mutable ElisaLearnTurn&) -> Room can[Unsafe.PointerCast]:
+            rows = turn.environments
+            Room{actions: lent[u32](turn.actions, rows), rewards: lent[f64](turn.rewards, rows * turn.critics), elapsed: lent[f64](turn.elapsed, rows), ended: lent[u32](turn.ended, rows), observations: lent[f32](turn.observations, rows * turn.inputs)}
+
+        # Which turns end an episode, or nothing where the recording says of none.
+        def marks_of(recording: ElisaLearnRecording&, count: u64) -> view[u32] can[Unsafe.PointerCast]:
+            marks: u32& = get recording.ended else return view_from_parts[u32](recording.observations.cast[void&], 0)
+            lent[u32](marks, count)
+
+        def lent_recording(recording: ElisaLearnRecording&) -> EnvironmentRecording can[Unsafe.PointerCast]:
+            rows = recording.turns * recording.environments
+            EnvironmentRecording{observations: lent[f32](recording.observations, rows * recording.inputs), payoffs: lent[f64](recording.payoffs, rows * recording.critics * recording.actions), ended: marks_of(recording, rows), turns: recording.turns.usize(), actions: recording.actions.usize()}
+
+        # Answer a turn from the `ElisaLearnRecording` that CONTEXT points to, and move on to its next frame. Only `of_recording`
+        # hands this function out, together with a recording that its caller keeps in place, so what is read here is there.
+        def answer_recorded(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]:
+            trusted Unsafe.PointerCast:
+                recording: mutable ElisaLearnRecording& =
+                    place: mutable void& = get context else return Refused
+                    place.cast[mutable ElisaLearnRecording&]
+                return Refused if not alike(recording, turn)
+                position: mutable usize = recording.position.usize()
+                return Refused if not replayed(lent_recording(recording), &position, turn.number.usize(), room_of(turn))
+                recording.position <- position.u64()
+                Answered
+
+    public:
+        # Have ENVIRONMENT answer the turn NUMBER.
+        def called(environment: ElisaLearnEnvironment&, number: usize, room: Room) -> bool can[Abort.Panic]:
+            requires room.actions.len > 0 and room.rewards.len > 0 and room.observations.len > 0
+            turn: mutable ElisaLearnTurn =
+                rows = room.actions.len.u64()
+                ElisaLearnTurn{number: number.u64(), environments: rows, inputs: room.observations.len.u64() / rows, critics: room.rewards.len.u64() / rows, actions: &room.actions[0], rewards: &room.rewards[0], elapsed: &room.elapsed[0], ended: &room.ended[0], observations: &room.observations[0]}
+            environment.answer(environment.context, &turn) == Answered
+
+        # Ask ENVIRONMENT what the actions lead to, or at NUMBER 0 what there is to see. False where the call should end.
+        def answered(environment: ElisaLearnEnvironment&, room: Room, number: usize) -> bool can[Abort.Panic, Cancellation]:
+            can EnvironmentTurns with CalledEnvironment(environment):
+                return answered_by(room, number)
+
+        # Have ENVIRONMENT answer from RECORDING, which must stay where it is. False where a recording cannot have these sizes.
+        def of_recording(recording: mutable ElisaLearnRecording&, environment: mutable ElisaLearnEnvironment&) -> bool can[Unsafe.PointerCast]:
+            return false if recording.turns == 0 or recording.environments == 0 or recording.inputs == 0 or recording.actions == 0 or recording.critics == 0 or recording.position >= recording.turns
+            environment.context <- recording.cast[mutable void&]
+            environment.answer <- answer_recorded
+            true
+
+# Has the caller's function answer.
+handler static CalledEnvironment(environment: ElisaLearnEnvironment&) for EnvironmentTurns:
+    def answered(number: usize, room: Environments::Room) -> bool:
+        Environments::called(environment, number, room)

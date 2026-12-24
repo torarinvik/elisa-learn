@@ -76,7 +76,43 @@ a reward for each, side by side.
 `PythonEnvironment(answer)` calls a Python function with the same turn. That
 helps to try an environment out, but Python then runs in every turn.
 
-## From C and Elisa
+## From Elisa
+
+A program answers the turns with a handler of its own. It is given views of the
+actions and of the room for what they lead to, keeps what it needs, and the
+compiler builds it into the learner's loop:
+
+```elisa
+include "src/reward/policy_learner.elisa"
+
+# Every environment counts up and down, and is paid for staying near zero.
+handler static Counting(places: mutable view[i64]) for EnvironmentTurns:
+    def answered(number: usize, room: Environments::Room) -> bool:
+        if number > 0:                                   # 0 asks what there is to see before any action
+            for each, action in room.actions.enumerate() |places|:
+                places[each] <- places[each] + (1 if action != 0 else -1)
+                room.rewards[each] <- 0.0 - (places[each] * places[each]).f64()
+                room.ended[each] <- 1 if places[each] * places[each] > 100 else 0
+                places[each] <- 0 if room.ended[each] != 0 else places[each]
+        room.observations[:] <- [place.f32() for place in places]
+        true
+
+can EnvironmentTurns with Counting(places[:]):
+    whole = try PolicyLearners::practise_by(policy, threads, chosen[:], gained[:], turns[:])
+```
+
+`Actors::practise_by`, `RolloutLearners::practise_by` and, on a GPU,
+`DeviceNetworks::practised_rollouts_by` ask the same effect. `FromRecording`
+answers from an `EnvironmentRecording`, whose arrays are views, and a position that
+you keep, so that the next call goes on where the last one ended. To end a call for another reason than the
+environment's, answer `Cancellation`, which is asked before every turn.
+
+The compiler does not yet build a program that includes
+`src/reward/rollout_learner.elisa` and answers `EnvironmentTurns` itself, whichever
+learner it practises. Until it does, use policies and actors without that file, and
+give rollouts an `ElisaLearnEnvironment`, as in C.
+
+## From C
 
 `elisa_learn_policy_practise`, `elisa_learn_actor_practise` and
 `elisa_learn_rollout_practise` do the same for the
@@ -87,7 +123,8 @@ helps to try an environment out, but Python then runs in every turn.
 call from another thread. `elisa_learn_environment_heard` lets a function of yours
 end the call from the same thread: it is asked before every turn, or as seldom as
 its `pause` says. Python has that ask every tenth of a second whether Ctrl-C was
-pressed. The consumers in [`tests/interface`](../tests/interface) use all of them. Elisa programs include `src/reward/environment.elisa`.
+pressed. The consumers in [`tests/interface`](../tests/interface) use all of them.
+The functions without `_by` in Elisa take an `ElisaLearnEnvironment` too.
 
 ## What it saves
 

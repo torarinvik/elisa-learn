@@ -79,8 +79,13 @@ extend RolloutLearners:
                     try taught_there(shown_there(work, seen(learner)), learner, Judged{advantages: advantages[:], returns: returns[:], counts: counts[:]}, turn == 0, GpuBlocks::SignalRoom{rates: room.rates[:], signals: room.signals[:]}, report)
             learner.counts[RolloutCount::Frames] <- 0
 
-        # As `practise`, on the device of WORK, whose blocks have a frame more than the steps.
-        def practise_there(work: GpuWork, learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+        # As `practise_by`, on the device of WORK, whose blocks have a frame more than the steps.
+        def practise_there_by(work: GpuWork, learner: RolloutLearner, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
             try recorded_of(work.learner.network.counts, learner)
             can Acting with OnDevice(work, learner, device_room(learner, 1)):
-                return try practise_acting(learner, environment, steps, passes, reports, completed)
+                return try practise_acting_by(learner, steps, passes, reports, completed)
+
+        # As `practise_there_by`, where ENVIRONMENT answers.
+        def practise_there(work: GpuWork, learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            can EnvironmentTurns with CalledEnvironment(environment):
+                return try practise_there_by(work, learner, steps, passes, reports, completed)

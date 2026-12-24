@@ -1,0 +1,196 @@
+"""
+Learners that practise in an environment of the program's own, a handler of
+`EnvironmentTurns`. In every room two lights take turns, and pressing the button below
+the lit one pays 1. A recording of the same rooms must teach the same.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/lending.elisa"
+include "../../src/reward/actor_networks.elisa"
+include "../../src/reward/owned_actor.elisa"
+
+const Rooms: usize = 4
+const Lights: usize = 2
+const Turns: usize = 1500
+const LastTurns: usize = 50
+# After how many turns the lights come again as they were.
+const Again: usize = 2
+const Pace: f64 = 0.1
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+struct Lamps:
+    # How often the lights have changed.
+    changes: mutable usize = 0
+    # The turn at which the rooms close, or 0 for never.
+    closing: usize = 0
+
+def lit(changes: usize, room: usize) -> usize:
+    (changes + room) % Lights
+
+# What the two lamps of a room show, one number in every place.
+def shown(changes: usize, place: usize) -> f32:
+    1.0 if lit(changes, place / Lights) == place % Lights else 0.0
+
+# The rooms that LAMPS light. Every turn is an episode of its own.
+handler static InRooms(lamps: mutable Lamps&) for EnvironmentTurns:
+    def answered(number: usize, room: Environments::Room) -> bool:
+        return false if lamps.closing != 0 and number >= lamps.closing
+        if number > 0:
+            room.rewards[:] <- [1.0 if action.usize() == lit(lamps.changes, place) else 0.0 for place, action in room.actions.enumerate()]
+            room.ended[:] <- [1 for _ in room.ended]
+            lamps.changes <- lamps.changes + 1
+        room.observations[:] <- [shown(lamps.changes, place) for place in 0..<room.observations.len]
+        true
+
+struct Film:
+    observations: darray[f32]
+    payoffs: darray[f64]
+    ended: darray[u32]
+
+def film() -> Film can[Memory.Allocate]:
+    size = Rooms * Lights
+    Film{observations: [shown(place / size, place % size) for place in 0..<Again * size], payoffs: [shown(place / size, place % size).f64() for place in 0..<Again * size], ended: [1 for _ in 0..<Again * Rooms]}
+
+def recorded(film: Film&) -> EnvironmentRecording can[Abort.Panic]:
+    EnvironmentRecording{observations: film.observations[:], payoffs: film.payoffs[:], ended: film.ended[:], turns: Again, actions: Lights}
+
+# How often the right button was pressed in the last turns, from 0 to 1.
+def success(gained: view[f64]) -> f64 can[Abort.Panic]:
+    (sum + reward for reward in gained[gained.len - LastTurns * Rooms:] with sum: f64 = 0.0) / (LastTurns * Rooms).f64()
+
+def network_made(rows: u64, outputs: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 8, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: outputs}]
+    try DenseNetworks::made(rows, Lights.u64(), layers[:], Descent.Plain, 7)
+
+def rule() -> PolicyRule:
+    PolicyRule{dt: Pace, tau_m: Pace, tau_r: Pace, actor_rate: 0.05, actor_decay: 0.9, hidden_rate: 0.0, hidden_decay: 0.0, hidden_limit: 0.0}
+
+# One critic: its discount, trace decay, learning rate and say in what teaches the policy.
+def critic() -> f64[4]:
+    [0.95, 0.9, 0.01, 1.0]
+
+struct PolicyMemory:
+    counts: darray[u64]
+    cells: darray[f32]
+    values: darray[f64]
+
+def policy_of(memory: mutable PolicyMemory&) -> PolicyLearner can[Abort.Panic]:
+    PolicyLearner{counts: memory.counts[:], cells: memory.cells[:], values: memory.values[:]}
+
+def policy_memory() -> PolicyMemory error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    counts: mutable darray[u64] = [0 for _ in 0..<PolicyLearners::counts(2, Rooms.u64())]
+    _ = |counts|
+        network: mutable OwnedNetwork = try network_made(1, 1)
+        try PolicyLearners::describe(counts[:], network.counts[:], Rooms.u64(), Lights.u64(), 1, 0, false)
+    sizes = try PolicyLearners::sizes(counts[:])
+    PolicyMemory{counts: counts, cells: [0.0 for _ in 0..<sizes.cells], values: [0.0 for _ in 0..<sizes.values]}
+
+def begin(policy: PolicyLearner) -> void error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    network: mutable OwnedNetwork = try network_made(1, 1)
+    critics = critic()
+    try PolicyLearners::begin(policy, DenseNetworks::views(&network), rule(), critics[:], 3)
+
+# Take as many turns as GAINED has rows, wherever the caller says. Answers how many the policy learned from.
+def practised(policy: PolicyLearner, gained: mutable view[f64]) -> usize error[Failure, PolicyError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    chosen: mutable u32[Rooms] = []
+    done: mutable u64[1] = []
+    can Cancellation with Uncancelled():
+        whole = try PolicyLearners::practise_by(policy, 1, chosen[:], gained, done[:])
+        try require(whole == (done[0].usize() * Rooms == gained.len), 1)
+    done[0].usize()
+
+def practised_in_rooms(policy: PolicyLearner, gained: mutable view[f64]) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    lamps: mutable Lamps = Lamps{}
+    can EnvironmentTurns with InRooms(&lamps):
+        try require((try practised(policy, gained)) == Turns and lamps.changes == Turns, 2)
+
+# The recording goes on in the second call where the first one left it.
+def practised_from_film(policy: PolicyLearner, gained: mutable view[f64]) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    frames = film()
+    position: mutable usize = 0
+    can EnvironmentTurns with FromRecording(recorded(&frames), &position):
+        _ = try practised(policy, gained[0:701 * Rooms])
+        try require(position == 1, 3)
+        _ = try practised(policy, gained[701 * Rooms:])
+
+def policies() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    here: mutable PolicyMemory = try policy_memory()
+    there: mutable PolicyMemory = try policy_memory()
+    try begin(policy_of(&here))
+    try begin(policy_of(&there))
+    _ = |here, there|
+        gained: mutable darray[f64] = [0.0 for _ in 0..<Turns * Rooms]
+        try practised_in_rooms(policy_of(&here), gained[:])
+        try require(success(gained[:]) > 0.9, 4)
+        try practised_from_film(policy_of(&there), gained[:])
+    try require(all place, value in here.values[:].enumerate() where value == there.values[place], 5)
+
+# Rooms that close after the fourth turn.
+def closed(policy: PolicyLearner, gained: mutable view[f64]) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    lamps: mutable Lamps = Lamps{closing: 5}
+    can EnvironmentTurns with InRooms(&lamps):
+        try require((try practised(policy, gained)) == 4, 6)
+
+# A recording that does not know every action, or stands behind its last frame, answers no turn.
+def unfit(policy: PolicyLearner, gained: mutable view[f64], actions: usize, position: usize) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    frames = film()
+    whole = recorded(&frames)
+    standing: mutable usize = position
+    can EnvironmentTurns with FromRecording(EnvironmentRecording{..whole, actions: actions}, &standing):
+        try require((try practised(policy, gained)) == 0, 7)
+
+def endings() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    memory: mutable PolicyMemory = try policy_memory()
+    try begin(policy_of(&memory))
+    gained: mutable f64[10 * Rooms] = []
+    try closed(policy_of(&memory), gained[:])
+    try unfit(policy_of(&memory), gained[:], 1, 0)
+    try unfit(policy_of(&memory), gained[:], Lights, Again)
+
+# A network for each room, one after another.
+def networks_made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 8, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    try DenseNetworks::made_together(Rooms, 1, Lights.u64(), layers[:], Descent.Plain, 7)
+
+def actor_made(networks: DenseNetwork) -> OwnedActor error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    counts = try ActorNetworks::described(networks.counts, ActorPlan{environments: Rooms.u64(), actions: Lights.u64(), critics: 1, layer: 0})
+    try ActorNetworks::alike(networks, counts[:])
+    critics = critic()
+    try OwnedActors::begun(counts[:], rule(), critics[:], 3)
+
+def acted(actor: Actor, networks: darray[ActorNetwork], gained: mutable view[f64]) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    seen: mutable u64[Rooms] = []
+    done: mutable u64[1] = []
+    lamps: mutable Lamps = Lamps{}
+    can Cancellation with Uncancelled():
+        can EnvironmentTurns with InRooms(&lamps):
+            try require((try Actors::practise_by(actor, networks, gained, seen[:], done[:])) and done[0] == Turns.u64(), 8)
+
+# Actors that choose for one room at a time.
+def actors() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    gained: mutable darray[f64] = [0.0 for _ in 0..<Turns * Rooms]
+    _ = |gained|
+        owned: mutable OwnedNetwork = try networks_made()
+        networks = DenseNetworks::views(&owned)
+        made: mutable OwnedActor = try actor_made(networks)
+        actor = OwnedActors::lent(&made)
+        try acted(actor, try ActorNetworks::every(networks, actor, 1), gained[:])
+    try require(success(gained[:]) > 0.9, 10)
+
+def run() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try policies()
+    try endings()
+    try actors()
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 100

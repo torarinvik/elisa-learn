@@ -38,19 +38,24 @@ extend DeviceNetworks:
                     noted_work(held, work, reason == RolloutError.Device)
                     raise reason
 
-        # Act in ENVIRONMENT for STEPS steps and learn from them, over and over, as `RolloutLearners::practise` does on the
+        # Act for STEPS steps and learn from them, over and over, as `RolloutLearners::practise_by` does on the
         # processor. Answers whether that went on to its end.
-        def practised_rollouts(held: mutable DeviceNetwork&, network_rule: NetworkRule, learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+        def practised_rollouts_by(held: mutable DeviceNetwork&, network_rule: NetworkRule, learner: RolloutLearner, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8]) -> bool error[RolloutError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
             raise RolloutError.Shape if steps >= 0xffffffff
             try rollout_ready(held, network_rule, steps.usize() + 1, message)
             rates: f64[1] = [network_rule.eta]
             seconds: mutable f64[2] = []
             room: mutable GpuRoom = judged_room(held, steps.usize() + 1)
             work = judged_work(held, &room, network_rule, steps.usize() + 1, unread(rates[:], learner.cells), seconds[:], message)
-            catch RolloutLearners::practise_there(work, learner, environment, steps, passes, reports, completed):
+            catch RolloutLearners::practise_there_by(work, learner, steps, passes, reports, completed):
                 whole:
                     noted_work(held, work, false)
                     whole
                 error reason:
                     noted_work(held, work, reason == RolloutError.Device)
                     raise reason
+
+        # As `practised_rollouts_by`, where ENVIRONMENT answers.
+        def practised_rollouts(held: mutable DeviceNetwork&, network_rule: NetworkRule, learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            can EnvironmentTurns with CalledEnvironment(environment):
+                return try practised_rollouts_by(held, network_rule, learner, steps, passes, reports, completed, message)

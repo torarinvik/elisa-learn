@@ -278,12 +278,12 @@ module PolicyLearners:
 
         """
         Take as many turns as GAINED has rows of one number for each environment, which
-        receive the first critic's rewards. ENVIRONMENT answers the actions, and a policy
+        receive the first critic's rewards. `EnvironmentTurns` answers the actions, and a policy
         without any first asks it what there is to see. CHOSEN receives the actions that
         wait for their rewards at the end, and TURNS how many turns were learned from.
         False where the environment or a cancellation ended the call before the last.
         """
-        def practise(learner: PolicyLearner, environment: ElisaLearnEnvironment&, threads: u32, chosen: mutable view[u32], gained: mutable view[f64], turns: mutable view[u64]) -> bool error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+        def practise_by(learner: PolicyLearner, threads: u32, chosen: mutable view[u32], gained: mutable view[f64], turns: mutable view[u64]) -> bool error[PolicyError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
             try checked(learner)
             rows = PolicyLayout::environments(learner.counts)
             raise PolicyError.Shape if chosen.len != rows or gained.len % rows != 0 or turns.len != 1
@@ -297,10 +297,15 @@ module PolicyLearners:
             observations: mutable darray[f32] = [0.0 for _ in 0..<rows * NetworkLayout::width(PolicyLayout::network(learner.counts), 0).usize()]
             room = Environments::Room{actions: chosen, rewards: rewards[:], elapsed: elapsed[:], ended: ended[:], observations: observations[:]}
             if learner.counts[PolicyCount::Pending] == 0:
-                return false if not Environments::answered(environment, room, 0)
+                return false if not Environments::answered_by(room, 0)
                 try act(learner, room.observations, threads, chosen)
             for turn in 0..<gained.len / rows |chosen, gained, turns| -> true:
-                return false if not Environments::answered(environment, room, turn + 1)
+                return false if not Environments::answered_by(room, turn + 1)
                 try learn(learner, PolicyOutcome{rewards: room.rewards, elapsed: room.elapsed, ended: room.ended}, room.observations, threads, chosen)
                 gained[turn * rows:(turn + 1) * rows] <- [room.rewards[index * critics] for index in 0..<rows]
                 turns[0] <- (turn + 1).u64()
+
+        # As `practise_by`, where ENVIRONMENT answers.
+        def practise(learner: PolicyLearner, environment: ElisaLearnEnvironment&, threads: u32, chosen: mutable view[u32], gained: mutable view[f64], turns: mutable view[u64]) -> bool error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            can EnvironmentTurns with CalledEnvironment(environment):
+                return try practise_by(learner, threads, chosen, gained, turns)

@@ -1,0 +1,85 @@
+"""
+What a learner acts in when it takes many turns in one call. A program answers
+`EnvironmentTurns` with a handler of its own, a game or a simulator for one, which
+is given the actions of all environments together, or with `FromRecording`, which
+knows what each action would have led to.
+"""
+include "../control/cancellation.elisa"
+include "../matrices/rows.elisa"
+
+module Environments:
+    public:
+        # What the environments do in a turn, and room for what that leads to, an environment after another.
+        struct Room:
+            actions: mutable view[u32]
+            # One for each critic. They are 0 when the turn is asked for.
+            rewards: mutable view[f64]
+            # How many discounted steps each action takes, 1 unless the answer says otherwise.
+            elapsed: mutable view[f64]
+            # Other than 0 where an episode ends, 0 unless the answer says otherwise.
+            ended: mutable view[u32]
+            # What each environment shows next, which must be filled in. Where an episode ended, that is the first observation of a new one.
+            observations: mutable view[f32]
+
+# Who answers the turns.
+effect EnvironmentTurns:
+    # Fill ROOM with what its actions lead to in the turn NUMBER, counted from 1 through the call or the rollout, or at 0 with what
+    # there is to see before any action. False to end the call before this turn counts.
+    def answered(number: usize, room: Environments::Room) -> bool
+
+# What some environments show turn after turn, whatever is done, and what each action would have earned.
+struct EnvironmentRecording:
+    # A frame for each turn, each an environment after another.
+    observations: view[f32]
+    # For each turn and environment a row of every action's reward, and with several critics a row for each of them in turn.
+    payoffs: view[f64]
+    # Other than 0 where an episode ends with the turn's action, or empty where none does.
+    ended: view[u32]
+    turns: usize
+    actions: usize
+
+extend Environments:
+    private:
+        # Whether the recording is of as many environments, inputs and critics as ROOM is for.
+        def recorded_for(recording: EnvironmentRecording, room: Room) -> bool:
+            recording.observations.len == recording.turns * room.observations.len and recording.payoffs.len == recording.turns * room.rewards.len * recording.actions and (recording.ended.len == 0 or recording.ended.len == recording.turns * room.actions.len)
+
+        # The part of VALUES that belongs to one frame, with SIZE numbers for each.
+        def frame[Value](values: view[Value], position: usize, size: usize) -> view[Value] can[Abort.Panic]:
+            requires (position + 1) * size <= values.len
+            values[position * size:(position + 1) * size]
+
+        # Write what the actions earn at the frame POSITION.
+        def paid(recording: EnvironmentRecording, position: usize, room: Room) -> void can[Abort.Panic]:
+            requires room.actions.len > 0
+            payoffs = frame[f64](recording.payoffs, position, room.rewards.len * recording.actions)
+            critics = room.rewards.len / room.actions.len
+            room.rewards[:] <- [payoffs[index * recording.actions + room.actions[index / critics].usize()] for index in 0..<room.rewards.len]
+
+    public:
+        # Answer a turn from RECORDING, whose frame POSITION was shown last. False where it is not of environments like these, or does not know an action.
+        def replayed(recording: EnvironmentRecording, position: mutable usize&, number: usize, room: Room) -> bool can[Abort.Panic]:
+            return false if position >= recording.turns or not recorded_for(recording, room)
+            if number > 0:
+                return false if any action in room.actions where action.usize() >= recording.actions
+                paid(recording, position, room)
+                if recording.ended.len > 0:
+                    room.ended[:] <- frame[u32](recording.ended, position, room.ended.len)
+                position <- (position + 1) % recording.turns
+            Matrices::copy_row(frame[f32](recording.observations, position, room.observations.len), room.observations)
+            true
+
+        # Ask what the actions lead to, or at NUMBER 0 what there is to see. False where the call should end.
+        def answered_by(room: Room, number: usize) -> bool can[EnvironmentTurns, Abort.Panic, Cancellation]:
+            requires room.actions.len > 0 and room.rewards.len > 0 and room.observations.len > 0
+            return false if Cancellation.requested()
+            room.rewards[:] <- [0.0 for _ in room.rewards]
+            room.elapsed[:] <- [1.0 for _ in room.elapsed]
+            room.ended[:] <- [0 for _ in room.ended]
+            EnvironmentTurns.answered(number, room)
+
+# Answers from RECORDING. POSITION is the frame shown last, 0 to begin with, and after the last frame comes the first again. Kept
+# for a later call, it goes on there, and several learners can read one recording, each at a position of its own.
+handler static FromRecording(recording: EnvironmentRecording, position: mutable usize&) for EnvironmentTurns:
+    def answered(number: usize, room: Environments::Room) -> bool:
+        Environments::replayed(recording, position, number, room)

@@ -1,6 +1,6 @@
 """Environments whose caller learns only when asked that a long call is no longer wanted: a listener is asked before a turn."""
 include "std:elisacore_runtime_clock.elisa"
-include "../reward/environment.elisa"
+include "./called_environment.elisa"
 
 # An environment and who is asked before its turns. It must stay where it is as long as it is used.
 struct ElisaLearnHeardEnvironment layout(c):
