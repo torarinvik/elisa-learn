@@ -1,0 +1,88 @@
+"""
+Noise estimates, change detectors, calibrations and reports of uncertainty with memory of
+their own: made, lent, kept in a file and loaded. `OwnedValues` lends and saves them.
+"""
+include "../../handles/owned_values.elisa"
+include "../estimate_checkpoints.elisa"
+
+impl LiesInArrays for NoiseEstimate:
+    def over(arrays: LentArrays) -> NoiseEstimate can[Abort.Panic]:
+        NoiseEstimate{rate: arrays.doubles[0], cells: arrays.doubles[NoiseEstimates::Settings:arrays.doubles.len]}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: NoiseEstimates::Settings + try EstimateCheckpoints::noise_cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        arrays.doubles[0] <- try EstimateCheckpoints::load_noise(arrays.doubles[NoiseEstimates::Settings:arrays.doubles.len], path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try EstimateCheckpoints::save_noise(self, path)
+
+impl LiesInArrays for ChangeDetector:
+    def over(arrays: LentArrays) -> ChangeDetector can[Abort.Panic]:
+        ChangeDetector{alarm: ChangeDetectors::alarm_at(arrays.doubles[0:ChangeDetectors::Settings]), cells: arrays.doubles[ChangeDetectors::Settings:arrays.doubles.len]}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: ChangeDetectors::Settings + try EstimateCheckpoints::detector_cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        alarm = try EstimateCheckpoints::load_detector(arrays.doubles[ChangeDetectors::Settings:arrays.doubles.len], path)
+        ChangeDetectors::keep_alarm(alarm, arrays.doubles[0:ChangeDetectors::Settings])
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try EstimateCheckpoints::save_detector(self, path)
+
+impl LiesInArrays for VarianceCalibration:
+    def over(arrays: LentArrays) -> VarianceCalibration can[Abort.Panic]:
+        VarianceCalibration{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: Calibrations::Cells}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try EstimateCheckpoints::load_calibration(arrays.doubles, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try EstimateCheckpoints::save_calibration(self.cells, path)
+
+impl LiesInArrays for UncertaintyReport:
+    def over(arrays: LentArrays) -> UncertaintyReport can[Abort.Panic]:
+        UncertaintyReport{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: UncertaintyReports::Cells}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try EstimateCheckpoints::load_report(UncertaintyReport{cells: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try EstimateCheckpoints::save_report(self, path)
+
+module OwnedEstimates:
+    public:
+        # An estimate that has seen nothing yet, for so many features. It forgets the oldest at RATE, or never where that is zero.
+        def noise(features: u64, rate: f64) -> Owned[NoiseEstimate] error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            raise WatchingError.Shape if features == 0
+            raise WatchingError.Setting if not (rate >= 0.0 and rate <= 1.0)
+            owned: mutable Owned[NoiseEstimate] = OwnedValues::empty[NoiseEstimate](ArraySizes{doubles: NoiseEstimates::Settings + NoiseEstimates::cells(features.usize())})
+            owned.doubles[0] <- rate
+            move owned
+
+        def detector(features: u64, alarm: Averages::Alarm) -> Owned[ChangeDetector] error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            raise WatchingError.Shape if features == 0
+            raise WatchingError.Setting if not ChangeDetectors::usable(alarm)
+            owned: mutable Owned[ChangeDetector] = OwnedValues::empty[ChangeDetector](ArraySizes{doubles: ChangeDetectors::Settings + ChangeDetectors::cells(features.usize())})
+            ChangeDetectors::keep_alarm(alarm, owned.doubles[0:ChangeDetectors::Settings])
+            move owned
+
+        # A calibration that believes every variance. Old errors are forgotten at RATE.
+        def calibration(rate: f64) -> Owned[VarianceCalibration] error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[VarianceCalibration] = OwnedValues::empty[VarianceCalibration](ArraySizes{doubles: Calibrations::Cells})
+            raise WatchingError.Setting if not Calibrations::begin(owned.doubles[:], rate)
+            move owned
+
+        def report(rate: f64) -> Owned[UncertaintyReport] error[UncertaintyError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[UncertaintyReport] = OwnedValues::empty[UncertaintyReport](ArraySizes{doubles: UncertaintyReports::Cells})
+            _ = |owned|
+                try UncertaintyReports::begin(OwnedValues::lent[UncertaintyReport](&owned), rate)
+            move owned

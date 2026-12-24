@@ -1,0 +1,96 @@
+"""
+How uncertain each part of a system is, checked against how wrong it turns out to be. A
+report has one figure for each kind of uncertainty: the variance that was last expected of
+it, and a calibration that learns what such a variance means from the errors that follow.
+It borrows its cells, 5 for each kind: those of the calibration, and the variance expected.
+"""
+include "../calibration.elisa"
+
+# How things stand now, how they change, what the sensors tell, which situation this is, and what comes next.
+enum UncertaintyKind:
+    State
+    Model
+    Sensor
+    Context
+    Forecast
+
+error UncertaintyError:
+    # The cells are not those of a report.
+    Shape
+    # A setting, a variance or an error is outside its range.
+    Setting
+    # Nothing was expected of this kind yet.
+    Unexpected
+
+struct UncertaintyReport:
+    cells: mutable view[f64]
+
+# What is known of one kind: the variance expected of it as experience corrects it, and by what.
+struct UncertaintyFigure:
+    variance: f64
+    scale: f64
+    coverage: f64
+
+module UncertaintyReports:
+    private:
+        const Each: usize = Calibrations::Cells + 1
+        # The place of the variance expected, after the calibration.
+        const Expected: usize = Calibrations::Cells
+        const Nothing: f64 = 0.0 / 0.0
+
+        def place(kind: UncertaintyKind) -> usize:
+            match kind:
+                UncertaintyKind.State: 0
+                UncertaintyKind.Model: 1
+                UncertaintyKind.Sensor: 2
+                UncertaintyKind.Context: 3
+                UncertaintyKind.Forecast: 4
+
+        def part(cells: mutable view[f64], number: usize) -> mutable view[f64] can[Abort.Panic]:
+            cells[number * Each:(number + 1) * Each]
+
+        def checked(report: UncertaintyReport, kind: UncertaintyKind) -> mutable view[f64] error[UncertaintyError] can[Abort.Panic]:
+            raise UncertaintyError.Shape if report.cells.len != Cells
+            part(report.cells, place(kind))
+
+        # An expected variance is missing where it is no number.
+        def usable(expected: f64) -> bool:
+            expected != expected or expected >= 0.0 and expected - expected == 0.0
+
+    public:
+        const Kinds: usize = 5
+        # How many numbers a report is.
+        const Cells: usize = Kinds * Each
+
+        # Expect nothing yet. RATE says how fast every kind forgets old errors.
+        def begin(report: UncertaintyReport, rate: f64) -> void error[UncertaintyError] can[Abort.Panic]:
+            raise UncertaintyError.Shape if report.cells.len != Cells
+            for number in 0..<Kinds:
+                raise UncertaintyError.Setting if not Calibrations::begin(part(report.cells, number)[0:Expected], rate)
+                part(report.cells, number)[Expected] <- Nothing
+
+        # Expect errors of this VARIANCE from now on.
+        def expect(report: UncertaintyReport, kind: UncertaintyKind, variance: f64) -> void error[UncertaintyError] can[Abort.Panic]:
+            known = try checked(report, kind)
+            raise UncertaintyError.Setting if variance != variance or not usable(variance)
+            known[Expected] <- variance
+
+        # Take in the error that followed the variance last expected.
+        def learn(report: UncertaintyReport, kind: UncertaintyKind, miss: f64) -> void error[UncertaintyError] can[Abort.Panic]:
+            known = try checked(report, kind)
+            raise UncertaintyError.Unexpected if known[Expected] != known[Expected]
+            raise UncertaintyError.Setting if miss - miss != 0.0 or not Calibrations::observe(known[0:Expected], known[Expected], miss)
+
+        def figure(report: UncertaintyReport, kind: UncertaintyKind) -> UncertaintyFigure error[UncertaintyError] can[Abort.Panic]:
+            known = try checked(report, kind)
+            raise UncertaintyError.Unexpected if known[Expected] != known[Expected]
+            UncertaintyFigure{variance: Calibrations::calibrated(known[0:Expected], known[Expected]), scale: known[CalibrationCell::Scale], coverage: known[CalibrationCell::Coverage]}
+
+        # How far to trust a kind: one over its variance plus FLOOR.
+        def precision(report: UncertaintyReport, kind: UncertaintyKind, floor: f64) -> f64 error[UncertaintyError] can[Abort.Panic]:
+            raise UncertaintyError.Setting if not floor > 0.0
+            1.0 / ((try figure(report, kind)).variance + floor)
+
+        # Whether CELLS can be those of a report.
+        def sound(cells: mutable view[f64]) -> bool can[Abort.Panic]:
+            cells.len == Cells and all number in 0..<Kinds where Calibrations::sound(part(cells, number)[0:Expected]) and usable(part(cells, number)[Expected])

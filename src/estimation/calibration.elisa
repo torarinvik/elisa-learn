@@ -11,6 +11,9 @@ const module CalibrationCell:
     Count: usize = 2
     Rate: usize = 3
 
+struct VarianceCalibration:
+    cells: mutable view[f64]
+
 module Calibrations:
     public:
         # How many numbers a calibration is.
@@ -33,6 +36,16 @@ module Calibrations:
                 cells[CalibrationCell::Coverage] <- next.coverage
             cells[CalibrationCell::Count] <- cells[CalibrationCell::Count] + 1.0
             true
+
+        # The variance that experience says a predicted one means.
+        def calibrated(cells: view[f64], variance: f64) -> f64 can[Abort.Panic]:
+            requires cells.len == Cells
+            variance * cells[CalibrationCell::Scale]
+
+        # Whether CELLS can be those of a calibration.
+        def sound(cells: view[f64]) -> bool can[Abort.Panic]:
+            return false if cells.len != Cells or not (cells[CalibrationCell::Rate] > 0.0 and cells[CalibrationCell::Rate] <= 1.0)
+            cells[CalibrationCell::Coverage] <= 1.0 and all value in cells where value >= 0.0 and value - value == 0.0
 
         struct Calibration:
             scale: f64

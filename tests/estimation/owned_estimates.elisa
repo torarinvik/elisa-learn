@@ -1,0 +1,145 @@
+"""
+Noise estimates, change detectors, calibrations and reports of uncertainty that own their
+memory: each learns, is kept in a file with a number of its own in every place, and goes on
+from it as if it had never stopped. It writes its files into `build`.
+"""
+include "../../src/estimation/uncertainty/owned_estimates.elisa"
+
+error Failure:
+    Case(number: i32)
+
+module OwnedEstimateTests:
+    private:
+        const Path: cstr = "build/owned_estimate"
+        const Rate: f64 = 0.125
+        const Unusual: Averages::Alarm = Averages::Alarm{rate: 0.02, settle: 20.0, slack: 0.75, limit: 8.0, spike: 2.5}
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def same(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
+            left.len == right.len and all place, value in left.enumerate() where value == right[place] or value != value and right[place] != right[place]
+
+        # Another number in every place, so that two that changed places are noticed.
+        def fill(cells: mutable view[f64]) -> void can[Abort.Panic]:
+            cells[:] <- [1.0 + place.f64() / 64.0 for place, _ in cells.enumerate()]
+
+        def saved_whole[Value: LiesInArrays](owned: mutable Owned[Value]&, number: i32) -> void error[Failure, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try OwnedValues::save[Value](owned, Path)
+            again: mutable Owned[Value] = try OwnedValues::load[Value](Path)
+            try require(same(again.doubles[:], owned.doubles[:]), number)
+
+        def noise() -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[NoiseEstimate] = try OwnedEstimates::noise(2, Rate)
+            values: f32[6] = [1.0, 10.0, 3.0, 0.0 / 0.0, 1.0, 30.0]
+            try NoiseEstimates::observe(OwnedValues::lent[NoiseEstimate](&first), values[:])
+            try require(NoiseEstimates::mean(OwnedValues::lent[NoiseEstimate](&first))[1] == 20.0, 1)
+            try OwnedValues::save[NoiseEstimate](&first, Path)
+            _ = |first|
+                second: mutable Owned[NoiseEstimate] = try OwnedValues::load[NoiseEstimate](Path)
+                try NoiseEstimates::observe(OwnedValues::lent[NoiseEstimate](&first), values[0:2])
+                try NoiseEstimates::observe(OwnedValues::lent[NoiseEstimate](&second), values[0:2])
+                try require(OwnedValues::lent[NoiseEstimate](&second).rate == Rate and same(first.doubles[:], second.doubles[:]), 2)
+            fill(first.doubles[NoiseEstimates::Settings:first.doubles.count])
+            try saved_whole[NoiseEstimate](&first, 3)
+
+        # Numbers around nought, and from the hundredth on around four.
+        def watched(detector: ChangeDetector, first: usize) -> u64 error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            values: darray[f32] = [(0.5 if step % 2 == 0 else -0.5) + (4.0 if step >= 100 else 0.0) for step in first..<first + 100]
+            changed: mutable u32[1] = []
+            try ChangeDetectors::observe(detector, values[:], changed[:])
+
+        def changes() -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[ChangeDetector] = try OwnedEstimates::detector(1, Unusual)
+            try require((try watched(OwnedValues::lent[ChangeDetector](&first), 0)) == 0, 10)
+            try OwnedValues::save[ChangeDetector](&first, Path)
+            _ = |first|
+                second: mutable Owned[ChangeDetector] = try OwnedValues::load[ChangeDetector](Path)
+                rows = try watched(OwnedValues::lent[ChangeDetector](&first), 100)
+                try require(rows > 0 and rows < 10 and (try watched(OwnedValues::lent[ChangeDetector](&second), 100)) == rows and same(first.doubles[:], second.doubles[:]), 11)
+            fill(first.doubles[ChangeDetectors::Settings:first.doubles.count])
+            try saved_whole[ChangeDetector](&first, 12)
+            alarm = OwnedValues::lent[ChangeDetector](&first).alarm
+            try require(alarm.rate == Unusual.rate and alarm.settle == Unusual.settle and alarm.slack == Unusual.slack and alarm.limit == Unusual.limit and alarm.spike == Unusual.spike, 13)
+
+        def calibration() -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[VarianceCalibration] = try OwnedEstimates::calibration(Rate)
+            try require(Calibrations::observe(OwnedValues::lent[VarianceCalibration](&first).cells, 1.0, 3.0), 20)
+            try saved_whole[VarianceCalibration](&first, 21)
+            try require(Calibrations::calibrated(OwnedValues::lent[VarianceCalibration](&first).cells, 2.0) > 2.0, 22)
+
+        def unexpected(report: UncertaintyReport, kind: UncertaintyKind) -> bool can[Abort.Panic]:
+            catch UncertaintyReports::figure(report, kind):
+                _: false
+                error reason: reason == UncertaintyError.Unexpected
+
+        def misjudged(report: UncertaintyReport) -> void error[UncertaintyError] can[Abort.Panic]:
+            try UncertaintyReports::expect(report, UncertaintyKind.Sensor, 0.5)
+            try UncertaintyReports::expect(report, UncertaintyKind.Model, 0.25)
+            for _ in 0..<50:
+                try UncertaintyReports::learn(report, UncertaintyKind.Sensor, 2.0)
+
+        def judged(report: UncertaintyReport) -> void error[Failure, UncertaintyError] can[Abort.Panic]:
+            _ =
+                sensor = try UncertaintyReports::figure(report, UncertaintyKind.Sensor)
+                try require(sensor.variance > 3.0 and sensor.scale == 2.0 * sensor.variance and sensor.coverage < 1.0, 30)
+            _ =
+                model = try UncertaintyReports::figure(report, UncertaintyKind.Model)
+                try require(model.variance == 0.25 and model.scale == 1.0 and model.coverage == 1.0, 31)
+            try require((try UncertaintyReports::precision(report, UncertaintyKind.Model, 0.25)) == 2.0, 32)
+            try require(unexpected(report, UncertaintyKind.State) and unexpected(report, UncertaintyKind.Context) and unexpected(report, UncertaintyKind.Forecast), 33)
+
+        def reports() -> void error[Failure, UncertaintyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[UncertaintyReport] = try OwnedEstimates::report(Rate)
+            try misjudged(OwnedValues::lent[UncertaintyReport](&first))
+            try OwnedValues::save[UncertaintyReport](&first, Path)
+            _ = |first|
+                second: mutable Owned[UncertaintyReport] = try OwnedValues::load[UncertaintyReport](Path)
+                try judged(OwnedValues::lent[UncertaintyReport](&second))
+                try misjudged(OwnedValues::lent[UncertaintyReport](&first))
+                try misjudged(OwnedValues::lent[UncertaintyReport](&second))
+                try require(same(first.doubles[:], second.doubles[:]), 34)
+            # A share and a rate of at most one, and another number in every place.
+            first.doubles[:] <- [(1.0 + place.f64()) / 64.0 for place, _ in first.doubles.enumerate()]
+            try saved_whole[UncertaintyReport](&first, 35)
+
+        def loads(expected: CheckpointError, path: cstr) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch OwnedValues::load[NoiseEstimate](path):
+                _: false
+                error reason: reason == expected
+
+        # The file is a report's.
+        def refused() -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(loads(CheckpointError.Format, Path) and loads(CheckpointError.Storage, "build/no_such_file"), 40)
+            nowhere =
+                catch OwnedEstimates::noise(0, Rate):
+                    _: false
+                    error reason: reason == WatchingError.Shape
+            restless =
+                catch OwnedEstimates::detector(1, Averages::Alarm{rate: 0.02, settle: 1.0, slack: 0.75, limit: 8.0, spike: 2.5}):
+                    _: false
+                    error reason: reason == WatchingError.Setting
+            forgetful =
+                catch OwnedEstimates::report(0.0):
+                    _: false
+                    error reason: reason == UncertaintyError.Setting
+            try require(nowhere and restless and forgetful, 41)
+
+        def every() -> void error[Failure, WatchingError, UncertaintyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try noise()
+            try changes()
+            try calibration()
+            try reports()
+            try refused()
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                _: 0
+                error reason:
+                    match reason:
+                        Failure.Case(number): number
+                        _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedEstimateTests::run()

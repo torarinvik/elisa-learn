@@ -32,6 +32,9 @@ module NoiseEstimates:
             raise WatchingError.Shape if estimate.cells.len == 0 or estimate.cells.len % 3 != 0
 
     public:
+        # How many settings come before the cells where an estimate is kept whole: its rate.
+        const Settings: usize = 1
+
         def cells(features: usize) -> usize:
             3 * features
 
@@ -64,6 +67,17 @@ module ChangeDetectors:
             Averages::Watch{usual: NoiseEstimates::running(NoiseEstimate{rate: detector.alarm.rate, cells: detector.cells[0:usual]}), drifted: detector.cells[usual:detector.cells.len]}
 
     public:
+        # How many settings come before the cells where a detector is kept whole: its alarm.
+        const Settings: usize = 5
+
+        def alarm_at(settings: view[f64]) -> Averages::Alarm can[Abort.Panic]:
+            requires settings.len == Settings
+            Averages::Alarm{rate: settings[0], settle: settings[1], slack: settings[2], limit: settings[3], spike: settings[4]}
+
+        def keep_alarm(alarm: Averages::Alarm, settings: mutable view[f64]) -> void can[Abort.Panic]:
+            requires settings.len == Settings
+            settings[:] <- [alarm.rate, alarm.settle, alarm.slack, alarm.limit, alarm.spike][:]
+
         def cells(features: usize) -> usize:
             8 * features
 
