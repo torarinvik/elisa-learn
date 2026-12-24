@@ -488,7 +488,9 @@ the contract, and
 program.
 An Elisa program teaches such a copy from histories of its own with `DeviceLessons::learn` of
 [`device_lessons.elisa`](../src/prediction/device_lessons.elisa), which takes the plan and the
-targets that `SuccessorLearning::learn` takes on the processor.
+targets that `SuccessorLearning::learn` takes on the processor. In C it is
+`elisa_learn_device_successor_learn`, which
+[`device_lessons.elisa`](../src/interface/device_lessons.elisa) describes.
 
 To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
 state on by one observation each, all in one call, while the network stays

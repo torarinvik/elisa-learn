@@ -506,6 +506,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/prediction_consumer \
 	build/successor_predictor_consumer \
 	build/device_replay_consumer \
+	build/device_lessons_consumer \
 	build/correction_consumer \
 	build/search_consumer \
 	build/context_consumer \
@@ -554,6 +555,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/prediction_consumer build/library_test/prediction
 	./build/successor_predictor_consumer build/library_test/successor_predictor
 	./build/device_replay_consumer $(BUILT_GPU)
+	./build/device_lessons_consumer $(BUILT_GPU)
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer
 	./build/context_consumer
