@@ -31,7 +31,8 @@ nothing was chosen by, and `fade` keeps only a share of the network's activity.
 `teach` lets errors that another learner found, one for each critic, teach the
 choices made here before, whose traces fade by `elapsed` steps first. `weigh`
 reads the policy for any rates, and `predict` what every critic expects after
-the pending action.
+the pending action. `reweigh` changes how much each critic's error counts in what
+teaches the policy.
 
 `practise` takes as many turns as `gained` has rows of one reward for each environment.
 In each, every environment without a pending action chooses one of them all, an
@@ -193,6 +194,11 @@ module ActorInterface:
         def predict(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: u64, predictions: mutable view[f64]) -> i32 can[Abort.Panic]:
             ActorCalls::predict(counts, cells, values, environment.usize(), predictions)
 
+        def reweigh(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], weights: view[f64]) -> i32 can[Abort.Panic]:
+            catch Actors::reweigh(actor(counts, cells, values), weights):
+                _: Success
+                error reason: ActorCalls::refused(reason)
+
         def save(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch ActorCheckpoints::save(actor(counts, cells, values), path):
                 _: Success
@@ -283,6 +289,7 @@ export fn elisa_learn_actor_weigh(counts: mutable view[u64], cells: mutable view
 export fn elisa_learn_actor_predict(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: u64, predictions: mutable view[f64]) -> i32 = ActorInterface::predict
 export fn elisa_learn_actor_show(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: u64, rates: view[f64], features: view[f64]) -> i32 = ActorInterface::show
 export fn elisa_learn_actor_reward_shown(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: u64, rewards: view[f64], elapsed: f64, ending: u32, rates: view[f64], features: view[f64], delta: mutable view[f64]) -> i32 = ActorInterface::reward_shown
+export fn elisa_learn_actor_reweigh(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], weights: view[f64]) -> i32 = ActorInterface::reweigh
 export fn elisa_learn_actor_save(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 = ActorInterface::save
 export fn elisa_learn_actor_saved(path: cstr, lengths: mutable view[u64]) -> i32 = ActorInterface::saved
 export fn elisa_learn_actor_load(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 = ActorInterface::resume

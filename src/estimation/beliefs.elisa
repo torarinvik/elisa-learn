@@ -229,6 +229,12 @@ module Beliefs:
             1.0 / squares
 
     public:
+        # Whether every number says how far something is trusted, and something is.
+        def weighs(trust: view[f64]) -> bool:
+            return false if any share in trust where not share >= 0.0
+            total = (sum + share for share in trust with sum: f64 = 0.0)
+            total > 0.0 and total - total == 0.0
+
         # After a switch the other estimators share the outgoing probability.
         def switch_trust(trust: mutable view[f64], chance: f64) -> void:
             return if trust.len < 2 or chance == 0.0

@@ -74,6 +74,7 @@ SIGNATURES: Final = {
     "act": (*_POLICY, *_CELLS, c_uint32, *_CHOICES),
     "learn": (*_POLICY, *_REALS, *_REALS, *_CHOICES, *_CELLS, c_uint32, *_CHOICES),
     "practise": (*_POLICY, c_void_p, c_uint32, *_CHOICES, *_REALS, *_COUNTS, POINTER(c_uint32)),
+    "reweigh": (*_POLICY, *_REALS),
     "save": (*_POLICY, c_char_p),
     "saved": (c_char_p, *_COUNTS),
     "load": (*_POLICY, c_char_p),
@@ -270,7 +271,7 @@ class BatchActorCritic:
 
     def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
-        self._critics.set_weights(self._part(_CRITIC_WEIGHTS), weights)
+        _call("reweigh", *self._policy, *_borrowed(self._critics.reweighed(self._part(_CRITIC_WEIGHTS), weights)))
 
     @property
     def actions(self) -> memoryview[int]:

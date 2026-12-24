@@ -1,0 +1,119 @@
+"""
+Critics by name, as part of `elisa_learn_policies.elisa`. The library owns the set, for
+which a program holds a number that `open` writes and `close` gives back. One thread at a
+time uses it.
+
+`elisa_learn_critics_open` takes the critics' `names`, one after the other up to their
+`ends`, in the same way the stream of rewards that each adds up, which several can share,
+and four doubles for each critic: its discount, its trace decay, its learning rate, and
+how much its error counts in what teaches the policy. The first critic is the learner's own.
+
+`count` answers how many critics there are and `streams` how many streams, whose numbers go
+up in the order in which critics first name them. `find` writes the critic with a name and
+`stream` the number of the stream with one. `lend` says where the four doubles of each critic
+are, as `begin` of an actor or a policy takes them, and the number of each critic's stream:
+an address and a length for each of the two.
+
+`share_out` gives every critic the rewards of its stream: `paid` has a number for each
+stream, for one environment after the other, and `rewards` receives one for each critic in the
+same order. `save` keeps the set in a file, and `load` opens the one a file holds.
+
+Status 35 says that two critics have the same name or the names are not whole, and 40 that a
+setting is outside its range.
+"""
+include "./owned_learners.elisa"
+include "../reward/critic_checkpoint.elisa"
+
+module CriticInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Infinite: i32 = 2
+        const Name: i32 = 35
+        const Setting: i32 = 40
+
+        def refused(reason: CriticError) -> i32:
+            match reason:
+                CriticError.Shape: Shape
+                CriticError.Setting: Setting
+                CriticError.Name: Name
+                CriticError.Nonfinite: Infinite
+
+        def set_at(critics: u64) -> mutable CriticSet& can[Unsafe.PointerCast]:
+            Handles::at[CriticSet](critics)
+
+        def noted(place: usize?, found: mutable view[u64]) -> i32 can[Abort.Panic]:
+            found[0] <- (get place else return Shape).u64()
+            Success
+
+        def address(values: view[f64]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            (&values[0]).uintptr().u64()
+
+        def number_address(values: view[u32]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            (&values[0]).uintptr().u64()
+
+    public:
+        def open(names: view[u8], ends: view[u64], streams: view[u8], stream_ends: view[u64], settings: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or settings.len % 4 != 0
+            rules: darray[CriticRule] = [CriticRule{discount: settings[4 * critic], trace_decay: settings[4 * critic + 1], rate: settings[4 * critic + 2], weight: settings[4 * critic + 3]} for critic in 0..<settings.len / 4]
+            catch CriticSets::begin(Texts{bytes: names, ends: ends}, Texts{bytes: streams, ends: stream_ends}, rules[:]):
+                critics: return OwnedLearners::keep[CriticSet](move critics, handle)
+                error reason: refused(reason)
+
+        def count(critics: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if critics == 0
+            CriticSets::count(set_at(critics)).u64()
+
+        def streams(critics: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if critics == 0
+            CriticSets::streams(set_at(critics)).u64()
+
+        def find(critics: u64, name: view[u8], critic: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if critics == 0 or critic.len != 1
+            noted(CriticSets::place(set_at(critics), name), critic)
+
+        def stream(critics: u64, name: view[u8], number: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if critics == 0 or number.len != 1
+            noted(CriticSets::stream(set_at(critics), name), number)
+
+        def lend(critics: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if critics == 0 or found_at.len != 4
+            _ = |found_at|
+                set = set_at(critics)
+                found_at[0] <- address(set.settings[:])
+                found_at[1] <- set.settings.count.u64()
+                found_at[2] <- number_address(set.paid_by[:])
+                found_at[3] <- set.paid_by.count.u64()
+            Success
+
+        def share_out(critics: u64, paid: view[f64], rewards: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if critics == 0
+            catch CriticSets::share_out(set_at(critics), paid, rewards):
+                _: Success
+                error reason: refused(reason)
+
+        def save(critics: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if critics == 0
+            catch CriticCheckpoints::save(set_at(critics), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch CriticCheckpoints::load(path):
+                critics: return OwnedLearners::keep[CriticSet](move critics, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(critics: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[CriticSet](critics)
+
+export fn elisa_learn_critics_open(names: view[u8], ends: view[u64], streams: view[u8], stream_ends: view[u64], settings: view[f64], handle: mutable view[u64]) -> i32 = CriticInterface::open
+export fn elisa_learn_critics_count(critics: u64) -> u64 = CriticInterface::count
+export fn elisa_learn_critics_streams(critics: u64) -> u64 = CriticInterface::streams
+export fn elisa_learn_critics_find(critics: u64, name: view[u8], critic: mutable view[u64]) -> i32 = CriticInterface::find
+export fn elisa_learn_critics_stream(critics: u64, name: view[u8], number: mutable view[u64]) -> i32 = CriticInterface::stream
+export fn elisa_learn_critics_lend(critics: u64, found_at: mutable view[u64]) -> i32 = CriticInterface::lend
+export fn elisa_learn_critics_share_out(critics: u64, paid: view[f64], rewards: mutable view[f64]) -> i32 = CriticInterface::share_out
+export fn elisa_learn_critics_save(critics: u64, path: cstr) -> i32 = CriticInterface::save
+export fn elisa_learn_critics_load(path: cstr, handle: mutable view[u64]) -> i32 = CriticInterface::load
+export fn elisa_learn_critics_close(critics: u64) -> i32 = CriticInterface::close

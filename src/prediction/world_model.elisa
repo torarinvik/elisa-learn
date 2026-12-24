@@ -145,9 +145,6 @@ module WorldModels:
         def partners(shape: WorldShape) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
             [(place.u32() + 1) if place < shape.state + shape.features else 0 for place in 0..<WorldFrames::reads(shape)]
 
-        def pace_of(rule: NetworkRule) -> WorldPace:
-            WorldPace{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, threads: rule.threads}
-
         def timing(pace: WorldPace, rows: usize, steps: usize, elapsed: view[f32], fresh: bool) -> DenseLayer::BlockTiming can[Abort.Panic]:
             DenseLayer::BlockTiming{batch: rows, steps: steps, dt: pace.dt.f32(), tau_m: pace.tau_m.f32(), tau_r: pace.tau_r.f32(), elapsed: elapsed, gates: elapsed[0:0], threads: (pace.threads if pace.threads > 0 else 1).usize(), fresh: fresh}
 
@@ -299,6 +296,10 @@ module WorldModels:
             frames
 
     public:
+        # How a network that learns by this rule runs.
+        def pace_of(rule: NetworkRule) -> WorldPace:
+            WorldPace{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, threads: rule.threads}
+
         # How many doubles a model with such a network remembers, or 0 where it cannot be that model's.
         def memory(counts: view[u64], shape: WorldShape) -> usize can[Abort.Panic]:
             return 0 if not valid(shape) or not fits(counts, shape)

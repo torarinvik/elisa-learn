@@ -233,6 +233,14 @@ module PolicyLearners:
             learner.counts[PolicyCount::Pending] <- 0
             raise PolicyError.Setting if not usable(learner)
 
+        # Say anew how much each critic's error counts in what teaches the policy. Refused weights change nothing.
+        def reweigh(learner: PolicyLearner, weights: view[f64]) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(learner)
+            raise PolicyError.Setting if any weight in weights where not finite(weight)
+            kept = part(learner, PolicyPart::CriticWeights)
+            raise PolicyError.Shape if weights.len != kept.len
+            kept[:] <- weights
+
         # Begin a new episode in every environment, and choose each one's first action.
         def act(learner: PolicyLearner, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try checked(learner)

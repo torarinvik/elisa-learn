@@ -1,0 +1,136 @@
+"""
+The part of the C interface that keeps what a planner knows of the models it follows one
+world with: how far each is trusted, and the state of its random numbers.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+The library owns the planner, for which a program holds a number that `open` writes and
+`close` gives back. One thread at a time uses it. `open` trusts so many models alike and
+draws as `seed` says; `over` starts from numbers of the caller's own, the trust in each model
+and the ELISA_LEARN_PLANS_RANDOM = 627 of a search. `rule` writes how the planner weighs
+plans, and `change` has it go by another rule.
+
+`lend` says where the trust and the random numbers are, an address and a length for each.
+They stay there until `close`, and are what `elisa_learn_worlds_plan` and
+`elisa_learn_worlds_score` take. `pass_step` tells that a step went by, after which another
+model may be the right one. `weigh` takes the logarithm of how likely each model held what
+came, trusts each by it, and writes that of them all together.
+
+`save` keeps the planner in a file, and `load` opens the one a file holds. The models have
+files of their own. Status 2 says that no trust can follow from the evidence, and 40 that a
+setting is outside its range. Neither changes anything.
+"""
+include "./owned_learners.elisa"
+include "../prediction/planner_checkpoint.elisa"
+
+# How a planner weighs plans, as `ElisaLearnPlanWorth` has it, and the chance that another model is the right one from the next step on.
+struct ElisaLearnPlannerRule layout(c):
+    gamma: mutable f64
+    caution: mutable f64
+    curiosity: mutable f64
+    switching: mutable f64
+    # Other than 0 where plans are worth what the caller says in place of the rewards.
+    valued: mutable u32
+    reserved: u32
+
+module PlannerInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Infinite: i32 = 2
+        const Setting: i32 = 40
+
+        def refused(reason: WorldError) -> i32:
+            match reason:
+                WorldError.Shape: Shape
+                WorldError.Setting: Setting
+                WorldError.Nonfinite: Infinite
+                WorldError.GivenUp: 5
+
+        def planner_at(planner: u64) -> mutable WorldPlanner& can[Unsafe.PointerCast]:
+            Handles::at[WorldPlanner](planner)
+
+        def rule_of(rule: ElisaLearnPlannerRule&) -> PlannerRule:
+            PlannerRule{discount: rule.gamma, caution: rule.caution, curiosity: rule.curiosity, switching: rule.switching, valued: rule.valued != 0}
+
+        def address(values: view[f64]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            (&values[0]).uintptr().u64()
+
+    public:
+        def open(models: u64, rule: ElisaLearnPlannerRule&, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or models > 0xffffffff
+            catch WorldPlanners::begin(models.usize(), rule_of(rule), seed):
+                planner: return OwnedLearners::keep[WorldPlanner](move planner, handle)
+                error reason: refused(reason)
+
+        def over(trust: view[f64], random: mutable view[f64], rule: ElisaLearnPlannerRule&, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch WorldPlanners::restored(rule_of(rule), trust, random):
+                planner: return OwnedLearners::keep[WorldPlanner](move planner, handle)
+                error reason: refused(reason)
+
+        def rule(planner: u64, found: mutable ElisaLearnPlannerRule&) -> i32 can[Unsafe.PointerCast]:
+            return Shape if planner == 0
+            _ = |found|
+                rule = planner_at(planner).rule
+                found.gamma <- rule.discount
+                found.caution <- rule.caution
+                found.curiosity <- rule.curiosity
+                found.switching <- rule.switching
+                found.valued <- 1 if rule.valued else 0
+            Success
+
+        def change(planner: u64, rule: ElisaLearnPlannerRule&) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if planner == 0
+            catch WorldPlanners::change(planner_at(planner), rule_of(rule)):
+                _: Success
+                error reason: refused(reason)
+
+        def lend(planner: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if planner == 0 or found_at.len != 4
+            _ = |found_at|
+                own = planner_at(planner)
+                found_at[0] <- address(own.trust[:])
+                found_at[1] <- own.trust.count.u64()
+                found_at[2] <- address(own.random[:])
+                found_at[3] <- own.random.count.u64()
+            Success
+
+        def pass_step(planner: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if planner == 0
+            WorldPlanners::pass_step(planner_at(planner))
+            Success
+
+        def weigh(planner: u64, evidence: view[f64], together: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if planner == 0 or together.len != 1
+            catch WorldPlanners::weigh(planner_at(planner), evidence):
+                score:
+                    together[0] <- score
+                    Success
+                error reason:
+                    refused(reason)
+
+        def save(planner: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if planner == 0
+            catch PlannerCheckpoints::save(planner_at(planner), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch PlannerCheckpoints::load(path):
+                planner: return OwnedLearners::keep[WorldPlanner](move planner, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(planner: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[WorldPlanner](planner)
+
+export fn elisa_learn_planner_open(models: u64, rule: ElisaLearnPlannerRule&, seed: u64, handle: mutable view[u64]) -> i32 = PlannerInterface::open
+export fn elisa_learn_planner_over(trust: view[f64], random: mutable view[f64], rule: ElisaLearnPlannerRule&, handle: mutable view[u64]) -> i32 = PlannerInterface::over
+export fn elisa_learn_planner_rule(planner: u64, found: mutable ElisaLearnPlannerRule&) -> i32 = PlannerInterface::rule
+export fn elisa_learn_planner_change(planner: u64, rule: ElisaLearnPlannerRule&) -> i32 = PlannerInterface::change
+export fn elisa_learn_planner_lend(planner: u64, found_at: mutable view[u64]) -> i32 = PlannerInterface::lend
+export fn elisa_learn_planner_pass_step(planner: u64) -> i32 = PlannerInterface::pass_step
+export fn elisa_learn_planner_weigh(planner: u64, evidence: view[f64], together: mutable view[f64]) -> i32 = PlannerInterface::weigh
+export fn elisa_learn_planner_save(planner: u64, path: cstr) -> i32 = PlannerInterface::save
+export fn elisa_learn_planner_load(path: cstr, handle: mutable view[u64]) -> i32 = PlannerInterface::load
+export fn elisa_learn_planner_close(planner: u64) -> i32 = PlannerInterface::close

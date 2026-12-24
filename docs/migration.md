@@ -93,3 +93,5 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | --- | --- |
 | After `CategoricalFilter.smooth()` was refused, the belief was what it had come to | It is the prior again. Call `reset()` and filter up to the step that you want. |
 | An observation after an action without chances of its own raised `KeyError` in `smooth()` | It raises `IndexError`. Give `chances` a table for the action, or one under `None` for all others. |
+| After an observation that every estimator held impossible, the trust in a `MixtureEstimator` became minus infinity for each | The trust stays as it was, and `correct()` still returns a number that is none. |
+| `BeliefPlanner.gamma`, `.caution` and `.curiosity` took any number | One that is not finite raises `ValueError` at once. |

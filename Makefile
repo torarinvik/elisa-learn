@@ -107,6 +107,10 @@ test-native-experts:
 	./build/test_teams
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_actor tests/reinforcement/owned_actor.elisa
 	./build/test_owned_actor
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_critics tests/reinforcement/critics.elisa
+	./build/test_critics
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_world_planner tests/models/world_planner.elisa
+	./build/test_world_planner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
 	./build/test_actor_teams
 
@@ -343,9 +347,9 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
+	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/critic_sets.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
-	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa $(NETWORK_SOURCES)
+	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa src/samples/labels.elisa $(NETWORK_SOURCES)
 CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches guards growths gatings importances signal_statuses owned_learners) src/handles/handles.elisa \
 	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints guarded_steps guard_checkpoint adaptive_capacity capacity_checkpoint capacity picking gate_learning gate_checkpoints importance_learning importance_checkpoint) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
@@ -368,7 +372,7 @@ OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/ob
 	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search contexts context_filters worlds plans world_plans planners goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
@@ -475,6 +479,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/sample_consumer \
 	build/table_consumer \
 	build/sample_set_consumer \
+	build/critic_set_consumer \
 	build/network_consumer \
 	build/owned_network_consumer \
 	build/observed_fit_consumer \
@@ -502,6 +507,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/context_consumer \
 	build/processor_consumer \
 	build/world_consumer \
+	build/planner_consumer \
 	build/hierarchy_consumer \
 	build/neuron_consumer \
 	build/adapter_consumer \
@@ -520,6 +526,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/sample_consumer
 	./build/table_consumer build/library_test/flowers.csv
 	./build/sample_set_consumer
+	./build/critic_set_consumer
 	./build/network_consumer build/library_test/network
 	./build/owned_network_consumer
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
@@ -547,6 +554,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/context_consumer
 	./build/processor_consumer
 	./build/world_consumer build/library_test/world
+	./build/planner_consumer
 	./build/hierarchy_consumer build/library_test/hierarchy build/library_test/capacity
 	./build/neuron_consumer build/library_test/reach
 	./build/adapter_consumer

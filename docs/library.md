@@ -550,6 +550,15 @@ For an agent that acts, include `src/reward/actor_checkpoint.elisa` and
 `src/reward/actor_networks.elisa`. `OwnedActors` makes an actor that owns its
 memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, as
 [`owned_actor.elisa`](../tests/reinforcement/owned_actor.elisa) shows.
+`CriticSets` of `src/reward/critics.elisa` gives its critics names and says which rewards
+each adds up, such as the task's or the agent's own curiosity; `CriticCheckpoints` of
+`src/reward/critic_checkpoint.elisa` keeps them, as
+[`critics.elisa`](../tests/reinforcement/critics.elisa) shows.
+To plan with learned models of a world, include `src/prediction/planner_checkpoint.elisa`.
+`WorldPlanners` follows a world with one model or several, trusts each by how well it
+expected what came, and searches for the best plan; a model or a score of your own answers
+through the effect `PlanJudgement`. `PlannerCheckpoints` keeps the planner, as
+[`world_planner.elisa`](../tests/models/world_planner.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which
@@ -559,7 +568,8 @@ teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
 `src/exploration/settings_tuner.elisa` finds which of several named settings works best.
 Each decision has a ticket, by which its result is reported whenever it is known, and
 `src/exploration/tuner_checkpoint.elisa` keeps the tuner with the decisions that wait, as
-[`tuner.elisa`](../tests/exploration/tuner.elisa) shows.
+[`tuner.elisa`](../tests/exploration/tuner.elisa) shows. A chooser of your own answers
+through the effect `SettingChoice`, for a tuner that `SettingsTuners::asking` begins.
 To go on learning without losing what is known, include
 `src/plasticity/contextual_plasticity.elisa`, which says how large a share of a
 step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which

@@ -411,7 +411,7 @@ class MixtureEstimator(Estimator):
         count = len(self.estimators)
         if not count or not 0.0 <= switch < 1.0:
             raise ValueError("MixtureEstimator needs estimators, and switch in [0, 1)")
-        self._trust = array("d", [1.0 / count] * count if prior is None else prior)
+        self._trust: array[float] | memoryview[float] = array("d", [1.0 / count] * count if prior is None else prior)
         if len(self._trust) != count:
             raise ValueError("prior must give every estimator a weight")
         self._evidence = array("d", [0.0]) * count
@@ -433,7 +433,14 @@ class MixtureEstimator(Estimator):
         settled(quick("trust_load")(*lend(trust), named(path)))
         if len(trust) != len(self.estimators):
             raise ValueError(f"the file is about {len(trust)} estimators, and these are {len(self.estimators)}")
+        self._trust[:] = trust  # type: ignore[assignment,index]  # FP64 either way
+
+    def _share_trust(self, trust: memoryview[float]) -> None:
+        """Keep the trust there from now on, where the library has it."""
         self._trust = trust
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**self.__dict__, "_trust": array("d", self._trust)}
 
     def predict(self, action: object = None, dt: float = 1.0) -> None:
         if self._switch and len(self._trust) > 1:
@@ -446,8 +453,14 @@ class MixtureEstimator(Estimator):
             raise ValueError("each estimator needs a trust weight")
         for index, estimator in enumerate(self.estimators):
             self._evidence[index] = estimator.correct(observation)
+        return self._weigh()
+
+    def _weigh(self) -> float:
+        """Trust every estimator by the evidence, and return that of them all together."""
         found = _cpu_backend().combine_evidence(self._trust, self._evidence)
-        self._trust, self._evidence = self._evidence, self._trust
+        # Where nothing allows what came, the trust stays.
+        if found == found:
+            self._trust[:] = self._evidence  # type: ignore[assignment,index]  # FP64 either way
         return found
 
     def combine_into(self, likelihoods: array[float], scores: array[float], *, block: int | None = None) -> None:
@@ -497,7 +510,7 @@ class MixtureEstimator(Estimator):
             raise ValueError("each estimator needs a trust weight")
         if not kernel(self._trust, self._switch, rows, self._scratch, output, width, self._evidence):
             raise ValueError("mixture evidence could not be normalized")
-        self._trust, self._evidence = self._evidence, self._trust
+        self._trust[:] = self._evidence  # type: ignore[assignment,index]  # FP64 either way
 
     def belief(self) -> Belief:
         """The estimators' beliefs, averaged by trust. Where they differ, that adds to the variance."""

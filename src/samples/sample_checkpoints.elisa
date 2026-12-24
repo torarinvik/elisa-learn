@@ -23,10 +23,7 @@ module SampleCheckpoints:
                 kept = try listed(left)
                 raise CheckpointError.Format if any class in kept where class > 0xffffffff
                 [class.u32() for class in kept]
-            names: darray[u8] = |left|
-                letters = try listed(left)
-                raise CheckpointError.Format if any letter in letters where letter > 255
-                [letter.u8() for letter in letters]
+            names = try WordFiles::letters(left)
             ends = try listed(left)
             values = try WordFiles::counted(left)
             catch SampleSets::made(SampleParts{values: values[:], width: width.usize(), classes: classes[:], names: Texts{bytes: names[:], ends: ends}}):
@@ -46,8 +43,7 @@ module SampleCheckpoints:
             words: darray[u64] =
                 named =
                     classes: darray[u64] = [class.u64() for class in set.classes]
-                    letters: darray[u64] = [letter.u64() for letter in set.names]
-                    WordFiles::with_words(WordFiles::with_words([set.width.u64()], classes[:]), letters[:])
+                    WordFiles::with_letters(WordFiles::with_words([set.width.u64()], classes[:]), set.names[:])
                 WordFiles::with_counted(WordFiles::with_words(named, set.name_ends[:]), set.values[:])
             try WordFiles::save(words[:], set_magic(), path)
 

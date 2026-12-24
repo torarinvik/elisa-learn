@@ -90,6 +90,64 @@ module TunerTests:
             try SettingsTuners::report(tuner, decision.ticket, score, 0.0)
             decision.option
 
+        # A chooser of the caller's: the first option whenever it is allowed, and otherwise the last. It keeps what it is told, and gives up on negative scores after it has.
+        handler static FirstOf(heard: mutable view[f64]) for SettingChoice:
+            def choose(options: usize, context: view[f64], allowed: view[u32]) -> u32?:
+                0 if allowed.len == 0 or (any option in allowed where option == 0) else options.u32() - 1
+
+            def learn(option: u32, score: f64, cost: f64, context: view[f64]) -> bool:
+                heard[option.usize()] <- heard[option.usize()] + score * context[0] - cost
+                score >= 0.0
+
+        # One that names an option there is not.
+        handler static Lost for SettingChoice:
+            def choose(options: usize, context: view[f64], allowed: view[u32]) -> u32?:
+                options.u32()
+
+            def learn(option: u32, score: f64, cost: f64, context: view[f64]) -> bool:
+                false
+
+        def lost(tuner: mutable SettingsTuner&) -> bool can[Abort.Panic, Memory.Allocate]:
+            context: f64[1] = [1.0]
+            every: darray[u32] = []
+            can SettingChoice with Lost:
+                catch SettingsTuners::decide_with(tuner, context[:], every[:]):
+                    _: false
+                    error reason: reason == TunerError.GivenUp and SettingsTuners::waiting(tuner) == 2
+
+        def told(tuner: mutable SettingsTuner&, ticket: u64, score: f64, heard: mutable view[f64], wanted: TunerError) -> bool can[Abort.Panic, Memory.Allocate]:
+            can SettingChoice with FirstOf(heard):
+                catch SettingsTuners::report_with(tuner, ticket, score, 0.25):
+                    _: false
+                    error reason: reason == wanted
+
+        def picked(tuner: mutable SettingsTuner&, size: f64, allowed: view[u32], heard: mutable view[f64]) -> TunerDecision error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            context: f64[1] = [size]
+            can SettingChoice with FirstOf(heard):
+                try SettingsTuners::decide_with(tuner, context[:], allowed)
+
+        # A tuner without a bandit that was in a file while two decisions waited, on the first option and on the last.
+        def carried(heard: mutable view[f64]) -> SettingsTuner error[TunerError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                made: mutable SettingsTuner =
+                    letters: darray[u8] = [letter for letter in Letters]
+                    try SettingsTuners::asking(Texts{bytes: letters[:], ends: Ends[:]}, 1)
+                others: u32[2] = [1, 2]
+                raise TunerError.Shape if (try picked(&made, 3.0, others[0:0], heard)).option != 0 or (try picked(&made, 2.0, others[:], heard)).option != 2
+                try TunerCheckpoints::save(&made, Path)
+            try TunerCheckpoints::load(Path)
+
+        # A tuner without a bandit asks the caller, also after it was in a file. What a chooser has learned before it gave up is not learned twice.
+        def asks() -> bool error[TunerError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            heard: mutable f64[3] = []
+            _ = |heard|
+                loaded: mutable SettingsTuner = try carried(heard[:])
+                return false if SettingsTuners::waiting(&loaded) != 2 or SettingsTuners::has_bandit(&loaded) or not lost(&loaded)
+                can SettingChoice with FirstOf(heard[:]):
+                    try SettingsTuners::report_with(&loaded, 2, 5.0, 0.25)
+                return false if not told(&loaded, 1, -1.0, heard[:], TunerError.GivenUp) or not told(&loaded, 1, 1.0, heard[:], TunerError.Turn)
+            heard[0] == -3.25 and heard[1] == 0.0 and heard[2] == 9.75
+
         # Options with the same name, as many names as another bandit has options, and one that does not choose.
         def refuses() -> bool can[Abort.Panic, Memory.Allocate]:
             letters: darray[u8] = [97, 98, 97]
@@ -115,6 +173,7 @@ module TunerTests:
                 3: try waits()
                 4: try follows()
                 5: try keeps()
+                6: try asks()
                 _: refuses()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -125,7 +184,7 @@ module TunerTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<7:
+            for number in 1..<8:
                 return number if not passes(number)
             0
 

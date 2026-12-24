@@ -23,12 +23,6 @@ module BeliefCheckpoints:
         def trust_magic() -> sview:
             "ELTRUST1"
 
-        # Whether each estimator has a share that is not negative, and some have one.
-        def trust_sound(trust: view[f64]) -> bool:
-            return false if any share in trust where not share >= 0.0
-            total = (sum + share for share in trust with sum: f64 = 0.0)
-            total > 0.0 and total - total == 0.0
-
         def require(sound: bool) -> void error[CheckpointError]:
             raise CheckpointError.Format if not sound
 
@@ -110,7 +104,7 @@ module BeliefCheckpoints:
 
         # Save how far each estimator is trusted. The estimators have checkpoints of their own.
         def save_trust(trust: mutable view[f64], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            try require(trust_sound(trust))
+            try require(Beliefs::weighs(trust))
             try DoubleFiles::save(trust, trust_magic(), path)
 
         # How many estimators the trust saved at PATH is about.
@@ -121,5 +115,5 @@ module BeliefCheckpoints:
         def load_trust(trust: mutable view[f64], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             numbers: mutable darray[f64] = [0.0 for _ in trust]
             try DoubleFiles::load(numbers[:], trust_magic(), path)
-            try require(trust_sound(numbers[:]))
+            try require(Beliefs::weighs(numbers[:]))
             copied(numbers[:], trust)
