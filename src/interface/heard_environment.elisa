@@ -32,13 +32,13 @@ module HeardEnvironments:
 
         # Pass a turn on to the environment that CONTEXT points to, unless its listener ends the call. Only `begin` hands
         # this function out, together with an environment that its caller keeps in place, so what is read here is there.
-        def answer(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]:
+        def answer(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic, Time.Read]:
             trusted Unsafe.PointerCast:
                 heard: mutable ElisaLearnHeardEnvironment& =
                     place: mutable void& = get context else return GivenUp
                     place.cast[mutable ElisaLearnHeardEnvironment&]
                 return GivenUp if ended(heard)
-                heard.environment.answer(heard.environment.context, turn)
+                heard.environment.answer(heard.environment.context, turn) can Time.Read
 
     public:
         # Have ENVIRONMENT answer as the one in HEARD does, once the listener has agreed to the turn.

@@ -2,6 +2,7 @@
 Environments from other languages: a function with its context, or a recording that
 lies in the caller's memory. Both answer the `EnvironmentTurns` of the learners.
 """
+include "std:elisacore_runtime_clock.elisa"
 include "../reward/environment_turns.elisa"
 
 # One turn of every environment, lent to whoever answers it until that returns.
@@ -25,8 +26,8 @@ struct ElisaLearnTurn layout(c):
 struct ElisaLearnEnvironment layout(c):
     # Handed to `answer` as it is.
     context: mutable void&?
-    # Answers 0, or anything else to end the call before this turn counts.
-    answer: mutable fn(mutable void&?, mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]
+    # Answers 0, or anything else to end the call before this turn counts. It may read a clock, to ask only now and then whether to go on.
+    answer: mutable fn(mutable void&?, mutable ElisaLearnTurn&) -> i32 can[Abort.Panic, Time.Read]
 
 # What some environments show turn after turn, whatever is done, and what each action would have earned.
 struct ElisaLearnRecording layout(c):
@@ -85,12 +86,12 @@ extend Environments:
 
     public:
         # Have ENVIRONMENT answer the turn NUMBER.
-        def called(environment: ElisaLearnEnvironment&, number: usize, room: Room) -> bool can[Abort.Panic]:
+        def called(environment: ElisaLearnEnvironment&, number: usize, room: Room) -> bool can[Abort.Panic, Time.Read]:
             requires room.actions.len > 0 and room.rewards.len > 0 and room.observations.len > 0
             turn: mutable ElisaLearnTurn =
                 rows = room.actions.len.u64()
                 ElisaLearnTurn{number: number.u64(), environments: rows, inputs: room.observations.len.u64() / rows, critics: room.rewards.len.u64() / rows, actions: &room.actions[0], rewards: &room.rewards[0], elapsed: &room.elapsed[0], ended: &room.ended[0], observations: &room.observations[0]}
-            environment.answer(environment.context, &turn) == Answered
+            (environment.answer(environment.context, &turn) can Time.Read) == Answered
 
         # Ask ENVIRONMENT what the actions lead to, or at NUMBER 0 what there is to see. False where the call should end.
         def answered(environment: ElisaLearnEnvironment&, room: Room, number: usize) -> bool can[Abort.Panic, Cancellation]:
