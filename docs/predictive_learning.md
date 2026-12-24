@@ -98,7 +98,7 @@ moments, and one optimizer with its settings that such a program goes on learnin
 
 The file does not hold a learning rate, which every training call names. A training call in
 Python names its optimizer too, and `"adam"` or `"sgd"` keep the settings that a loaded file
-has for them. On a GPU they have to be the default ones.
+has for them. A GPU trains by them too, but `train_replay` takes only the default ones.
 
 ## Generalize to new action combinations
 
@@ -162,7 +162,7 @@ tradeoff between submission size and scratch memory.
 native backend artifacts by SHA-256. A consumer can record the fingerprint
 at build time and check it before training.
 
-## Train several CPU blocks in one call
+## Train several blocks in one call
 
 Supply observations, actions, and targets in time-major order. Combine
 independent, equal-length histories along the time axis and set `block` to
@@ -185,8 +185,10 @@ feature's errors by how far to trust them, such as
 [`NoiseEstimate.precision()`](estimation.md#find-out-how-far-to-trust-a-number)
 finds them. For continuous histories,
 omit `reset_each_block`. Activity then carries between blocks, and
-`start=True` resets it at the beginning of each pass. GPU training can
-group independent histories with [device replay](device_prediction_replay.md).
+`start=True` resets it at the beginning of each pass. On a GPU, blocks that
+start with fresh activity must all have the same length, and `precision` takes a
+single block. To train there on the same histories again and again, keep them on
+the device for [replay](device_prediction_replay.md).
 
 ## Reproduce the delayed-cue comparison
 
@@ -217,9 +219,7 @@ For repeated CPU or GPU training, pass `encoded_actions=True` to `train_blocks`
 with a contiguous native unsigned 32-bit buffer shaped `(steps, batch)`.
 Use zero for a missing target and the action index plus one otherwise.
 Elisa checks the codes before updating the model. Keep the buffer unchanged
-until the call returns. For direct GPU training, the native host backend
-writes the final masked targets or interleaved feature and coefficient rows
-before upload. Missing observations contribute no loss. Invalid codes and
+until the call returns. Missing observations contribute no loss. Invalid codes and
 nonfinite observed features are rejected before training changes the model.
 GPU replay uses the same codes with the axes in
 `(examples, steps)` order through `keep_replay`.

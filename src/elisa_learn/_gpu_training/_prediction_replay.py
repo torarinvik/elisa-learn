@@ -10,9 +10,8 @@ from weakref import proxy, ref
 from .._arguments import _step_parameters
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import _cpu_backend
-from ._blocks import _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
+from ._blocks import _MASKED_TARGETS, _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
 from ._examples import _UINT_MAX, _examples_of, _Gathered, _numbers
-from ._prediction import prediction_mode
 from ._sequences import _device_call, _Schedule, _Time
 
 if TYPE_CHECKING:
@@ -209,13 +208,23 @@ def replay_batches(predictor: SuccessorPredictor, replay: SuccessorReplay, batch
     return checked
 
 
+def _prediction_mode(model: MultilayerGLE, features: int, composed: bool) -> int:
+    if not composed:
+        return _MASKED_TARGETS
+    if not hasattr(_check_learns_blocks(model._gpu)._library, "elisa_gpu_supports_composed_targets"):
+        raise RuntimeError("rebuild the GPU backend and its kernels for compositional prediction")
+    if model._layers[-1].activation != "linear":
+        raise ValueError("GPU compositional prediction requires a linear output layer")
+    return _MASKED_TARGETS + features
+
+
 def _trainer(predictor: SuccessorPredictor) -> GPUTraining:
     gpu = _check_learns_blocks(predictor.network._gpu)
     composed = predictor._coefficients is not None
     if not gpu.keeps_frames() or not gpu.trains_sequences or (
             not composed and not hasattr(gpu._library, "elisa_gpu_train_prediction_replay")):
         raise RuntimeError("rebuild the GPU backend and its kernels for predictive replay")
-    prediction_mode(predictor.network, predictor._feature_width, composed)
+    _prediction_mode(predictor.network, predictor._feature_width, composed)
     return gpu
 
 
@@ -323,7 +332,7 @@ def _constants(predictor: SuccessorPredictor, replay: SuccessorReplay, eta: floa
     _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
     settings = _settings(steps, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision)
     plan = _plan(settings, _credit_phases(settings) | _STEP, False,
-                 supervised=prediction_mode(model, features, composed))
+                 supervised=_prediction_mode(model, features, composed))
     signal_width = replay._signal_width
     return plan, _Time(dt, tau_m, tau_r, eta, 1.0), signal_width
 

@@ -15,7 +15,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter, perf_counter_ns
 import tracemalloc
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from benchmarks import _library_budget
@@ -327,68 +327,6 @@ def measure_replay_histories(budget: Budget, extension: ModuleType) -> None:
                 budget.check(label, "replay_targets", prepare, 5, expected_calls=calls)
 
 
-def measure_device_targets(composed: bool, encoded: bool, budget: Budget, extension: ModuleType, *,
-                           reuse: bool = False) -> None:
-    """Host preparation for direct GPU training, including the final target layout."""
-    from math import isnan
-    from elisa_learn import SuccessorPredictor, _cpu
-
-    steps, batch, width, choices = 1024, 32, 8, 5
-    descriptors = [(float(i), -1.) for i in range(choices)] if composed else None
-    model = SuccessorPredictor(batch, 3, (8,), choices, width, action_descriptors=descriptors,
-                               seed=17, dt=.125, tau_m=.625, tau_r=.375)
-    features = array("f", range(width)) * (steps * batch)
-    codes = array("I", (i % (choices + 1) for step in range(steps) for i in range(step, step + batch)))
-    view = memoryview(codes).cast("B").cast("I", (steps, batch))
-    actions = view if encoded else [[code - 1 if code else None for code in row] for row in view.tolist()]
-
-    from elisa_learn._gpu_training._prediction_replay import release_targets
-
-    def prepare() -> tuple[Floats, Any]:
-        scratch = model.__dict__.pop("_replay_staging", None)
-        packed, count = model._targets(actions, features, steps, batch, encoded, scratch)
-        if reuse:
-            release_targets(model, scratch, packed)
-        return packed, count
-
-    label = f"direct device targets {composed=} {encoded=} {reuse=}"
-    durations = []
-    for _ in range(5):
-        start = perf_counter_ns()
-        prepare()
-        durations.append(perf_counter_ns() - start)
-    tracemalloc.start()
-    try:
-        original, count = prepare()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    expected = original.tobytes()
-    entry = "expand_prediction_targets" if reuse else "fresh_prediction_targets"
-    with patch.multiple(_cpu, **{entry: getattr(extension, entry)},
-                        **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
-        calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 2, entry: 1}
-        budget.check(label, entry, prepare, 5, expected_calls=calls)
-        actual, observed = prepare()
-    if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
-        raise RuntimeError(f"incorrect {label} observations or targets")
-    missing = [float("nan")] * width
-    patterns = []
-    for code in range(choices + 1):
-        if composed:
-            row = [*range(width), 1., code - 1., -1.] if code else missing + [0.] * 3
-        else:
-            row = [x for group in range(choices) for x in (range(width) if group + 1 == code else missing)]
-        patterns.append(row)
-    stride = len(patterns[0])
-    if len(actual) != len(codes) * stride or any(
-            not (x == y or isnan(x) and isnan(y)) for i, code in enumerate(codes)
-            for x, y in zip(actual[i * stride:(i + 1) * stride], patterns[code])):
-        raise RuntimeError(f"incorrect {label} device layout")
-    rate = 1e9 * len(codes) / median(durations)
-    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
-
-
 def measure_successor(budget: Budget, clocks: CDLL) -> None:
     """Compare list conversion and direct codes, which count as time outside the library, through the full CPU training."""
     from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
@@ -561,10 +499,6 @@ def main() -> None:
         continual_adaptation.measure_menu(budget, extension)
         continual_adaptation.measure_menu(budget, extension, independent=True)
         outcome_training.measure_outcomes(budget, extension, library_budget, clocks)
-        for composed in (False, True):
-            for encoded in (True, False):
-                for reuse in (False, True):
-                    measure_device_targets(composed, encoded, budget, extension, reuse=reuse)
 
 
 if __name__ == "__main__":

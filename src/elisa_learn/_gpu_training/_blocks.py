@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._population import GLEPopulation
-    from .._types import (BeforeStep, BlockOptimizer, BlockSettings, Boundary, DescentRule, Floats, Losses,
+    from .._types import (BeforeStep, BlockOptimizer, BlockSettings, Boundary, Floats, Losses,
                           MatrixPrecision, NetworkFrames, PlanSettings, PopulationFrames, StepBounds, TapePrecision, Trained,
                           Widths)
     from ._gpu import GPUTraining
@@ -215,12 +215,6 @@ class BlockLearner(Closed):
         """How many steps the trust region kept, and how many it took back."""
         report = self._gpu._report()
         return report.kept, report.refused
-
-    def train(self, frames: Floats, targets: Floats, batch: int, steps: int, integration: Sequence[float],
-              settings: PlanSettings, descent: DescentRule, *, supervised: int) -> Losses:
-        """Tape, reverse and step along every block in one submission, on targets that `supervised` tells how to read."""
-        plan = _plan(settings, _credit_phases(settings) | _STEP, False, supervised=supervised)
-        return self._gpu.run_blocks(frames, targets, batch, steps, integration, plan, descent)
 
 
 def _layer_shapes(owner: Trained) -> list[Widths]:

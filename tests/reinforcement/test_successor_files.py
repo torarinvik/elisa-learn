@@ -181,9 +181,28 @@ class SuccessorFileTests(unittest.TestCase):
     def test_a_gpu_refuses_the_settings_that_it_would_not_follow(self) -> None:
         _learned(adam=1, momentum=0.5, second_decay=0.75, epsilon=0.125).save(self.path)
         found = SuccessorPredictor.load(self.path, device=BLOCK_DEVICE)  # type: ignore[arg-type]
+        replay = found.keep_replay([[(0.1,), (0.2,)]] * 2, [(0, 1)] * 2, [[(0.3,), (0.1,)]] * 2)
         with self.assertRaisesRegex(ValueError, "only the CPU"):
-            found.train_blocks(SEEN, ACTIONS, AFTER, block=3, eta=0.01, start=True)
-        found.train_blocks(SEEN, ACTIONS, AFTER, block=3, eta=0.01, start=True, optimizer="sgd")
+            found.train_replay(replay, [(0, 1)], eta=0.01)
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_a_gpu_goes_on_by_the_settings_of_the_file(self) -> None:
+        device: Any = BLOCK_DEVICE
+        for optimizer, settings in (("adam", dict(adam=1, momentum=0.5, second_decay=0.75, epsilon=0.125)), ("sgd", dict(momentum=0.75))):
+            with self.subTest(optimizer=optimizer):
+                _learned(**settings).save(self.path)
+                kept = _kept(self.path)
+                here, there = SuccessorPredictor.load(self.path), SuccessorPredictor.load(self.path, device=device)
+                for start in (True, False, False, True):
+                    options: dict[str, Any] = dict(block=3, eta=0.05, optimizer=optimizer, start=start)
+                    self.assertAlmostEqual(there.train_blocks(SEEN, ACTIONS, AFTER, **options),
+                                           here.train_blocks(SEEN, ACTIONS, AFTER, **options), places=5)
+                for found, wanted in zip(there.encode(SEEN).tolist(), here.encode(SEEN).tolist()):
+                    for row, expected in zip(found, wanted):
+                        for value, other in zip(row, expected):
+                            self.assertAlmostEqual(value, other, places=5)
+                there.save(self.path)
+                self.assertEqual(_kept(self.path), kept)
 
     def test_the_library_says_what_python_says_of_a_model_of_its_own(self) -> None:
         design = _Design(batch=2, inputs=1, actions=2, features=1, seed=9)

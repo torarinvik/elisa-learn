@@ -174,25 +174,41 @@ class SuccessorInference(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SuccessorTraining(unittest.TestCase):
-    def test_reused_device_targets_replace_masks_and_keep_capacity(self) -> None:
+    def test_one_call_leaves_no_targets_for_the_next(self) -> None:
         for descriptors in (None, ((0.,), (1.,))):
             def predictor() -> SuccessorPredictor:
                 return SuccessorPredictor(1, 1, (2,), 2, 1, device=BLOCK_DEVICE, seed=12,
                                           action_descriptors=descriptors, **TIMING)
 
-            reused, fresh = predictor(), predictor()
-            storage = None
+            here, there = predictor().with_batch(1, device="cpu"), predictor()
             for actions in ([(0,), (1,), (0,)], [(None,), (0,)], [(1,), (None,), (1,)]):
-                frames = [(1.,)] * len(actions)
-                features = [(2.,)] * len(actions)
-                fresh.__dict__.pop("_replay_staging", None)
-                expected = fresh.train_blocks(frames, actions, features, block=2, eta=.01, start=True)
-                actual = reused.train_blocks(frames, actions, features, block=2, eta=.01, start=True)
-                self.assertEqual(actual, expected)
-                if storage is None:
-                    storage = reused._replay_staging
-                self.assertIs(reused._replay_staging, storage)
-            self.assertEqual(reused.network.state_dict(), fresh.network.state_dict())
+                history = [(1.,)] * len(actions), actions, [(2.,)] * len(actions)
+                self.assertAlmostEqual(there.train_blocks(*history, block=2, eta=.01, start=True),
+                                       here.train_blocks(*history, block=2, eta=.01, start=True), places=5)
+
+    def test_a_gpu_cuts_histories_into_updates_as_the_processor_does(self) -> None:
+        frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,), (0.4,)]
+        actions = [(None,), (0,), (None,), (1,), (0,), (1,)]
+        targets = [(0.0,), (0.3,), (0.0,), (-0.4,), (0.25,), (0.1,)]
+        for options in (dict(reset_each_block=True, passes=3), dict(passes=2), dict(passes=2, start=True)):
+            for optimizer in ("sgd", "adam"):
+                with self.subTest(optimizer=optimizer, **options):
+                    here, there = model("cpu"), model(BLOCK_DEVICE)
+                    given: dict[str, Any] = dict(block=2, eta=0.015, optimizer=optimizer, **options)
+                    for _ in range(2):
+                        self.assertAlmostEqual(there.train_blocks(frames, actions, targets, **given),
+                                               here.train_blocks(frames, actions, targets, **given), places=5)
+                    self.assertEqual(there.network._steps, here.network._steps)
+                    self.assertEqual(there.network._adam_steps, here.network._adam_steps)
+                    for learned, wanted in zip(there.network.state_dict()["layers"], here.network.state_dict()["layers"]):
+                        for name in ("weights", "bias"):
+                            for value, expected in zip(learned[name], wanted[name]):
+                                self.assertAlmostEqual(value, expected, places=5)
+        there, untaught = model(BLOCK_DEVICE), model(BLOCK_DEVICE)
+        with self.assertRaisesRegex(ValueError, "equally long"):
+            there.train_blocks(frames, actions, targets, block=4, eta=0.015, reset_each_block=True)
+        for layer, before in zip(there.network.state_dict()["layers"], untaught.network.state_dict()["layers"]):
+            self.assertEqual((layer["weights"], layer["bias"]), (before["weights"], before["bias"]))
 
     def test_device_encoded_actions_match_lists_and_reject_invalid_late_codes(self) -> None:
         for descriptors in (None, ((0.,), (1.,))):
