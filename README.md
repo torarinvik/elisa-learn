@@ -457,6 +457,13 @@ loops beyond those listed in `tests/python_loops.txt`, since recurring work
 belongs in Elisa, or when the C interface loses or changes what
 `tests/published_interface.txt` lists.
 
+When you move work from Python into Elisa, list every method that a caller
+could override and every attribute that a caller could set or write into.
+Honour each one, or refuse it with a message that says what to write
+instead (`src/elisa_learn/_callers.py`), and test it in
+`tests/test_callers.py`. No test finds an override that the library has
+begun to pass over.
+
 Run `make test` for the CPU suite. Build the GPU backend first, then set
 `ELISA_TEST_DEVICE` to `metal`, `cuda` or `rocm` on the test command to
 check GPU training and checkpoint moves. On CUDA, run `make ridge-cuda`
