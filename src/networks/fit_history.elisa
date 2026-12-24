@@ -13,7 +13,7 @@ struct HistoryPlan:
     # Whether held-out lessons are answered after every pass, and whether something scores the networks.
     validated: bool
     scored: bool
-    # Whether the network of the best pass is kept.
+    # Whether the network of the best pass is kept, as it has to be for a plan that is `restored`, and for no other.
     keeps_best: bool
 
 # Its memory goes with it, so it can be moved but not copied. A pass has a number for each network that learned in it.

@@ -244,7 +244,7 @@ static void tuners(const char *path) {
     static const uint8_t names[] = "slowfasthasty";
     static const uint64_t ends[3] = {4, 8, 13}, alike[3] = {4, 8, 12};
     ElisaLearnBanditRule rule = {.discount = 1, .cost_limit = INFINITY, .confidence = 1, .kind = OPTIMISTIC};
-    ElisaLearnDecision first, second;
+    ElisaLearnTunerDecision first, second;
     uint64_t tuner = 0, kept = 0;
     uint32_t option = 9, allowed = 2;
     double counts[3], means[3];

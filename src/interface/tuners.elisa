@@ -26,7 +26,7 @@ include "./owned_learners.elisa"
 include "./bandits.elisa"
 include "../exploration/tuner_checkpoint.elisa"
 
-struct ElisaLearnDecision layout(c):
+struct ElisaLearnTunerDecision layout(c):
     # What the report has to name.
     ticket: mutable u64
     option: mutable u32
@@ -65,7 +65,7 @@ module TunerInterface:
                 tuner: return OwnedLearners::keep[SettingsTuner](move tuner, handle)
                 error reason: refused(reason)
 
-        def decide(tuner: u64, context: view[f64], allowed: view[u32], decision: mutable ElisaLearnDecision&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def decide(tuner: u64, context: view[f64], allowed: view[u32], decision: mutable ElisaLearnTunerDecision&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if tuner == 0
             catch SettingsTuners::decide(tuner_at(tuner), context, allowed):
                 decided:
@@ -133,7 +133,7 @@ module TunerInterface:
 
 export fn elisa_learn_tuner_open(names: view[u8], ends: view[u64], features: u64, rule: ElisaLearnBanditRule&, seed: u64, handle: mutable view[u64]) -> i32 = TunerInterface::open
 export fn elisa_learn_tuner_over(names: view[u8], ends: view[u64], cells: view[f64], handle: mutable view[u64]) -> i32 = TunerInterface::over
-export fn elisa_learn_tuner_decide(tuner: u64, context: view[f64], allowed: view[u32], decision: mutable ElisaLearnDecision&) -> i32 = TunerInterface::decide
+export fn elisa_learn_tuner_decide(tuner: u64, context: view[f64], allowed: view[u32], decision: mutable ElisaLearnTunerDecision&) -> i32 = TunerInterface::decide
 export fn elisa_learn_tuner_report(tuner: u64, ticket: u64, score: f64, cost: f64) -> i32 = TunerInterface::report
 export fn elisa_learn_tuner_forget(tuner: u64, ticket: u64) -> i32 = TunerInterface::forget
 export fn elisa_learn_tuner_options(tuner: u64) -> u64 = TunerInterface::options

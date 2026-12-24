@@ -72,7 +72,7 @@ static int32_t fitted(Network *network, uint64_t handle, const char *path, uint3
     double rates[PASSES];
     ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8,
                                   .adam = 1};
-    ElisaLearnFitPlan plan = {.copies = 1, .hold = 1, .rested = 1, .shuffled = 1, .seed = 5};
+    ElisaLearnFitPlan plan = {.copies = 1, .hold = 1, .rested = 1, .restored = 1, .shuffled = 1, .seed = 5};
     ElisaLearnFitObserver observer = {.fit_path = (uint8_t *)path, .resumed = resumed, .hold = 1};
     for (int pass = 0; pass < PASSES; pass++) rates[pass] = 0.02;
     return elisa_learn_network_fit_observed(

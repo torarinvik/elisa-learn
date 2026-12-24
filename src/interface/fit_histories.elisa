@@ -21,7 +21,7 @@ struct ElisaLearnHistoryPlan layout(c):
     validated: u32
     # Nonzero where something scores the networks.
     scored: u32
-    # Nonzero where the network of the best pass is kept.
+    # Nonzero where the network of the best pass is kept, as it has to be for a plan that is `restored`, and for no other.
     keeps_best: u32
     reserved: u32
 
