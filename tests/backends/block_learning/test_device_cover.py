@@ -10,10 +10,9 @@ from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from backends import block_device
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, covers, curvature_place, damp
 from elisa_learn import GLEPopulation, MultilayerGLE
-from elisa_learn._gpu_training import _curvature
-from elisa_learn._gpu_training._curvature import Curvature
 
 if TYPE_CHECKING:
     import numpy
@@ -96,16 +95,13 @@ class DeviceOnlyCurvature(unittest.TestCase):
     def test_refused_device_inversion_without_numpy(self) -> None:
         with mock.patch.dict("sys.modules", {"numpy": None}):
             population, _ = refused_population()
-            solver = population._block_learner._preconditioner
-            self.assertEqual(solver.covers(population._gpu), [LAST_COVER, 0.0])
+            self.assertEqual(covers(population._gpu), [LAST_COVER, 0.0])
 
     def test_training_and_cover_readback_without_host_matrices(self) -> None:
         with mock.patch.dict("sys.modules", {"numpy": None}):
             model = trained(SEQUENCE_WIDTHS)
-            solver = model._block_learner._preconditioner
-            self.assertEqual(solver.covers(model._gpu), [0.0])
-            solver.refresh(model._gpu)
-            self.assertGreater(solver.curvatures[0].left[0][0, 0], 0.0)
+            self.assertEqual(covers(model._gpu), [0.0])
+            self.assertGreater(model._block_learner.curvature.left[0][0, 0], 0.0)
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
@@ -129,7 +125,7 @@ class DeviceCover(unittest.TestCase):
         factors = numpy.concatenate([matrix.ravel() for matrix in matrices]).astype(numpy.float32)
         model._gpu.write_curvature(factors, 0)
         self.assertTrue(model._gpu.invert_curvature(0, TINY_DAMPING, 1.0, 0))
-        self.assertEqual(model._block_learner._preconditioner.covers(model._gpu), [FIRST_COVER * GROWTH])
+        self.assertEqual(covers(model._gpu), [FIRST_COVER * GROWTH])
         inverses, first = numpy.empty_like(factors), 0
         model._gpu.read_curvature(inverses, len(factors))
         written = [matrix.astype(numpy.float32).astype(numpy.float64) for matrix in matrices]
@@ -154,7 +150,7 @@ class DeviceCover(unittest.TestCase):
         for factors in (near_rank_one, identities, identities, identities):
             model._gpu.write_curvature(factors, 0)
             self.assertTrue(model._gpu.invert_curvature(0, TINY_DAMPING, 1.0, 0))
-            found.extend(model._block_learner._preconditioner.covers(model._gpu))
+            found.extend(covers(model._gpu))
         self.assertEqual(found, [FIRST_COVER * GROWTH, FIRST_COVER * GROWTH, FIRST_COVER, 0.0])
 
     def test_factors_every_cover_leaves_refused_are_left_to_the_host(self) -> None:
@@ -162,46 +158,40 @@ class DeviceCover(unittest.TestCase):
         them with the last cover it tried."""
         model = trained(SEQUENCE_WIDTHS)
         self.assertFalse(model._gpu.invert_curvature(0, -1.0, 1.0, 0))
-        self.assertEqual(model._block_learner._preconditioner.covers(model._gpu), [LAST_COVER])
+        self.assertEqual(covers(model._gpu), [LAST_COVER])
 
     def test_a_call_over_sequences_takes_anew_only_the_networks_still_refused(self) -> None:
         """The first network of a population is damped below zero, so the device refuses its factors at every cover
         and the host inverts them; the second's it takes at once, and leaves them so while it retries the first's."""
         population, _ = refused_population()
-        self.assertEqual(population._block_learner._preconditioner.covers(population._gpu), [LAST_COVER, 0.0])
+        self.assertEqual(covers(population._gpu), [LAST_COVER, 0.0])
 
     def test_a_call_over_sequences_starts_each_network_at_the_cover_its_last_inversion_needed(self) -> None:
         """Once its damping is positive again, the first network's inversions start at the last cover, where its
         last one ended, and each that succeeds at once starts the next a cover lower: after the two or three that a
         call of two sequences takes, it ends one or two covers under the last. The second network's stay uncovered."""
         population, sequences = refused_population()
-        population._block_learner.curvatures[0].damping = 1.0
+        damp(population._gpu, 0, 1.0)
         population.train_sequences(*sequences, eta=[1.0, .5], optimizer="gauss_newton", probe_every=1, **INTEGRATION)
-        covers = population._block_learner._preconditioner.covers(population._gpu)
-        self.assertIn(covers[0], (FIRST_COVER * GROWTH ** 2, FIRST_COVER * GROWTH))
-        self.assertEqual(covers[1], 0.0)
+        first, second = covers(population._gpu)
+        self.assertIn(first, (FIRST_COVER * GROWTH ** 2, FIRST_COVER * GROWTH))
+        self.assertEqual(second, 0.0)
 
 
 def refused_population() -> tuple[GLEPopulation, tuple[list[list[Any]], list[list[Any]]]]:
-    """A population of NETWORKS networks after one call over SEQUENCES sequences each, the first network damped below
+    """A population of NETWORKS networks after a call over SEQUENCES sequences each with the first network damped below
     zero, so that no cover saves its factors; and the sequences, as inputs and targets."""
-    made, created = Curvature.__init__, []
-
-    def first_below_zero(curvature: Curvature, *arguments: Any, **keywords: Any) -> None:
-        made(curvature, *arguments, **keywords)
-        if not created:
-            curvature.damping = -1.0
-        created.append(curvature)
     members = [MultilayerGLE.from_widths(BATCH, SEQUENCE_WIDTHS, seed=seed) for seed in range(NETWORKS)]
     population = GLEPopulation(members, device=BLOCK_DEVICE)
     inputs = [[inputs_of(SEQUENCE_WIDTHS, SEQUENCE_STEPS, sequence + network) for sequence in range(SEQUENCES)]
               for network in range(NETWORKS)]
     targets = [[targets_of(SEQUENCE_WIDTHS, SEQUENCE_STEPS, sequence + network) for sequence in range(SEQUENCES)]
                for network in range(NETWORKS)]
-    with mock.patch.object(Curvature, "__init__", first_below_zero):
-        population.train_sequences(inputs, targets, eta=[1.0, .5], optimizer="gauss_newton", probe_every=1,
-                                   **INTEGRATION)
-    if not isinstance(population._block_learner._preconditioner, _curvature.DevicePreconditioner):
+    options: dict[str, Any] = dict(eta=[1.0, .5], optimizer="gauss_newton", probe_every=1, damping=1.0, **INTEGRATION)
+    population.train_sequences(inputs, targets, **options)
+    damp(population._gpu, 0, -1.0)
+    population.train_sequences(inputs, targets, **options)
+    if curvature_place(population) != block_device.ON_DEVICE:
         raise AssertionError(f"the {BLOCK_DEVICE} device left the Gauss-Newton products to the host")
     return population, (inputs, targets)
 
@@ -210,7 +200,7 @@ def trained(widths: tuple[int, ...]) -> MultilayerGLE:
     """A network of `widths` after one block of Gauss-Newton learning, its matrices on the device."""
     model = MultilayerGLE.from_widths(BATCH, widths, seed=0, device=BLOCK_DEVICE)
     model.train_blocks(inputs_of(widths), targets_of(widths), block=STEPS, boundary="zero", **NEWTON, **INTEGRATION)
-    if not isinstance(model._block_learner._preconditioner, _curvature.DevicePreconditioner):
+    if curvature_place(model) != block_device.ON_DEVICE:
         raise AssertionError(f"the {BLOCK_DEVICE} device left the Gauss-Newton products to the host")
     return model
 

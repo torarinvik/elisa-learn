@@ -7,11 +7,9 @@ import importlib.util
 from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, DEVICE_FLOOR, NOT_BUILT, PROCESSOR_FLOOR
 from elisa_learn import MultilayerGLE
-from elisa_learn._gpu_training import _blocks
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -69,10 +67,11 @@ class EmpiricalFisher(unittest.TestCase):
         the host folds them or the device does."""
         gradients = layer_gradients()
         for on_device in (False, True):
-            with self.subTest(on_device=on_device), mock.patch.object(_blocks, "_DEVICE_STEP", on_device):
+            with self.subTest(on_device=on_device):
                 model = network()
                 model.reset_state()
-                model.train_blocks(INPUTS, TARGETS, block=STEPS, probe_every=1, **FISHER, **INTEGRATION)
+                model.train_blocks(INPUTS, TARGETS, block=STEPS, probe_every=1,
+                                   damping_floor=DEVICE_FLOOR if on_device else PROCESSOR_FLOOR, **FISHER, **INTEGRATION)
                 curvature = model._block_learner.curvature
                 for layer, gradient in enumerate(gradients):
                     self.assert_proportional(curvature.left[layer], gradient @ gradient.T, f"layer {layer}, left")

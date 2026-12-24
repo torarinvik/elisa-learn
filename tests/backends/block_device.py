@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from array import array
 from typing import TYPE_CHECKING
 import sys
 
@@ -12,7 +13,8 @@ import elisa_learn
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from elisa_learn import MultilayerGLE
+    from elisa_learn import GLEPopulation, MultilayerGLE
+    from elisa_learn._gpu_training._gpu import GPUTraining
 
 _PACKAGE = Path(elisa_learn.__file__).parent
 _TESTED = os.environ.get("ELISA_TEST_DEVICE", "cpu")
@@ -36,3 +38,43 @@ def held_afterwards(model: MultilayerGLE, train: Callable[[MultilayerGLE], objec
         train(one)
     assert model._gpu is not None and fresh._gpu is not None
     return model._gpu.held_bytes, fresh._gpu.held_bytes
+
+
+# The damping floors under which the device takes a curvature's products and just does not, and who then keeps the factors.
+DEVICE_FLOOR, PROCESSOR_FLOOR = 1e-3, 1e-3 * (1 - 1e-6)
+ON_DEVICE, ON_PROCESSOR = 1, 2
+# The most diagonal blocks of a factor, NewtonBlocks::MOST, and what a layer's solver reports take, NewtonStatuses::A_LAYER.
+_REPORTS_A_LAYER = 4 * 16
+
+
+def curvature_place(model: MultilayerGLE | GLEPopulation) -> int:
+    """Who keeps the factors: `ON_DEVICE`, `ON_PROCESSOR`, or zero for nobody yet."""
+    assert model._gpu is not None
+    return model._gpu._report().curvature
+
+
+def damp(gpu: GPUTraining, network: int, damping: float) -> None:
+    """Give a network a damping that no rule would, and have its factors inverted anew."""
+    counts, dampings = gpu.progress()
+    counts[5], dampings[network] = 0, damping
+    gpu.go_on(counts, dampings)
+
+
+def factor_count(gpu: GPUTraining) -> int:
+    """How many values the factors of one network take."""
+    widths = gpu.shape[1]
+    return sum(outputs ** 2 + (inputs + 1) ** 2 for inputs, outputs in zip(widths, widths[1:]))
+
+
+def covers(gpu: GPUTraining) -> list[float]:
+    """The share of itself by which every diagonal value of a damped factor of n rows was raised, times n, when the device
+    last inverted each network's factors: zero where the solver took them as they were, and the last share tried where the
+    processor inverted them. It lies just before the solver's reports."""
+    widths, found = gpu.shape[1], []
+    layers = list(zip(widths, widths[1:]))
+    stride = 2 * factor_count(gpu) + 1 + sum(2 * (inputs + 1) * outputs + 2 + _REPORTS_A_LAYER for inputs, outputs in layers)
+    for network in range(gpu.networks):
+        cover = array("f", [0.0])
+        gpu.read_curvature(cover, (network + 1) * stride - _REPORTS_A_LAYER * len(layers) - 1)
+        found.append(cover[0])
+    return found

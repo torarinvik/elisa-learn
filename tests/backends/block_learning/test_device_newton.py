@@ -6,19 +6,17 @@ import importlib.util
 from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from backends.block_device import (BLOCK_DEVICE, BLOCKS_BUILT, DEVICE_FLOOR, NOT_BUILT, PROCESSOR_FLOOR, covers, curvature_place)
+from backends import block_device
 from elisa_learn import GLEPopulation, MultilayerGLE
-from elisa_learn._gpu_training import _blocks, _curvature
-from elisa_learn._gpu_training._gpu import GPUTraining
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-    from ctypes import CDLL
 
     import numpy
 
+    from elisa_learn import BlockPause
     from elisa_learn._gpu_training._curvature import Curvature
     from elisa_learn._types import Checkpoint, Dynamics
 
@@ -40,8 +38,10 @@ HALVED_FROM = {"cuda": 256, "rocm": 1024, "metal": 512}.get(BLOCK_DEVICE, 256)
 HALVED_WIDTHS = (2, HALVED_FROM + 4, HALVED_FROM + 4, HALVED_FROM + 4, 3)
 INTEGRATION: Dynamics = {"dt": .1, "tau_m": .4, "tau_r": .3}
 NEWTON: dict[str, Any] = dict(optimizer="gauss_newton", eta=1.0, probe_every=2, boundary="zero")
-# The damping floor train_blocks takes unless told otherwise.
-DAMPING_FLOOR = .01
+# The cover of the last attempt after which the processor inverts what the device refused, NewtonCover::RETRIES growths on.
+LAST_COVER = 2.0 ** -21 * 8.0 ** 3
+# The move that copies every network's gradient for a step, as `NewtonLayout::Action` numbers it.
+HOLD = 0
 # A half-precision operand keeps eleven significant bits, and a step's two products read four narrowed operands, so
 # one step's moves agree with the host's double-precision ones to a few parts in a thousand of the largest move. The
 # check allows one part in a hundred; a misplaced operand or scale would miss by far more.
@@ -75,21 +75,6 @@ COVERED_RELATIVE = 1e-2
 ILL_CONDITIONED_LEAST = 2.0 ** -24
 
 
-class LibraryWithoutStep:
-    """A backend library that says its device cannot run the Gauss-Newton step, as Metal's does on a device that
-    cannot build the step's kernels; every other entry point is the library's own."""
-
-    def __init__(self, library: CDLL) -> None:
-        self._library = library
-
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - any of the library's functions
-        return getattr(self._library, name)
-
-    @staticmethod
-    def elisa_gpu_keeps_curvature(handle: int) -> int:
-        return 0
-
-
 def inputs_of(network: int = 0, widths: tuple[int, ...] = WIDTHS) -> list[list[list[float]]]:
     return [[[sin(.7 * step + sample + feature + network) for feature in range(widths[0])] for sample in range(BATCH)]
             for step in range(STEPS)]
@@ -120,26 +105,21 @@ def diagonal_blocks(rows: int, block: int) -> list[tuple[int, int]]:
     return [(part * each, rows if part == count - 1 else (part + 1) * each) for part in range(count)]
 
 
-# A pause has Python take the blocks one device call at a time, where these tests can watch the calls.
-WATCHED: dict[str, Any] = dict(before_step=lambda pause: None)
-
-
 def trained(on_device: bool, block: int, widths: tuple[int, ...] = WIDTHS, calls: int = 3,
             **options: object) -> tuple[list[float], list[float], Curvature | None]:
     """A network's losses, parameters and curvature after `calls` calls on the same sequence, its Gauss-Newton
-    products taken on the device or by the host. Fails unless the device took them where `on_device` and the damping
-    floor allow it and the host took them otherwise, so that no comparison here can pass on two runs of the host's
-    products, as it would on a backend that kept no curvature."""
-    with mock.patch.object(_blocks, "_DEVICE_STEP", on_device):
-        model, losses = MultilayerGLE.from_widths(BATCH, widths, seed=0, device=BLOCK_DEVICE), []
-        for _ in range(calls):
-            model.reset_state()
-            losses.append(model.train_blocks(inputs_of(), targets_of(), block=block, **{**NEWTON, **options},
-                                             **INTEGRATION))
-    kept = isinstance(model._block_learner._preconditioner, _curvature.DevicePreconditioner)
-    allowed = on_device and options.get("damping_floor", DAMPING_FLOOR) >= _curvature.DEVICE_DAMPING_FLOOR
-    if kept != allowed:
-        raise AssertionError(f"the {BLOCK_DEVICE} device {'took' if kept else 'left'} the Gauss-Newton products")
+    products taken on the device or by the host, which a damping floor one part in a million lower leaves them to. Fails
+    unless each took them, so that no comparison here can pass on two runs of the host's products, as it would on a
+    backend that kept no curvature, and unless the device inverted its factors itself."""
+    model, losses = MultilayerGLE.from_widths(BATCH, widths, seed=0, device=BLOCK_DEVICE), []
+    options = {**NEWTON, "damping_floor": DEVICE_FLOOR if on_device else PROCESSOR_FLOOR, **options}
+    for _ in range(calls):
+        model.reset_state()
+        losses.append(model.train_blocks(inputs_of(), targets_of(), block=block, **options, **INTEGRATION))
+    if curvature_place(model) != (block_device.ON_DEVICE if on_device else block_device.ON_PROCESSOR):
+        raise AssertionError(f"the {BLOCK_DEVICE} device {'left' if on_device else 'took'} the Gauss-Newton products")
+    if on_device and max(covers(model._gpu)) >= LAST_COVER:
+        raise AssertionError("the device left an inversion to the processor")
     return losses, parameters(model.state_dict()), model._block_learner.curvature
 
 
@@ -207,19 +187,21 @@ class DeviceNewton(unittest.TestCase):
         and anew at the next half-precision move after a write, which must leave every step as it was too."""
         import numpy
         options: dict[str, Any]
-        options, written, newton = dict(damping=1.0, matrix_precision="half", calls=1), [], GPUTraining.newton
+        written: list[int]
+        options, written = dict(damping=1.0, matrix_precision="half", calls=1), []
 
-        def narrowed_anew(training: GPUTraining, move: int, *arguments: Any) -> None:
-            if move == _curvature._HALF_STEP:
+        def narrowed_anew(pause: BlockPause) -> None:
+            # The device has no matrices before the first step.
+            if pause.block == 0 or pause.kind != "gradient":
+                return
+            with pause._access as gpu:
                 value = numpy.empty(1, dtype=numpy.float32)
-                training.read_curvature(value, 0)
-                training.write_curvature(value, 0)
-                written.append(move)
-            return newton(training, move, *arguments)
+                gpu.read_curvature(value, 0)
+                gpu.write_curvature(value, 0)
+                written.append(pause.block)
 
-        with mock.patch.object(GPUTraining, "newton", narrowed_anew):
-            losses, weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, **options, **WATCHED)
-        self.assertEqual(len(written), 4)
+        losses, weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, before_step=narrowed_anew, **options)
+        self.assertEqual(written, [1, 2, 3])
         expected_losses, expected_weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, **options)
         self.assert_close(losses, expected_losses, 6, "losses")
         self.assert_close(weights, expected_weights, 6, "parameters")
@@ -249,15 +231,7 @@ class DeviceNewton(unittest.TestCase):
     def test_the_solver_inverts_layers_that_share_their_sizes_as_the_host_does(self) -> None:
         """A damping of one keeps the wide factors well conditioned in single precision, so the device's inverses
         give the host's step to rounding; every inversion has to be the device's own, none left to the host."""
-        inversions, invert = [], GPUTraining.invert_curvature
-
-        def recorded(training: GPUTraining, *arguments: Any) -> bool:
-            inversions.append(invert(training, *arguments))
-            return inversions[-1]
-
-        with mock.patch.object(GPUTraining, "invert_curvature", recorded):
-            losses, weights, curvature = trained(True, STEPS, SOLVED_WIDTHS, damping=1.0, **WATCHED)
-        self.assertTrue(inversions and all(inversions), msg=f"the device's inversions returned {inversions}")
+        losses, weights, curvature = trained(True, STEPS, SOLVED_WIDTHS, damping=1.0)
         expected_losses, expected_weights, expected = trained(False, STEPS, SOLVED_WIDTHS, damping=1.0)
         self.assert_close(losses, expected_losses, 5, "losses")
         self.assert_close(weights, expected_weights, 4, "parameters")
@@ -270,15 +244,7 @@ class DeviceNewton(unittest.TestCase):
         rounding: the first call steps with the inverses it took, and the second from where that step left the
         parameters. Losses and parameters are held to WIDE_RELATIVE of the largest, and the kept factors to
         WIDE_FACTORS_RELATIVE, since single precision's rounding grows with the width."""
-        inversions, invert = [], GPUTraining.invert_curvature
-
-        def recorded(training: GPUTraining, *arguments: Any) -> bool:
-            inversions.append(invert(training, *arguments))
-            return inversions[-1]
-
-        with mock.patch.object(GPUTraining, "invert_curvature", recorded):
-            losses, weights, curvature = trained(True, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0, **WATCHED)
-        self.assertTrue(inversions and all(inversions), msg=f"the device's inversions returned {inversions}")
+        losses, weights, curvature = trained(True, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0)
         expected_losses, expected_weights, expected = trained(False, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0)
         self.assert_relatively_close(losses, expected_losses, "losses", WIDE_RELATIVE)
         self.assert_relatively_close(weights, expected_weights, "parameters", WIDE_RELATIVE)
@@ -290,33 +256,16 @@ class DeviceNewton(unittest.TestCase):
         and wide ones in two blocks or in sixteen, the most, the matrix library's to fold and the solver's to invert,
         each with a longer last block where the rows do not divide evenly; every inversion has to be the device's
         own, and the factors keep zeroes outside their blocks as the host's do."""
-        inversions, invert = [], GPUTraining.invert_curvature
-
-        def recorded(training: GPUTraining, *arguments: Any) -> bool:
-            inversions.append(invert(training, *arguments))
-            return inversions[-1]
-
         for widths, block in ((WIDTHS, 2), (SOLVED_WIDTHS, 100), (SOLVED_WIDTHS, 8)):
             with self.subTest(widths=widths, block=block):
-                inversions.clear()
                 options: dict[str, Any] = dict(damping=1.0, curvature_block=block)
-                with mock.patch.object(GPUTraining, "invert_curvature", recorded):
-                    losses, weights, curvature = trained(True, STEPS, widths, **options, **WATCHED)
-                self.assertTrue(inversions and all(inversions), msg=f"the device's inversions returned {inversions}")
+                losses, weights, curvature = trained(True, STEPS, widths, **options)
                 expected_losses, expected_weights, expected = trained(False, STEPS, widths, **options)
                 self.assert_close(losses, expected_losses, 5, "losses")
                 self.assert_close(weights, expected_weights, 4, "parameters")
                 for kept, known in zip(factors_of(curvature), factors_of(expected)):
                     self.assertLess(float(abs(kept - known).max()), 1e-4 * float(abs(known).max()))
                     self.assertEqual(int((known == 0).sum()), int((kept == 0).sum()))
-
-    def test_the_host_inverts_what_the_device_refuses(self) -> None:
-        with mock.patch.object(GPUTraining, "invert_curvature", return_value=False) as refused:
-            losses, weights, _ = trained(True, STEPS, **WATCHED)
-        self.assertTrue(refused.called)
-        expected_losses, expected_weights, _ = trained(False, STEPS)
-        self.assert_close(losses, expected_losses, 5, "losses")
-        self.assert_close(weights, expected_weights, 4, "parameters")
 
     def test_the_device_inverts_anew_with_raised_diagonals_the_factors_it_refused(self) -> None:
         """A factor of ones is singular, so the first decomposition meets a zero pivot and refuses the network's
@@ -441,7 +390,7 @@ class DeviceNewton(unittest.TestCase):
         model.train_blocks(inputs_of(), targets_of(), block=STEPS, **NEWTON, **INTEGRATION)
         gradient, start = numpy.asarray(model._gpu.gradient()), 0
         model.train(inputs_of(), targets_of(), eta=.01, **INTEGRATION)
-        model._gpu.newton(_curvature._HOLD)
+        model._gpu.newton(HOLD)
         shapes = list(zip(WIDTHS[1:], WIDTHS[:-1]))
         first = 2 * sum(outputs * outputs + (inputs + 1) * (inputs + 1) for outputs, inputs in shapes)
         for outputs, inputs in shapes:
@@ -475,26 +424,6 @@ class DeviceNewton(unittest.TestCase):
         self.assertGreater(first_order, 0)
         self.assertGreaterEqual(newton - first_order, 2 * 140 * 140 * 4)
 
-    @unittest.skipUnless(BLOCK_DEVICE == "metal", "only Metal says whether its device runs the step's kernels")
-    def test_a_device_that_cannot_run_the_step_leaves_it_to_the_host(self) -> None:
-        """Where Metal cannot run the Gauss-Newton kernels its trainers keep no curvature, and the host takes the
-        step, as it does under a damping floor too small for the device."""
-        model, losses = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE), []
-        self.assertTrue(model._gpu.keeps_curvature)
-        model._gpu._library = LibraryWithoutStep(model._gpu._library)
-        self.assertFalse(model._gpu.keeps_curvature)
-        for _ in range(3):
-            model.reset_state()
-            losses.append(model.train_blocks(inputs_of(), targets_of(), block=STEPS, **NEWTON, **INTEGRATION))
-        self.assertNotIsInstance(model._block_learner._preconditioner, _curvature.DevicePreconditioner)
-        expected_losses, expected_weights, _ = trained(False, STEPS)
-        self.assert_close(losses, expected_losses, 5, "losses")
-        self.assert_close(parameters(model.state_dict()), expected_weights, 4, "parameters")
-
-    def test_a_damping_floor_too_small_for_the_device_leaves_the_products_to_the_host(self) -> None:
-        results = [trained(on_device, STEPS, damping_floor=0.0, damping=.01)[:2] for on_device in (True, False)]
-        self.assertEqual(results[0], results[1])
-
     def test_each_network_of_a_population_steps_as_it_would_alone(self) -> None:
         """Narrow layers, whose products the kernels take; a wide one, whose products the matrix library takes a
         layer and a network at a time; and layers the solver inverts, a network at a time: every move and inversion
@@ -515,7 +444,7 @@ class DeviceNewton(unittest.TestCase):
             separate = [model.train_blocks(inputs_of(n, widths), targets_of(n, widths), block=STEPS, **options)
                         for n, model in enumerate(alone)]
             self.assert_close(together, separate, 5, "losses")
-        self.assertIsInstance(population._block_learner._preconditioner, _curvature.DevicePreconditioner)
+        self.assertEqual(curvature_place(population), block_device.ON_DEVICE)
         for checkpoint, model in zip(population.state_dicts(), alone):
             self.assert_close(parameters(checkpoint), parameters(model.state_dict()), 4, "parameters")
 

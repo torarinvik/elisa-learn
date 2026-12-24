@@ -110,9 +110,8 @@ class PopulationBlocks(unittest.TestCase):
         for checkpoint, model in zip(population.state_dicts(), alone):
             for one, other in zip(parameters(checkpoint), parameters(model.state_dict())):
                 self.assertAlmostEqual(one, other, places=5)
-        learners = [model._block_learner for model in alone]
-        self.assertEqual(population._block_learner.accepted, sum(learner.accepted for learner in learners))
-        self.assertEqual(population._block_learner.rejected, sum(learner.rejected for learner in learners))
+        judged = [model._block_learner.judged for model in alone]
+        self.assertEqual(population._block_learner.judged, tuple(map(sum, zip(*judged))))
 
 if __name__ == "__main__":
     unittest.main()

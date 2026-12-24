@@ -103,6 +103,23 @@ class BlockLearning(unittest.TestCase):
         self.assertGreater(max(abs(one - other) for one, other in zip(*results)), 1e-5)
         self.assertTrue(all(value == value for value in results[1]))
 
+    def test_blocks_go_on_as_they_would_have_without_a_question_between_them(self) -> None:
+        """predict and evaluate leave the trajectory, the boundary and the curvature as they are."""
+        def trained(asks: bool, from_rest: bool = False) -> tuple[list[float], list[float]]:
+            model, losses = network(), []
+            for _ in range(3):
+                losses.append(model.train_blocks(INPUTS, TARGETS, block=4, eta=1.0, optimizer="gauss_newton", trust=True,
+                                                 boundary="calibrated", **INTEGRATION))
+                if asks:
+                    before = model.state_dict()
+                    model.predict(INPUTS, from_rest=from_rest, **INTEGRATION)
+                    model.evaluate(INPUTS, TARGETS, from_rest=from_rest, repeat=2, **INTEGRATION)
+                    self.assertEqual(model.state_dict(), before)
+            return losses, [value for *_, value in parameters(model)]
+        plain = trained(False)
+        self.assertEqual(trained(True), plain)
+        self.assertEqual(trained(True, from_rest=True), plain)
+
     def test_whitening_changes_the_step_and_leaves_it_finite(self) -> None:
         results = []
         whitening: dict[str, Any]
@@ -153,7 +170,7 @@ class BlockLearning(unittest.TestCase):
             model.train_blocks(INPUTS, TARGETS, block=4, eta=1.0, optimizer="gauss_newton", probe_every=3,
                                **INTEGRATION)
         blocks = 3 * -(-STEPS // 4)
-        self.assertEqual(model._block_learner._probes, -(-blocks // 3))
+        self.assertEqual(model._block_learner.curvature.probes, -(-blocks // 3))
 
     def test_the_wavefronts_give_the_bits_of_the_passes_a_layer_at_a_time(self) -> None:
         """The zero boundary takes both wavefronts, the calibrated one the reverse's, and a Gauss-Newton probe the
