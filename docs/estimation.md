@@ -238,6 +238,30 @@ estimators by themselves, each to a file of its own. In Elisa and in C a file is
 [`situation_filter.elisa`](../src/estimation/situation_filter.elisa) follows step by step, and
 [`keeping.elisa`](../tests/estimation/keeping.elisa) is a complete program.
 
+### Beliefs with memory of their own in Elisa
+
+[`owned_beliefs.elisa`](../src/estimation/filters/owned_beliefs.elisa) makes each of these as a
+value that holds its own memory, and `OwnedValues` lends, saves and loads it. A track makes room
+for further steps by itself:
+
+```elisa
+include "src/estimation/filters/owned_beliefs.elisa"
+
+owned: mutable Owned[StateTrack] = try OwnedBeliefs::track(start)
+try OwnedBeliefs::predict(&owned, motion, control[:], action[:])
+score = try StateTracks::correct(OwnedValues::lent[StateTrack](&owned), seen[:], noise[:], readings[:], expected[:])
+try OwnedValues::save[StateTrack](&owned, "track")
+again = try OwnedValues::load[StateTrack]("track")
+```
+
+`OwnedBeliefs::situation` and `trust` make the values for `Situations` and `Trust`, whose
+`belief` pools what the estimators believe. `OwnedBeliefs::cloud` makes what `ParticleFilter` is
+in Python. `GuessClouds::predict` and `correct` perform the effect `GuessModel` for each guess: its
+handler moves the guess on, with draws from the cloud's own generator, and answers the log
+likelihood of what was seen. The file of such a cloud holds its settings and its generator too,
+so a loaded cloud draws what the saved one would have drawn. Python and `BeliefCheckpoints::load_cloud`
+do not read it. [`owned_beliefs.elisa`](../tests/estimation/owned_beliefs.elisa) is a complete program.
+
 ## Find out how far to trust a number
 
 ```python

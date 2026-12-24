@@ -1,0 +1,149 @@
+"""
+Beliefs about what cannot be seen that hold their own memory: a state that moves in nearly
+straight lines, which of a few situations one is in, a cloud of guesses, and how far each of
+several estimators is trusted. They are made, lent, kept in a file and loaded. A track makes
+room for further steps by itself.
+"""
+include "../../handles/owned_values.elisa"
+include "../belief_checkpoints.elisa"
+include "../trust.elisa"
+include "./guess_clouds.elisa"
+
+# How far each of several estimators is trusted, as shares of one.
+struct EstimatorTrust:
+    shares: mutable view[f64]
+
+impl LiesInArrays for StateTrack:
+    def over(arrays: LentArrays) -> StateTrack can[Abort.Panic]:
+        StateTrack{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try BeliefCheckpoints::track_cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BeliefCheckpoints::load_track(StateTrack{cells: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BeliefCheckpoints::save_track(self, path)
+
+impl LiesInArrays for SituationBelief:
+    def over(arrays: LentArrays) -> SituationBelief can[Abort.Panic]:
+        SituationBelief{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try BeliefCheckpoints::situation_cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BeliefCheckpoints::load_situation(SituationBelief{cells: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BeliefCheckpoints::save_situation(self, path)
+
+impl LiesInArrays for EstimatorTrust:
+    def over(arrays: LentArrays) -> EstimatorTrust can[Abort.Panic]:
+        EstimatorTrust{shares: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try BeliefCheckpoints::trust_cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BeliefCheckpoints::load_trust(arrays.doubles, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BeliefCheckpoints::save_trust(self.shares, path)
+
+# A cloud's file holds its settings and its random numbers too, unlike that of `BeliefCheckpoints::save_cloud`.
+impl LiesInArrays for GuessCloud:
+    def over(arrays: LentArrays) -> GuessCloud can[Abort.Panic]:
+        GuessCloud{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try DoubleFiles::count(OwnedBeliefs::cloud_magic(), path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try DoubleFiles::load(arrays.doubles, OwnedBeliefs::cloud_magic(), path)
+        raise CheckpointError.Format if not GuessClouds::usable(GuessCloud{cells: arrays.doubles})
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        raise CheckpointError.Format if not GuessClouds::usable(self)
+        try DoubleFiles::save(self.cells, OwnedBeliefs::cloud_magic(), path)
+
+module OwnedBeliefs:
+    public:
+        def cloud_magic() -> sview:
+            "ELGUESS1"
+
+        # A state believed to be at START, with room for the first moves.
+        def track(start: Kalman::Gaussian) -> Owned[StateTrack] error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[StateTrack] =
+                needed = StateTracks::length(start.mean.len.u64(), FirstRoom)
+                raise TrackError.Shape if needed == 0
+                OwnedValues::empty[StateTrack](ArraySizes{doubles: needed.usize()})
+            _ = |owned|
+                try StateTracks::begin(OwnedValues::lent[StateTrack](&owned), FirstRoom, start)
+            move owned
+
+        # One of as many situations as PRIOR has shares, which add up to one.
+        def situation(prior: view[f64]) -> Owned[SituationBelief] error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            raise SituationError.Shape if prior.len == 0
+            owned: mutable Owned[SituationBelief] = OwnedValues::empty[SituationBelief](ArraySizes{doubles: Situations::length(prior.len)})
+            _ = |owned|
+                try Situations::begin(OwnedValues::lent[SituationBelief](&owned), prior)
+            move owned
+
+        # The same trust in so many estimators.
+        def trust(estimators: usize) -> Owned[EstimatorTrust] error[TrustError] can[Abort.Panic, Memory.Allocate]:
+            raise TrustError.Setting if estimators == 0
+            owned: mutable Owned[EstimatorTrust] = OwnedValues::empty[EstimatorTrust](ArraySizes{doubles: estimators})
+            owned.doubles[:] <- [1.0 / estimators.f64() for _ in 0..<estimators]
+            move owned
+
+        # NUMBER guesses, one after another in GUESSES.
+        def cloud(guesses: view[f64], number: usize, renew: f64, seed: u64) -> Owned[GuessCloud] error[GuessError] can[Abort.Panic, Memory.Allocate]:
+            raise GuessError.Shape if number == 0 or guesses.len == 0 or guesses.len % number != 0
+            owned: mutable Owned[GuessCloud] = OwnedValues::empty[GuessCloud](ArraySizes{doubles: GuessClouds::length(number, guesses.len / number)})
+            _ = |owned|
+                try GuessClouds::begin(OwnedValues::lent[GuessCloud](&owned), guesses, number, renew, seed)
+            move owned
+
+        # Make sure that a track has room for so many MORE steps. It gets twice the room where it has too little.
+        def make_room(owned: mutable Owned[StateTrack]&, more: u64) -> void error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            return if room_with(OwnedValues::lent[StateTrack](owned), more) == 0
+            larger: mutable Owned[StateTrack] = try enlarged(OwnedValues::lent[StateTrack](owned), room_with(OwnedValues::lent[StateTrack](owned), more))
+            _ =
+                outgrown: Owned[StateTrack] = move owned[0]
+                destroy outgrown
+            owned[0] <- move larger
+
+        # `StateTracks::predict`, for a track that makes room for the step.
+        def predict(owned: mutable Owned[StateTrack]&, motion: TrackMove, control: view[f64], action: view[f64]) -> void error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            try make_room(owned, 1)
+            try StateTracks::predict(OwnedValues::lent[StateTrack](owned), motion, control, action)
+
+        # `StateTracks::follow`, for a state whose mean the caller has moved.
+        def follow(owned: mutable Owned[StateTrack]&, mean: view[f64], motion: TrackMove) -> void error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            try make_room(owned, 1)
+            try StateTracks::follow(OwnedValues::lent[StateTrack](owned), mean, motion)
+
+        # `StateTracks::filter`, for a whole sequence of readings.
+        def filter(owned: mutable Owned[StateTrack]&, motion: TrackMove, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> void error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            try make_room(owned, scores.len.u64())
+            try StateTracks::filter(OwnedValues::lent[StateTrack](owned), motion, control, seen, reading_noise, actions, readings, scores)
+
+    private:
+        const FirstRoom: u64 = 16
+
+        # The room that a track needs for so many more steps, or 0 where it has enough.
+        def room_with(track: StateTrack, more: u64) -> u64 can[Abort.Panic]:
+            wanted, present = (StateTracks::taken(track).u64() + more, StateTracks::room(track).u64())
+            0 if wanted <= present else max(max(2 * present, wanted), FirstRoom)
+
+        # A copy of a track with more room.
+        def enlarged(track: StateTrack, room: u64) -> Owned[StateTrack] error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            larger: mutable Owned[StateTrack] =
+                needed = StateTracks::length(StateTracks::belief(track).mean.len.u64(), room)
+                raise TrackError.Full if needed == 0
+                OwnedValues::empty[StateTrack](ArraySizes{doubles: needed.usize()})
+            _ = |larger|
+                try StateTracks::enlarge(track, OwnedValues::lent[StateTrack](&larger), room)
+            move larger

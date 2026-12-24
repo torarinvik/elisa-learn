@@ -3,6 +3,7 @@ Several estimators of one hidden thing, each trusted by how well it has expected
 what came. The estimators are the caller's, of any kinds.
 """
 include "./beliefs.elisa"
+include "./pooling.elisa"
 
 # Performed for each estimator in turn, whom PLACE names.
 effect Candidates:
@@ -10,6 +11,11 @@ effect Candidates:
     def moved(place: usize) -> void
     # Let the estimator take in what was seen, and answer its log likelihood.
     def expected(place: usize) -> f64
+
+# Performed for each estimator in turn, to ask what it believes.
+effect CandidateBeliefs:
+    # Write the estimator's mean of each number of the state and its variance, or NaN where it knows none.
+    def believed(place: usize, mean: mutable view[f64], variance: mutable view[f64]) -> void
 
 error TrustError:
     # There are no estimators, or the chance is outside [0, 1).
@@ -38,5 +44,15 @@ module Trust:
             evidence: mutable darray[f64] = [Candidates.expected(place) for place in 0..<trust.len]
             score = Beliefs::combine_evidence(trust, evidence[:])
             raise TrustError.Impossible if score != score
-            trust[0:evidence.len] <- evidence
+            trust[:] <- evidence[:]
             score
+
+        # What all of them believe together: the average of their means by trust, and a variance that grows where they differ.
+        def belief(trust: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> void error[TrustError] can[CandidateBeliefs, Abort.Panic, Memory.Allocate]:
+            requires mean.len > 0 and variance.len == mean.len
+            raise TrustError.Setting if trust.len == 0
+            means: mutable darray[f64] = [0.0 for _ in 0..<trust.len * mean.len]
+            variances: mutable darray[f64] = [0.0 for _ in means]
+            for place in 0..<trust.len |means, variances, size: usize = mean.len|:
+                CandidateBeliefs.believed(place, means[place * size:(place + 1) * size], variances[place * size:(place + 1) * size])
+            raise TrustError.Setting if not Pooling::pool(means[:], variances[:], trust, mean, variance)

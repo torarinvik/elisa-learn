@@ -50,9 +50,6 @@ module StateTracks:
         def size(track: StateTrack) -> usize can[Abort.Panic]:
             track.cells[TrackCell::Size].usize()
 
-        def room(track: StateTrack) -> usize can[Abort.Panic]:
-            track.cells[TrackCell::Room].usize()
-
         def square(numbers: usize) -> usize:
             numbers * numbers
 
@@ -120,6 +117,10 @@ module StateTracks:
             copy
 
     public:
+        # How many steps there is room for, those taken among them.
+        def room(track: StateTrack) -> usize can[Abort.Panic]:
+            track.cells[TrackCell::Room].usize()
+
         # How many cells a track of so many numbers has with room for so many steps, or nought where there is no such track.
         def length(numbers: u64, room: u64) -> u64:
             return 0 if numbers == 0 or numbers > MostNumbers or room > MostSteps
