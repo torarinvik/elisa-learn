@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from ctypes import byref, c_double, c_size_t, c_uint64
-from operator import index
+from operator import attrgetter, index
 from random import Random
 from typing import TYPE_CHECKING, Any, Final, SupportsIndex, overload
 
@@ -19,7 +19,7 @@ from ..networks._mixture_learner import MixtureCalls, Rule, Step
 from ..networks import DenseNetwork
 from ..networks._resident import described, finished, moments_of
 from ..plasticity import resized
-from ._arrays import BindingRevision, MixtureArrays, listed, move_in
+from ._arrays import MixtureArrays, listed, move_in
 from ._routes import PackedRouteResult, PackedTrainingRoutes, joined, pack
 from .._live import as_view
 
@@ -41,6 +41,7 @@ _NESTED = 6
 # The steps of an answer and a lesson, which the library takes together where it can.
 _CALLED: Final = ("rows", "backward", "reward", "step")
 _NONE: Final = lend(array("f"))
+_REVISION: Final = attrgetter("_revision")
 
 
 def _taught(expert: MultilayerGLE | ExpertNetwork, options: RowOptions) -> RowTrainer | ExpertNetwork:
@@ -174,27 +175,24 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
                                         max(self._arrays.room[0] if state is not None else 1, router.batch), state))
         if begin is not None:
             finished(quick("mixture_begin")(*self._mixture, *begin))
-        self._watch()
+        self._seat()
         for network, native, clock in self._seats:
             move_in(network, native, clock)
         self._seen = _latest_change[0]
 
-    def _watch(self) -> None:
-        """Note which network is where, and let each one say when it changes."""
+    def _seat(self) -> None:
+        """Note which network is where."""
         router, natives = self._natives
         steps = memoryview(self._arrays.state)[_FIXED + _STEPS * len(self.experts):]
-        self._changes = BindingRevision()
         self._seats = [(self.router.network, router, memoryview(router._counts)[3:4])]
-        self.router.network._watch_expert_bindings(self._changes)
         for place, (expert, native) in enumerate(zip(self.experts, natives)):
             if isinstance(expert, RowTrainer) and native is not None:
                 self._seats.append((expert.network, native, steps[place:place + 1]))
-                expert.network._watch_expert_bindings(self._changes)
 
     def _take_changes(self) -> None:
         """Take in the networks whose layers have got other buffers or settings."""
         for network, native, clock in self._seats:
-            if any(layer._revision > self._seen for layer in network._layers):
+            if max(map(_REVISION, network._layers)) > self._seen:
                 now = described(network, native.batch, moments_of([network], native._counts[4]))._counts
                 if now[:2] != array("Q", native._counts[:2]) or now[4:] != array("Q", native._counts[4:]):
                     self._check_settled()
@@ -206,7 +204,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
 
     def _ready(self, rows: int = 1, keep: int = 1) -> tuple[Any, ...]:
         """The list of mixtures for the library, which knows of every change by now and has room for so many rows."""
-        if self._changes.mark > self._seen:
+        if self._seen < _latest_change[1]:
             self._take_changes()
         room = self._arrays.room
         if rows > room[0] or keep > room[1]:
@@ -307,7 +305,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         self.router = self.router.on(resized(self.router.network, -1, members))
         self._natives = router, natives
         self._keep_arrays(arrays)
-        self._watch()
+        self._seat()
         for network, native, clock in self._seats:
             move_in(network, native, clock, filled=True)
         self._seen = _latest_change[0]

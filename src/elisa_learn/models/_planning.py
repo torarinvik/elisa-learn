@@ -308,8 +308,8 @@ def copy_of(kind: str, place: int | None, size: int) -> array[Any]:
 
 def _world(model: WorldModel) -> _World:
     """Where a model's arrays lie, and how it integrates."""
-    model._resident.lent()
-    rule, native = model._rule, model._resident.native
+    rule, home = model._rule, model._resident.home
+    home.lent()
     arrays = (addressof(c_char.from_buffer(values)) if part else len(values)
-              for values in (native._counts, native._cells, model._memory) for part in (True, False))
+              for values in (home.counts, home._cells, model._memory) for part in (True, False))
     return _World(*arrays, rule.dt, rule.tau_m, rule.tau_r, rule.threads)

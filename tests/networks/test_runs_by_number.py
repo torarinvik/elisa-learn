@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import unittest
 from array import array
 from typing import Any
@@ -91,7 +92,60 @@ class RunsByNumber(unittest.TestCase):
             alone.train(FRAMES, SIGNALS, **TIMING, eta=0.1)
         self.assertEqual(held, first.layers[0].weights)
         self.assertEqual(state(first), state(alone))
-        self.assertEqual((first._steps, second._steps), (3, 6))
+        self.assertEqual((first._steps, second._steps), (9, 9))
+
+    def test_networks_of_the_same_layers_are_one_that_goes_on(self) -> None:
+        adam: dict[str, Any] = {**TIMING, "eta": 0.1, "optimizer": "adam"}
+        first = network()
+        alone = first.copy()
+        first.train(FRAMES, SIGNALS, **adam)
+        second = MultilayerGLE(list(first.layers))
+        second.train(FRAMES, SIGNALS, **adam)
+        # A part that a layer gains moves the network, and it moves for both.
+        second.set_plasticity(0, 0.5)
+        first.train(FRAMES, SIGNALS, **adam)
+        self.assertIs(first._owned, second._owned)
+        second.fit(FRAMES, SIGNALS, epochs=2, **adam)
+        first.reset_state()
+        first.train(FRAMES, SIGNALS, **adam)
+        alone.train(FRAMES * 2, SIGNALS * 2, **adam)
+        alone.set_plasticity(0, 0.5)
+        alone.train(FRAMES, SIGNALS, **adam)
+        alone.fit(FRAMES, SIGNALS, epochs=2, **adam)
+        alone.reset_state()
+        alone.train(FRAMES, SIGNALS, **adam)
+        self.assertEqual(second.state_dict(), alone.state_dict())
+        self.assertEqual(first.state_dict(), alone.state_dict())
+
+    def test_a_network_lasts_as_long_as_anybody_who_has_its_layers(self) -> None:
+        first = network()
+        first.train(FRAMES, SIGNALS, **TIMING, eta=0.1)
+        second, alone = MultilayerGLE(first.layers), first.copy()
+        del first
+        gc.collect()
+        for model in (second, alone):
+            model.train(FRAMES, SIGNALS, **TIMING, eta=0.1)
+        self.assertEqual(second.state_dict(), alone.state_dict())
+        # Whoever takes other layers leaves the ones it had to the others.
+        third = MultilayerGLE(second.layers)
+        second.load_state_dict(network().state_dict())
+        self.assertEqual(third.state_dict(), alone.state_dict())
+        third.train(FRAMES, SIGNALS, **TIMING, eta=0.1)
+        self.assertEqual(second.state_dict(), network().state_dict())
+
+    def test_layers_that_another_holder_replaces_during_a_fit_stay_with_the_first(self) -> None:
+        first = network()
+        second = MultilayerGLE(first.layers)
+        seen: list[Any] = []
+
+        def between(epoch: int, _loss: float) -> None:
+            if epoch == 0:
+                seen.append(second.state_dict()["layers"])
+                first.load_state_dict(network().state_dict())
+        first.fit(FRAMES, SIGNALS, epochs=3, callback=between, **TIMING, eta=0.1)
+        self.assertEqual(second.state_dict()["layers"], seen[0])
+        second.train(FRAMES, SIGNALS, **TIMING, eta=0.1)
+        self.assertNotEqual(second.layers[0].weights, first.layers[0].weights)
 
 
 if __name__ == "__main__":

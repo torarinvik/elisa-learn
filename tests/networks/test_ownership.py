@@ -12,7 +12,7 @@ from typing import Any
 import unittest
 from weakref import ref
 
-from elisa_learn import GLEPopulation, MultilayerGLE
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 
 BEFORE = Path(__file__).with_name("before_ownership")
 TIMING = {"dt": 0.1, "tau_m": 1.0, "tau_r": 1.0}
@@ -111,6 +111,13 @@ class OwnershipTests(unittest.TestCase):
         self.assertIs(together.layers[0].weights, first.layers[0].weights)
         learn(first, momentum=0.9)
 
+    def test_a_layer_of_the_callers_own_kind_is_refused(self) -> None:
+        class OwnLayer(DenseGLE):
+            pass
+
+        with self.assertRaisesRegex(TypeError, "none of a subclass"):
+            MultilayerGLE([OwnLayer.initialized(1, 3, 2)])
+
     def test_layers_of_a_network_that_is_gone_can_make_another(self) -> None:
         layers = network().layers
         gc.collect()
@@ -153,7 +160,7 @@ class OwnershipTests(unittest.TestCase):
     def test_a_fit_learns_where_the_network_lies(self) -> None:
         model = network()
         learn(model, momentum=0.9)
-        view, owned = model.layers[0].weights, model._owned
+        view, room = model.layers[0].weights, model._owned._room.number
         seen: list[list[float]] = []
         saved = model.state_dict()
 
@@ -170,7 +177,8 @@ class OwnershipTests(unittest.TestCase):
         expected = list(reference.fit(*frames, epochs=2, **settings))
         self.assertEqual(losses, expected * 2)
         self.assertNotEqual(seen[0], seen[1])
-        self.assertIs(model._owned, owned)
+        # The fit stays in the memory where it began.
+        self.assertEqual(model._owned._room.number, room)
         self.assertEqual(model.state_dict()["layers"], reference.state_dict()["layers"])
 
     def test_a_fit_learns_with_the_activation_that_a_layer_was_given(self) -> None:

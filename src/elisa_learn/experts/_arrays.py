@@ -21,15 +21,6 @@ if TYPE_CHECKING:
 _LEARNED: Final = ("weights", "bias", "backward_weights", "aligned_weights", "plasticity", "velocity", "second_moment")
 
 
-class BindingRevision:
-    """The latest change to any network of a mixture, which the networks note here."""
-
-    __slots__ = ("mark", "__weakref__")
-
-    def __init__(self) -> None:
-        self.mark = 0
-
-
 class LentNetwork(Structure):
     """`ElisaLearnLentNetwork`."""
 

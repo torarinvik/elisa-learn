@@ -56,5 +56,4 @@ class WorldFile:
     def give(self, model: WorldModel) -> None:
         """Let a model that was made with these settings go on where the saved one was."""
         take_over(model.network, self.counts, self.cells, type(model).__name__)
-        model._resident._move_in()
         model._memory[:] = self.memory

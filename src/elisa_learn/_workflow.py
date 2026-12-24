@@ -231,11 +231,12 @@ class NetworkWorkflow:
         restored = type(self).from_state_dict(checkpoint, device=self.device)
         if _shape(restored) != _shape(self):
             raise ValueError("the checkpoint's layers differ from this network's in size or activation")
+        steps, adam_steps = restored._steps, restored._adam_steps
         if self._gpu is None:
             self._replace_cpu_layers(restored)
         else:
             self._layers, self._gpu = restored._layers, restored._gpu
-        self._steps, self._adam_steps = restored._steps, restored._adam_steps
+        self._steps, self._adam_steps = steps, adam_steps
 
     def set_eta_scale(self, layer: SupportsIndex, scale: float) -> None:
         """Multiply layer `layer`'s learning rate and weight decay by `scale` from now on; 0 freezes it."""

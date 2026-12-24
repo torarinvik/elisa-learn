@@ -28,14 +28,14 @@
 1 4 src/elisa_learn/_handles.py
 4 43 src/elisa_learn/_held_out_score.py
 1 16 src/elisa_learn/_initialization.py
-17 113 src/elisa_learn/_layers.py
+14 98 src/elisa_learn/_layers.py
 2 6 src/elisa_learn/_library_binding.py
 1 2 src/elisa_learn/_library_calls.py
 1 11 src/elisa_learn/_library_files.py
 2 8 src/elisa_learn/_listener.py
 10 24 src/elisa_learn/_metrics.py
-25 163 src/elisa_learn/_network.py
-21 54 src/elisa_learn/_owned.py
+19 130 src/elisa_learn/_network.py
+21 53 src/elisa_learn/_owned.py
 5 53 src/elisa_learn/_planning/__init__.py
 12 77 src/elisa_learn/_planning/_contingent.py
 2 12 src/elisa_learn/_planning/_paths.py
@@ -64,7 +64,7 @@
 5 15 src/elisa_learn/estimation/_uncertainty.py
 3 18 src/elisa_learn/experts/_arrays.py
 1 12 src/elisa_learn/experts/_growth.py
-21 131 src/elisa_learn/experts/_network.py
+20 128 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
 9 63 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
@@ -84,8 +84,8 @@
 6 15 src/elisa_learn/networks/_dense_team.py
 2 33 src/elisa_learn/networks/_learner_fit.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
-36 161 src/elisa_learn/networks/_native_fit.py
-5 30 src/elisa_learn/networks/_resident.py
+33 159 src/elisa_learn/networks/_native_fit.py
+3 15 src/elisa_learn/networks/_resident.py
 1 12 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py
 6 26 src/elisa_learn/plasticity/_adapters.py

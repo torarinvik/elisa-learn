@@ -81,6 +81,39 @@ class LiveWeightsTests(unittest.TestCase):
         self.assertFalse(left == list(left))
         self.assertEqual((left[::2], left[-3:]), (left[:][::2], left[:][-3:]))
 
+    def test_the_mixture_answers_with_what_its_networks_were_given(self) -> None:
+        rows = array("f", [0.5, -0.25, 1.0] * ROWS)
+        other = MultilayerGLE.from_widths(2, (3, 4, 2), seed=11)
+
+        def load(network: MultilayerGLE) -> None:
+            network.load_state_dict(other.state_dict())
+
+        def through_another_holder(network: MultilayerGLE) -> None:
+            for mine, its in zip(MultilayerGLE(network.layers).layers, other.layers):
+                mine.weights, mine.bias = its.weights, its.bias
+
+        def activate(network: MultilayerGLE) -> None:
+            network.layers[0].activation = "relu"
+
+        for change in (load, through_another_holder, activate):
+            with self.subTest(change.__name__):
+                experts = team()
+                learn(experts)
+                kept = [expert.network.state_dict() for expert in experts.experts], experts.router.network.state_dict()
+                network = experts.experts[1].network
+                # A change elsewhere comes last, and hides nothing.
+                change(network)
+                other.set_eta_scale(0, 0.5)
+                answers = list(experts.rows(rows))
+                fresh = ExpertNetwork([MultilayerGLE.from_state_dict(state) for state in kept[0]],
+                                      MultilayerGLE.from_state_dict(kept[1]), keep=2)
+                self.assertNotEqual(answers, list(fresh.rows(rows)))
+                change(fresh.experts[1].network)
+                self.assertEqual(answers, list(fresh.rows(rows)))
+                learn(experts)
+                self.assertNotEqual(list(experts.rows(rows)), answers)
+
+
 
 if __name__ == "__main__":
     unittest.main()

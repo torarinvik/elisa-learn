@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
-from operator import index, is_not
+from operator import index
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex, Union, overload
-from weakref import ref
 
 from ._callers import Uncopied
 from ._arguments import (_ZERO, _alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32,
@@ -16,7 +15,7 @@ from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
 from ._network_rule import network_rule
-from ._owned import ADAM_STEPS, MOMENTS, STEPS, OwnedNetwork, at_home
+from ._owned import ADAM_STEPS, MOMENTS, STEPS, OwnedNetwork, at_home, belong_together
 from ._layers import (DenseGLE, _STATE_FIELDS, _cpu_backend, _host_parts, _latest_change,
                       _layer_checkpoint, _model_options, _record, _sequence_buffer, _templates)
 from ._workflow import NetworkWorkflow
@@ -24,7 +23,6 @@ from ._workflow import NetworkWorkflow
 if TYPE_CHECKING:
     from .networks._dense_network import Rule
     from collections.abc import Callable, Iterable
-    from weakref import ReferenceType
 
     from typing_extensions import Self, Unpack
 
@@ -32,7 +30,6 @@ if TYPE_CHECKING:
     from ._types import (AdamCount, AlignmentChoice, AlignmentRule, Checkpoint, DescentChoice, DescentRule, Device,
                          DeviceMetrics, Floats, Integration, LayerModel, LayerRecord, NetworkFrames, Optimizer,
                          RunResult, RunSettings, StateBuffers, TrainingSettings)
-    from .experts._arrays import BindingRevision
 
     # The record of every layer, and what sets the layers apart from plain ones once that has been asked for.
     Bindings = tuple[list[LayerRecord], list[LayerModel]]
@@ -57,14 +54,9 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
 
     _own_copy = "its copy()"
 
-    __slots__ = ("_expert_binding_watchers",)
-
     _bound: _CpuBinding | None = None
-    # The library's network that holds the layers. A network on a GPU has none, nor one that shares another's layers.
+    # The library's network that holds the layers, which all networks of the same layers have together. One on a GPU has none.
     _owned: OwnedNetwork | None = None
-    # Where a mixture that the network belongs to counts its Adam steps.
-    _adam_clock: memoryview[Any] | None = None
-    _expert_binding_watchers: tuple[ReferenceType[BindingRevision], ...]
 
     def __init__(self, layers: Iterable[DenseGLE], *, device: Device = "cpu") -> None:
         self._layers = tuple(layers)
@@ -108,6 +100,16 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             home.counts[STEPS] = value
 
     @property
+    def _adam_clock(self) -> memoryview[Any] | None:
+        """Where a mixture that the network belongs to counts its Adam steps."""
+        return None if self._owned is None else self._owned.clock
+
+    @_adam_clock.setter
+    def _adam_clock(self, clock: memoryview[Any] | None) -> None:
+        assert self._owned is not None  # a network on the CPU has one
+        self._owned.clock = clock
+
+    @property
     def _adam_steps(self) -> int:
         clock, home = self._adam_clock, self._home
         if clock is not None:
@@ -126,27 +128,30 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
     def _take_in(self, *, own: bool = False, moments: int = 0) -> None:
         """Move the layers into a network of the library, with at least so many moments.
 
-        own=True asks whose they are: a layer belongs to one network, unless two are made of exactly the same layers.
+        Layers that make up such a network already stay in it, and it goes on for everybody who has them. own=True
+        refuses layers that belong to another network: each belongs to one.
         """
-        if own:
-            homes = {id(home): home for layer in self._layers if (home := layer._home_network()) not in (None, self)}
-            if homes:
-                (home, *others) = homes.values()
-                if others or len(home._layers) != len(self._layers) or any(map(is_not, home._layers, self._layers)):
-                    raise ValueError("a layer belongs to one network: copy the layers of another one first, with copy.deepcopy(layer)")
-                return
-        self._owned = OwnedNetwork(self, self._layers, (self._steps, self._adam_steps), moments)
+        home = belong_together(self._layers) if own or self._owned is None else self._owned
+        if home is None or not home.consists_of(self._layers):
+            clock, self._owned = self._adam_clock, OwnedNetwork(self._layers, (self._steps, self._adam_steps), moments)
+            self._adam_clock = clock
+            return
+        self._layers, self._owned = home._layers, home
+        if home.holds(home._layers):
+            home.remember(moments)
+        else:
+            home.renew(moments)
 
     def _duplicate(self) -> Self | None:
         """A copy that the library makes of its own memory, or None where the layers lie elsewhere."""
         owned = self._owned
-        if owned is None or type(self) is not MultilayerGLE or not owned.holds():
+        if owned is None or type(self) is not MultilayerGLE or not owned.holds(self._layers):
             return None
         self._validated_state()
         network = type(self).__new__(type(self))
         network._layers = tuple(layer._sharing() for layer in self._layers)
         network._device, network._gpu = self._device, None
-        network._owned = owned.duplicate(network)
+        network._owned = owned.duplicate(network._layers)
         network._steps, network._adam_steps = self._steps, self._adam_steps
         network._block_learner = BlockLearner(network)
         return network
@@ -453,8 +458,8 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
                          "that are not negative")
 
     def _lives_elsewhere(self) -> bool:
-        """Whether the layers lie in the memory of a mixture, or of another network that is made of the same ones."""
-        return self._adam_clock is not None or self._layers[0]._home_network() not in (None, self)
+        """Whether what the layers learn lies in the memory of a mixture."""
+        return self._adam_clock is not None
 
     def _run_where_it_lies(self, frames: Floats, heard: Floats, trajectory: array[float], recorded: int, supervised: bool,
                            batch: int, steps: int, settled: tuple[Integration, AlignmentRule, DescentRule, float],
@@ -484,52 +489,23 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             self._adam_steps = _adam_steps_after(self._layers[0], self._adam_steps, steps, descent[2])
         return loss
 
-    def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401 - what the attribute takes
-        if name == "_layers" and getattr(self, "_expert_binding_watchers", None) is not None:
-            for layer in self._layers:
-                layer._unwatch_network_bindings(self)
-            object.__setattr__(self, name, value)
-            for layer in value:
-                layer._watch_network_bindings(self)
-            # Incoming layers may predate the current team binding.
-            value[0]._bindings_changed()
-        else:
-            object.__setattr__(self, name, value)
-
-    def _watch_expert_bindings(self, revision: BindingRevision) -> None:
-        watchers = getattr(self, "_expert_binding_watchers", None)
-        target = ref(revision)
-        if watchers is None:
-            self._expert_binding_watchers = (target,)
-            for layer in self._layers:
-                layer._watch_network_bindings(self)
-            return
-        watchers = tuple(live for live in watchers if live() is not None)
-        self._expert_binding_watchers = watchers if target in watchers else (*watchers, target)
-
-    def _publish_expert_binding_change(self, change: int) -> None:
-        for watcher in self._expert_binding_watchers:
-            revision = watcher()
-            if revision is not None:
-                revision.mark = change
-
     def _replace_cpu_layers(self, other: MultilayerGLE) -> None:
         # Both caches own the previous layers. Only the incoming constructor
         # checks can be reused, subject to the usual revision and size checks.
-        watched = getattr(self, "_expert_binding_watchers", None) is not None
-        self._layers = other._layers
-        # The other network goes, and leaves its memory and its layers to this one.
+        self._layers, clock = other._layers, self._adam_clock
+        # The other network goes, and leaves its memory and its layers to this one, which stays in its mixture.
         self._owned = other._owned
         if self._owned is not None:
-            self._owned.move_to(self)
+            self._owned.clock = clock
         self._bound = None
-        if not watched:
-            self._layers[0]._bindings_changed()
+        # The layers may be older than what a mixture has last seen of this network.
+        self._layers[0]._bindings_changed()
 
     def _take_over(self, other: MultilayerGLE) -> None:
         """Become the CPU network `other`, whose layers may have other widths."""
+        steps, adam_steps = other._steps, other._adam_steps
         self._replace_cpu_layers(other)
-        self._steps, self._adam_steps = other._steps, other._adam_steps
+        self._steps, self._adam_steps = steps, adam_steps
         self._block_learner = BlockLearner(self)
 
     def _start_moments(self, names: tuple[str, ...]) -> None:
@@ -541,7 +517,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
                 return
             wanted = len(names)
             self._validated_state()
-            if self._owned is not None and self._owned.holds():
+            if self._owned is not None and self._owned.holds(self._layers):
                 self._owned.remember(wanted)
             else:
                 self._take_in(moments=wanted)

@@ -8,7 +8,6 @@ from itertools import count
 from operator import attrgetter, index
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, SupportsIndex, overload
-from weakref import ref
 
 from ._callers import Uncopied
 from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
@@ -18,11 +17,11 @@ from ._live import LiveValues, as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
-    from weakref import ReferenceType
 
     from typing_extensions import Self, Unpack
 
     from ._network import MultilayerGLE
+    from ._owned import OwnedNetwork
     from ._types import (Activation, Dynamics, Floats, LayerModel, LayerParts, LayerRecord,
                          LayerState, Matrix, ModelOptions, NetworkFrames, StateBuffers)
 
@@ -56,8 +55,9 @@ def _shuffle_words(magnitude: int) -> array[int]:
     return words
 
 
-# Every change to any layer's settings or buffers takes the next number, and _latest_change holds the last one taken.
-_CHANGES, _latest_change = count(1), [0]
+# Every change to any layer's settings or buffers takes the next number. _latest_change holds the last one taken, and after it
+# the last one of a layer that lives in a mixture.
+_CHANGES, _latest_change = count(1), [0, 0]
 
 
 class DenseGLE(Uncopied, InitializedLayer):
@@ -117,9 +117,8 @@ class DenseGLE(Uncopied, InitializedLayer):
     time_state: Floats | None
     time_moments: Floats | None
     _revision: int
-    _binding_owners: tuple[ReferenceType[MultilayerGLE], ...]
 
-    __slots__ = ("_revision", "_binding_owners")
+    __slots__ = ("_revision",)
 
     def __init__(self, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, weights: Matrix, *,
                  bias: Iterable[float] | None = None, activation: Activation = "linear",
@@ -205,8 +204,8 @@ class DenseGLE(Uncopied, InitializedLayer):
         views = self.__dict__.get("_packed_views")
         return isinstance(value, LiveValues) and views is not None and views.get(name) is value
 
-    def _home_network(self) -> MultilayerGLE | None:
-        """The network that the layer belongs to, if it is still there."""
+    def _home_network(self) -> OwnedNetwork | None:
+        """The library's network that the layer belongs to, if it is still there."""
         home = self.__dict__.get("_home")
         return None if home is None else home()
 
@@ -237,24 +236,13 @@ class DenseGLE(Uncopied, InitializedLayer):
         state.update((name, array("f", view)) for name, view in state.pop("_packed_views", {}).items())
         return state, self._slot_values()
 
-    def _watch_network_bindings(self, network: MultilayerGLE) -> None:
-        owner = ref(network)
-        owners = tuple(active for active in getattr(self, "_binding_owners", ()) if active() is not None)
-        object.__setattr__(self, "_binding_owners", owners if owner in owners else (*owners, owner))
-
-    def _unwatch_network_bindings(self, network: MultilayerGLE) -> None:
-        owners = tuple(active for active in getattr(self, "_binding_owners", ())
-                       if (owner := active()) is not None and owner is not network)
-        object.__setattr__(self, "_binding_owners", owners)
-
     def _bindings_changed(self) -> None:
         change = next(_CHANGES)
         object.__setattr__(self, "_revision", change)
-        for owner in getattr(self, "_binding_owners", ()):
-            network = owner()
-            if network is not None:
-                network._publish_expert_binding_change(change)
         _latest_change[0] = change
+        home = self._home_network()
+        if home is not None and home.clock is not None:
+            _latest_change[1] = change
 
     def __repr__(self) -> str:
         return (f"DenseGLE(batch={self.batch}, inputs={self.inputs}, outputs={self.outputs}, "

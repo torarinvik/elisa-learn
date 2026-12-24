@@ -33,10 +33,6 @@ def network() -> MultilayerGLE:
     return MultilayerGLE.from_widths(BATCH, WIDTHS, seed=5)
 
 
-class OwnLayer(DenseGLE):
-    """A layer the library does not know."""
-
-
 class NativeFitTest(unittest.TestCase):
     inputs, targets = frames(1, WIDTHS[0]), frames(2, WIDTHS[-1])
     held = frames(3, WIDTHS[0]), frames(4, WIDTHS[-1])
@@ -114,10 +110,6 @@ class NativeFitTest(unittest.TestCase):
                     self.assertEqual((calls, none), (1, 0))
                     self.assertEqual((list(native), native.validation), (list(python), python.validation))
                     self.assertEqual(ours.state_dict(), theirs.state_dict())
-
-    def test_python_takes_what_the_library_lacks(self) -> None:
-        history, calls = self.fits(MultilayerGLE([OwnLayer.initialized(BATCH, 3, 2)]), self.inputs, self.targets)
-        self.assertEqual((len(history), calls), (12, 0))
 
     def test_wide_rows_sum_in_any_order_as_in_python(self) -> None:
         widths, steps, learned = (150, 96, 70, 2), 10, []
