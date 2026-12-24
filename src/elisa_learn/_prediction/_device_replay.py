@@ -15,8 +15,8 @@ from .._handles import done
 from .._library_binding import flag
 from .._library_calls import lend, quick, sizing, whole
 from ..networks._block_learner import _device
-from ._device_training import _CANCELLED, _DIVERGED, _NO_SUCH, _NONFINITE, _SHAPE, _UNOBSERVED, _Plan, rule_there, way_there
-from ._indexed_training import _executed_actions
+from ._device_training import _CANCELLED, _DIVERGED, _NO_SUCH, _NONFINITE, _SHAPE, _UNOBSERVED, rule_there, way_there
+from ._indexed_training import Plan, _executed_actions
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -114,7 +114,7 @@ def keep_replay(predictor: SuccessorPredictor, observations: Examples, actions: 
         raise ValueError("observations and events must hold the same examples and steps")
     codes: Any = actions  # which codes are now
     offsets, allowed = event_schema or (array("Q"), array("I"))
-    plan = _Plan(features=width, actions=predictor._actions, block=steps)
+    plan = Plan(features=width, actions=predictor._actions, block=steps)
     number = array("Q", (0,))
     with gpu._lock:
         status = quick("device_replay_keep")(whole(_device(network.device)), byref(plan), *lend(frames), *lend(codes), *lend(features),

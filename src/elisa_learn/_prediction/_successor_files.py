@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import Structure, byref, c_double, c_uint32, c_uint64
+from ctypes import Structure, byref, c_uint64
 from typing import TYPE_CHECKING, Any
 
 from .._handles import Handle, done
@@ -11,7 +11,7 @@ from .._library_calls import fields, lend, quick, sizing
 from .._library_files import rows_and_hidden
 from .._library_files import take_over as take_network
 from .._owned import ADAM_STEPS, at_home
-from ._learning_rules import LearningRule, LearningRules
+from ._learning_rules import LearningRule, LearningRules, SuccessorRule
 
 if TYPE_CHECKING:
     from .._types import FilePath, Optimizer
@@ -28,13 +28,6 @@ class _Design(Structure):
     _fields_ = fields(c_uint64, "batch", "inputs", "actions", "features", "seed")
 
 
-class _Rule(Structure):
-    """`ElisaLearnSuccessorRule`."""
-
-    _fields_ = [*fields(c_double, "dt", "tau_m", "tau_r", "eta", "momentum", "second_decay", "epsilon"),
-                *fields(c_uint32, "adam", "threads")]
-
-
 def save(predictor: SuccessorPredictor, path: FilePath, optimizer: Optimizer | None) -> None:
     """Keep a predictor in a file, with the optimizer that it goes on learning by."""
     network = predictor._network if predictor._network.device == "cpu" else predictor._network.copy(device="cpu")
@@ -42,7 +35,7 @@ def save(predictor: SuccessorPredictor, path: FilePath, optimizer: Optimizer | N
     home, timing = at_home(network, learning.moments), predictor._timing
     home.scaled()
     design = _Design(actions=predictor._actions, features=predictor._feature_width)
-    rule = _Rule(**timing, adam=learning.optimizer == "adam", momentum=learning.momentum, second_decay=learning.second_decay,
+    rule = SuccessorRule(**timing, adam=learning.optimizer == "adam", momentum=learning.momentum, second_decay=learning.second_decay,
                  epsilon=learning.epsilon)
     described = array("f", (value for row in predictor.action_descriptors or () for value in row))
     Handle(_KIND, byref(design), byref(rule), *lend(described), *lend(home.counts), *lend(home._cells), how="over").save(path)
@@ -52,7 +45,7 @@ def loaded(path: FilePath) -> tuple[Handle, dict[str, Any], LearningRule]:
     """The model in a file, what a predictor like it is made with, and how it learns."""
     model = Handle.load(_KIND, path)
     described = array("f", bytes(4 * sizing(f"{_KIND}_described")(model.number)))
-    design, rule = _Design(), _Rule()
+    design, rule = _Design(), SuccessorRule()
     status = quick(f"{_KIND}_describe")(model.number, byref(design), byref(rule), *lend(described))
     if status == _SETTING:
         raise ValueError("the file's predictor learns by Nesterov's momentum, which only Elisa programs have for predictors")

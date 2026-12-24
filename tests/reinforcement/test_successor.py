@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_learn import ActorCritic, SuccessorPredictor
+from elisa_learn import ActorCritic, BlockPause, SuccessorPredictor
 from elisa_learn._gpu_training import _blocks
 from elisa_learn._prediction._indexed_training import _executed_actions
 
@@ -384,6 +384,39 @@ class CPUSuccessorTraining(unittest.TestCase):
                 for field in ("weights", "bias", "soma", "rates", "velocity", "second_moment"):
                     for actual, expected in zip(local[field], remote[field]):
                         self.assertAlmostEqual(actual, expected, places=5, msg=field)
+
+
+class LessonsInsideACall(unittest.TestCase):
+    """A predictor may be taught by a function that a call on its network runs, where that call allows it."""
+
+    FRAMES, SIGNALS = [[[0.5]], [[-0.25]]], [[[0.1, 0.2]], [[0.3, -0.1]]]
+
+    def teach(self, predictor: SuccessorPredictor) -> float:
+        return predictor.train_blocks(self.FRAMES, [[1], [0]], [[[0.4]], [[-0.2]]], block=2, eta=0.02, start=True)
+
+    def test_what_it_learns_between_two_passes_of_a_fit_counts(self) -> None:
+        fitted, stepped = model("cpu"), model("cpu")
+        fitted.network.fit(self.FRAMES, self.SIGNALS, epochs=3, eta=0.01, callback=lambda *_: self.teach(fitted) and None, **TIMING)
+        for _ in range(3):
+            stepped.network.reset_state()
+            stepped.network.train(self.FRAMES, self.SIGNALS, eta=0.01, **TIMING)
+            self.teach(stepped)
+        self.assertEqual(fitted.network.state_dict(), stepped.network.state_dict())
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_blocks_that_learn_on_a_device_refuse_it(self) -> None:
+        predictor, undisturbed, refused = model(BLOCK_DEVICE), model(BLOCK_DEVICE), []
+
+        def meddle(_: BlockPause) -> None:
+            with self.assertRaisesRegex(RuntimeError, "device_network_train is still running"):
+                self.teach(predictor)
+            refused.append(True)
+
+        for trained, pause in ((predictor, meddle), (undisturbed, lambda _: None)):
+            trained.network.train_blocks(self.FRAMES, self.SIGNALS, block=1, eta=0.01, before_step=pause, **TIMING)
+        self.assertEqual(len(refused), 2)
+        for changed, expected in zip(predictor.network.layers, undisturbed.network.layers):
+            self.assertEqual(list(changed.weights), list(expected.weights))
 
 
 class CompositionalSuccessor(unittest.TestCase):

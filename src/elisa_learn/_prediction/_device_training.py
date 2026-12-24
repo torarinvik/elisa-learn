@@ -13,25 +13,18 @@ from .._gpu_training._blocks import _check_learns_blocks, _passes, _settings
 from .._library_binding import flag
 from .._library_calls import fields, lend, quick, whole
 from .._live import as_view
-from ._successor_files import _Rule
+from ._indexed_training import Plan
 
 if TYPE_CHECKING:
     from .._library_binding import Cancellation
     from .._types import Codes, EventSchema, Floats, MatrixPrecision
-    from ._learning_rules import LearningRule
+    from ._learning_rules import LearningRule, SuccessorRule
     from ._successor import SuccessorPredictor
 
 _SHAPE, _NONFINITE, _CANCELLED, _DIVERGED, _NO_SUCH, _UNOBSERVED = 1, 2, 5, 12, 24, 25
 _REFUSALS: Final = {_SHAPE: "state and sequence buffers must match the predictor dimensions",
                     _NONFINITE: "observed successor features must be finite",
                     _UNOBSERVED: "a training chunk must contain an observed successor"}
-
-
-class _Plan(Structure):
-    """`ElisaLearnSuccessorPlan`."""
-
-    _fields_ = [*fields(c_uint64, "features", "actions", "block", "checkpoint", "passes"),
-                *fields(c_uint32, "start", "reset", "forward", "reserved")]
 
 
 class _Way(Structure):
@@ -60,11 +53,11 @@ class Schedule(NamedTuple):
     reset: bool
 
 
-def rule_there(predictor: SuccessorPredictor, eta: float, rule: LearningRule) -> _Rule:
+def rule_there(predictor: SuccessorPredictor, eta: float, rule: LearningRule) -> SuccessorRule:
     """The rule of a call, once the network keeps the moments that it needs."""
-    timing = dict(zip(("dt", "tau_m", "tau_r", "eta"), _step_parameters(1, **predictor._timing, eta=eta)[1:]))
+    settings = rule.by(*_step_parameters(1, **predictor._timing, eta=eta)[1:])
     predictor.network._start_moments(_MOMENTS[:rule.moments])
-    return _Rule(**timing, momentum=rule.momentum, second_decay=rule.second_decay, epsilon=rule.epsilon, adam=rule.optimizer == "adam")
+    return settings
 
 
 def way_there(block: int, dt: float, matrix_precision: MatrixPrecision, most: int = 0) -> _Way:
@@ -79,8 +72,8 @@ def train_on_device(predictor: SuccessorPredictor, frames: Floats, followed: Fol
     gpu = _check_learns_blocks(predictor.network._gpu)
     way = way_there(schedule.block, predictor._timing["dt"], matrix_precision)
     own = rule_there(predictor, eta, rule)
-    plan = _Plan(features=predictor._feature_width, actions=predictor._actions, block=schedule.block, passes=schedule.passes,
-                 start=schedule.start, reset=schedule.reset)
+    plan = Plan(features=predictor._feature_width, actions=predictor._actions, block=schedule.block, passes=schedule.passes,
+                start=schedule.start, reset=schedule.reset)
     events, (offsets, allowed) = followed.events or array("I"), followed.schema or (array("Q"), array("I"))
     given = (*lend(as_view(frames)), *lend(followed.actions), *lend(followed.features), *lend(events), *lend(offsets), *lend(allowed),
              *lend(predictor._catalog), *lend(followed.precision))
