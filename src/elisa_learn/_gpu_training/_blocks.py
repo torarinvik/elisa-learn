@@ -14,12 +14,13 @@ from operator import index
 from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
+from .._callers import Closed, Gone
 from .._descent import _descent, _wanted_moments
 from .._layers import _sequence_buffer
 from ..networks import _block_learner as library
 from ..networks._dense_network import Rule
 from ._block_calls import Lessons, taught
-from ._curvature import Curvature
+from ._curvature import INSTEAD, Curvature
 from ._trainer import BlockPlan
 
 if TYPE_CHECKING:
@@ -173,8 +174,12 @@ def _credit_phases(settings: PlanSettings) -> int:
     return _TAPE | _REVERSE | calibrate | whiten | _GRADIENT
 
 
-class BlockLearner:
+class BlockLearner(Closed):
     """What a network or a population on a GPU has learned in blocks, which the library keeps with its copy."""
+
+    curvatures = Gone(f"`curvature` shows the first network's, and {INSTEAD}")
+    accepted = Gone("the first number of `judged` says how many steps the trust region kept")
+    rejected = Gone("the second number of `judged` says how many steps the trust region took back")
 
     def __init__(self, model: Trained) -> None:
         self._model = model
@@ -241,7 +246,7 @@ def train_blocks(model: Trained, inputs: NetworkFrames, targets: NetworkFrames,
 def run_blocks(model: Trained, inputs: NetworkFrames, *, block: int, dt: float, tau_m: float, tau_r: float,
                record_layer: SupportsIndex, matrix_precision: MatrixPrecision) -> memoryview[float]:
     """What `MultilayerGLE.run_blocks` does, for the model it is called on."""
-    gpu, first, last = model._gpu, model._layers[0], model._layers[-1]
+    gpu, first = model._gpu, model._layers[0]
     if gpu is None or not gpu.learns_blocks:
         raise RuntimeError("block passes run on a GPU backend that has the block kernels")
     recorded = _recorded_layer(len(model._layers), record_layer)

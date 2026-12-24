@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .._held_out_score import HeldOutScore
 from .._schedules import foreseeable, self_contained
 from .._history import FitHistory
+from .._live import as_view
 from ._observed_fit import (
     BEGINS,
     ENDED,
@@ -23,12 +24,26 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from ctypes import _Pointer, c_double
 
-    from .._types import Checkpoint
+    from .._types import Checkpoint, Floats
     from ._learner_fit import LearnerFit
     from ._native_fit import LibraryFit
     from ._observed_fit import FitArrays
 
     Answer = TypeVar("Answer")
+
+
+def held_out(packed: Callable[[], tuple[Floats, Floats]]) -> tuple[tuple[Floats, Floats], Callable[[], None]]:
+    """The held-out inputs and targets that `packed` gives, and a function that reads them again into the same memory."""
+    kept = packed()
+
+    def read_again() -> None:
+        for room, now in zip(kept, packed()):
+            if len(room) != len(now):
+                raise ValueError("validation data must keep their number of frames while a fit goes on")
+            if not (view := as_view(room)).readonly:
+                view[:] = as_view(now)
+
+    return kept, read_again
 
 
 @dataclass
@@ -55,6 +70,8 @@ class BetweenPasses:
     # and whether it also asked for the end.
     handed_over: bool = False
     ended: bool = False
+    # Reads the held-out frames again, which the caller's code may have changed.
+    read_again: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         self._asks = self.schedule is not None and not foreseeable(self.schedule)
@@ -115,8 +132,14 @@ class BetweenPasses:
         answer = work(*arguments)
         if not self._fit.kept_structure():
             raise RuntimeError("a score or a schedule changed what the network's layers consist of")
-        self._fit.lend()
+        self._lend()
         return answer
+
+    def _lend(self) -> None:
+        """Give the library the networks and the held-out frames as the caller's code left them."""
+        self._fit.lend()
+        if self.read_again is not None:
+            self.read_again()
 
     def _rate(self, number: int) -> float:
         schedule = self.schedule
@@ -155,7 +178,7 @@ class BetweenPasses:
                 raise RuntimeError("a fit with `resume` cannot change what the network's layers consist of")
             self.handed_over = True
             return GIVEN_UP
-        self._fit.lend()
+        self._lend()
         return ENDED if self.ended else ONWARD
 
     def _latest(self, number: int) -> FitHistory:

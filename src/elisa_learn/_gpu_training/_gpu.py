@@ -10,6 +10,7 @@ from functools import lru_cache
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final
 
+from .._callers import ShownArray
 from .._devices import _device_kind, _device_number
 from .._layers import _MODEL_PARTS, _STATE_FIELDS
 from .._library_binding import explained
@@ -18,7 +19,7 @@ from .._live import as_view
 from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
 from ..networks._dense_network import NetworkError, Rule, Trial
-from ._curvature import Curvature, factor_values
+from ._curvature import INSTEAD, Curvature, factor_values
 from ._native import _block_kernels, _check_number, _library
 from ._trainer import _ETA_SCALE_FIELD, Trainer, _float_bits
 
@@ -290,7 +291,7 @@ class GPUTraining(Trainer):
         shapes = list(zip(widths[1:], widths))
         factors = array("d", bytes(8 * factor_values(shapes)))
         self._asked("factors", whole(network), *lend(factors))
-        return Curvature(shapes, factors, self.dampings[network], self._report().folds)
+        return Curvature(shapes, ShownArray(factors, INSTEAD), self.dampings[network], self._report().folds)
 
     def gradient(self, network: int = 0) -> array[float]:
         """A network's gradient from the last block: layer by layer, the weights' and then the biases'."""

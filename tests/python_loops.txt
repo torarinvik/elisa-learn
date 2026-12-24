@@ -75,7 +75,7 @@
 13 72 src/elisa_learn/models/_planning.py
 4 36 src/elisa_learn/models/_predictive_encoder.py
 10 57 src/elisa_learn/models/_world_model.py
-3 23 src/elisa_learn/networks/_between_passes.py
+4 32 src/elisa_learn/networks/_between_passes.py
 1 8 src/elisa_learn/networks/_competing_mixture.py
 9 26 src/elisa_learn/networks/_dense_network.py
 6 15 src/elisa_learn/networks/_dense_team.py

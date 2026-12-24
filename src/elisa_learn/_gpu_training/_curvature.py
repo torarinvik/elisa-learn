@@ -11,13 +11,16 @@ d the damping.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
     from array import array
     from collections.abc import Sequence
 
     from .._types import Widths
+
+INSTEAD: Final = ("a network keeps the damping, decay, floor, bound and blocks that its first train_blocks() with a curvature was "
+                  "given, and a copy() of it takes others")
 
 
 class Curvature(NamedTuple):
@@ -32,6 +35,9 @@ class Curvature(NamedTuple):
     damping: float
     probes: int
 
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError(f"Curvature.{name} cannot be set, since this is a copy: {INSTEAD}")
+
     @property
     def left(self) -> list[memoryview[float]]:
         """Each layer's factor over its neurons."""
@@ -45,7 +51,7 @@ class Curvature(NamedTuple):
     def _matrices(self) -> list[memoryview[float]]:
         found, first = [], 0
         for size in _sizes(self.shapes):
-            found.append(memoryview(self.factors)[first:first + size * size].cast("B").cast("d", (size, size)))
+            found.append(memoryview(self.factors).toreadonly()[first:first + size * size].cast("B").cast("d", (size, size)))
             first += size * size
         return found
 

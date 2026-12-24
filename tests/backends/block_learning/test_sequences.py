@@ -38,7 +38,7 @@ def parameters(checkpoint: Checkpoint) -> list[float]:
     return [value for layer in checkpoint["layers"] for name in ("weights", "bias") for value in layer[name]]
 
 
-def taught(model: Any, inputs: Sequence[Any], targets: Sequence[Any], one_call: bool, options: dict[str, Any]) -> tuple[Any, ...]:
+def taught(model: MultilayerGLE | GLEPopulation, inputs: Sequence[Any], targets: Sequence[Any], one_call: bool, options: dict[str, Any]) -> tuple[Any, ...]:
     """The losses of every sequence, which `inputs` and `targets` hold in order: from one call of `train_sequences`, or from
     a block each that starts from rest."""
     options = {**INTEGRATION, **options}

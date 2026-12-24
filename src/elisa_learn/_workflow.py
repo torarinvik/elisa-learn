@@ -460,6 +460,17 @@ class NetworkWorkflow:
         ).run(packed_inputs, packed_targets, history, len(history) if between.ended else epochs, **plan)
         return history
 
+    def _held_out(self, lessons: tuple[NetworkFrames, NetworkFrames]) -> tuple[Floats, Floats]:
+        """Inputs and targets of as many frames, at least one, as two flat buffers."""
+        (inputs, targets), (batch, input_width, output_width) = lessons, _edges(self)
+        given, count = _frames(inputs, batch, input_width, "inputs")
+        wanted, wanted_count = _frames(targets, batch, output_width, "targets")
+        if count != wanted_count:
+            raise ValueError("inputs and targets must contain the same number of frames")
+        if count == 0:
+            raise ValueError("targets must contain at least one frame")
+        return given, wanted
+
     def _between(self, *between: Unpack[Between]) -> BetweenPasses:
         """What a fit does between its passes, as the library's side of it takes it."""
         from .networks._between_passes import BetweenPasses
@@ -472,15 +483,8 @@ class NetworkWorkflow:
         if not self._fits_natively():
             return None
         if validation is not None:
-            batch, input_width, output_width = _edges(self)
-            given, wanted = validation
-            given, count = _frames(given, batch, input_width, "inputs")
-            wanted, wanted_count = _frames(wanted, batch, output_width, "targets")
-            if count != wanted_count:
-                raise ValueError("inputs and targets must contain the same number of frames")
-            if count == 0:
-                raise ValueError("targets must contain at least one frame")
-            validation = given, wanted
+            from .networks._between_passes import held_out
+            validation, between.read_again = held_out(partial(self._held_out, validation))
         if self._gpu is not None:
             from ._gpu_training._fits import device_fit
             network = cast("MultilayerGLE", self)  # which alone has these methods

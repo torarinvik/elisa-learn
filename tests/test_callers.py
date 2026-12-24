@@ -12,8 +12,8 @@ from array import array
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from elisa_learn import (MultilayerGLE, OutcomeSuccessor, SignalTrainer, SuccessorEvent, SuccessorPredictor,
-                         reduce_on_plateau)
+from elisa_learn import (GLEPopulation, MultilayerGLE, OutcomeSuccessor, SignalTrainer, SuccessorEvent, SuccessorPredictor,
+                         available_devices, reduce_on_plateau)
 from elisa_learn._callers import Closed
 from elisa_learn.estimation import CategoricalFilter, ChangeDetector, NoiseEstimate
 from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
@@ -306,6 +306,83 @@ class SettingsTest(unittest.TestCase):
                 holder.tuner = None  # type: ignore[assignment]
             with self.assertRaisesRegex(AttributeError, "tuner is gone"):
                 holder.tuner  # noqa: B018 - reading it is what raises
+
+
+class HeldOutFramesTest(unittest.TestCase):
+    """What a caller's code writes into held-out frames between two passes is what the next pass is judged on."""
+
+    def judged(self, device: str, *, many: bool, listed: bool, changing: str | None) -> list[object]:
+        networks: Any = (GLEPopulation.from_widths(2, 1, (2, 1), seed=4, device=device) if many
+                         else MultilayerGLE.from_widths(1, (2, 1), seed=4, device=device))
+        given, wanted = array("f", [0.5] * 12), array("f", [0.25] * 6)
+        frames = tuple(memoryview(each).cast("B").cast("f", (6, 1, width)) for each, width in ((given, 2), (wanted, 1)))
+        lists: tuple[list[Any], ...] = tuple(view.tolist() for view in frames)
+
+        def change(*_: object) -> float:
+            wanted[:] = array("f", [3.0] * 6)
+            lists[1][:] = [[[3.0]]] * 6
+            return 0.0
+
+        def scores(_: object) -> object:
+            change()
+            return (0.0, 0.0) if many else 0.0
+
+        held = lists if listed else frames
+        lessons = [[[1.0, 0.0]]] * 4, [[[0.5]]] * 4
+        settings: dict[str, Any] = {} if changing is None else {changing: scores if changing == "score" else change}
+        history = networks.fit(*([each] * 2 if many else each for each in lessons), epochs=2, dt=0.1, tau_m=1.0, tau_r=1.0,
+                               eta=0.01, validation=tuple([each] * 2 if many else each for each in held), **settings)
+        return list(history.validation)
+
+    def test_frames_written_between_passes_count(self) -> None:
+        for device in available_devices():
+            for many in (False, True):
+                for listed in (False, True):
+                    before = self.judged(device, many=many, listed=listed, changing=None)
+                    for changing in ("callback", "score"):
+                        with self.subTest(device=device, many=many, listed=listed, changing=changing):
+                            after = self.judged(device, many=many, listed=listed, changing=changing)
+                            self.assertEqual(after[0], before[0])
+                            self.assertNotEqual(after[1], before[1])
+
+    def test_another_number_of_frames_is_refused(self) -> None:
+        held: tuple[list[Any], list[Any]] = [[[1.0, 0.0]]] * 4, [[[0.5]]] * 4
+
+        def longer(epoch: int, loss: float) -> None:
+            for each in held:
+                each.append(each[0])
+
+        with self.assertRaisesRegex(ValueError, "number of frames"):
+            network(2, 1).fit(*map(list, held), epochs=3, dt=0.1, tau_m=1.0, tau_r=1.0, eta=0.01, validation=held,
+                              callback=longer)
+
+
+class OwnPopulationTest(unittest.TestCase):
+    def test_a_population_is_judged_by_its_own_methods(self) -> None:
+        calls: list[str] = []
+
+        class Watched(GLEPopulation):
+            def train(self, *lessons: Any, **settings: Any) -> tuple[float, ...]:
+                calls.append("train")
+                return super().train(*lessons, **settings)
+
+            def reset_state(self) -> None:
+                calls.append("reset")
+                super().reset_state()
+
+        frames, wanted, time = [[[[1.0, 0.5]]] * 3] * 2, [[[[0.5]]] * 3] * 2, dict(dt=0.1, tau_m=1.0, tau_r=1.0)
+        for device in available_devices():
+            with self.subTest(device=device):
+                own, plain = (kind.from_widths(2, 1, (2, 1), seed=4, device=device) for kind in (Watched, GLEPopulation))
+                calls.clear()
+                for own_loss, loss in zip(own.evaluate(frames, wanted, from_rest=True, **time),
+                                          plain.evaluate(frames, wanted, from_rest=True, **time)):
+                    self.assertAlmostEqual(own_loss, loss, places=6)
+                self.assertEqual(calls, ["reset", "train"])
+                calls.clear()
+                rates = [own.predict(frames, from_rest=True, **time), plain.predict(frames, from_rest=True, **time)]
+                self.assertEqual(calls, ["reset"])
+                self.assertEqual(*([list(rate.cast("B").cast("f")) for rate in each] for each in rates))
 
 
 class WrittenNumbersTest(unittest.TestCase):
