@@ -31,6 +31,8 @@ enum Work:
     # A block for each sequence, all in one call.
     Sequences
     Fit
+    # A fit whose passes take each phase of a step apart.
+    TimedFit
 
 struct Frames:
     inputs: darray[f32]
@@ -46,6 +48,7 @@ def aligns(work: Work) -> bool:
     match work:
         Work.Chunks: true
         Work.Fit: true
+        Work.TimedFit: true
         _: false
 
 def rule(work: Work, adam: bool = true) -> NetworkRule:
@@ -95,7 +98,7 @@ def fitted(copy: mutable DeviceNetwork&, work: Work, inputs: view[f32], targets:
     nothing: mutable darray[f64] = []
     nobody: mutable darray[u64] = []
     # Several chunks to a pass, so that the steps go on within one.
-    plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 7, copies: 1, shuffled: false, hold: 1, seed: 0, seed_above: null, below: false, rested: true, patience: 0, margin: 0.0, restored: false}
+    plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 7, copies: 1, shuffled: false, hold: 1, seed: 0, seed_above: null, below: false, rested: true, patience: 0, margin: 0.0, restored: false, timed: work is Work.TimedFit}
     lessons = NetworkFitting::Lessons{inputs: inputs, targets: targets}
     record = NetworkFitting::FitRecord{losses: losses[:], validation: nothing[:], seconds: seconds[:], passes: passes[:]}
     memory = NetworkFitting::FitMemory{scores: nothing[:], best: DenseNetwork{counts: nobody[:], cells: network_cells(copy)[0:0]}, examination: NetworkFitting::Examination{inputs: inputs[0:0], hold: 1}}
@@ -127,6 +130,7 @@ def worked(copy: mutable DeviceNetwork&, work: Work, inputs: view[f32], targets:
             chunk = DeviceChunk{frames: ChunkFrames.Here(inputs, targets), supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Steps}
             try DeviceNetworks::ran(copy, rule(work), &chunk, losses[:], message)
         Work.Fit: try fitted(copy, work, inputs, targets, message)
+        Work.TimedFit: try fitted(copy, work, inputs, targets, message)
         _: try learned_in_blocks(copy, work, inputs, targets, message)
 
 # What becomes of NETWORKS that work ROUNDS times on a copy. Where PATH is not empty they are saved after the first and go on from the file.
@@ -212,6 +216,28 @@ def forgets(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] ca
         network: all index, count in network.counts[network.counts.count - 2 * Networks:].enumerate() where count == (Before[index / 2] if index % 2 == 1 else Before[index / 2] + Plainly[index / 2])
         error _: false
 
+# The population after a fit, and how long its phases took.
+def fitted_once(device: uintptr, work: Work, message: mutable view[u8]) -> (network: OwnedNetwork, phases: f64[3]) error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames()
+    training: mutable GpuTraining =
+        catch GpuTrainings::made(try together(work), device, message):
+            made: made
+            error _: raise Mishap.Refused
+    catch worked(GpuTrainings::copy(&training), work, given.inputs[:], given.targets[:], message):
+        _: pass
+        error _: raise Mishap.Refused
+    phases: f64[3] = GpuTrainings::copy(&training).report.phases
+    catch GpuTrainings::returned(training, message):
+        network: (network: move network, phases: phases)
+        error _: raise Mishap.Refused
+
+# Whether a fit that is timed comes to what one that is not comes to, and says how long all of its phases took, or none
+# where the device cannot take the phases of such networks apart, as CUDA and ROCm cannot.
+def times_a_fit(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    plain = try fitted_once(device, Work.Fit, message)
+    timed = try fitted_once(device, Work.TimedFit, message)
+    same(plain.network.cells[:], timed.network.cells[:]) and (all seconds in plain.phases[:] where seconds == 0.0) and (all seconds in timed.phases[:] where (seconds > 0.0) == (timed.phases[0] > 0.0))
+
 # The number of the first test of a kind of work that fails, counted from FIRST, or zero.
 def failing_at(device: uintptr, work: Work, first: i32, path: cstr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
     return first if not try goes_as_alone(device, work, "", message)
@@ -220,6 +246,7 @@ def failing_at(device: uintptr, work: Work, first: i32, path: cstr, message: mut
 
 def failing(device: uintptr, path: cstr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
     kinds: Work[4] = [Work.Chunks, Work.Blocks, Work.Sequences, Work.Fit]
+    return 2 if not try times_a_fit(device, message)
     for place, work in kinds[:].enumerate() |found: i32 = 0 if (try forgets(device, message)) else 1| -> found:
         found <- try failing_at(device, work, 20 + 3 * place.i32(), path, message) if found == 0
 

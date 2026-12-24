@@ -42,16 +42,17 @@ extend DeviceNetworks:
                 count: count
                 error reason: raise fit_refused(reason)
 
-        # Fit on the copy's trainer. SECONDS receives how long the latest chunk ran there.
-        def passes(held: DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, seconds: mutable view[f64], message: mutable view[u8], cancelled: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
+        # Fit on the copy's trainer. SECONDS receives how long the latest chunk ran there, and PHASES what the phases of
+        # all passes took where the plan asks for that.
+        def passes(held: DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, seconds: mutable view[f64], phases: mutable view[f64], message: mutable view[u8], cancelled: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
             layers: darray[Layout::LayerLayout] = DeviceLayouts::of(network)
             runs: darray[u32] = DeviceLayouts::runs(network, count)
             state: mutable darray[f32] = passing(network, count)
-            can FitDevice with GpuFits::OnGpu(GpuFit{device: held.device, trainer: held.trainer, places: GpuPlaces{layers: layers[:], runs: runs[:], state: state[:], block: GpuFits::block_on(device_of(held)), seconds: seconds}, cancelled: cancelled, message: message}):
+            can FitDevice with GpuFits::OnGpu(GpuFit{device: held.device, trainer: held.trainer, places: GpuPlaces{layers: layers[:], runs: runs[:], state: state[:], block: GpuFits::block_on(device_of(held)), seconds: seconds, phases: phases if plan.timed else phases[0:0]}, cancelled: cancelled, message: message}):
                 try NetworkFitting::observed_there(network, rule, plan, lessons, held_out, record, memory)
 
     public:
-        # `NetworkFitting::observed` on the copy. CANCELLED is the address of the flag that ends a pass between its chunks, or zero.
+        # `NetworkFitting::observed` on the copy, whose report then has the phases of a plan that is timed. CANCELLED is the address of the flag that ends a pass between its chunks, or zero.
         def fitted(held: mutable DeviceNetwork&, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, message: mutable view[u8], cancelled: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
             catch between_blocks(held, message):
                 _: pass
@@ -61,9 +62,10 @@ extend DeviceNetworks:
                 ended(held)
             count = try counted(held, message)
             seconds: mutable f64[1] = [held.report.seconds]
+            phases: mutable f64[3] = []
             defer block:
-                held.report <- DeviceReport{..held.report, seconds: seconds[0], phases: [0.0, 0.0, 0.0]}
-            catch passes(held, counting(held), count, rule, plan, lessons, held_out, record, memory, seconds[:], message, cancelled):
+                held.report <- DeviceReport{..held.report, seconds: seconds[0], phases: phases}
+            catch passes(held, counting(held), count, rule, plan, lessons, held_out, record, memory, seconds[:], phases[:], message, cancelled):
                 _:
                     try settled(held, message)
                 error reason:

@@ -69,6 +69,8 @@ module NetworkFitting:
             margin: f64
             # End with the network as it was after the best pass.
             restored: bool
+            # Have a GPU take each phase of a step apart in the passes that learn, and time it. The processor refuses it.
+            timed: bool = false
 
         # Where a fit leaves its losses: for each pass one place per network in all places, and none for validation without lessons for it.
         struct FitRecord:
@@ -301,6 +303,7 @@ module NetworkFitting:
         # `fit` with an observer between the passes, whose best network and scores the caller holds in MEMORY. A fit
         # that the observer gives up leaves the network as it is.
         def observed(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, memory: FitMemory) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation]:
+            raise FitError.Setting if plan.timed
             can FitDevice with OnProcessor():
                 try observed_there(network, rule, plan, lessons, held_out, record, memory)
 

@@ -29,7 +29,9 @@ next plan settles the curvature anew, but for its damping and its diagonal block
 `elisa_learn_device_network_fit` is `elisa_learn_network_fit_observed` on the copy.
 Its place says only what no plan has room for and names no device or trainer.
 Between two passes the network's cells are up to date, for an observer to read
-and to change.
+and to change. `elisa_learn_device_network_fit_timed` takes each phase of a step
+apart in the passes that learn, which is slower and comes to the same, and the copy
+reports their times over the whole fit.
 
 Momentum needs one moment for each weight and Adam two. `remember` makes the
 network keep them. FORMER receives a number for the network as it was, or 0 where
@@ -96,8 +98,8 @@ struct ElisaLearnBlockWatcher layout(c):
 
 # What a copy tells of itself and its latest work.
 struct ElisaLearnDeviceReport layout(c):
-    # How long the latest call kept the device, and the phases of a chunk that was timed: the forward pass, what the
-    # layers hear from above, and learning.
+    # How long the latest call, or the latest chunk of a fit, kept the device, and the phases of a chunk or of all passes of a
+    # fit that was timed: the forward pass, what the layers hear from above, and learning.
     seconds: f64
     forward_seconds: f64
     feedback_seconds: f64

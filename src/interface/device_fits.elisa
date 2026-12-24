@@ -68,7 +68,7 @@ module DeviceFits:
                 GpuLibrary::released(device, trainer)
             layers: darray[Layout::LayerLayout] = DeviceLayouts::of(asked.network)
             whole: darray[u32] = []
-            try on_gpu(GpuFit{device: place.device.uintptr(), trainer: trainer, places: GpuPlaces{layers: layers[:], runs: whole[:], state: asked.network.cells[0:0], block: GpuFits::block_on(device), seconds: asked.record.seconds[0:0]}, cancelled: flag, message: message}, asked)
+            try on_gpu(GpuFit{device: place.device.uintptr(), trainer: trainer, places: GpuPlaces{layers: layers[:], runs: whole[:], state: asked.network.cells[0:0], block: GpuFits::block_on(device), seconds: asked.record.seconds[0:0], phases: asked.record.seconds[0:0]}, cancelled: flag, message: message}, asked)
 
         # The caller's layers, which nothing moves during the fit.
         def layers_at(address: u64, count: usize) -> view[Layout::LayerLayout] can[Unsafe.PointerCast]:
@@ -83,7 +83,7 @@ module DeviceFits:
             seconds: mutable f64[1] = [place.seconds]
             defer block:
                 place.seconds <- seconds[0]
-            gpu = GpuFit{device: (&device).cast[uintptr], trainer: place.trainer.uintptr(), places: GpuPlaces{layers: layers_at(place.layout, NetworkLayout::layers(asked.network.counts)), runs: runs, state: state[:], block: place.block, seconds: seconds[:]}, cancelled: flag, message: message}
+            gpu = GpuFit{device: (&device).cast[uintptr], trainer: place.trainer.uintptr(), places: GpuPlaces{layers: layers_at(place.layout, NetworkLayout::layers(asked.network.counts)), runs: runs, state: state[:], block: place.block, seconds: seconds[:], phases: seconds[0:0]}, cancelled: flag, message: message}
             raise FitError.Shape if not GpuFits::places_fit(gpu.places, asked.network)
             raise FitError.Device if not GpuFits::looked_up(gpu)
             try on_gpu(gpu, asked)

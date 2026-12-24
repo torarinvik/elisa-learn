@@ -21,7 +21,7 @@ extend Passes:
         it came.
         """
         def take(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Rule&, course: Course&, room: Room&, cancelled: u32&?, account: mutable Account&, message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            passed(handle, layers, layer_count, batch, rule, course, room, cancelled, account, OwnSteps::together(), message)
+            passed(Trainer{handle: handle, layer_count: layer_count, batch: batch, phase_seconds: 0}, layers, rule, course, room, cancelled, account, OwnSteps::together(), message)
 
         """
         `take` for networks of which network `n` has taken `taken[n]` steps, so
@@ -30,22 +30,36 @@ extend Passes:
         """
         def take_apart(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Rule&, course: Course&, room: Room&, cancelled: u32&?, account: mutable Account&, taken: mutable view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             misfit: sview = OwnSteps::misfit(layers, layer_count, course.lessons.len.u32(), taken)
-            Message::fail(message, misfit) if misfit.len != 0 else passed(handle, layers, layer_count, batch, rule, course, room, cancelled, account, taken, message)
+            Message::fail(message, misfit) if misfit.len != 0 else passed(Trainer{handle: handle, layer_count: layer_count, batch: batch, phase_seconds: 0}, layers, rule, course, room, cancelled, account, taken, message)
+
+        """
+        `take`, or `take_apart` where `taken` is not empty, with every step's
+        phases taken apart. Their seconds are added to `phases`: the forward
+        pass, what the layers hear from above, and learning.
+        """
+        def take_timed(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Rule&, course: Course&, room: Room&, cancelled: u32&?, account: mutable Account&, taken: mutable view[Layout::StepsTaken], phases: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            misfit: sview = "" if taken.len == 0 else OwnSteps::misfit(layers, layer_count, course.lessons.len.u32(), taken)
+            return Message::fail(message, misfit) if misfit.len != 0
+            return Message::fail(message, "a timed pass needs room for the seconds of three phases") if phases.len != 3
+            return Message::fail(message, "a timed pass takes a step at a time and no blocks") if course.block != 0
+            passed(Trainer{handle: handle, layer_count: layer_count, batch: batch, phase_seconds: Views::address(phases)}, layers, rule, course, room, cancelled, account, taken, message)
 
     private:
-        def passed(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Rule&, course: Course&, room: Room&, cancelled: u32&?, account: mutable Account&, taken: mutable view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return Message::fail(message, "a pass needs layers, a batch, lessons and room for their losses") if layer_count == 0 or batch == 0 or course.lessons.len == 0 or account.losses.len != course.lessons.len or room.losses.len != course.lessons.len
-            stride = Stride{inputs: batch.usize() * layers[0].inputs.usize(), targets: batch.usize() * layers[layer_count - 1].outputs.usize()}
+        def passed(trainer: Trainer, layers: mutable Layout::LayerLayout&, rule: Rule&, course: Course&, room: Room&, cancelled: u32&?, account: mutable Account&, taken: mutable view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, "a pass needs layers, a batch, lessons and room for their losses") if trainer.layer_count == 0 or trainer.batch == 0 or course.lessons.len == 0 or account.losses.len != course.lessons.len or room.losses.len != course.lessons.len
+            stride = Stride{inputs: trainer.batch.usize() * layers[0].inputs.usize(), targets: trainer.batch.usize() * layers[trainer.layer_count - 1].outputs.usize()}
             return Message::fail(message, "every lesson needs as many whole frames as targets") if not fits(course, stride)
             return Message::fail(message, "the room must hold the longest chunk of every network") if not lends(course, course.lessons.len) and (room.inputs.len != rows_of(course, stride) * stride.inputs or room.targets.len != rows_of(course, stride) * stride.targets)
             return Message::fail(message, "the rates of a pass need a single chunk and room for every step") if room.rates.len > 0 and (longest(course, steps_of(course, stride)) != steps_of(course, stride) or room.rates.len != rows_of(course, stride) * stride.targets)
             can Cancellation with Flagged(cancelled):
-                chunks(Trainer{handle: handle, layer_count: layer_count, batch: batch}, layers, rule, course, stride, room, account, taken, message)
+                chunks(trainer, layers, rule, course, stride, room, account, taken, message)
 
         struct Trainer:
             handle: uintptr
             layer_count: u32
             batch: u32
+            # Where the seconds of each phase are added up, or zero not to time them.
+            phase_seconds: uintptr
 
         # How many values a step of a whole batch has.
         struct Stride:
@@ -150,10 +164,10 @@ extend Passes:
         # A chunk of steps that may learn, one after another.
         def stepped(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, course: Course&, span: Span, lesson: Lesson, room: Room&, account: mutable Account&, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return stepped_apart(trainer, layers, rule, course, span, lesson, room, account, taken, message) if taken.len != 0
-            Session::run(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), trainer.batch, (span.last - span.first).u32(), recorded(trainer, room), course.supervised.u32(), rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, noise_step(rule, span), &room.losses[0], Views::address(room.rates), &account.seconds, &account.memory, 0, message) != 0
+            Session::run(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), trainer.batch, (span.last - span.first).u32(), recorded(trainer, room), course.supervised.u32(), rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, noise_step(rule, span), &room.losses[0], Views::address(room.rates), &account.seconds, &account.memory, trainer.phase_seconds, message) != 0
 
         def stepped_apart(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, course: Course&, span: Span, lesson: Lesson, room: Room&, account: mutable Account&, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            Session::run_apart(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), 0, trainer.batch, (span.last - span.first).u32(), recorded(trainer, room), course.supervised.u32(), rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, taken, &room.losses[0], Views::address(room.rates), &account.seconds, &account.memory, 0, message) != 0
+            Session::run_apart(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), 0, trainer.batch, (span.last - span.first).u32(), recorded(trainer, room), course.supervised.u32(), rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, taken, &room.losses[0], Views::address(room.rates), &account.seconds, &account.memory, trainer.phase_seconds, message) != 0
 
         # A chunk of steps that learn nothing, in blocks.
         def forwarded(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, course: Course&, span: Span, lesson: Lesson, room: Room&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -174,3 +188,4 @@ extend Passes:
 
 export fn elisa_gpu_train_pass(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Passes::Rule&, course: Passes::Course&, room: Passes::Room&, cancelled: u32&?, account: mutable Passes::Account&, message: mutable view[u8]) -> i32 = Passes::take
 export fn elisa_gpu_train_pass_apart(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Passes::Rule&, course: Passes::Course&, room: Passes::Room&, cancelled: u32&?, account: mutable Passes::Account&, taken: mutable view[Layout::StepsTaken], message: mutable view[u8]) -> i32 = Passes::take_apart
+export fn elisa_gpu_train_pass_timed(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Passes::Rule&, course: Passes::Course&, room: Passes::Room&, cancelled: u32&?, account: mutable Passes::Account&, taken: mutable view[Layout::StepsTaken], phases: mutable view[f64], message: mutable view[u8]) -> i32 = Passes::take_timed

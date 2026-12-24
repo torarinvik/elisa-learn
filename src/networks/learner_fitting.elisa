@@ -37,7 +37,7 @@ module LearnerFitting:
 
         # How many frames each network has, once everything is known to fit.
         def frames_that_fit(shape: FitShape, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, scores: view[f64], resumed: bool) -> usize error[FitError] can[Abort.Panic]:
-            raise FitError.Setting if not (plan.margin >= 0.0 and FitCourse::finite(plan.margin))
+            raise FitError.Setting if plan.timed or not (plan.margin >= 0.0 and FitCourse::finite(plan.margin))
             raise FitError.Shape if shape.networks == 0 or shape.everyone < shape.networks or shape.widths.inputs == 0 or shape.widths.targets == 0
             frames = try FitCourse::frames_of(shape.widths, shape.networks, lessons)
             raise FitError.Shape if not FitCourse::plan_valid(plan, record, scores.len, shape.everyone, frames, record.validation.len > 0)

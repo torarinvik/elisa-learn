@@ -466,6 +466,33 @@ typedef struct {
     int asks, last, closes;
 } Meanwhile;
 
+/* A fit that times its phases reports them, and teaches what one that does not teaches. */
+static void times_a_fit(void) {
+    const double rates[2] = {0.05, 0.02};
+    const uint64_t networks[2] = {owned(1), owned(1)}, copies[2] = {copied(networks[0]), copied(networks[1])};
+    ElisaLearnFitPlan plan = {.copies = 2, .hold = 1, .rested = 1};
+    ElisaLearnFitObserver observer = {.hold = 1};
+    double losses[2][2], seconds[2];
+#define FIT(call, place)                                                                                                                  \
+    call(copies[place], &rule, &plan, &observer, rates, 2, inputs, FRAMES * INPUTS, targets, FRAMES, NULL, 0, NULL, 0, NULL, 0, NULL, 0,   \
+         NULL, 0, losses[place], 2, NULL, 0, NULL, 0, seconds, 2, passes, 2, NULL, 0, NULL, 0, &(ElisaLearnFitPlace){0}, message,          \
+         sizeof message, NULL)
+    uint64_t passes[2];
+    ElisaLearnDeviceReport report;
+    REQUIRE(FIT(elisa_learn_device_network_fit_timed, 0) == 0 && passes[0] == 2);
+    REQUIRE(elisa_learn_device_network_report(copies[0], &report) == 0);
+    REQUIRE(report.forward_seconds > 0 && report.feedback_seconds > 0 && report.learning_seconds > 0);
+    REQUIRE(FIT(elisa_learn_device_network_fit, 1) == 0 && passes[0] == 2);
+    REQUIRE(elisa_learn_device_network_report(copies[1], &report) == 0);
+    REQUIRE(report.forward_seconds == 0 && report.feedback_seconds == 0 && report.learning_seconds == 0);
+#undef FIT
+    /* CUDA and ROCm take the phases apart as matrix products, which add up in another order. */
+    REQUIRE(fabs(losses[0][0] - losses[1][0]) < 1e-6 && fabs(losses[0][1] - losses[1][1]) < 1e-6);
+    for (int place = 0; place < 2; place++) REQUIRE(elisa_learn_device_network_bring_back(copies[place], message, sizeof message) == 0);
+    REQUIRE(furthest(lent(networks[0]).cells, lent(networks[1]).cells, lent(networks[0]).size) < 1e-5);
+    for (int place = 0; place < 2; place++) close_both(copies[place], networks[place]);
+}
+
 /* Asks a copy that learns in blocks for changes, which are refused, and for answers, which it gives. */
 static int32_t meddles(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
     Meanwhile *all = context;
@@ -811,6 +838,7 @@ int main(int count, char **values) {
     picks_examples(1);
     fits();
     practises();
+    times_a_fit();
     is_written_to();
     loses_what_nobody_read(1);
     loses_what_nobody_read(NETWORKS);

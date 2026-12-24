@@ -22,6 +22,9 @@ struct GpuPlaces:
     block: u64
     # Receives how long the latest chunk that learned ran on the device, or is empty.
     seconds: mutable view[f64]
+    # Where the seconds of the forward pass, of what the layers hear from above and of learning are added up over all
+    # passes that learn, each phase then taken apart. Empty not to time them.
+    phases: mutable view[f64]
 
 # A trainer with room for the networks that fit.
 struct GpuFit:
@@ -120,7 +123,12 @@ module GpuFits:
             account: mutable Passes::Account = Passes::Account{losses: losses, steps: 0, seconds: 0.0, memory: 0}
             status = |losses, rates, account|
                 taken: mutable darray[Layout::StepsTaken] = DeviceLayouts::taken(network.counts, 0)
-                if taken.count == 0:
+                if fit.places.phases.len > 0:
+                    if GpuLibrary::knows(device_of(fit), "elisa_gpu_train_pass_timed", fit.message):
+                        GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass_timed").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize, uintptr, usize, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], Views::address(taken[:]), taken.count, Views::address(fit.places.phases), fit.places.phases.len, GpuLibrary::text_address(fit.message), fit.message.len)
+                    else:
+                        Passes::Failed
+                elif taken.count == 0:
                     GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], GpuLibrary::text_address(fit.message), fit.message.len)
                 elif GpuLibrary::knows(device_of(fit), "elisa_gpu_train_pass_apart", fit.message):
                     GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass_apart").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], Views::address(taken[:]), taken.count, GpuLibrary::text_address(fit.message), fit.message.len)
@@ -139,7 +147,7 @@ module GpuFits:
             emptied(losses)
             taken: (status: i32, steps: u64) =
                 own: darray[Passes::Lesson] = lessons_of(lessons, losses.len)
-                ran(fit, network, rule, Passes::Course{length: (plan.chunk if plan.chunk > 0 else steps).u64(), repeat: plan.copies.u64(), hold: plan.hold.u64(), block: fit.places.block, supervised: 1, order: order, lessons: own[:]}, steps, losses, network.cells[0:0])
+                ran(fit, network, rule, Passes::Course{length: (plan.chunk if plan.chunk > 0 else steps).u64(), repeat: plan.copies.u64(), hold: plan.hold.u64(), block: 0 if fit.places.phases.len > 0 else fit.places.block, supervised: 1, order: order, lessons: own[:]}, steps, losses, network.cells[0:0])
             raise FitError.Device if taken.status == Passes::Failed or not read(fit, network.cells)
             DenseNetworks::count_on(network, taken.steps, taken.steps if rule.adam else 0)
             raise FitError.Cancelled if taken.status == Passes::Cancelled
@@ -163,8 +171,8 @@ module GpuFits:
                 own: darray[Passes::Lesson] = lessons_of(lessons, losses.len)
                 in_turn: darray[u64] = []
                 steps = lessons.inputs.len / (losses.len * input_width(network)) * copies
-                # It is over in one piece, so nothing can cancel it.
-                ran(GpuFit{..fit, cancelled: 0}, copy, DenseNetworks::without_learning(rule), Passes::Course{length: steps.u64(), repeat: copies.u64(), hold: 1, block: fit.places.block, supervised: supervised, order: in_turn[:], lessons: own[:]}, steps, losses, rates)
+                # It is over in one piece, so nothing can cancel it, and only passes that learn are timed.
+                ran(GpuFit{..fit, cancelled: 0, places: GpuPlaces{..fit.places, phases: fit.places.phases[0:0]}}, copy, DenseNetworks::without_learning(rule), Passes::Course{length: steps.u64(), repeat: copies.u64(), hold: 1, block: fit.places.block, supervised: supervised, order: in_turn[:], lessons: own[:]}, steps, losses, rates)
             raise FitError.Device if taken.status != Passes::Taken
 
         # What COUNT networks answer at every step of INPUTS, from rest.
