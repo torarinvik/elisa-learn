@@ -10,7 +10,7 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING
 
-from ._arguments import _ZERO, _buffer, _finite_fp32, _momentum
+from ._arguments import _buffer, _finite_fp32, _momentum
 from ._layers import DenseGLE
 
 if TYPE_CHECKING:
