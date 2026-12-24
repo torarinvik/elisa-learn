@@ -32,7 +32,7 @@ KINDS = {
     "const float *": "LP_c_float", "double": "c_double", "double *": "LP_c_double", "const double *": "LP_c_double",
     "const char *": "c_char_p", "ElisaLearnPolicyRule *": "LP_Rule", "ElisaLearnRolloutRule *": "LP_Rule",
     "ElisaLearnRolloutAims *": "LP_Aims", "ElisaLearnEnvironment *": "c_void_p", "uint8_t *": "c_char_p",
-    "ElisaLearnCreditRule *": "LP__Rule", "ElisaLearnCreditBlock *": "LP__Block", "ElisaLearnPractice *": "LP__Practice",
+    "ElisaLearnCreditRule *": "LP_Rule", "ElisaLearnCreditBlock *": "LP_Block", "ElisaLearnPractice *": "LP_Practice",
     "ElisaLearnPracticeListener *": "LP_NativeListener",
     "ElisaLearnJudge *": "LP__Judge",
 }

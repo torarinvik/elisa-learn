@@ -5,12 +5,9 @@ from __future__ import annotations
 from array import array
 from ctypes import (
     POINTER,
-    Structure,
     addressof,
     byref,
     c_char_p,
-    c_double,
-    c_float,
     c_int32,
     c_size_t,
     c_uint32,
@@ -20,6 +17,7 @@ from ctypes import (
 from functools import lru_cache
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from .._credit._calls import Block, Practice as CalledPractice, Rule, practice_of
 from .._library_binding import Cancellation, explained, flag, functions, lent
 from .._owned import MOMENTS
 from ..networks._dense_network import (
@@ -58,31 +56,9 @@ class Practice(NamedTuple):
     margin: float
 
 
-class _Rule(Structure):
-    """`ElisaLearnCreditRule`."""
-
-    _fields_ = [*((name, c_double) for name in ("eta", "weight_decay", "momentum", "second_decay", "epsilon")),
-                *((name, c_uint32) for name in ("nesterov", "adam"))]
-
-
-class _Block(Structure):
-    """`ElisaLearnCreditBlock`."""
-
-    _fields_ = [*((name, c_double) for name in ("dt", "tau_m", "tau_r")), *((name, c_uint64) for name in ("steps", "rows")),
-                *((name, c_uint32) for name in ("fresh", "threads"))]
-
-
-class _Practice(Structure):
-    """`ElisaLearnPractice`."""
-
-    _fields_ = [*((name, c_uint64) for name in ("rows", "count", "seed", "patience")), ("margin", c_double),
-                ("aim", c_uint32), *((name, c_float) for name in ("weight", "floor", "even")),
-                *((name, c_uint32) for name in ("parts", "any_right", "shuffled", "threads"))]
-
-
 # The parameters of the function, as elisa_learn_credit.h declares them.
 SIGNATURES: Final = {"practise_live": (
-    *_COUNTS, *_COUNTS, POINTER(c_uint32), c_size_t, POINTER(_Rule), POINTER(_Block), POINTER(_Practice), *_CELLS, *_CELLS,
+    *_COUNTS, *_COUNTS, POINTER(c_uint32), c_size_t, POINTER(Rule), POINTER(Block), POINTER(CalledPractice), *_CELLS, *_CELLS,
     *_CELLS, *_REALS, *_COUNTS, c_char_p, c_size_t, POINTER(c_uint32))}
 
 
@@ -127,11 +103,10 @@ def practise(network: MultilayerGLE, practice: Practice, inputs: Floats, targets
     None says that something does not fit or that a loss is not a number.
     """
     first, goal, adam = network._layers[0], practice.goal, practice.adam
-    rule = _Rule(practice.eta, practice.weight_decay, practice.momentum, adam["second_decay"], adam["epsilon"],
-                 practice.nesterov, adam["stepping"])
-    block = _Block(*(practice.timing[name] for name in ("dt", "tau_m", "tau_r")), practice.block, 0, 1, 1)
-    settings = _Practice(patience=practice.patience, margin=practice.margin, aim=goal["aim"], weight=goal["weight"],
-                         floor=goal["floor"], even=goal["even"], parts=goal["parts"], any_right=goal["any_right"])
+    rule = Rule(practice.eta, practice.weight_decay, practice.momentum, adam["second_decay"], adam["epsilon"],
+                practice.nesterov, adam["stepping"])
+    block = Block(*(practice.timing[name] for name in ("dt", "tau_m", "tau_r")), practice.block, 0, 1, 1)
+    settings = practice_of(goal, practice.patience, practice.margin)
     losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
 
     gpu = network._gpu

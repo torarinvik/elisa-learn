@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Final, Literal
 from .._arguments import _step_parameters, _thread_count
 from .._callers import refuse_own
 from .._credit._buffers import frames_view, zeros
+from .._credit._calls import Block, Rule
 from .._credit._signal_trainer import _frames_of
-from .._gpu_training._live_signals import _Block, _Rule
 from .._library_binding import explained
 from .._library_calls import choice, lend, quick
 from .._network import MultilayerGLE
@@ -76,8 +76,8 @@ def teach(network: MultilayerGLE, inputs: NetworkFrames, objectives: Objectives 
 
     loss = array("d", bytes(8))
     status = quick("credit_teach")(
-        *lend(own._counts), *lend(own._cells), byref(_Rule(eta=eta)),
-        byref(_Block(dt=dt, tau_m=tau_m, tau_r=tau_r, steps=steps, threads=_thread_count(None))), choice(METHODS.index(method)),
+        *lend(own._counts), *lend(own._cells), byref(Rule(eta=eta)),
+        byref(Block(dt=dt, tau_m=tau_m, tau_r=tau_r, steps=steps, threads=_thread_count(None))), choice(METHODS.index(method)),
         *lend(_DECAYS), byref(_Judge(None, _JUDGED(judged))), *lend(frames), *lend(rates), *lend(loss))
     network._block_learner.continues = False
     if raised:
