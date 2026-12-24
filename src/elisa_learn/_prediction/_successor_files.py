@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from .._handles import Handle, done
 from .._library_calls import fields, lend, quick, sizing
-from .._owned import ADAM_STEPS, MOMENTS, STEPS, at_home
+from .._library_files import rows_and_hidden
+from .._library_files import take_over as take_network
+from .._owned import ADAM_STEPS, at_home
 from ._learning_rules import LearningRule, LearningRules
 
 if TYPE_CHECKING:
@@ -18,8 +20,6 @@ if TYPE_CHECKING:
 _KIND = "successor_predictor"
 # The library's status for a setting that the C interface has no place for.
 _SETTING = 11
-# Where a network's counts say how many layers it has, and where its widths begin.
-_LAYERS, _WIDTHS = 1, 5
 
 
 class _Design(Structure):
@@ -61,7 +61,7 @@ def loaded(path: FilePath) -> tuple[Handle, dict[str, Any], LearningRule]:
     width = len(described) // design.actions
     rows = [described[first:first + width] for first in range(0, len(described), width)] if width else None
     counts, _ = model.lent("Qf")
-    return model, {"batch": design.batch, "observation_width": design.inputs, "hidden_widths": counts[_WIDTHS + 1:_WIDTHS + counts[_LAYERS]],
+    return model, {"batch": design.batch, "observation_width": design.inputs, "hidden_widths": rows_and_hidden(counts)[1],
                    "actions": design.actions, "feature_width": design.features, "dt": rule.dt, "tau_m": rule.tau_m, "tau_r": rule.tau_r,
                    "action_descriptors": rows}, learning
 
@@ -69,10 +69,5 @@ def loaded(path: FilePath) -> tuple[Handle, dict[str, Any], LearningRule]:
 def take_over(predictor: SuccessorPredictor, model: Handle, learning: LearningRule) -> None:
     """Give a predictor made like a model what the model has learned and how, and where its histories are."""
     counts, cells = model.lent("Qf")
-    home = at_home(predictor._network, counts[MOMENTS])
-    if home.counts[:STEPS] != counts[:STEPS] or home.counts[MOMENTS:] != counts[MOMENTS:] or len(home._cells) != len(cells):
-        raise ValueError("the file's network is not one that a SuccessorPredictor makes")
-    home._cells[:] = cells
-    home.counts[STEPS], home.counts[ADAM_STEPS] = counts[STEPS], counts[ADAM_STEPS]
-    home.show_scales()
+    take_network(predictor._network, counts, cells, "SuccessorPredictor")
     predictor._rules = LearningRules.of_file(learning, counts[ADAM_STEPS])

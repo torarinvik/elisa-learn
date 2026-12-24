@@ -5,6 +5,7 @@ numbers. The models stay the caller's. Some may be of the caller's own making, f
 `PlanJudgement` answers.
 """
 include "./world_planning.elisa"
+include "./followed_world.elisa"
 include "../estimation/beliefs.elisa"
 
 struct PlannerRule:
@@ -16,11 +17,6 @@ struct PlannerRule:
     switching: f64 = 0.0
     # Whether plans are worth what `PlanJudgement` says in place of the rewards to expect.
     valued: bool = false
-
-# A model of a world and how its network runs.
-struct FollowedWorld:
-    model: WorldModel
-    rule: NetworkRule
 
 # Its memory goes with it, so it can be moved but not copied.
 struct WorldPlanner:

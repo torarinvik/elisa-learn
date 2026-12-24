@@ -1,0 +1,57 @@
+"""
+A model of a world together with how its network runs and learns, and the numbers by which
+files and owners of such a model keep the latter.
+"""
+include "./world_model.elisa"
+
+# A model of a world, how its network runs and learns, and whether its actions are vectors and not choices.
+struct FollowedWorld:
+    model: WorldModel
+    rule: NetworkRule
+    vectors: bool = false
+
+const module RunCell:
+    # The fields of a `NetworkRule`. Under Adam the momentum is what the first moments decay by.
+    Step: usize = 0
+    Membrane: usize = 1
+    Prospective: usize = 2
+    Rate: usize = 3
+    WeightDecay: usize = 4
+    Momentum: usize = 5
+    SecondDecay: usize = 6
+    Epsilon: usize = 7
+    Threads: usize = 8
+    # One for yes and zero for no.
+    Nesterov: usize = 9
+    Adam: usize = 10
+    Vectors: usize = 11
+    Count: usize = 12
+
+module WorldRuns:
+    private:
+        def flag(value: bool) -> f64:
+            1.0 if value else 0.0
+
+    public:
+        # Whether a world's network can follow the whole rule. It has no weights of feedback and no time constants to learn.
+        def followable(rule: NetworkRule) -> bool:
+            feedback = rule.feedback
+            feedback.eta == 0.0 and feedback.noise == 0.0 and feedback.noise_rate == 0.0 and feedback.noise_decay == 0.0 and rule.time_rate == 0.0 and not rule.vectorized
+
+        def cells_of(rule: NetworkRule, vectors: bool) -> f64[RunCell::Count]:
+            [rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.weight_decay, rule.momentum, rule.second_decay, rule.epsilon, rule.threads.f64(), flag(rule.nesterov), flag(rule.adam), flag(vectors)]
+
+        # Whether these are cells that `cells_of` has written.
+        def sound(cells: view[f64]) -> bool can[Abort.Panic]:
+            requires cells.len == RunCell::Count
+            return false if any cell in cells[RunCell::Nesterov:RunCell::Count] where cell != 0.0 and cell != 1.0
+            cells[RunCell::Threads] >= 0.0 and cells[RunCell::Threads] <= 4294967295.0 and cells[RunCell::Threads] == cells[RunCell::Threads].u32().f64()
+
+        def rule_of(cells: view[f64]) -> NetworkRule can[Abort.Panic]:
+            requires cells.len == RunCell::Count
+            none = FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}
+            NetworkRule{dt: cells[RunCell::Step], tau_m: cells[RunCell::Membrane], tau_r: cells[RunCell::Prospective], eta: cells[RunCell::Rate], weight_decay: cells[RunCell::WeightDecay], momentum: cells[RunCell::Momentum], nesterov: cells[RunCell::Nesterov] == 1.0, adam: cells[RunCell::Adam] == 1.0, second_decay: cells[RunCell::SecondDecay], epsilon: cells[RunCell::Epsilon], feedback: none, time_rate: 0.0, threads: cells[RunCell::Threads].u32()}
+
+        def world_of(model: WorldModel, cells: view[f64]) -> FollowedWorld can[Abort.Panic]:
+            requires cells.len == RunCell::Count
+            FollowedWorld{model: model, rule: rule_of(cells), vectors: cells[RunCell::Vectors] == 1.0}

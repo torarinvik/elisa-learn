@@ -1,14 +1,20 @@
 """
-What a model of a world remembers besides its network, which has checkpoints of
-its own, in the format of `checkpoints/doubles.elisa`.
+Checkpoints of a model of a world. A whole one holds the model with its network and how that
+runs and learns, in the format of `checkpoints/words.elisa`: the cells of `RunCell`, the
+network's counts, its cells and the memory. The other kind holds the memory alone, in the
+format of `checkpoints/doubles.elisa`, for a program that keeps the rest itself.
 """
 include "../checkpoints/doubles.elisa"
-include "./world_model.elisa"
+include "../checkpoints/words.elisa"
+include "./followed_world.elisa"
 
 module WorldCheckpoints:
     private:
         def magic() -> sview:
             "ELWORLD1"
+
+        def whole_magic() -> sview:
+            "ELWORLD2"
 
         def sound(model: WorldModel) -> void error[CheckpointError] can[Abort.Panic]:
             catch WorldModels::checked(model):
@@ -17,13 +23,85 @@ module WorldCheckpoints:
                 error _:
                     raise CheckpointError.Format
 
+        def finite(cells: view[f32]) -> bool:
+            all cell in cells where cell - cell == 0.0
+
+        # Whether the model is whole and its network can follow the rule.
+        def runs(world: FollowedWorld) -> void error[CheckpointError] can[Abort.Panic]:
+            try sound(world.model)
+            raise CheckpointError.Format if not finite(world.model.network.cells) or not WorldRuns::followable(world.rule) or not DenseNetworks::rule_valid(world.model.network, world.rule)
+
+        # How many words the next part has, and the same for the last one.
+        def skipped(left: mutable WordsLeft&) -> usize error[CheckpointError] can[Abort.Panic]:
+            (try WordFiles::take(left, try WordFiles::one(left))).len
+
+        def skipped_last(left: mutable WordsLeft&) -> usize error[CheckpointError] can[Abort.Panic]:
+            words = try skipped(left)
+            try WordFiles::finish(left)
+            words
+
+        def take_counts(left: mutable WordsLeft&, counts: mutable view[u64]) -> void error[CheckpointError] can[Abort.Panic]:
+            words = try WordFiles::take(left, try WordFiles::one(left))
+            raise CheckpointError.Format if words.len != counts.len
+            counts[:] <- words
+
+        def take_cells(left: mutable WordsLeft&, cells: mutable view[f32]) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            numbers = try WordFiles::singles(left)
+            raise CheckpointError.Format if numbers.count != cells.len
+            cells[:] <- numbers[:]
+
+        def take_memory(left: mutable WordsLeft&, memory: mutable view[f64]) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            numbers = try WordFiles::counted(left)
+            raise CheckpointError.Format if numbers.count != memory.len
+            memory[:] <- numbers[:]
+
+        # Fill the arrays of a model and answer the cells of its run.
+        def filled(model: WorldModel, path: cstr) -> f64[RunCell::Count] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(whole_magic(), path)
+            run: mutable f64[RunCell::Count] = []
+            _ = |left, run|
+                try take_memory(&left, run[:])
+                try take_counts(&left, model.network.counts)
+                try take_cells(&left, model.network.cells)
+                try take_memory(&left, model.memory)
+            try WordFiles::finish(&left)
+            run
+
     public:
         def save(model: WorldModel, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try sound(model)
             try DoubleFiles::save(model.memory, magic(), path)
+
+        # How many doubles the memory saved at PATH has.
+        def cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::count(magic(), path)
 
         # Fill in the memory of a model whose network has the checkpoint's shape. On failure its contents are not a model's.
         def resume(model: WorldModel, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             raise CheckpointError.Format if model.memory.len == 0
             try DoubleFiles::load(model.memory, magic(), path)
             try sound(model)
+
+        # Keep a model with its network and its rule, in the middle of the world that it follows too.
+        def save_whole(world: FollowedWorld, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try runs(world)
+            words =
+                started =
+                    run = WorldRuns::cells_of(world.rule, world.vectors)
+                    WordFiles::with_counted([], run[:])
+                WordFiles::with_counted(WordFiles::with_singles(WordFiles::with_words(started, world.model.network.counts), world.model.network.cells), world.model.memory)
+            try WordFiles::save(words[:], whole_magic(), path)
+
+        # How long the arrays of the whole model saved at PATH are.
+        def sizes(path: cstr) -> (counts: usize, cells: usize, memory: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(whole_magic(), path)
+            raise CheckpointError.Format if (try skipped(&left)) != RunCell::Count
+            (counts: try skipped(&left), cells: try skipped(&left), memory: try skipped_last(&left))
+
+        # Fill a model whose arrays have these lengths. On failure its contents are not a model's.
+        def resume_whole(model: WorldModel, path: cstr) -> FollowedWorld error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            run = try filled(model, path)
+            raise CheckpointError.Format if not WorldRuns::sound(run[:])
+            world = WorldRuns::world_of(model, run[:])
+            try runs(world)
+            world

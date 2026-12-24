@@ -128,6 +128,8 @@ test-native-memory:
 	./build/test_learning_owners
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_values tests/handles/owned_values.elisa
 	./build/test_owned_values
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_worlds tests/models/owned_worlds.elisa
+	./build/test_owned_worlds
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_acting_owners tests/memory/acting_owners.elisa
 	./build/test_acting_owners
 

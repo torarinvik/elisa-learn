@@ -1,0 +1,154 @@
+"""
+A model of a world that owns its memory: it learns, follows a world, is kept in one file with
+its network and its rule, and goes on from there as if it had never stopped. Files from
+before, which keep the network and the memory apart, are read too.
+"""
+include "../../src/dense.elisa"
+include "../../src/prediction/owned_worlds.elisa"
+
+module OwnedWorldTests:
+    private:
+        const Whole: cstr = "build/test_world.whole"
+        const Network: cstr = "build/test_world.network"
+        const Memory: cstr = "build/test_world.memory"
+        const Rows: usize = 4
+        const Steps: usize = 3
+        const Shape: WorldShape = WorldShape{features: 2, state: 3, actions: 4, parts: 5, floor: 0.0625, timed: true}
+
+        def adam() -> NetworkRule:
+            DenseNetworks::rule_for_rows(0.01, Descent.Adam(0.9, 0.999, 1e-8))
+
+        def world_made(run: NetworkRule, vectors: bool) -> Owned[FollowedWorld] error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            hidden: LayerPlan[1] = [LayerPlan{outputs: 6, activation: Activation::Kind.HyperbolicTangent}]
+            try OwnedWorlds::made(WorldRule{shape: Shape, withhold: 0.25, seed: 7}, Rows.u64(), hidden[:], run, vectors)
+
+        # A block in which the choices take turns.
+        def taught(world: FollowedWorld, round: usize) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            choices: darray[u32] = [((place + round) % 4).u32() + 1 for place in 0..<Rows * Steps]
+            seen: darray[f32] = [((place * 5 + round) % 7).f32() * 0.25 for place in 0..<2 * Rows * (Steps + 1)]
+            nothing: darray[f32] = []
+            lengths: darray[f64] = [1.0 + step.f64() for step in 0..<Steps]
+            brought: darray[f32] = [(choice % 2).f32() for choice in choices]
+            losses: mutable f64[WorldLoss::Count] = []
+            try WorldModels::learn(world.model, world.rule, WorldLesson{observations: seen[:], actions: WorldActions{choices: choices[:], vectors: nothing[:]}, lengths: lengths[:], rewards: brought[:], ended: brought[:]}, losses[:])
+
+        # A step of the world that the model follows, after which one feature is not seen.
+        def followed(world: FollowedWorld) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                choice: u32[1] = [2]
+                nothing: darray[f32] = []
+                try WorldModels::predict(world.model, world.rule, WorldActions{choices: choice[:], vectors: nothing[:]}, 2.0)
+            observation: f32[2] = [0.5, 0.0 / 0.0]
+            _ = try WorldModels::correct(world.model, observation[:])
+
+        def lived(world: FollowedWorld, rounds: usize) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            for round in 0..<rounds:
+                try taught(world, round)
+                try followed(world)
+
+        # Equal bit for bit, also where a number is none.
+        def same(left: Owned[FollowedWorld]&, right: Owned[FollowedWorld]&) -> bool can[Abort.Panic]:
+            return false if left.counts.count != right.counts.count or left.singles.count != right.singles.count or left.doubles.count != right.doubles.count
+            (all place, count in left.counts.enumerate() where count == right.counts[place]) and (all place, cell in left.singles.enumerate() where cell == right.singles[place]) and all place, number in left.doubles.enumerate() where f64_to_bits(number) == f64_to_bits(right.doubles[place])
+
+        def goes_on() -> bool error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[FollowedWorld] = try world_made(adam(), false)
+            try lived(OwnedValues::lent[FollowedWorld](&first), 5)
+            try OwnedValues::save[FollowedWorld](&first, Whole)
+            second: mutable Owned[FollowedWorld] = try OwnedValues::load[FollowedWorld](Whole)
+            return false if not same(&first, &second)
+            try lived(OwnedValues::lent[FollowedWorld](&first), 5)
+            changed = not same(&first, &second)
+            try lived(OwnedValues::lent[FollowedWorld](&second), 5)
+            changed and same(&first, &second)
+
+        def reads_two_files() -> bool error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[FollowedWorld] = try world_made(adam(), false)
+            try lived(OwnedValues::lent[FollowedWorld](&first), 2)
+            _ = |first|
+                model = OwnedValues::lent[FollowedWorld](&first).model
+                try NetworkCheckpoints::save(model.network, Network)
+                try WorldCheckpoints::save(model, Memory)
+            second: mutable Owned[FollowedWorld] = try OwnedWorlds::load_parts(Network, Memory, adam())
+            same(&first, &second)
+
+        # A number of its own in every place that no shape decides, so that no two can change places unnoticed.
+        def numbered(model: WorldModel) -> void can[Abort.Panic]:
+            model.network.counts[2] <- 101
+            model.network.counts[3] <- 102
+            model.network.cells[:] <- [1000.5 + place.f32() for place in 0..<model.network.cells.len]
+            model.memory[WorldCell::Floor:model.memory.len] <- [5000.25 + place.f64() for place in WorldCell::Floor..<model.memory.len]
+
+        # The same for a rule, once with each of its answers by yes or no.
+        def runs() -> NetworkRule[2]:
+            plain = DenseNetworks::rule_for_rows(0.01, Descent.Plain)
+            [NetworkRule{..plain, dt: 0.5, tau_m: 1.5, tau_r: 2.5, weight_decay: 0.02, momentum: 0.8, second_decay: 0.7, epsilon: 0.001, adam: true, threads: 3}, NetworkRule{..plain, dt: 0.25, tau_m: 0.75, momentum: 0.6, nesterov: true, threads: 2}]
+
+        def same_run(left: NetworkRule, right: NetworkRule) -> bool:
+            timing = left.dt == right.dt and left.tau_m == right.tau_m and left.tau_r == right.tau_r and left.threads == right.threads
+            timing and left.eta == right.eta and left.weight_decay == right.weight_decay and left.momentum == right.momentum and left.second_decay == right.second_decay and left.epsilon == right.epsilon and left.nesterov == right.nesterov and left.adam == right.adam
+
+        def keeps_every_number(run: NetworkRule, vectors: bool) -> bool error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[FollowedWorld] = try world_made(run, vectors)
+            _ = |first|
+                numbered(OwnedValues::lent[FollowedWorld](&first).model)
+            try OwnedValues::save[FollowedWorld](&first, Whole)
+            second: mutable Owned[FollowedWorld] = try OwnedValues::load[FollowedWorld](Whole)
+            kept = |second|
+                world = OwnedValues::lent[FollowedWorld](&second)
+                same_run(world.rule, run) and world.vectors == vectors
+            kept and same(&first, &second) and try laid_out(&first)
+
+        def keeps_every_rule() -> bool error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            rules = runs()
+            (try keeps_every_number(rules[0], false)) and (try keeps_every_number(rules[0], true)) and try keeps_every_number(rules[1], false)
+
+        # The file itself: the run, the counts, the cells and the memory, each after how many there are.
+        def laid_out(model: Owned[FollowedWorld]&) -> bool error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load("ELWORLD2", Whole)
+            run = try WordFiles::counted(&left)
+            counts = try WordFiles::take(&left, try WordFiles::one(&left))
+            cells = try WordFiles::counted(&left)
+            memory = try WordFiles::counted(&left)
+            try WordFiles::finish(&left)
+            return false if counts.len != model.counts.count or cells.count != model.singles.count or run.count + memory.count != model.doubles.count
+            (all place, count in counts.enumerate() where count == model.counts[place]) and (all place, cell in cells.enumerate() where cell == 1000.5 + place.f64()) and (all place, number in run.enumerate() where number == model.doubles[place]) and all place, number in memory.enumerate() where number == model.doubles[run.count + place]
+
+        def refused(path: cstr, expected: CheckpointError) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch OwnedValues::load[FollowedWorld](path):
+                _: false
+                error reason: reason == expected
+
+        def parts_refused(network: cstr, memory: cstr) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch OwnedWorlds::load_parts(network, memory, adam()):
+                _: false
+                error reason: reason == CheckpointError.Format
+
+        def impossible(rule: WorldRule, run: NetworkRule, expected: WorldError) -> bool can[Abort.Panic, Memory.Allocate]:
+            nothing: darray[LayerPlan] = []
+            catch OwnedWorlds::made(rule, Rows.u64(), nothing[:], run):
+                _: false
+                error reason: reason == expected
+
+        def refuses_files() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            refused(Memory, CheckpointError.Format) and refused("build/no_such_world", CheckpointError.Storage) and parts_refused(Memory, Network) and parts_refused(Whole, Memory)
+
+        def refuses_settings(learned: NetworkRule) -> bool can[Abort.Panic, Memory.Allocate]:
+            shapes = impossible(WorldRule{shape: WorldShape{..Shape, floor: 0.0}, withhold: 0.0, seed: 1}, learned, WorldError.Setting) and impossible(WorldRule{shape: Shape, withhold: 1.0, seed: 1}, learned, WorldError.Setting) and impossible(WorldRule{shape: WorldShape{..Shape, state: 0x1000000}, withhold: 0.0, seed: 1}, learned, WorldError.Shape)
+            shapes and impossible(WorldRule{shape: Shape, withhold: 0.0, seed: 1}, NetworkRule{..learned, dt: 0.0}, WorldError.Setting) and impossible(WorldRule{shape: Shape, withhold: 0.0, seed: 1}, NetworkRule{..learned, time_rate: 0.1}, WorldError.Setting)
+
+        def every() -> i32 error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try goes_on())
+            return 2 if not (try reads_two_files())
+            return 3 if not (try keeps_every_rule())
+            0 if refuses_files() and refuses_settings(adam()) else 4
+
+    public:
+        # The number of the first check that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 5
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedWorldTests::run()
