@@ -411,7 +411,7 @@ module Chunk:
             timed: Profile::Slots = Profile::create(shape, phase_seconds)
             status: i32 =
                 table: Schedule::SlotTable = Schedule::build(layers, shape, Objc::call(trainer.schedule, "contents"), Profile::timing(&timed))
-                outcome: i32 =
+                outcome: i32 = |losses, gpu_seconds, memory_bytes|
                     completed: Commands::Buffer[Completed] =
                         committed: Commands::Buffer[Committed] =
                             recording: Commands::Buffer[Recording] = Commands::begin(trainer)

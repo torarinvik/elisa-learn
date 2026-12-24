@@ -93,7 +93,7 @@ module HorizonChoices:
         def start(choice: mutable HorizonChoice&, weights: mutable view[f64]) -> u32 error[HorizonError] can[Abort.Panic, Memory.Allocate]:
             raise HorizonError.Turn if choice.chosen is not null
             raise HorizonError.Setting if weights.len != BanditLayout::arms(bandit(choice))
-            critic: u32 =
+            critic: u32 = |choice|
                 every: darray[u32] = []
                 catch BanditLearners::choose(bandit(choice), weights[0:0], every[:]):
                     arm: arm

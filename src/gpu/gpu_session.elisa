@@ -219,7 +219,7 @@ module Session:
             return Message::fail(message, "an inversion needs the factors a probe of these networks left") if not Newton::ready(trainer, network_count, layer_count) or network >= network_count or correction <= 0.0
             call: NewtonLayout::Call = Newton::inversion_for(trainer, network_count, layer_count, network, damping, correction, block)
             return Message::fail(message, "an inversion needs the factors a probe of these networks left") if trainer.workspace.blocks.curvature.count < (call.networks * call.stride).usize()
-            ready: i32 =
+            ready: i32 = |trainer|
                 current: i32 = Driver::make_current(trainer.device, trainer.context)
                 NewtonCovers::held(trainer, network_count) if current == 0 else current
             (covered_where_refused(trainer, call, message) if ready == 0 else judged(message, ready, false)).i32()
@@ -259,7 +259,7 @@ module Session:
         # What inverting the call's network's damped factors came to: from the cover level its last inversion left, taken anew a level higher while the solver refused them; where the network's next inversion starts is kept.
         def covered_where_refused(trainer: mutable Host::Trainer&, call: NewtonLayout::Call, message: mutable view[u8]) -> NewtonLayout::Inversion can[Unsafe.PointerCast]:
             requires trainer.workspace.blocks.cover_levels.count > call.network.usize()
-            tried: NewtonCovers::Tried =
+            tried: NewtonCovers::Tried = |trainer|
                 start: u32 = NewtonCovers::start_of(trainer, call.network)
                 for level in start..<NewtonCover::RETRIES + 1 |last: NewtonCovers::Tried = NewtonCovers::Tried{inversion: NewtonLayout::Inversion.Refused, level: start}| -> last:
                     last <- NewtonCovers::Tried{inversion: attempted(trainer, NewtonLayout::at_level(call, level), message), level: level} if last.inversion == NewtonLayout::Inversion.Refused
@@ -274,7 +274,7 @@ module Session:
         # What the inversion of the call's network came to, by the solver's reports, which the host reads in one piece: one that is not of success refuses the inverses.
         def inverted(trainer: mutable Host::Trainer&, call: NewtonLayout::Call, message: mutable view[u8]) -> NewtonLayout::Inversion can[Unsafe.PointerCast]:
             count: u32 = NewtonStatuses::A_LAYER * call.layer_count
-            copied: i32 =
+            copied: i32 = |trainer|
                 reserved: i32 = Pinned::reserve[u32](&trainer.workspace.blocks.reports, count.usize())
                 Copies::copied_out(trainer, trainer.workspace.blocks.reports.address, Buffer::float_at(&trainer.workspace.blocks.curvature, NewtonLayout::statuses(call, call.network)), count.usize()) if reserved == 0 else reserved
             judged(message, copied, copied == 0 and Newton::refused(trainer, 0, count))

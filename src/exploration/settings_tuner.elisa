@@ -178,7 +178,7 @@ module SettingsTuners:
         # Which option to use now, among ALLOWED or among all where that is empty. Only a linear bandit takes a CONTEXT.
         def decide(tuner: mutable SettingsTuner&, context: view[f64], allowed: view[u32]) -> TunerDecision error[TunerError] can[Abort.Panic, Memory.Allocate]:
             raise TunerError.Setting if not has_bandit(tuner)
-            option: u32 =
+            option: u32 = |tuner|
                 catch BanditLearners::choose(bandit(tuner), context, allowed):
                     arm: arm
                     error reason: raise refused(reason)

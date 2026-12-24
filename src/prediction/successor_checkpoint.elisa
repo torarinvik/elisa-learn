@@ -70,7 +70,7 @@ module SuccessorCheckpoints:
             times = try WordFiles::numbers(left, 3)
             descent = try descent_taken(left)
             catalog = try WordFiles::singles(left)
-            network =
+            network = |left|
                 counts = try WordFiles::take(left, try WordFiles::one(left))
                 cells = try WordFiles::singles(left)
                 try network_of(counts, cells[:])

@@ -256,7 +256,7 @@ module SuccessorSearches:
 
         # Offer the round's candidates, which wait from place FIRST on, and answer those to follow.
         def offered(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&, first: usize) -> darray[u64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
-            chosen: darray[u64] =
+            chosen: darray[u64] = |search|
                 parents: darray[u64] = [search.trails.candidates[trail.usize()] for trail in search.waiting.trails[first:search.waiting.trails.count]]
                 catch GrowingSearches::offered(&search.decider, SearchOffer{parents: parents[:], scores: search.waiting.scores[first:search.waiting.scores.count], finished: search.waiting.ends[first:search.waiting.ends.count], states: search.waiting.reached[first if aim.meeting else 0:search.waiting.reached.count]}):
                     found: found

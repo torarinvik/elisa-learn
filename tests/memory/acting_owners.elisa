@@ -169,7 +169,7 @@ module ActingOwnerTests:
             chooser: mutable PlasticityChooser = try PlasticityChoices::begin([0.0, 0.3, 1.0][:], 1.0, 7)
             progress: mutable ContextualProgress = try followed()
             for turn in 0..<rounds |regulator, chooser, progress|:
-                choice =
+                choice = |regulator, progress, chooser|
                     context = (turn % 3).u64()
                     shares: mutable f64[2] = []
                     try PlasticityRegulators::observe(&regulator, &progress, context, Shown[0:2], shares[:])

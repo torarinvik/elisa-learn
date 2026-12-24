@@ -112,7 +112,7 @@ module Newton:
         """
         def narrowed_inverses(trainer: mutable Host::Trainer&, call: NewtonLayout::Call, action: Move) -> i32 can[Unsafe.PointerCast]:
             return 0 if trainer.workspace.blocks.inverses.current or not stepped_in_halves(action) or halved_width(trainer, call, action) == 0
-            narrowed: i32 =
+            narrowed: i32 = |trainer|
                 reserved: i32 = Buffer::reserve[u16](&trainer.workspace.blocks.inverses.values, (call.networks * narrowed_before(trainer, call, call.layer_count)).usize())
                 for member in 0..<call.networks * call.layer_count |status: i32 = reserved| -> status:
                     status <- narrow_layer_inverses(trainer, call, member / call.layer_count, member % call.layer_count) if status == 0 and halved(shape_of(trainer, call, member / call.layer_count, member % call.layer_count), BlockHost::Products.Half)

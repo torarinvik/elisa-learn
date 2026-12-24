@@ -64,7 +64,7 @@ def refused(network: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate, Unsa
 def checked() -> i32 error[FitError, NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     layers: LayerPlan[1] = [LayerPlan{outputs: 2}]
     owned: mutable OwnedNetwork = try DenseNetworks::made(4, 3, layers[:], Descent.Plain, 7)
-    status =
+    status = |owned|
         score = HeldOutScore{measure: Measure.SquaredError, inputs: HELD[:], hold: 1, labels: LABELS[:], answers: ANSWERS[:]}
         fit = try learned(DenseNetworks::views(&owned), score)
         fit if fit != 0 else try measured(DenseNetworks::views(&owned), score)

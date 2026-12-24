@@ -152,7 +152,7 @@ module PlasticityChoices:
         # Choose the share of a step to take in a context. CHANGED says that something is known to have changed there.
         def choose(chooser: mutable PlasticityChooser&, progress: ContextualProgress&, context: u64, changed: bool) -> PlasticityChoice error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
             situation: f64[4] = situation(progress, context, changed)
-            option: u32 =
+            option: u32 = |chooser|
                 every: darray[u32] = []
                 catch BanditLearners::choose(bandit(chooser), situation[:], every[:]):
                     option: option

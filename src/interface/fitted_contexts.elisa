@@ -79,7 +79,7 @@ extend AdapterInterface:
             finished[0] <- 0
             return Setting if goal.aim > 4 or goal.parts > Largest or rows > Largest
             done: mutable usize = 0
-            status =
+            status = |done|
                 catch ContextFitting::fit(fitted_at(fitting), DenseNetwork{counts: counts, cells: cells}, contexts, inputs, targets, AdapterPractice{goal: goal_of(goal, precision), rows: rows.usize(), eta: eta, threads: threads.usize()}, losses, &done):
                     _: Success
                     error reason: refused(reason)

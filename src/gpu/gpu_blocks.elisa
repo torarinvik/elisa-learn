@@ -174,7 +174,7 @@ module BlockRun:
         def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, inputs: uintptr, signals: uintptr, losses: mutable f32&, trajectory: uintptr) -> i32 can[Unsafe.PointerCast]:
             requires plan.length > 0 and chunk.steps > 0
             sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, chunk, plan)
-            arrived: Queue::Work[Arrived] =
+            arrived: Queue::Work[Arrived] = |trainer|
                 status: mutable i32 = Driver::make_current(trainer.device, trainer.context)
                 # A larger buffer keeps the tapes as well, so that a call asking for more tapes than the one before, as a reverse after a call that only tapes does, reads what that call taped.
                 status <- BlockStore::reserve_values(trainer, BlockBuffer::value_count(sizes).usize(), BlockBuffer::value_count(sizes).usize()) if status == 0
@@ -213,7 +213,7 @@ module BlockRun:
 
         # Queues the copy of each network's samples' losses behind the chunk's last block, into host memory kept for them.
         def queue_losses(trainer: mutable Host::Trainer&, sizes: BlockHost::Sizes) -> i32:
-            for network in 0..<sizes.networks |status: i32 = Pinned::reserve[f32](&trainer.workspace.blocks.losses, (sizes.networks * sizes.batch).usize())| -> status:
+            for network in 0..<sizes.networks |trainer, status: i32 = Pinned::reserve[f32](&trainer.workspace.blocks.losses, (sizes.networks * sizes.batch).usize())| -> status:
                 status <- Driver::copy_to_host_async(trainer.workspace.blocks.losses.address + (network * sizes.batch).usize() * size_of(f32), Buffer::float_at(&trainer.workspace.blocks.values, BlockBuffer::losses(sizes, network)), sizes.batch.usize() * size_of(f32), trainer.stream) if status == 0
 
         """

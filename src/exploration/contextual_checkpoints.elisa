@@ -18,7 +18,7 @@ module ProgressCheckpoints:
 
         def taken(left: mutable WordsLeft&) -> ContextualProgress error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             rates = try WordFiles::numbers(left, 3)
-            contexts: darray[u64] =
+            contexts: darray[u64] = |left|
                 count = try WordFiles::one(left)
                 (try WordFiles::take(left, count)).clone()
             # The words left bound the count, so the product is small.
