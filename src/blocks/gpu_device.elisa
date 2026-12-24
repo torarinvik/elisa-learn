@@ -83,7 +83,7 @@ module GpuBlocks:
             counts(work)[0].usize() * NetworkLayout::width(counts(work), 0).usize()
 
         def target_frame(work: GpuWork) -> usize can[Abort.Panic]:
-            counts(work)[0].usize() * NetworkLayout::width(counts(work), NetworkLayout::layers(counts(work))).usize()
+            counts(work)[0].usize() * target_width(work.examples.targets, NetworkLayout::width(counts(work), NetworkLayout::layers(counts(work))).usize())
 
         def weight_keep(work: GpuWork, eta: f64) -> f32:
             HostDescent::weight_keep(eta, work.network_rule.weight_decay)
@@ -253,7 +253,7 @@ module GpuBlocks:
             asked: mutable Sequences::Schedule = schedule
             found: mutable Sequences::Found = Sequences::Found{losses: losses, outcome: outcome[0]}
             succeeded =
-                match work.examples.targets:
+                match work.examples.targets if gathers(work) else KeptTargets.Rows:
                     KeptTargets.Taken(features): noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_prediction_replay").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, u32, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], features, GpuLibrary::text_address(work.message), work.message.len))
                     _: noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_sequences").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
             outcome[0] <- found.outcome
@@ -306,6 +306,12 @@ module GpuBlocks:
                 resumed <- outcome.refused
 
     public:
+        # How many targets the program hands over for each sample and step of a network with so many OUTPUTS.
+        def target_width(targets: KeptTargets, outputs: usize) -> usize can[Abort.Panic]:
+            match targets:
+                KeptTargets.Composed(features): features.usize() + outputs / features.usize()
+                _: outputs
+
         def curvature_stride(counts: view[u64]) -> usize can[Abort.Panic]:
             2 * HostFactors::count(counts) + 1 + 2 * HostLayers::parameters(counts) + (2 + 4 * NewtonBlocks::MOST.usize()) * NetworkLayout::layers(counts)
 
@@ -336,7 +342,7 @@ module GpuBlocks:
         def over(room: mutable GpuRoom&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize, handle: uintptr, trainer: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> GpuWork can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, examples: no_examples(room.ranges[:]), networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
 
-        # The same work on sequences that the device gathers from EXAMPLES.
+        # The same work on sequences that the device gathers from EXAMPLES, or on targets that are laid out as those are.
         def picking(work: GpuWork, examples: PickedExamples) -> GpuWork:
             GpuWork{..work, examples: examples, settings: BlockHost::Plan{..work.settings, supervised: supervision(examples.targets)}}
 

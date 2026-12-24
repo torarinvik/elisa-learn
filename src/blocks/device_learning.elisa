@@ -13,6 +13,9 @@ enum LessonOrder:
     Passes
     # Every sequence once, at a rate of its own.
     Each
+    # As `Passes`, for one network whose targets are laid out in another way. For `Taken` they are a row of all outputs, which
+    # are not numbers where nobody saw what an action led to.
+    Laid(targets: KeptTargets)
     # As `Each`, by sequences that the device gathers from examples it has.
     Picked(examples: PickedExamples)
 
@@ -127,7 +130,15 @@ extend DeviceNetworks:
         def separate(order: LessonOrder) -> bool:
             match order:
                 LessonOrder.Passes: false
+                LessonOrder.Laid(_): false
                 _: true
+
+        # How many targets a step has for one network.
+        def target_frame(network: DenseNetwork, order: LessonOrder) -> usize can[Abort.Panic]:
+            outputs = NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
+            match order:
+                LessonOrder.Laid(targets): network.counts[0].usize() * GpuBlocks::target_width(targets, outputs)
+                _: network.counts[0].usize() * outputs
 
         # How many steps every network's lessons have, once they are known to fit.
         def lesson_steps(network: DenseNetwork, rule: BlockRule, lessons: BlockLessons, order: LessonOrder, losses: usize) -> usize error[BlockError] can[Abort.Panic]:
@@ -137,7 +148,7 @@ extend DeviceNetworks:
                 _: pass
             steps = lessons.inputs.len / (losses / lessons.rates.len * input_frame(network))
             raise BlockError.Shape if steps == 0 or steps.u64() > 0xffffffff or lessons.inputs.len != steps * (losses / lessons.rates.len) * input_frame(network)
-            raise BlockError.Shape if lessons.targets.len != steps * (losses / lessons.rates.len) * output_frame(network, NetworkLayout::layers(network.counts) - 1)
+            raise BlockError.Shape if lessons.targets.len != steps * (losses / lessons.rates.len) * target_frame(network, order)
             raise BlockError.Shape if rule.sequence > 0 and (steps % rule.sequence != 0 or (separate(order) and steps != rule.sequence * lessons.rates.len))
             steps
 
@@ -145,6 +156,7 @@ extend DeviceNetworks:
         def ordered(work: GpuWork, order: LessonOrder) -> GpuWork:
             match order:
                 LessonOrder.Picked(examples): GpuBlocks::picking(work, examples)
+                LessonOrder.Laid(targets): GpuBlocks::picking(work, PickedExamples{..work.examples, targets: targets})
                 _: work
 
         # Take the lessons in ORDER.

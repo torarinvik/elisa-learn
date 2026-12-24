@@ -173,6 +173,8 @@ test-native-devices:
 	./build/test_device_networks $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_replay tests/training/device_replay.elisa
 	./build/test_device_replay $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_lessons tests/prediction/device_lessons.elisa
+	./build/test_device_lessons $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_practice tests/training/device_practice.elisa
 	./build/test_device_practice $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_trials tests/training/device_trials.elisa

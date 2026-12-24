@@ -1,0 +1,119 @@
+"""
+Learning on a GPU what actions lead to from histories that this program has. It is
+`SuccessorLearning::learn` for a network's copy on a device: the same plan, targets and
+loss. `device_replay.elisa` learns from histories that the device keeps.
+"""
+include "../blocks/device_examples.elisa"
+include "../credit/amounts.elisa"
+include "./successor_learner.elisa"
+
+module DeviceLessons:
+    private:
+        def refused(reason: ReplayTargetError) -> SuccessorLearningError:
+            match reason:
+                ReplayTargetError.Shape: SuccessorLearningError.Shape
+                ReplayTargetError.Action: SuccessorLearningError.Action
+                ReplayTargetError.Schema: SuccessorLearningError.Action
+                ReplayTargetError.Feature: SuccessorLearningError.Nonfinite
+                ReplayTargetError.Empty: SuccessorLearningError.Empty
+
+        def outputs(counts: view[u64]) -> usize can[Abort.Panic]:
+            NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()
+
+        def layout_of(plan: SuccessorPlan, catalog: view[f32]) -> KeptTargets:
+            KeptTargets.Composed(plan.features.u32()) if catalog.len > 0 else KeptTargets.Taken(plan.features.u32())
+
+        # Whether the network answers a group of features for each action, or for each coefficient of one.
+        def answers(counts: view[u64], plan: SuccessorPlan, catalog: view[f32]) -> bool can[Abort.Panic]:
+            return false if plan.features == 0 or plan.actions == 0 or plan.features.u64() > 0xffffffff
+            return outputs(counts) == plan.features * plan.actions if catalog.len == 0
+            catalog.len % plan.actions == 0 and outputs(counts) == plan.features * (catalog.len / plan.actions) and NetworkLayout::activation(counts, NetworkLayout::layers(counts) - 1) == 0
+
+        # How many steps the histories have, once they are known to fit the plan and the network.
+        def steps_of(counts: view[u64], plan: SuccessorPlan, observations: view[f32], given: DenseLayer::IndexedTargets) -> usize error[SuccessorLearningError] can[Abort.Panic]:
+            raise SuccessorLearningError.Shape if plan.block == 0 or plan.passes == 0 or not answers(counts, plan, given.catalog)
+            raise SuccessorLearningError.Shape if given.actions.len == 0 or given.actions.len % counts[0].usize() != 0
+            raise SuccessorLearningError.Shape if observations.len != given.actions.len * NetworkLayout::width(counts, 0).usize() or (given.precision.len != 0 and given.precision.len != plan.features)
+            raise SuccessorLearningError.Nonfinite if any weight in given.precision where not (weight >= 0.0 and weight - weight == 0.0)
+            given.actions.len / counts[0].usize()
+
+        # Refuse what a device cannot do: credit forward in time or by pieces, and trust in features beyond one block from rest.
+        def possible(plan: SuccessorPlan, steps: usize, targets: DenseLayer::IndexedTargets, message: mutable view[u8]) -> void error[SuccessorLearningError]:
+            if plan.forward or plan.checkpoint != 0:
+                GpuLibrary::say(message, "a device credits whole blocks backward in time")
+                raise SuccessorLearningError.Setting
+            if plan.reset and steps % plan.block != 0:
+                GpuLibrary::say(message, "blocks that each start from rest have to be equally long on a device")
+                raise SuccessorLearningError.Setting
+            if targets.precision.len > 0 and (targets.catalog.len > 0 or steps > plan.block or plan.passes != 1 or not (plan.start or plan.reset)):
+                GpuLibrary::say(message, "trust in features needs a single block from rest on a device, and actions without descriptors")
+                raise SuccessorLearningError.Setting
+
+        # Write every step's targets as the device reads them, and answer how many steps say what an action led to.
+        def laid(plan: SuccessorPlan, given: DenseLayer::IndexedTargets, targets: mutable view[f32]) -> usize error[SuccessorLearningError] can[Abort.Panic]:
+            catch written_down(plan, given, targets):
+                observed: observed
+                error reason: raise refused(reason)
+
+        def written_down(plan: SuccessorPlan, given: DenseLayer::IndexedTargets, output: mutable view[f32]) -> usize error[ReplayTargetError] can[Abort.Panic]:
+            if given.events.len == 0:
+                raise ReplayTargetError.Shape if given.features.len != given.actions.len * plan.features
+                return try Grouping::expand_prediction_targets(given.actions, given.features, plan.actions, given.catalog, output)
+            raise ReplayTargetError.Shape if given.features.len != 0
+            return try Grouping::prediction_event_codes(given.actions, given.events, plan.actions, given.catalog, plan.features, output) if given.event_offsets.len == 0 and given.allowed_events.len == 0
+            try Grouping::schema_prediction_event_codes(given.actions, given.events, plan.actions, given.catalog, plan.features, given.event_offsets, given.allowed_events, output)
+
+        # What the network answers to OBSERVATIONS from rest while its weights stay. It learns from the same steps next, which count once.
+        def answered(copy: mutable DeviceNetwork&, rule: NetworkRule, plan: SuccessorPlan, blocks: PassRule, observations: view[f32], answers: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            loss: mutable f32[1] = []
+            silence: darray[f32] = [0.0 for _ in answers]
+            chunk =
+                last = NetworkLayout::layers(DeviceNetworks::counts(copy)) - 1
+                DeviceChunk{frames: ChunkFrames.Here(observations, silence[:]), supervised: false, recording: DenseNetworks::Recording.Layer(last, answers), pace: Pace.Blocks(plan.block, blocks)}
+            try DeviceNetworks::rested(copy, message)
+            _ = |copy, loss, message|
+                counts = NetworkHandles::network(copy.network).counts[:]
+                before = counts[2]
+                try DeviceNetworks::ran(copy, DenseNetworks::without_learning(rule), &chunk, loss[:], message)
+                counts[2] <- before
+
+        # Let every target ask only for the share of its miss that its feature is trusted with. Answers the sum of the squared misses.
+        def trusting(copy: mutable DeviceNetwork&, rule: NetworkRule, plan: SuccessorPlan, blocks: PassRule, observations: view[f32], targets: mutable view[f32], precision: view[f32], message: mutable view[u8]) -> f64 error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            answers: mutable darray[f32] = [0.0 for _ in targets]
+            try answered(copy, rule, plan, blocks, observations, answers[:], message)
+            Amounts::trust_targets(targets, answers[:], precision)
+
+        # How many steps follow each other from one rest to the next, or 0 where no rest comes.
+        def from_rest(plan: SuccessorPlan, steps: usize) -> usize:
+            return plan.block if plan.reset
+            steps if plan.start else 0
+
+        # Take the passes, and answer the mean over all targets of all of them.
+        def taken(copy: mutable DeviceNetwork&, rule: NetworkRule, plan: SuccessorPlan, blocks: PassRule, steps: usize, observations: view[f32], targets: view[f32], layout: KeptTargets, message: mutable view[u8]) -> f64 error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            losses: mutable darray[f64] = [0.0 for _ in 0..<plan.passes]
+            _ = |losses|
+                rates: darray[f64] = [rule.eta for _ in 0..<plan.passes]
+                in_blocks =
+                    whole = BlockRules::plain(plan.block, rule.dt)
+                    BlockRule{..whole, sequence: from_rest(plan, steps), device: blocks}
+                try DeviceNetworks::trained_laid(copy, rule, in_blocks, BlockLessons{rates: rates[:], inputs: observations, targets: targets}, layout, losses[:], message)
+            (sum + loss for loss in losses with sum: f64 = 0.0) / plan.passes.f64()
+
+    public:
+        """
+        Learn on COPY from what followed OBSERVATIONS, one step of the weights for each block of
+        PLAN. Answers the mean squared error of the features before each step. What the plan or
+        the targets ask in vain changes nothing, and MESSAGE receives why a device cannot do it.
+        BLOCKS says how the device takes its products.
+        """
+        def learn(copy: mutable DeviceNetwork&, rule: NetworkRule, plan: SuccessorPlan, blocks: PassRule, observations: view[f32], given: DenseLayer::IndexedTargets, message: mutable view[u8]) -> f64 error[SuccessorLearningError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            steps = try steps_of(DeviceNetworks::counts(copy), plan, observations, given)
+            try possible(plan, steps, given, message)
+            layout = layout_of(plan, given.catalog)
+            targets: mutable darray[f32] = [0.0 for _ in 0..<given.actions.len * GpuBlocks::target_width(layout, outputs(DeviceNetworks::counts(copy)))]
+            observed = (try laid(plan, given, targets[:])).f64() * plan.features.f64()
+            if given.precision.len > 0:
+                missed = try trusting(copy, rule, plan, blocks, observations, targets[:], given.precision, message)
+                _ = try taken(copy, rule, plan, blocks, steps, observations, targets[:], layout, message)
+                return missed / observed
+            (try taken(copy, rule, plan, blocks, steps, observations, targets[:], layout, message)) * targets.count.f64() / observed

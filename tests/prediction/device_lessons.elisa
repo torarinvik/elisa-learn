@@ -1,0 +1,212 @@
+"""
+Learning on a GPU what actions lead to from a program's own histories: it is what the
+processor learns from them, however they are told and cut into blocks. The arguments are
+the device's name and the folder of its backend. Without them there is nothing to test.
+"""
+include "../../src/prediction/device_lessons.elisa"
+include "std:elisacore_program.elisa"
+
+module DeviceLessonTests:
+    private:
+        const Batch: usize = 3
+        const Inputs: usize = 4
+        const Hidden: usize = 10
+        const Features: usize = 2
+        const Actions: usize = 3
+        const Coefficients: usize = 2
+        const Steps: usize = 12
+        const Rows: usize = Steps * Batch
+        const Near: f64 = 0.0001
+
+        # Anything that a test runs into besides a wrong number.
+        error Mishap:
+            Refused
+
+        # How a history tells what its actions led to.
+        const enum Telling of u32:
+            Dense = 0
+            Events = 1
+            Listed = 2
+
+        struct Lesson:
+            # Whether the outputs belong to coefficients of the actions rather than to the actions.
+            composed: bool
+            descent: Descent
+            telling: Telling
+            trusts: bool
+            plan: SuccessorPlan
+
+        # A device, and where it says what went wrong.
+        struct Place:
+            device: uintptr
+            message: mutable view[u8]
+
+        def scattered(count: usize, pace: usize) -> darray[f32] can[Memory.Allocate]:
+            [(((index * pace + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<count]
+
+        # The second action leads to the first event alone.
+        def event_after(action: u32, index: usize) -> u32:
+            0 if action == 0 else 1 if action == 2 else (index / 3 % Features).u32() + 1
+
+        def plan_of(block: usize, start: bool, reset: bool, passes: usize) -> SuccessorPlan:
+            SuccessorPlan{features: Features, actions: Actions, block: block, checkpoint: 0, start: start, reset: reset, forward: false, passes: passes}
+
+        def rule_of(descent: Descent) -> NetworkRule:
+            rows = DenseNetworks::rule_for_rows(0.01, descent)
+            NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.1}
+
+        def described(lesson: Lesson) -> darray[u64] error[Mishap] can[Abort.Panic, Memory.Allocate]:
+            widths: u64[2] = [Inputs.u64(), Hidden.u64()]
+            counts: mutable darray[u64] = [0 for _ in 0..<DenseNetworks::counts(2)]
+            catch SuccessorLearning::describe(counts[:], Batch.u64(), widths[:], (Features * (Coefficients if lesson.composed else Actions)).u64(), DenseNetworks::moments(lesson.descent)):
+                _: counts
+                error _: raise Mishap.Refused
+
+        def predictor(lesson: Lesson) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+            made: mutable OwnedNetwork =
+                counts: darray[u64] = try described(lesson)
+                size = catch DenseNetworks::cells(counts[:]):
+                    size: size
+                    error _: raise Mishap.Refused
+                DenseNetworks::holding(counts[:], size)
+            catch SuccessorLearning::begin(DenseNetworks::views(&made), 0.1, 5):
+                _: pass
+                error _: raise Mishap.Refused
+            move made
+
+        # Everything that a history holds. Now and then nobody sees what an action led to.
+        struct Seen:
+            inputs: darray[f32]
+            actions: darray[u32]
+            features: darray[f32]
+            events: darray[u32]
+            catalog: darray[f32]
+            precision: darray[f32]
+            offsets: darray[u64]
+            allowed: darray[u32]
+
+        def seen(lesson: Lesson, turn: usize) -> Seen can[Abort.Panic, Memory.Allocate]:
+            actions: darray[u32] = [((index + turn) % (Actions + 1)).u32() for index in 0..<Rows]
+            Seen{
+                inputs: scattered(Rows * Inputs, 7919 + turn), features: scattered(Rows * Features, 6007 + turn),
+                events: [event_after(action, index) for index, action in actions.enumerate()],
+                catalog: [0.25 * (index + 1).f32() for index in 0..<(Actions * Coefficients if lesson.composed else 0)],
+                precision: [0.5 + index.f32() for index in 0..<(Features if lesson.trusts else 0)],
+                offsets: [0, 2, 3, 5], allowed: [1, 2, 1, 1, 2], actions: move actions
+            }
+
+        def targets_of(telling: Telling, history: Seen&) -> DenseLayer::IndexedTargets can[Abort.Panic]:
+            dense = DenseLayer::IndexedTargets{actions: history.actions[:], events: history.events[0:0], features: history.features[:], catalog: history.catalog[:], precision: history.precision[:], event_offsets: history.offsets[0:0], allowed_events: history.allowed[0:0]}
+            match telling:
+                Telling.Dense: dense
+                Telling.Events: DenseLayer::IndexedTargets{..dense, events: history.events[:], features: history.features[0:0]}
+                Telling.Listed: DenseLayer::IndexedTargets{..dense, events: history.events[:], features: history.features[0:0], event_offsets: history.offsets[:], allowed_events: history.allowed[:]}
+
+        def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+            left.len == right.len and all index in 0..<left.len where fabs(left[index].f64() - right[index].f64()) < Near
+
+        # The parts that learning moves.
+        def alike(learned: DenseNetwork, wanted: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if learned.counts[2] != wanted.counts[2] or learned.counts[3] != wanted.counts[3]
+            all place in NetworkLayout::places(wanted.counts) where near(learned.cells[place.starts[NetworkPart::Weights]:place.starts[NetworkPart::Soma]], wanted.cells[place.starts[NetworkPart::Weights]:place.starts[NetworkPart::Soma]])
+
+        def there(copy: u64, lesson: Lesson, history: Seen&, message: mutable view[u8]) -> f64 error[SuccessorLearningError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can Cancellation with Uncancelled():
+                try DeviceLessons::learn(DeviceNetworks::lying_at(copy), rule_of(lesson.descent), lesson.plan, BlockRules::fastest(), history.inputs[:], targets_of(lesson.telling, history), message)
+
+        # Three histories in turn, which follow each other where the plan does not start from rest.
+        def learned_alike(network: DenseNetwork, copy: u64, lesson: Lesson, message: mutable view[u8]) -> bool error[SuccessorLearningError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            for turn in 0..<3 |right: bool = true| -> right:
+                history = seen(lesson, turn)
+                wanted = try SuccessorLearning::learn(network, rule_of(lesson.descent), lesson.plan, history.inputs[:], targets_of(lesson.telling, &history))
+                found = try there(copy, lesson, &history, message)
+                right <- right and wanted > 0.0 and fabs(found - wanted) < Near
+
+        def held(lesson: Lesson) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch NetworkHandles::held(try predictor(lesson)):
+                number: number
+                error _: raise Mishap.Refused
+
+        def lent(network: u64, place: Place) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch DeviceNetworks::lent(network, place.device, place.message):
+                copy: copy
+                error _: raise Mishap.Refused
+
+        # Whether the network ends as WANTED once its copy has given back what it learned. Lets go of both.
+        def ends_as(network: u64, copy: u64, wanted: DenseNetwork, message: mutable view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            right =
+                catch DeviceNetworks::up_to_date(network, message):
+                    owned: alike(DenseNetworks::views(owned), wanted)
+                    error _: false
+            DeviceNetworks::released(copy)
+            catch NetworkHandles::release(network):
+                _: right
+                error _: false
+
+        def teaches_the_same(place: Place, lesson: Lesson) -> bool error[Mishap, SuccessorLearningError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            own: mutable OwnedNetwork = try predictor(lesson)
+            network = try held(lesson)
+            copy = try lent(network, place)
+            losses_right = try learned_alike(DenseNetworks::views(&own), copy, lesson, place.message)
+            ends_as(network, copy, DenseNetworks::views(&own), place.message) and losses_right
+
+        # Whether the device refuses the settings of LESSON and learns nothing.
+        def refuses(place: Place, lesson: Lesson) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            own: mutable OwnedNetwork = try predictor(lesson)
+            network = try held(lesson)
+            copy = try lent(network, place)
+            history = seen(lesson, 0)
+            refused =
+                catch there(copy, lesson, &history, place.message):
+                    _: false
+                    SuccessorLearningError.Setting: true
+                    error _: false
+            ends_as(network, copy, DenseNetworks::views(&own), place.message) and refused
+
+        def tried(number: i32, place: Place) -> bool error[Mishap, SuccessorLearningError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            adam = Descent.Adam(0.8, 0.99, 0.000001)
+            plain = Lesson{composed: false, descent: Descent.Plain, telling: Telling.Dense, trusts: false, plan: plan_of(Steps, true, false, 1)}
+            match number:
+                1: try teaches_the_same(place, plain)
+                # The last block is shorter, and the next history goes on where this one ends.
+                2: try teaches_the_same(place, Lesson{..plain, descent: adam, telling: Telling.Events, plan: plan_of(5, false, false, 1)})
+                3: try teaches_the_same(place, Lesson{..plain, composed: true, telling: Telling.Listed, plan: plan_of(5, true, false, 1)})
+                4: try teaches_the_same(place, Lesson{..plain, composed: true, descent: adam, plan: plan_of(Steps, false, false, 2)})
+                5: try teaches_the_same(place, Lesson{..plain, descent: Descent.Momentum(0.6, false), plan: plan_of(4, false, true, 2)})
+                6: try teaches_the_same(place, Lesson{..plain, composed: true, descent: Descent.Momentum(0.6, false), plan: plan_of(4, true, true, 1)})
+                7: try teaches_the_same(place, Lesson{..plain, descent: adam, telling: Telling.Events, plan: plan_of(5, true, false, 3)})
+                8: try teaches_the_same(place, Lesson{..plain, descent: adam, trusts: true, plan: plan_of(Steps, true, false, 1)})
+                9: try refuses(place, Lesson{..plain, trusts: true, plan: plan_of(5, true, false, 1)})
+                10: try refuses(place, Lesson{..plain, plan: plan_of(5, true, true, 1)})
+                _: try refuses(place, Lesson{..plain, plan: SuccessorPlan{..plain.plan, forward: true}})
+
+        def passes(number: i32, place: Place) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch tried(number, place):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run(device: uintptr, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            for number in 1..<12:
+                return number if not passes(number, Place{device: device, message: message})
+            0
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    DeviceLessonTests::run(device, message[:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

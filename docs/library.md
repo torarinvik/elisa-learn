@@ -486,6 +486,9 @@ are picked by number. [`device_replays.elisa`](../src/interface/device_replays.e
 the contract, and
 [`device_replay_consumer.c`](../tests/interface/device_replay_consumer.c) a complete
 program.
+An Elisa program teaches such a copy from histories of its own with `DeviceLessons::learn` of
+[`device_lessons.elisa`](../src/prediction/device_lessons.elisa), which takes the plan and the
+targets that `SuccessorLearning::learn` takes on the processor.
 
 To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
 state on by one observation each, all in one call, while the network stays

@@ -93,3 +93,13 @@ extend DeviceNetworks:
             nothing = network_of(held).cells[0:0]
             can BlockPauses with Unwatched():
                 try learned(held, network_rule, rule, BlockLessons{rates: rates[:], inputs: nothing, targets: nothing}, LessonOrder.Picked(PickedExamples{kept: Sequences::Kept{inputs: inputs.memory.address, targets: targets.memory.address, examples: examples.u32(), batches: batches}, targets: layout}), losses, message)
+
+        # As `DeviceNetworks::trained`, for one network whose targets are laid out as LAYOUT says. LOSSES receives the mean over all
+        # targets, whatever each step taught.
+        def trained_laid(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, layout: KeptTargets, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            raise BlockError.Shape if (try count_of(network_of(held))) != 1
+            if not understands(held, layout):
+                GpuLibrary::say(message, "the backend is older than learning from predictions; build it again")
+                raise BlockError.Device
+            can BlockPauses with Unwatched():
+                try learned(held, network_rule, rule, lessons, LessonOrder.Laid(layout), losses, message)
