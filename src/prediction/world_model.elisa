@@ -84,6 +84,9 @@ error WorldError:
 module WorldModels:
     private:
         const Largest: f64 = 4294967295.0
+        const MostParts: usize = 0xffff
+        # The model keeps its seed in a double, which holds whole numbers up to this one.
+        const LargestSeed: u64 = 0x1fffffffffffff
 
         def neurons(counts: view[u64]) -> usize can[Abort.Panic]:
             (total + NetworkLayout::width(counts, layer + 1).usize() for layer in 0..<NetworkLayout::layers(counts) with total: usize = 0)
@@ -299,6 +302,12 @@ module WorldModels:
             WorldShape{..shape, floor: floor}
 
     public:
+        const LargestWidth: usize = 0xffffff
+
+        # Whether the widths of a model's rows can be counted.
+        def sized(shape: WorldShape) -> bool:
+            shape.features <= LargestWidth and shape.state <= LargestWidth and shape.actions <= LargestWidth and shape.parts <= MostParts
+
         # How a network that learns by this rule runs.
         def pace_of(rule: NetworkRule) -> WorldPace:
             WorldPace{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, threads: rule.threads}
@@ -316,7 +325,8 @@ module WorldModels:
             shape
 
         def begin(model: WorldModel, rule: WorldRule) -> void error[WorldError] can[Abort.Panic]:
-            raise WorldError.Setting if not valid(rule.shape) or not (rule.withhold >= 0.0 and rule.withhold < 1.0)
+            raise WorldError.Shape if not sized(rule.shape)
+            raise WorldError.Setting if rule.seed > LargestSeed or not valid(rule.shape) or not (rule.withhold >= 0.0 and rule.withhold < 1.0)
             raise WorldError.Shape if memory(model.network.counts, rule.shape) != model.memory.len
             model.memory[:] <- [0.0 for _ in model.memory]
             model.memory[WorldCell::Features] <- rule.shape.features.f64()

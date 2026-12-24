@@ -1,0 +1,104 @@
+"""
+Models of a world with memory of their own, which also holds their networks and how those run
+and learn: made, lent, kept in one file and loaded.
+"""
+include "../handles/owned_values.elisa"
+include "../networks/network_checkpoint.elisa"
+include "../networks/owned_network.elisa"
+include "./world_checkpoint.elisa"
+
+# The cells of `RunCell` come first in the doubles, and then the model's memory.
+impl LiesInArrays for FollowedWorld:
+    def over(arrays: LentArrays) -> FollowedWorld can[Abort.Panic]:
+        WorldRuns::world_of(WorldArrays::model_over(arrays), arrays.doubles[0:RunCell::Count])
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        needed = try WorldCheckpoints::sizes(path)
+        ArraySizes{counts: needed.counts, singles: needed.cells, doubles: RunCell::Count + needed.memory}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        world = try WorldCheckpoints::resume_whole(WorldArrays::model_over(arrays), path)
+        WorldArrays::write_run(arrays, world.rule, world.vectors)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try WorldCheckpoints::save_whole(self, path)
+
+module WorldArrays:
+    public:
+        def model_over(arrays: LentArrays) -> WorldModel can[Abort.Panic]:
+            WorldModel{network: DenseNetwork{counts: arrays.counts, cells: arrays.singles}, memory: arrays.doubles[RunCell::Count:arrays.doubles.len]}
+
+        def write_run(arrays: LentArrays, rule: NetworkRule, vectors: bool) -> void can[Abort.Panic]:
+            run = WorldRuns::cells_of(rule, vectors)
+            arrays.doubles[0:RunCell::Count] <- run[:]
+
+module OwnedWorlds:
+    private:
+        # The moments that a network needs to follow this rule.
+        def descent_of(rule: NetworkRule) -> Descent:
+            return Descent.Adam(rule.momentum, rule.second_decay, rule.epsilon) if rule.adam
+            Descent.Momentum(rule.momentum, rule.nesterov) if rule.momentum != 0.0 else Descent.Plain
+
+        # The counts of a network that reads and says the rows of such a model.
+        def planned(shape: WorldShape, rows: u64, hidden: view[LayerPlan], descent: Descent) -> darray[u64] error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Shape if not WorldModels::sized(shape)
+            layers: mutable darray[LayerPlan] = hidden.clone()
+            layers <- layers.push(LayerPlan{outputs: WorldFrames::says(shape).u64()})
+            catch DenseNetworks::planned(rows, WorldFrames::reads(shape).u64(), layers[:], descent):
+                counts: counts
+                error _: raise WorldError.Shape
+
+        def cells_of(counts: view[u64]) -> usize error[WorldError] can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                size: size
+                error _: raise WorldError.Shape
+
+        def begun(network: DenseNetwork, seed: u64) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::begin(network, seed):
+                _: pass
+                error _: raise WorldError.Shape
+
+        # Room for a model whose network has these counts and SIZE cells and whose memory has so many doubles, with its rule in it.
+        def room(counts: view[u64], size: usize, memory: usize, run: NetworkRule, vectors: bool) -> Owned[FollowedWorld] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[FollowedWorld] = OwnedValues::empty[FollowedWorld](ArraySizes{counts: counts.len, singles: size, doubles: RunCell::Count + memory})
+            _ = |owned|
+                owned.counts[:] <- counts
+                WorldArrays::write_run(LentArrays{counts: owned.counts[:], singles: owned.singles[:], doubles: owned.doubles[:]}, run, vectors)
+            move owned
+
+        def network_of(path: cstr) -> OwnedNetwork error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            sizes = try NetworkCheckpoints::sizes(path)
+            counts: darray[u64] = [0 for _ in 0..<DenseNetworks::counts(sizes.layers.usize())]
+            network: mutable OwnedNetwork = DenseNetworks::holding(counts[:], sizes.cells.usize())
+            _ = |network|
+                try NetworkCheckpoints::resume(DenseNetworks::views(&network), path)
+            move network
+
+    public:
+        # One that has learned nothing, whose lessons have so many ROWS. Its network has these HIDDEN layers, starts from
+        # weights that the seed of RULE draws, and runs and learns as RUN says.
+        def made(rule: WorldRule, rows: u64, hidden: view[LayerPlan], run: NetworkRule, vectors: bool = false) -> Owned[FollowedWorld] error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Setting if not WorldRuns::followable(run)
+            owned: mutable Owned[FollowedWorld] =
+                counts = try planned(rule.shape, rows, hidden, descent_of(run))
+                room(counts[:], try cells_of(counts[:]), WorldModels::memory(counts[:], rule.shape), run, vectors)
+            _ = |owned|
+                model = OwnedValues::lent[FollowedWorld](&owned).model
+                raise WorldError.Setting if not DenseNetworks::rule_valid(model.network, run)
+                try begun(model.network, rule.seed)
+                try WorldModels::begin(model, rule)
+            move owned
+
+        # A model from two files: its network's, and the memory that `WorldCheckpoints::save` and C's `elisa_learn_world_save`
+        # keep. They do not say how the network runs and learns, so RUN has to.
+        def load_parts(network: cstr, memory: cstr, run: NetworkRule, vectors: bool = false) -> Owned[FollowedWorld] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable Owned[FollowedWorld] =
+                read: mutable OwnedNetwork = try network_of(network)
+                made: mutable Owned[FollowedWorld] = room(read.counts[:], read.cells.count, try WorldCheckpoints::cells(memory), run, vectors)
+                made.singles[:] <- read.cells[:]
+                move made
+            _ = |owned|
+                world = OwnedValues::lent[FollowedWorld](&owned)
+                try WorldCheckpoints::resume(world.model, memory)
+                raise CheckpointError.Format if not WorldRuns::followable(run) or not DenseNetworks::rule_valid(world.model.network, run)
+            move owned

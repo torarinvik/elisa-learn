@@ -494,6 +494,14 @@ elisa_learn_world_predict(counts, count, cells, size, memory, kept, &rule, &choi
 elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, variances, 1);
 ```
 
+In Elisa, `OwnedWorlds::made` of
+[`owned_worlds.elisa`](../src/prediction/owned_worlds.elisa) makes a model that holds its own
+memory, its network's too, and `OwnedValues` lends, saves and loads it. One file holds all of
+it: the network with its moments, how it runs and learns, whether actions are vectors, and
+where the model stands in the world that it follows. `OwnedWorlds::load_parts` reads the two
+files that a program has saved with `elisa_learn_network_save` and `elisa_learn_world_save`,
+which leave it to you to say how the network runs and learns. [`owned_worlds.elisa`](../tests/models/owned_worlds.elisa) does both.
+
 `elisa_learn_plans_draw` and `elisa_learn_plans_learn` search for the best plan
 round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 `elisa_learn_plans_score` weigh what one or several models expect of them.

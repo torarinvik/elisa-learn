@@ -475,6 +475,26 @@ static void kept(World world, const char *path) {
     ended(copy);
 }
 
+/* One file holds the network, the memory, the rule and what kind of actions there are. */
+static void kept_whole(World world, const char *path) {
+    World copy = begun();
+    ElisaLearnWorldRule own = rule, found = {0};
+    uint64_t sizes[3] = {0};
+    uint32_t vectors = 0;
+    own.weight_decay = 0.25, own.tau_m = 2, own.tau_r = 3, own.threads = 4;
+    REQUIRE(elisa_learn_world_save_whole(WHOLE(world), &own, 1, path) == 0);
+    REQUIRE(elisa_learn_world_whole_sizes(path, sizes, 2) == SHAPE && elisa_learn_world_whole_sizes(path, sizes, 3) == 0);
+    REQUIRE(sizes[0] == world.length && sizes[1] == world.size && sizes[2] == world.remembered);
+    REQUIRE(elisa_learn_world_load_whole(WHOLE(copy), &found, &vectors, 1, path) == 0 && vectors == 1);
+    REQUIRE(memcmp(&own, &found, sizeof own) == 0 && memcmp(world.counts, copy.counts, world.length * sizeof *copy.counts) == 0);
+    REQUIRE(memcmp(world.cells, copy.cells, world.size * sizeof *copy.cells) == 0);
+    REQUIRE(memcmp(world.memory, copy.memory, world.remembered * sizeof *copy.memory) == 0);
+    REQUIRE(elisa_learn_world_load(WHOLE(copy), path) == FORMAT);
+    own.dt = 0;
+    REQUIRE(elisa_learn_world_save_whole(WHOLE(world), &own, 0, path) == FORMAT);
+    ended(copy);
+}
+
 static void refused(World world) {
     const uint32_t choice = 3;
     const float observations[BATCH] = {0};
@@ -504,6 +524,7 @@ int main(int count, char **arguments) {
     agreed(world);
     judged(world);
     kept(world, arguments[1]);
+    kept_whole(world, arguments[1]);
     refused(world);
     ended(world);
     aimed();

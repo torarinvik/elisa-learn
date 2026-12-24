@@ -18,12 +18,15 @@ from ..estimation._estimators import Belief, Estimator
 from ..networks._resident import Resident, finished
 from ..objectives import MixtureLikelihood
 from ._buffers import Actions, rows_of
+from ._world_files import WorldFile, save
 from .._callers import Closed
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from .._types import Numbers, Optimizer
+    from typing_extensions import Self
+
+    from .._types import FilePath, Numbers, Optimizer
     from ._buffers import ActionRows, Taken
 
     # What a plan does at every step, None where that is not known.
@@ -173,6 +176,19 @@ class WorldModel(Closed, Estimator):
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state, _rule=_Rule.from_buffer_copy(state["_rule"]))
         self._lend()
+
+    def save(self, path: FilePath) -> None:
+        """Keep the model in a file, its network, its settings and where it stands in the world that it follows included.
+        Programs in Elisa and C load it as well."""
+        save(self, path)
+
+    @classmethod
+    def load(cls, path: FilePath, *, threads: SupportsIndex | None = None) -> Self:
+        """The model that `save`, or a program in Elisa or C, wrote. It uses so many threads here, whatever it did there."""
+        kept = WorldFile(path, _Rule())
+        model = cls(**kept.settings(), threads=threads)
+        kept.give(model)
+        return model
 
     # Learning.
 

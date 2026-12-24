@@ -58,6 +58,10 @@ would lead, without moving the belief. Pass `futures=3` where the same
 step may turn out in different ways, and `timed=True` where steps take
 different lengths of time.
 
+`model.save(path)` keeps all of it in one file: the network, the settings, how it learns and
+where it stands in the world it follows. `WorldModel.load(path)` brings it back, and programs
+in Elisa and C [use the same file](library.md).
+
 Elisa lays out what the network reads, compares what it says with what came,
 and decodes the whole batch of forecasts, each in one call. For multiple
 futures, each predicted variance includes uncertainty within each outcome
