@@ -1,23 +1,43 @@
 """
-A program that copies networks to a GPU again and again, lets them learn there and
-lets go of them needs no more memory than one that does it a few times. The arguments
-are the device's name and the folder of its backend. Without them there is nothing to
-test.
+A program that copies networks to a GPU again and again, lets them learn there, by
+blocks, for an aim or from a history that lies there, asks what they answer and lets
+go of them needs no more memory than one that does it a few times. A copy that stays
+holds as much on the device as after its first rounds. The arguments are the device's
+name and the folder of its backend. Without them there is nothing to test.
 """
 include "../../src/blocks/device_learning.elisa"
 include "../../src/blocks/host_device.elisa"
+include "../../src/blocks/device_practice.elisa"
+include "../../src/blocks/device_trials.elisa"
+include "../../src/prediction/device_replay.elisa"
 include "std:elisacore_program.elisa"
 include "./growth.elisa"
 
 # Anything that a round runs into.
 error Mishap:
     Refused
+    # A copy holds more on the device than it did.
+    Grown
+
+# What a program does with copies, round after round.
+enum Owner:
+    # Make one, teach it a block and let go of it.
+    Copies
+    # With one copy: learn blocks along the curvature, learn for an aim, ask what it answers, and learn from a history that lies there, while other frames come and go.
+    Lessons
+    Practice
+    Trials
+    Replays
 
 module DeviceCopyTests:
     private:
         const Batch: usize = 2
         const Inputs: usize = 3
         const Outputs: usize = 2
+        const Owners: Owner[5] = [Owner.Copies, Owner.Lessons, Owner.Practice, Owner.Trials, Owner.Replays]
+        const Steps: usize = 4
+        # After how many rounds a copy has met everything that the later ones ask of it.
+        const Settled: usize = 10
         # A device takes hundreds of rounds to have all that it keeps for the next, and each of them is slow.
         const Fewest: usize = 1000
         const Most: usize = 2000
@@ -72,24 +92,87 @@ module DeviceCopyTests:
                 DeviceNetworks::released(copy)
             try let_go(lent)
 
-        # One copy learns block after block.
-        def lessons(device: uintptr, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        # Learn for an aim, one block after another.
+        def aimed(copy: u64) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            losses: mutable f64[1] = []
+            goal = DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: Shown[0:0], floor: 0.0, even: 0.0, parts: 0, any_right: false}
+            can Cancellation with Uncancelled():
+                catch DeviceNetworks::practised(DeviceNetworks::lying_at(copy), pace(), 2, goal, Shown[:], Asked[:], DenseLayer::DevicePatience{rounds: 0, margin: 0.0}, losses[:], message[:]):
+                    _: pass
+                    error _: raise Mishap.Refused
+
+        # Say what the network answers, and leave it as it was.
+        def answered(copy: u64) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            rates: mutable f32[2 * Steps * Batch * Outputs] = []
+            catch DeviceNetworks::answer(DeviceNetworks::lying_at(copy), pace(), NetworkTrial{copies: 2}, Shown[:], rates[:], message[:]):
+                _: pass
+                error _: raise Mishap.Refused
+
+        # Two examples that lie on the device, of one action that leads to two numbers.
+        def history(device: uintptr) -> DeviceReplay error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            actions: u32[2 * Steps] = [1 for _ in 0..<2 * Steps]
+            catch DeviceReplays::kept(device, SuccessorForm{features: Outputs, actions: 1, catalog: Shown[0:0]}, SuccessorHistory{steps: Steps, inputs: Shown[:], actions: actions[:], outcomes: Outcomes.Dense(Asked[:])}, message[:]):
+                made: move made
+                error _: raise Mishap.Refused
+
+        # Put frames on the device and let go of them, as a history does with its own.
+        def visited(device: uintptr) -> void error[Mishap] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            catch FramesOnDevice::kept(device, Shown[:], message[:]):
+                made:
+                    frames: mutable DeviceFrames = made
+                    FramesOnDevice::released(&frames)
+                error _: raise Mishap.Refused
+
+        # Learn from two batches of REPLAY.
+        def replayed(copy: u64, replay: DeviceReplay&) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            losses: mutable f64[2] = []
+            batches: u32[2 * Batch] = [(place % 2).u32() for place in 0..<2 * Batch]
+            can Cancellation with Uncancelled():
+                catch DeviceReplays::trained(DeviceNetworks::lying_at(copy), pace(), BlockRules::fastest(), replay, batches[:], 0, losses[:], message[:]):
+                    _: pass
+                    error _: raise Mishap.Refused
+
+        # A round of what OWNER does with a copy that stays.
+        def used(copy: u64, device: uintptr, replay: DeviceReplay&, owner: Owner) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match owner:
+                Owner.Lessons: try taught(copy, CurvatureSource.GaussNewton)
+                Owner.Practice: try aimed(copy)
+                Owner.Trials: try answered(copy)
+                _:
+                    try visited(device)
+                    try replayed(copy, replay)
+
+        # One copy goes on round after round, and holds no more on the device than after the first of them.
+        def staying(device: uintptr, owner: Owner, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             lent = try network()
             _ =
                 copy = try copied(lent, device)
-                for _ in 0..<rounds:
-                    try taught(copy, CurvatureSource.GaussNewton)
-                DeviceNetworks::released(copy)
+                defer block:
+                    DeviceNetworks::released(copy)
+                replay: mutable DeviceReplay = try history(device)
+                defer block:
+                    DeviceReplays::released(&replay)
+                for _ in 0..<Settled:
+                    try used(copy, device, &replay, owner)
+                held = DeviceNetworks::held_bytes(DeviceNetworks::lying_at(copy))
+                for _ in Settled..<rounds:
+                    try used(copy, device, &replay, owner)
+                raise Mishap.Grown if held == 0 or DeviceNetworks::held_bytes(DeviceNetworks::lying_at(copy)) != held
             try let_go(lent)
 
-        def taken(device: uintptr, owner: usize, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def taken(device: uintptr, owner: Owner, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             match owner:
-                0: try copies(device, rounds)
-                _: try lessons(device, rounds)
+                Owner.Copies: try copies(device, rounds)
+                _: try staying(device, owner, rounds)
 
         handler static OnDevice(device: uintptr) for Lasting:
             def lasts(owner: usize, rounds: usize) -> bool:
-                catch taken(device, owner, Most if rounds > Fewest else Fewest):
+                catch taken(device, Owners[owner], Most if rounds > Fewest else Fewest):
                     _: true
                     error _: false
 
@@ -97,7 +180,7 @@ module DeviceCopyTests:
         # The number of the first that fails or grows, or 0.
         def run(device: uintptr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             can Lasting with OnDevice(device):
-                return MemoryGrowth::first_to_grow(2)
+                return MemoryGrowth::first_to_grow(Owners.len)
 
 def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
     message: mutable u8[256] = []
