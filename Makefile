@@ -73,9 +73,9 @@ test-native-estimation:
 	./build/test_learning_on_checkpoints
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_gate_learning tests/plasticity/gate_learning.elisa
 	./build/test_gate_learning
-	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_importance_learning tests/plasticity/importance_learning.elisa
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_importance_learning tests/plasticity/importance_learning.elisa
 	./build/test_importance_learning
-	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_fitted_contexts tests/plasticity/fitted_contexts.elisa
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fitted_contexts tests/plasticity/fitted_contexts.elisa
 	./build/test_fitted_contexts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_sample_sets tests/samples/sample_sets.elisa
 	./build/test_sample_sets
