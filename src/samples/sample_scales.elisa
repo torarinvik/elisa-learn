@@ -38,10 +38,8 @@ module SampleScales:
         def between(set: SampleSet&, low: f64, high: f64) -> SampleScale error[SampleError] can[Abort.Panic, Memory.Allocate]:
             raise SampleError.Setting if not low < high
             lowest: mutable darray[f64] = [0.0 for _ in 0..<set.width]
-            scales: darray[f64] = |lowest|
-                spans: mutable darray[f64] = [0.0 for _ in 0..<set.width]
-                raise SampleError.Shape if not Samples::ranges(set.values[:], lowest[:], spans[:])
-                [span / (high - low) if span > 0.0 else 1.0 for span in spans]
+            scales: mutable darray[f64] = [0.0 for _ in 0..<set.width]
+            raise SampleError.Shape if not Samples::between(set.values[:], low, high, lowest[:], scales[:])
             try made(lowest[:], scales[:], low)
 
         # Scale samples of as many features in place.

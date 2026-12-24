@@ -43,6 +43,13 @@ module Samples:
                 lowest[place] <- least
                 spans[place] <- most - least
 
+        # The least value of every column, and the scale that brings its values within the distance from LOW to HIGH, or one where they do not vary.
+        def between(samples: view[f64], low: f64, high: f64, lowest: mutable view[f64], scales: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if not low < high or not ranges(samples, lowest, scales)
+            for place, span in scales.enumerate() |scales| -> true:
+                scale = span / (high - low)
+                scales[place] <- scale if scale > 0.0 else 1.0
+
         # Every column less its centre, divided by its scale.
         def scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> bool can[Abort.Panic]:
             return false if not whole(samples.len, centres.len) or scales.len != centres.len
@@ -72,6 +79,13 @@ module Samples:
                     row = index / (steps * batch) * batch + index % batch
                     row % count * steps * width + index / batch % steps * width
                 frames[index * width:(index + 1) * width] <- sequences[first:first + width]
+
+        # The last of every STEPS frames of SIZE numbers, which is what a network answers to samples that it was shown for so long.
+        def final_frames(frames: view[f64], size: usize, steps: usize, rows: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if steps == 0 or not whole(frames.len, size) or frames.len / size % steps != 0 or rows.len != frames.len / steps
+            for batch in 0..<rows.len / size |rows| -> true:
+                last = ((batch + 1) * steps - 1) * size
+                rows[batch * size:(batch + 1) * size] <- frames[last:last + size]
 
         # Each number of a frame averaged over all frames.
         def averages(frames: view[f64], means: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:

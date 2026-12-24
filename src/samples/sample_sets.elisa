@@ -216,8 +216,10 @@ module SampleSets:
         def fold(set: SampleSet&, part: usize, parts: usize, seed: u64, stratified: bool) -> Division error[SampleError] can[Abort.Panic, Memory.Allocate]:
             raise SampleError.Setting if parts < 2 or parts > count(set) or part >= parts
             places = try order(set, seed, stratified)
-            first = count(set) * part / parts
-            last = count(set) * (part + 1) / parts
+            first, last =
+                starts: mutable darray[u64] = [0 for _ in 0..<parts + 1]
+                raise SampleError.Setting if not Drawing::part_starts(count(set), starts[:])
+                (starts[part].usize(), starts[part + 1].usize())
             Division{kept: [place for index, place in places.enumerate() if index < first or index >= last], held: places[first:last].clone()}
 
         # The same samples with their classes numbered as those of OTHER, which have the same names.

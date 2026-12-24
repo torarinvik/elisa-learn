@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Iterable
+from itertools import chain
 from operator import index
 from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
@@ -114,12 +115,13 @@ def final_rates(rates: RateFrames, steps: SupportsIndex, count: SupportsIndex | 
     many rows, dropping those a last, filled batch repeated.
     """
     steps = _positive(steps, "steps")
-    frames: list[list[list[float]]] = (
-        rates.tolist() if isinstance(rates, memoryview)  # type: ignore[assignment]  # nested, as the view has three dimensions
-        else [[list(row) for row in frame] for frame in rates])
-    if not frames or len(frames) % steps:
+    frames = rates if isinstance(rates, memoryview) else list(rates)
+    if not len(frames) or len(frames) % steps:
         raise ValueError("rates must hold a whole number of held batches")
-    rows = [row for last in range(steps - 1, len(frames), steps) for row in frames[last]]
+    final = frames[steps - 1::steps]
+    rows: list[list[float]] = (
+        list(chain.from_iterable(final.tolist())) if isinstance(final, memoryview)  # type: ignore[arg-type]  # nested, as the view has three dimensions
+        else [list(row) for frame in final for row in frame])
     return rows if count is None else rows[:index(count)]
 
 
@@ -179,9 +181,9 @@ def rescale(samples: Iterable[Iterable[float]], reference: Iterable[Iterable[flo
     if not low < high:
         raise ValueError("low must be less than high")
     rows = _rows(samples, "samples")
-    lowest, spans = _measured("samples_ranges", rows, reference)
-    values, width = flattened("d", rows), len(spans)
-    call("samples_scale", values, lowest, array("d", [span / (high - low) or 1.0 for span in spans]))
+    lowest, scales = _measured("samples_between", rows, reference, low, high)
+    values, width = flattened("d", rows), len(scales)
+    call("samples_scale", values, lowest, scales)
     call("samples_unscale", values, array("d", [low]) * width, array("d", [1.0]) * width)
     return rows_of(values, width)
 
@@ -197,6 +199,12 @@ def _order(labels: Sequence[object], seed: Seed, stratify: bool) -> list[int]:
             raise TypeError("stratify needs hashable labels, such as class numbers") from None
         call("stratify", order, array("Q", [numbers[label] for label in labels]), len(numbers))
     return order.tolist()
+
+
+def _parted(samples: list[Sample], labels: list[Label], kept: list[int], taken: list[int]) -> Parts[Sample, Label]:
+    """The samples and labels to train on and those held out."""
+    return ([samples[position] for position in kept], [labels[position] for position in kept],
+            [samples[position] for position in taken], [labels[position] for position in taken])
 
 
 def split(samples: Iterable[Sample], labels: Iterable[Label], fraction: float, *, seed: Seed = 0,
@@ -216,9 +224,7 @@ def split(samples: Iterable[Sample], labels: Iterable[Label], fraction: float, *
     if held < 1:
         raise ValueError("split needs at least two samples")
     order = _order(labels, seed, stratify)
-    kept, taken = order[held:], order[:held]
-    return ([samples[position] for position in kept], [labels[position] for position in kept],
-            [samples[position] for position in taken], [labels[position] for position in taken])
+    return _parted(samples, labels, order[held:], order[:held])
 
 
 def folds(samples: Iterable[Sample], labels: Iterable[Label], count: SupportsIndex, *, seed: Seed = 0,
@@ -237,10 +243,6 @@ def folds(samples: Iterable[Sample], labels: Iterable[Label], count: SupportsInd
     if not 2 <= count <= len(samples):
         raise ValueError(f"count must lie between 2 and the {len(samples)} samples")
     order = _order(labels, seed, stratify)
-    bounds = [len(order) * part // count for part in range(count + 1)]
-    splits = []
-    for first, last in zip(bounds, bounds[1:]):
-        kept, taken = order[:first] + order[last:], order[first:last]
-        splits.append(([samples[position] for position in kept], [labels[position] for position in kept],
-                       [samples[position] for position in taken], [labels[position] for position in taken]))
-    return splits
+    starts = zeros("Q", count + 1)
+    call("samples_part_starts", len(order), starts)
+    return [_parted(samples, labels, order[:first] + order[last:], order[first:last]) for first, last in zip(starts, starts[1:])]

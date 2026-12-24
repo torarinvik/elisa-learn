@@ -11,7 +11,12 @@ The moments' `exponent` is 2.
 `..._present` holds each batch of samples for `steps` frames, and
 `..._side_by_side` puts one sequence in each row of the frames. Both start over
 past the last sample to fill the frames they are given. `..._averages` averages
-frames.
+frames, and `..._final` takes the last of every `steps` frames of `size` numbers.
+
+`..._between` finds the least value of each column and the scale that brings the
+column within the distance from `low` to `high`. `..._part_starts` divides `count`
+places into parts to hold out in turn: it writes where each part starts and where
+the last one ends, one number more than there are parts.
 
 `elisa_learn_draw_*` draw what Python's `random.Random` would from the same
 state, which is 625 words as its `getstate()` lists them. `state` is not changed.
@@ -34,6 +39,9 @@ module SampleInterface:
         def ranges(samples: view[f64], lowest: mutable view[f64], spans: mutable view[f64]) -> i32 can[Abort.Panic]:
             told(Samples::ranges(samples, lowest, spans))
 
+        def between(samples: view[f64], low: f64, high: f64, lowest: mutable view[f64], scales: mutable view[f64]) -> i32 can[Abort.Panic]:
+            told(Samples::between(samples, low, high, lowest, scales))
+
         def scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 can[Abort.Panic]:
             told(Samples::scale(samples, centres, scales))
 
@@ -48,6 +56,12 @@ module SampleInterface:
 
         def averages(frames: view[f64], means: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             told(Samples::averages(frames, means))
+
+        def final_frames(frames: view[f64], size: u64, steps: u64, rows: mutable view[f64]) -> i32 can[Abort.Panic]:
+            told(Samples::final_frames(frames, size.usize(), steps.usize(), rows))
+
+        def part_starts(count: u64, starts: mutable view[u64]) -> i32:
+            told(Drawing::part_starts(count.usize(), starts))
 
         def uniforms(state: view[u32], limit: f64, values: mutable view[f32]) -> i32 can[Abort.Panic]:
             told(Drawing::uniforms(state, limit, values))
@@ -69,11 +83,14 @@ module SampleInterface:
 
 export fn elisa_learn_samples_moments(samples: view[f64], exponent: f64, means: mutable view[f64], deviations: mutable view[f64]) -> i32 = SampleInterface::moments
 export fn elisa_learn_samples_ranges(samples: view[f64], lowest: mutable view[f64], spans: mutable view[f64]) -> i32 = SampleInterface::ranges
+export fn elisa_learn_samples_between(samples: view[f64], low: f64, high: f64, lowest: mutable view[f64], scales: mutable view[f64]) -> i32 = SampleInterface::between
 export fn elisa_learn_samples_scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 = SampleInterface::scale
 export fn elisa_learn_samples_unscale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 = SampleInterface::unscale
 export fn elisa_learn_samples_present(samples: view[f32], width: u64, batch: u64, steps: u64, frames: mutable view[f32]) -> i32 = SampleInterface::present
 export fn elisa_learn_samples_side_by_side(sequences: view[f32], steps: u64, width: u64, batch: u64, frames: mutable view[f32]) -> i32 = SampleInterface::side_by_side
 export fn elisa_learn_samples_averages(frames: view[f64], means: mutable view[f64]) -> i32 = SampleInterface::averages
+export fn elisa_learn_samples_final(frames: view[f64], size: u64, steps: u64, rows: mutable view[f64]) -> i32 = SampleInterface::final_frames
+export fn elisa_learn_samples_part_starts(count: u64, starts: mutable view[u64]) -> i32 = SampleInterface::part_starts
 export fn elisa_learn_draw_uniforms(state: view[u32], limit: f64, values: mutable view[f32]) -> i32 = SampleInterface::uniforms
 export fn elisa_learn_draw_normals(state: view[u32], deviation: f64, values: mutable view[f32]) -> i32 = SampleInterface::normals
 export fn elisa_learn_draw_order(state: view[u32], places: mutable view[u64]) -> i32 = SampleInterface::order

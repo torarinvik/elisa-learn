@@ -37,6 +37,19 @@ int main(void) {
     REQUIRE(elisa_learn_samples_present(rows, 6, 2, 2, 2, frames, 15) == 1);
     REQUIRE(elisa_learn_samples_averages(samples, 8, means, 2) == 0 && means[0] == 0.5);
 
+    /* A column that varies by 2e16 and one that does not, and the last of every two frames of two numbers. */
+    double last[4];
+    REQUIRE(elisa_learn_samples_between(samples, 8, -1, 1, lowest, 2, spans, 2) == 0 && spans[0] == 1e16 && spans[1] == 1);
+    REQUIRE(elisa_learn_samples_between(samples, 8, 1, 1, lowest, 2, spans, 2) == 1);
+    REQUIRE(elisa_learn_samples_final(samples, 8, 2, 2, last, 4) == 0);
+    REQUIRE(memcmp(last, samples + 2, 2 * sizeof *last) == 0 && memcmp(last + 2, samples + 6, 2 * sizeof *last) == 0);
+    REQUIRE(elisa_learn_samples_final(samples, 8, 2, 3, last, 4) == 1 && elisa_learn_samples_final(samples, 8, 2, 0, last, 4) == 1);
+
+    /* Five places in three parts, and no part without a place. */
+    uint64_t starts[4], parts[4] = {0, 1, 3, 5};
+    REQUIRE(elisa_learn_samples_part_starts(5, starts, 4) == 0 && memcmp(starts, parts, sizeof parts) == 0);
+    REQUIRE(elisa_learn_samples_part_starts(2, starts, 4) == 1 && elisa_learn_samples_part_starts(5, starts, 2) == 1);
+
     /* Draws from the generator that init_genrand(5489) of the Mersenne Twister's authors starts. */
     static uint32_t state[WORDS] = {5489};
     static uint64_t order[COUNT], groups[COUNT];

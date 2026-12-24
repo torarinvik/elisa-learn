@@ -31,11 +31,13 @@ _PLACES: Final = (POINTER(c_uint64), c_size_t)
 SIGNATURES: Final = {
     "samples_moments": (*_REALS, c_double, *_REALS, *_REALS),
     "samples_ranges": (*_REALS, *_REALS, *_REALS),
+    "samples_between": (*_REALS, c_double, c_double, *_REALS, *_REALS),
     "samples_scale": (*_REALS, *_REALS, *_REALS),
     "samples_unscale": (*_REALS, *_REALS, *_REALS),
     "samples_present": (*_FRAMES, c_uint64, c_uint64, c_uint64, *_FRAMES),
     "samples_side_by_side": (*_FRAMES, c_uint64, c_uint64, c_uint64, *_FRAMES),
     "samples_averages": (*_REALS, *_REALS),
+    "samples_part_starts": (c_uint64, *_PLACES),
     "draw_uniforms": (*_WORDS, c_double, *_FRAMES),
     "draw_normals": (*_WORDS, c_double, *_FRAMES),
     "draw_order": (*_WORDS, *_PLACES),
