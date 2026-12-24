@@ -80,6 +80,9 @@ def reported(losses: mutable view[f64], loss: f64) -> bool can[Abort.Panic]:
 struct Trained:
     cells: darray[f32]
     seen: darray[usize]
+    # The steps and the steps by Adam that the network counts.
+    steps: u64
+    adam_steps: u64
     # The first pass's loss, or less than zero where the training ended early.
     loss: f64
 
@@ -133,7 +136,7 @@ def trained(rule: BlockRule, descent: Descent, eta: f64, watch: Watch) -> Traine
     seen: mutable darray[usize] = []
     losses: mutable f64[2] = []
     ended = try taught(DenseNetworks::views(&owned), pace(eta, descent), rule, watch, losses[:], &seen)
-    Trained{cells: owned.cells.clone(), seen: seen.clone(), loss: -1.0 if ended else losses[0]}
+    Trained{cells: owned.cells.clone(), seen: seen.clone(), steps: owned.counts[2], adam_steps: owned.counts[3], loss: -1.0 if ended else losses[0]}
 
 def same(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
     left.len == right.len and all index in 0..<left.len where left[index] == right[index]
@@ -202,6 +205,12 @@ def giving_up_ends_the_training() -> bool error[NetworkError, BlockError] can[Ab
     fast = try trained(rule(), Descent.Plain, 0.9, Watch.Leaves(0))
     later.loss < 0.0 and later.seen.count == 3 and same(slow.cells[:], fast.cells[:]) and not same(slow.cells[:], later.cells[:])
 
+# A training that ends in the third of the first pass's blocks counts the steps of two, and one that does not those of all.
+def steps_learned_from_are_counted(sequence: usize, steps: u64, blocks: u64) -> bool error[NetworkError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    whole = try trained(rule(sequence), Descent.Adam(0.9, 0.999, 0.00000001), 0.05, Watch.Looks)
+    ended = try trained(rule(sequence), Descent.Adam(0.9, 0.999, 0.00000001), 0.05, Watch.Leaves(2))
+    whole.steps == 24 and whole.adam_steps == blocks and ended.steps == steps and ended.adam_steps == 2
+
 # A layer that is slowed at a pause takes the waiting step at its new rate already.
 def a_layer_held_at_a_pause_stays() -> bool error[NetworkError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     first = Hidden * (Inputs + 1)
@@ -226,6 +235,8 @@ def failing() -> i32 error[NetworkError, BlockError] can[Abort.Panic, Memory.All
     return 13 if not try numbers_handed_back_change_nothing(rule(boundary: BlockLayout::Boundary.Calibrated))
     return 14 if not try numbers_handed_back_change_nothing(rule(curvature: curved(CurvatureSource.GaussNewton)))
     return 15 if not try a_layer_held_at_a_pause_stays()
+    return 16 if not try steps_learned_from_are_counted(0, 10, 6)
+    return 17 if not try steps_learned_from_are_counted(6, 6, 8)
     return 12 if not try too_little_room_is_refused()
     0
 
