@@ -422,6 +422,15 @@ module GpuBlocks:
             set_descent(work, counts(work)[3] + BlockRules::blocks_before(work.rule, stretch.first).u64())
             take(work, stretch, credit_phases(work.rule) | BlockPhases::STEP, eta, losses)
 
+        # Give every layer the learning scale that its network has now, for work whose learner has the cells of its networks here.
+        def set_scales(work: GpuWork) -> void can[Abort.Panic]:
+            requires work.learner.network.cells.len > 0
+            for index in 0..<work.layout.len |first: usize = 0|:
+                place = NetworkLayout::placed(NetworkLayout::shape(counts(work), index), first)
+                layer = work.layout[index]
+                work.layout[index] <- Layout::LayerLayout{..layer, descent: Layout::DescentLayout{..layer.descent, eta_scale: work.learner.network.cells[place.starts[NetworkPart::LearningScale]]}}
+                first <- place.starts[NetworkPart::Count]
+
         def step(work: GpuWork, block: Stretch, eta: f64) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             set_descent(work, counts(work)[3] + BlockRules::blocks_before(work.rule, block.first).u64()) if descends(work.rule)
             ran(work, block, plan_of(work, BlockPhases::STEP, true), eta)

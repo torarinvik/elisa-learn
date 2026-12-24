@@ -3,6 +3,7 @@ What happens between a block and what reads its gradient, on the processor:
 who watches sees every block at its moments, and what it leaves there is what
 the network learns from.
 """
+include "../../src/networks/owned_copies.elisa"
 include "../../src/networks/owned_network.elisa"
 include "../../src/blocks/host_device.elisa"
 
@@ -24,6 +25,8 @@ enum Watch:
     Hands(factor: f32, room: mutable view[f32])
     # Gives up at the pause of this number, counted from zero.
     Leaves(pause: usize)
+    # Has this layer learn at so many times the rate.
+    Paces(layer: usize, scale: f64)
 
 # Keeps each pause as its kind, block and steps in one number.
 handler static Watcher(watch: Watch, work: HostWork, seen: mutable darray[usize]&) for BlockPauses:
@@ -40,6 +43,7 @@ handler static Watcher(watch: Watch, work: HostWork, seen: mutable darray[usize]
             Watch.Hands(factor, _): handed(work, pause, factor)
             Watch.Reports(loss): reported(losses, loss)
             Watch.Leaves(number): seen.count != number + 1
+            Watch.Paces(layer, scale): paced(work, layer, scale)
             _: true
 
 def numbered(pause: BlockPause) -> usize:
@@ -63,6 +67,11 @@ def handed(work: HostWork, pause: BlockPause, factor: f32) -> bool can[Abort.Pan
         PauseKind.Gradient: pass
     return false if not same(pause.numbers[0:parameters], HostBlocks::gradient(work, 0)) or not same(pause.numbers[parameters:pause.numbers.len], HostBlocks::boundary_sums(work, 0)[0:pause.numbers.len - parameters])
     scaled(pause.numbers[0:parameters], factor)
+
+def paced(work: HostWork, layer: usize, scale: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch DenseNetworks::scale_learning(work.learner.network, layer, scale):
+        _: true
+        error _: false
 
 def reported(losses: mutable view[f64], loss: f64) -> bool can[Abort.Panic]:
     for index in 0..<losses.len |losses| -> true:
@@ -193,6 +202,14 @@ def giving_up_ends_the_training() -> bool error[NetworkError, BlockError] can[Ab
     fast = try trained(rule(), Descent.Plain, 0.9, Watch.Leaves(0))
     later.loss < 0.0 and later.seen.count == 3 and same(slow.cells[:], fast.cells[:]) and not same(slow.cells[:], later.cells[:])
 
+# A layer that is slowed at a pause takes the waiting step at its new rate already.
+def a_layer_held_at_a_pause_stays() -> bool error[NetworkError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first = Hidden * (Inputs + 1)
+    before: OwnedNetwork = try network(Descent.Plain)
+    held = try trained(rule(), Descent.Plain, 0.05, Watch.Paces(0, 0.0))
+    alone = try trained(rule(), Descent.Plain, 0.05, Watch.Looks)
+    held.loss > 0.0 and same(held.cells[0:first], before.cells[0:first]) and not same(alone.cells[0:first], before.cells[0:first])
+
 # The number of the first check that fails, or zero.
 def failing() -> i32 error[NetworkError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     for sequence in 0..<2 |adam: Descent = Descent.Adam(0.9, 0.999, 0.00000001)|:
@@ -208,6 +225,7 @@ def failing() -> i32 error[NetworkError, BlockError] can[Abort.Panic, Memory.All
     return 11 if not try doubled_numbers_step_twice_as_far()
     return 13 if not try numbers_handed_back_change_nothing(rule(boundary: BlockLayout::Boundary.Calibrated))
     return 14 if not try numbers_handed_back_change_nothing(rule(curvature: curved(CurvatureSource.GaussNewton)))
+    return 15 if not try a_layer_held_at_a_pause_stays()
     return 12 if not try too_little_room_is_refused()
     0
 
