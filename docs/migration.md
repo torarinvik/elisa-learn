@@ -113,7 +113,7 @@ over one that you have overridden, it says so with a `TypeError`.
 | `HorizonChooser.tuner` and `LearnedPlasticity.tuner` | Gone, and they cannot be set. Use a `Tuner` for a bandit of your own. |
 | `Controls.trial()` copied a `Protection` of a class of your own | It still does, with your attributes, and what the library keeps of it is apart from the original. |
 | `BeliefPlanner.plan()` went by an overridden `scores()` | Refused. Give the planner a `score(imagined)`. |
-| `GoalController` asked `predict()` and `infer()` of the encoder | It runs the encoder's networks. An encoder that overrides them is refused. |
+| `GoalController` asked `propose()` and `predict()` of the encoder | It asks `propose()` and `predict()` where you override them, or `rows()` of the encoder's models, and else runs their networks itself. It never asked `infer()`: an encoder that overrides only that is refused. |
 | `QuantileCritic.learn()` went through methods put on `critic.trainer`, and `ActorCritic.critic_values()` through an overridden `decision_features()` | Refused. |
 | `estimate.no_such_name = 1` made an attribute that nothing read | The classes whose state the library keeps refuse an attribute that they do not have. A class of your own under them takes any. |
 | `curious.weights["novelty"] = 0.0` | Refused. Write `curious.weigh(novelty=0.0)`. `latest` and `totals` are copies too, which refuse to be written. |

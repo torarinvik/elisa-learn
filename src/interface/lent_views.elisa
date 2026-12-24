@@ -18,3 +18,7 @@ module LentViews:
         # Where the values start, as a callback takes them, or nowhere if there are none.
         def start[Number](values: view[Number]) -> Number&? can[Abort.Panic]:
             null if values.len == 0 else &values[0]
+
+        # Where a callback writes such values, or nowhere if there are none.
+        def room[Number](values: mutable view[Number]) -> mutable Number&? can[Abort.Panic]:
+            null if values.len == 0 else &values[0]

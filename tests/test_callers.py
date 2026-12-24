@@ -156,15 +156,11 @@ class OwnMethodsTest(unittest.TestCase):
         def encoder(kind: type) -> PredictiveEncoder:
             return kind(network(2, 3), dt=1.0, tau_m=1.0, tau_r=1.0, forward=network(5, 3), inverse=network(6, 2), actions=2)
 
-        for name in ("predict", "infer", "propose"):
-            with self.assertRaisesRegex(TypeError, name):
-                GoalController(encoder(with_own(PredictiveEncoder, name)))
-        patched = encoder(PredictiveEncoder)
-        GoalController(patched)
-        assert patched.forward is not None
-        patched.forward.rows = patched.forward.rows  # type: ignore[method-assign]
-        with self.assertRaisesRegex(TypeError, "rows"):
-            GoalController(patched)
+        with self.assertRaisesRegex(TypeError, "propose"):
+            GoalController(encoder(with_own(PredictiveEncoder, "infer")))
+        # What the search asks may be the caller's own.
+        for name in ("predict", "propose"):
+            GoalController(encoder(with_own(PredictiveEncoder, name)))
 
     def test_teaching_refuses_ways_of_ones_own_into_a_network(self) -> None:
         taught = network(2, 1)

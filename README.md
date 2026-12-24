@@ -464,6 +464,14 @@ instead (`src/elisa_learn/_callers.py`), and test it in
 `tests/test_callers.py`. No test finds an override that the library has
 begun to pass over.
 
+An effect that lets a caller answer within an operation that exists gets a
+function of its own, whose name ends in `_by`. The function that was there
+keeps its signature, its results and its speed, and needs no handler.
+Compare the instructions of the two versions with the same program. An
+existing error set gets no new case, or a complete `match` on it no longer
+compiles: give the new function an error of its own beside it, as
+`route_by` has `GuidanceError`.
+
 Run `make test` for the CPU suite. Build the GPU backend first, then set
 `ELISA_TEST_DEVICE` to `metal`, `cuda` or `rocm` on the test command to
 check GPU training and checkpoint moves. On CUDA, run `make ridge-cuda`

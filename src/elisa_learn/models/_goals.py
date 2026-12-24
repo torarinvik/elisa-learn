@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import CFUNCTYPE, Structure, byref, c_double, c_int32, c_uint32, c_uint64, c_void_p, memmove
+from functools import partial
 from operator import index
 from struct import Struct
-from typing import TYPE_CHECKING, NamedTuple, SupportsIndex
+from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex
 
-from .._callers import refuse_own
+from .._callers import own_methods
 from .._credit import RowTrainer
 from .._credit._buffers import Workspace, copied, frames_view, zeros
 from .._layers import _cpu_backend
+from .._library_calls import fields, lend, quick
+from .._listener import Listener
+from .._owned import at_home
 from ..objectives import ChoiceLikelihood, MixtureLikelihood
 from ._buffers import Actions, beside, leading, rows_of
+from ._planning import copy_of
 from ._predictive_encoder import PredictiveEncoder
 
 if TYPE_CHECKING:
@@ -26,7 +32,9 @@ if TYPE_CHECKING:
 _REFUSED = ((ValueError, "a code and a goal are one row each"),
             (RuntimeError, "what the encoder's models say of some code is not a number"),
             (RuntimeError, "a route tries at least one action from at least one code at a time"))
-_UNTRIED, _LONGER = 3, 4
+_UNTRIED, _LONGER, _GIVEN_UP = 3, 4, 5
+# The same reasons, as the C interface numbers them.
+_AS_NUMBERED = {0: 0, 1: 1, 2: 2, 5: _GIVEN_UP, 11: _UNTRIED, 23: _LONGER}
 # How many steps there is room for at first, and more than any search takes, tries or follows.
 _ROOM, _MOST = 64, 0xffffff
 
@@ -39,24 +47,49 @@ class Route(NamedTuple):
     distance: float
 
 
+# What the library calls: how many codes or actions, the codes, and where to read and write the rest.
+_PROPOSE = CFUNCTYPE(c_int32, c_void_p, c_uint64, c_void_p, c_void_p, c_uint64, c_void_p, c_void_p, c_void_p)
+_FORESEE = CFUNCTYPE(c_int32, c_void_p, c_uint64, c_void_p, c_void_p, c_void_p, c_void_p)
+
+
+class _Aim(Structure):
+    """`ElisaLearnGoalAim`."""
+
+    _fields_ = [*fields(c_uint64, "actions", "parts", "steps", "proposals", "width"), ("close", c_double), ("threads", c_uint32)]
+
+
+class _Callbacks(Structure):
+    """`ElisaLearnRouteGuide`."""
+
+    _fields_ = [("context", c_void_p), ("propose", _PROPOSE), ("foresee", _FORESEE)]
+
+
 class GoalController:
     """Find actions that lead from one code to another with a PredictiveEncoder.
 
     Its inverse model proposes the `proposals` actions that most likely lead
     toward the goal from each code reached so far, its forward model says
     where each would lead, and the `width` nearest to the goal are followed
-    further.
+    further. The library runs both. An encoder whose propose() or predict()
+    is your own is asked instead, once for all codes of a step.
     """
     encoder: PredictiveEncoder
 
     def __init__(self, encoder: PredictiveEncoder, *, proposals: int = 3, width: int = 4) -> None:
-        instead = "the search runs the encoder's networks themselves, so teach those what it should say"
-        refuse_own(encoder, PredictiveEncoder, ("predict", "infer", "propose"), instead)
+        if not isinstance(encoder, PredictiveEncoder):
+            raise TypeError(f"expected a PredictiveEncoder, not a {type(encoder).__name__}")
         if encoder.forward is None or encoder.inverse is None:
             raise ValueError("a GoalController needs an encoder with a forward and an inverse model")
-        refuse_own(encoder.forward, RowTrainer, ("rows",), instead)
-        refuse_own(encoder.inverse, RowTrainer, ("rows",), instead)
         self.encoder, self._proposals, self._width = encoder, proposals, width
+        self._asked()
+
+    def _asked(self) -> tuple[bool, bool]:
+        """Whether the caller's own methods say where actions lead, and which to try."""
+        encoder = self.encoder
+        proposing = bool(own_methods(encoder, PredictiveEncoder, ("propose",)) or own_methods(encoder.inverse, RowTrainer, ("rows",)))
+        if not proposing and own_methods(encoder, PredictiveEncoder, ("infer",)):
+            raise TypeError("a route goes by the encoder's propose(), which does not ask infer(): override propose() too")
+        return bool(own_methods(encoder, PredictiveEncoder, ("predict",)) or own_methods(encoder.forward, RowTrainer, ("rows",))), proposing
 
     def route(self, code: Numbers, goal: Numbers, *, steps: int = 1, close: float = 0.0) -> Route:
         """The best route of at most `steps` actions, or the first to end within `close` of the goal."""
@@ -66,9 +99,10 @@ class GoalController:
         aim: LentRecord = {"steps": steps, "close": close, "proposals": min(max(proposals, 0), _MOST), "width": min(max(width, 0), _MOST)}
         size = self.encoder.width
         given = rows_of(code, size, "a code"), rows_of(goal, size, "a goal")
-        found, room = self._found(aim, given, min(steps, _ROOM))
-        if found["status"] == _LONGER:
-            found, room = self._found(aim, given, found["steps"])
+        look = partial(self._guided, asked) if any(asked := self._asked()) else self._found
+        found, room = look(aim, given, min(steps, _ROOM))
+        while found["status"] == _LONGER:
+            found, room = look(aim, given, found["steps"])
         if found["status"] == _UNTRIED and min(proposals, width) < 0:
             raise OverflowError("proposals and width are not negative")
         if found["status"]:
@@ -78,11 +112,28 @@ class GoalController:
         return Route(room["choices"][:taken].tolist() if actions.discrete else _tuples(room["vectors"], actions.width, taken),
                      _tuples(room["codes"], size, taken), found["distance"])
 
+    def _room(self, steps: int) -> LentRecord:
+        """Room for a route of so many steps."""
+        kind = self.encoder.actions
+        return {"choices": array("I", bytes(4 * steps if kind.discrete else 0)),
+                "vectors": zeros(0 if kind.discrete else steps * kind.width), "codes": zeros(steps * self.encoder.width)}
+
+    def _guided(self, asked: tuple[bool, bool], aim: LentRecord, given: tuple[Floats, Floats], steps: int) -> tuple[LentRecord, LentRecord]:
+        """The same as _found() where the encoder's own methods answer for one of its models, or for both."""
+        encoder, room, guide = self.encoder, self._room(steps), _Guide(self.encoder)
+        assert encoder.forward is not None and encoder.inverse is not None  # as this controller was made with both
+        parts = 0 if encoder.actions.discrete else aim["proposals"] if asked[1] else encoder._action_error.parts  # type: ignore[union-attr]
+        settings = _Aim(encoder.actions.width, parts, aim["steps"], aim["proposals"], aim["width"], aim["close"], encoder.forward._threads)
+        taken, distance = c_uint64(), c_double()
+        status = quick("goal_route_guided")(
+            *_network(encoder.forward, asked[0]), *_network(encoder.inverse, asked[1]), byref(settings), *lend(given[0]), *lend(given[1]), byref(guide.callbacks), guide.listener.lent(),
+            *lend(room["choices"]), *lend(room["vectors"]), *lend(room["codes"]), byref(taken), byref(distance))
+        guide.listener.raise_failure()
+        return {"status": _AS_NUMBERED[status], "steps": taken.value, "distance": distance.value}, room
+
     def _found(self, aim: LentRecord, given: tuple[Floats, Floats], steps: int) -> tuple[LentRecord, LentRecord]:
         """What the library finds, and where it wrote a route of at most so many steps."""
-        encoder, kind = self.encoder, self.encoder.actions
-        room: LentRecord = {"choices": array("I", bytes(4 * steps if kind.discrete else 0)),
-                "vectors": zeros(0 if kind.discrete else steps * kind.width), "codes": zeros(steps * encoder.width)}
+        encoder, kind, room = self.encoder, self.encoder.actions, self._room(steps)
         error, forward, inverse = encoder._action_error, encoder.forward, encoder.inverse
         assert forward is not None and inverse is not None  # as this controller was made with both
         parts = error.parts if isinstance(error, MixtureLikelihood) else 0
@@ -90,6 +141,52 @@ class GoalController:
             *forward.network._cpu_bindings(1.0), *inverse.network._cpu_bindings(1.0), encoder.width,
             kind.width, parts, forward._threads, aim, *given, room)
         return found, room
+
+
+def _network(model: RowTrainer, own: bool) -> tuple[Any, ...]:
+    """A model's network as the library takes it, or none where the caller answers for it."""
+    if own:
+        return *lend(array("Q")), *lend(array("f"))
+    lent = at_home(model.network).arrays()
+    return *lend(lent._counts), *lend(lent._cells)
+
+
+class _Guide:
+    """What the library asks of an encoder with methods of its own. What one of them raises ends the search."""
+
+    def __init__(self, encoder: PredictiveEncoder) -> None:
+        self._encoder, self.listener = encoder, Listener()
+        self.callbacks = _Callbacks(None, _PROPOSE(self.listener.heeding(self._propose)), _FORESEE(self.listener.heeding(self._foresee)))
+
+    def _propose(self, rows: int, codes: int, goal: int, each: int, choices: int | None, vectors: int | None, counts: int) -> None:
+        """Write what the encoder would try from each code where the library has room for it."""
+        encoder, kind = self._encoder, self._encoder.actions
+        proposed: list[Any] = list(encoder.propose(copy_of("f", codes, rows * encoder.width), copy_of("f", goal, encoder.width) * rows, each))
+        if len(proposed) != rows or any(len(actions) > each for actions in proposed):
+            raise ValueError(f"propose must return a list of at most {each} actions for each of {rows} codes")
+        told = array("I", map(len, proposed))
+        memmove(counts, told.tobytes(), 4 * rows)
+        blank = 0 if kind.discrete else (0.0,) * kind.width
+        flat = [action for actions in proposed for action in (*actions, *[blank] * (each - len(actions)))]
+        if kind.discrete:
+            assert choices is not None  # there is room for choices where actions are choices
+            kind.encode(flat)
+            memmove(choices, array("I", flat).tobytes(), 4 * rows * each)
+        else:
+            assert vectors is not None  # and for vectors where they are not
+            numbers = rows_of(flat, kind.width, "proposed actions")
+            if len(numbers) != rows * each * kind.width:
+                raise ValueError(f"proposed actions must be rows of {kind.width} numbers")
+            memmove(vectors, copied(numbers).tobytes(), 4 * rows * each * kind.width)
+
+    def _foresee(self, rows: int, codes: int, choices: int | None, vectors: int | None, later: int) -> None:
+        """Write where the encoder says that each action leads."""
+        encoder = self._encoder
+        actions = copy_of("I", choices, rows) if choices is not None else copy_of("f", vectors, rows * encoder.actions.width)
+        led = rows_of(encoder.predict(copy_of("f", codes, rows * encoder.width), actions), encoder.width, "predicted codes")
+        if len(led) != rows * encoder.width:
+            raise ValueError(f"predict must return {rows} rows of {encoder.width} numbers")
+        memmove(later, copied(led).tobytes(), 4 * len(led))
 
 
 def _tuples(values: Floats, width: int, count: int) -> list[tuple[float, ...]]:

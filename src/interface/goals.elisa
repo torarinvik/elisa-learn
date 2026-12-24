@@ -14,6 +14,14 @@ they need room for `aim.steps` of them, and the other of the two is empty. `step
 receives how many there are, and `distance` how far from the goal they end. To
 search in a way of your own, `elisa_learn_search_offer` decides which ways to follow.
 
+`elisa_learn_goal_route_guided` does the same where one of the two models, or both, is
+the caller's own: its `counts` and `cells` are empty, and the `guide` answers for it.
+Where that is the inverse model and actions are numbers, `aim.parts` is the most actions
+that it proposes from one code. A `listener` is asked before each model answers. A callback
+that answers anything but 0 gives the search up, which is status 5. Both may be missing.
+There may be room for fewer steps than `aim.steps`. A route that is longer is status 23:
+`steps` then says how many it has, and nothing else is written.
+
 `distances` answers how far each row of codes is from the goal. `choices` writes
 the likeliest actions of each row of `options` scores, counted from 0, and
 `vectors` those of each row of outputs for `parts` guesses of `width` numbers:
@@ -31,7 +39,8 @@ all of `asked` by `factor`.
 """
 include "../prediction/goal_routes.elisa"
 include "../prediction/goal_search.elisa"
-include "../networks/lending.elisa"
+include "./lent_views.elisa"
+include "./listener.elisa"
 
 struct ElisaLearnGoalAim layout(c):
     actions: u64
@@ -47,12 +56,25 @@ struct ElisaLearnGoalAim layout(c):
     # The most threads to use, and 0 for one.
     threads: u32
 
+# What the caller's own models say. Actions are choices counted from 0, or rows of numbers, and the other of the two is NULL.
+struct ElisaLearnRouteGuide layout(c):
+    # Handed to both callbacks as it is.
+    context: mutable void&?
+    # Write which actions to try from each of some codes toward the goal: the number of codes, the codes, the goal, and
+    # for how many actions there is room for each code. The last array says how many of them hold an action, which is all
+    # of them unless the callback writes less.
+    propose: fn(mutable void&?, u64, f32&, f32&, u64, mutable u32&?, mutable f32&?, mutable u32&) -> i32
+    # Write which code each action should lead to: the number of actions, the code that each is taken at, and the actions.
+    foresee: fn(mutable void&?, u64, f32&, u32&?, f32&?, mutable f32&) -> i32
+
 module GoalInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
         const Nonfinite: i32 = 2
+        const GivenUp: i32 = 5
         const Setting: i32 = 11
+        const Full: i32 = 23
         const Largest: u64 = 0xffffff
 
         def routing(reason: RouteError) -> i32:
@@ -61,35 +83,63 @@ module GoalInterface:
                 RouteError.Setting: Setting
                 RouteError.Nonfinite: Nonfinite
 
-        # The caller's network, once it is known to be whole and to answer each row on its own.
-        def rows_of(counts: mutable view[u64], cells: mutable view[f32]) -> RowNetwork error[RouteError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::shaped(DenseNetwork{counts: counts, cells: cells}):
-                _: pass
-                error _: raise RouteError.Shape
-            own = DenseNetworks::lent(DenseNetwork{counts: counts, cells: cells})
-            raise RouteError.Setting if any model in own.models where model.tau_m.len != 0 or model.tau_r.len != 0
-            RowNetwork{layers: own.layers, models: own.models}
+        # Whether there is room for so many steps, and no other.
+        def roomy(aim: ElisaLearnGoalAim&, steps: usize, width: usize, choices: view[u32], vectors: view[f32], codes: view[f32]) -> bool:
+            steps.u64() <= aim.steps and codes.len == steps * width and choices.len == (steps if aim.parts == 0 else 0) and vectors.len == (steps * aim.actions.usize() if aim.parts != 0 else 0)
 
-        def models_of(forward: RowNetwork, inverse: RowNetwork, aim: ElisaLearnGoalAim&, width: usize) -> RouteModels:
-            RouteModels{forward: forward, inverse: inverse, width: width, actions: aim.actions.usize(), parts: aim.parts.usize(), threads: aim.threads.usize() if aim.threads > 0 else 1}
+        def guided(guide: ElisaLearnRouteGuide&?) -> bool:
+            _: ElisaLearnRouteGuide& = get guide else return false
+            true
+
+        # A model without a network is the caller's own, where there is a guide to ask.
+        def model_of(counts: mutable view[u64], cells: mutable view[f32], guide: ElisaLearnRouteGuide&?) -> RouteModel error[RouteError] can[Abort.Panic, Memory.Allocate]:
+            if counts.len == 0 and cells.len == 0 and guided(guide):
+                RouteModel.Told
+            else:
+                try RouteSearches::by_network(DenseNetwork{counts: counts, cells: cells})
+
+        def models_of(forward: RouteModel, inverse: RouteModel, aim: ElisaLearnGoalAim&, width: usize) -> GuidedModels:
+            GuidedModels{forward: forward, inverse: inverse, width: width, actions: aim.actions.usize(), parts: aim.parts.usize(), threads: aim.threads.usize() if aim.threads > 0 else 1}
 
     public:
-        def route(forward_counts: mutable view[u64], forward_cells: mutable view[f32], inverse_counts: mutable view[u64], inverse_cells: mutable view[f32], aim: ElisaLearnGoalAim&, code: view[f32], goal: view[f32], choices: mutable view[u32], vectors: mutable view[f32], codes: mutable view[f32], steps: mutable u64&, distance: mutable f64&) -> i32 can[Abort.Panic, Memory.Allocate]:
+        # Asks the caller, who says nothing where there is no guide.
+        handler static Asking(guide: ElisaLearnRouteGuide&?, width: usize) for RouteGuidance:
+            def propose(codes: view[f32], goal: view[f32], proposals: RouteProposals) -> bool:
+                asked: ElisaLearnRouteGuide& = get guide else return false
+                asked.propose(asked.context, proposals.counts.len.u64(), &codes[0], &goal[0], proposals.counts[0].u64(), LentViews::room(proposals.choices), LentViews::room(proposals.vectors), &proposals.counts[0]) == 0
+
+            def foresee(codes: view[f32], choices: view[u32], vectors: view[f32], later: mutable view[f32]) -> bool:
+                asked: ElisaLearnRouteGuide& = get guide else return false
+                asked.foresee(asked.context, (codes.len / width).u64(), &codes[0], LentViews::start(choices), LentViews::start(vectors), &later[0]) == 0
+
+        def route_guided(forward_counts: mutable view[u64], forward_cells: mutable view[f32], inverse_counts: mutable view[u64], inverse_cells: mutable view[f32], aim: ElisaLearnGoalAim&, code: view[f32], goal: view[f32], guide: ElisaLearnRouteGuide&?, listener: ElisaLearnListener&?, choices: mutable view[u32], vectors: mutable view[f32], codes: mutable view[f32], steps: mutable u64&, distance: mutable f64&) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if aim.actions > Largest or aim.parts > Largest or aim.steps > Largest
-            return Shape if codes.len != aim.steps.usize() * code.len or choices.len != (aim.steps.usize() if aim.parts == 0 else 0) or vectors.len != (aim.steps.usize() * aim.actions.usize() if aim.parts != 0 else 0)
-            catch rows_of(forward_counts, forward_cells):
+            return Shape if code.len == 0 or not roomy(aim, codes.len / code.len, code.len, choices, vectors, codes)
+            catch model_of(forward_counts, forward_cells, guide):
                 forward:
-                    catch rows_of(inverse_counts, inverse_cells):
+                    catch model_of(inverse_counts, inverse_cells, guide):
                         inverse:
-                            catch RouteSearches::routed(models_of(forward, inverse, aim, code.len), RouteAim{steps: aim.steps, close: aim.close, proposals: aim.proposals, width: aim.width}, code, goal, RouteRoom{choices: choices, vectors: vectors, codes: codes}):
-                                found:
-                                    steps <- found.steps.u64()
-                                    distance <- found.distance
-                                    Success
-                                error reason:
-                                    routing(reason)
+                            can Cancellation with Listening(listener):
+                                can RouteGuidance with Asking(guide, code.len):
+                                    catch RouteSearches::route_by(models_of(forward, inverse, aim, code.len), RouteAim{steps: aim.steps, close: aim.close, proposals: aim.proposals, width: aim.width}, code, goal):
+                                        found:
+                                            steps <- (found.codes.count / code.len).u64()
+                                            return Full if not RouteSearches::written(&found, RouteRoom{choices: choices, vectors: vectors, codes: codes})
+                                            distance <- found.distance
+                                            Success
+                                        error reason:
+                                            match reason:
+                                                RouteError.Shape: Shape
+                                                RouteError.Setting: Setting
+                                                RouteError.Nonfinite: Nonfinite
+                                                GuidanceError.GivenUp: GivenUp
                         error reason: routing(reason)
                 error reason: routing(reason)
+
+        def route(forward_counts: mutable view[u64], forward_cells: mutable view[f32], inverse_counts: mutable view[u64], inverse_cells: mutable view[f32], aim: ElisaLearnGoalAim&, code: view[f32], goal: view[f32], choices: mutable view[u32], vectors: mutable view[f32], codes: mutable view[f32], steps: mutable u64&, distance: mutable f64&) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if aim.actions > Largest or aim.parts > Largest or aim.steps > Largest
+            return Shape if not roomy(aim, aim.steps.usize(), code.len, choices, vectors, codes)
+            route_guided(forward_counts, forward_cells, inverse_counts, inverse_cells, aim, code, goal, null, null, choices, vectors, codes, steps, distance)
 
         def distances(codes: view[f32], goal: view[f32], found: mutable view[f64]) -> i32 can[Abort.Panic]:
             Success if GoalRoutes::distances(codes, goal, found) else Shape
@@ -113,6 +163,7 @@ module GoalInterface:
             Success if stride <= Largest and width <= Largest and GoalRoutes::hand_back(asked, stride.usize(), first.usize(), width.usize(), factor, signals) else Shape
 
 export fn elisa_learn_goal_route(forward_counts: mutable view[u64], forward_cells: mutable view[f32], inverse_counts: mutable view[u64], inverse_cells: mutable view[f32], aim: ElisaLearnGoalAim&, code: view[f32], goal: view[f32], choices: mutable view[u32], vectors: mutable view[f32], codes: mutable view[f32], steps: mutable u64&, distance: mutable f64&) -> i32 = GoalInterface::route
+export fn elisa_learn_goal_route_guided(forward_counts: mutable view[u64], forward_cells: mutable view[f32], inverse_counts: mutable view[u64], inverse_cells: mutable view[f32], aim: ElisaLearnGoalAim&, code: view[f32], goal: view[f32], guide: ElisaLearnRouteGuide&?, listener: ElisaLearnListener&?, choices: mutable view[u32], vectors: mutable view[f32], codes: mutable view[f32], steps: mutable u64&, distance: mutable f64&) -> i32 = GoalInterface::route_guided
 export fn elisa_learn_goal_distances(codes: view[f32], goal: view[f32], found: mutable view[f64]) -> i32 = GoalInterface::distances
 export fn elisa_learn_goal_choices(scores: view[f32], options: u64, leaders: mutable view[u32]) -> i32 = GoalInterface::choices
 export fn elisa_learn_goal_vectors(outputs: view[f32], parts: u64, width: u64, leaders: mutable view[f32]) -> i32 = GoalInterface::vectors

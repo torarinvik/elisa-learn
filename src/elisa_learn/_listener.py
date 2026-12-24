@@ -6,7 +6,7 @@ from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_int32, c_void_p
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
 _GO_ON, _GIVE_UP = 0, 1
 _ASKED: Final = CFUNCTYPE(c_int32, c_void_p)
@@ -58,6 +58,18 @@ class Listener:
     def keep(self, error: BaseException) -> None:
         """Raise this once the call has returned. A callback that ends the call by itself says so here."""
         self._errors.append(error)
+
+    def heeding(self, work: Callable[..., None]) -> Callable[..., int]:
+        """A callback that does this with all it is given but the context, and ends the call where that raises."""
+        def called(_: int | None, *arguments: Any) -> int:  # noqa: ANN401 - numbers and pointers
+            try:
+                work(*arguments)
+            except BaseException as error:  # noqa: BLE001 - raised again once the library has returned
+                self.keep(error)
+                return _GIVE_UP
+            return _GO_ON
+
+        return called
 
     def raise_failure(self, earlier: BaseException | None = None) -> None:
         """Raise what ended the call, if anything did: `earlier`, which a callback raised, or what came between callbacks."""

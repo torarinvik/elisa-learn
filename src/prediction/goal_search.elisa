@@ -3,11 +3,15 @@ Looking for actions that lead from one code to another. One network, the
 inverse model, reads a code and a goal and says which actions lead toward it.
 Another, the forward model, reads a code and an action and says which code comes
 next. From each code that is followed the likeliest actions are tried, and the
-codes nearest to the goal are followed further.
+codes nearest to the goal are followed further. Either model may be the caller's
+own: `route_by` asks for its answers through `RouteGuidance`, and `Cancellation`
+before each of them.
 """
 include "./goal_routes.elisa"
 include "./growing_search.elisa"
 include "../credit/rows.elisa"
+include "../networks/lending.elisa"
+include "../control/cancellation.elisa"
 
 # A network that answers each row on its own.
 struct RowNetwork:
@@ -24,6 +28,22 @@ struct RouteModels:
     # How many guesses the inverse model makes of an action's numbers, or 0 where an action is a choice.
     parts: usize
     # The most threads a network may use.
+    threads: usize
+
+# One of the two models that a search goes by which asks its caller.
+enum RouteModel:
+    Rows(network: RowNetwork)
+    # The caller's own, of which only the caller knows what it says.
+    Told
+
+# The same as `RouteModels`, but that either may be the caller's own. Where that is the inverse model and actions are numbers,
+# `parts` is the most of them that it proposes at once.
+struct GuidedModels:
+    forward: RouteModel
+    inverse: RouteModel
+    width: usize
+    actions: usize
+    parts: usize
     threads: usize
 
 struct RouteAim:
@@ -47,10 +67,36 @@ struct RouteRoom:
     vectors: mutable view[f32]
     codes: mutable view[f32]
 
+# Room for actions, as choices counted from 0 or as rows of numbers, and the other is empty. There is the same room for
+# each code, and COUNTS says how much of it holds an action: all of it, unless the caller writes less.
+struct RouteProposals:
+    choices: mutable view[u32]
+    vectors: mutable view[f32]
+    counts: mutable view[u32]
+
+# Performed for a model of the caller's own. Each answers whether it did what it was asked, and the search ends where it did not.
+effect RouteGuidance:
+    # Which actions to try from each row of CODES toward the goal.
+    def propose(codes: view[f32], goal: view[f32], proposals: RouteProposals) -> bool
+    # Which code each action should lead to, choices or rows of numbers, from the row of CODES beside it.
+    def foresee(codes: view[f32], choices: view[u32], vectors: view[f32], later: mutable view[f32]) -> bool
+
+# Neither has a caller whose models are both networks of this library.
+handler static Unguided for RouteGuidance:
+    def propose(codes: view[f32], goal: view[f32], proposals: RouteProposals) -> bool:
+        false
+
+    def foresee(codes: view[f32], choices: view[u32], vectors: view[f32], later: mutable view[f32]) -> bool:
+        false
+
 error RouteError:
     Shape
     Setting
     Nonfinite
+
+error GuidanceError:
+    # The caller's own model did not answer, or nobody wants the route any more.
+    GivenUp
 
 module RouteSearches:
     private:
@@ -62,11 +108,11 @@ module RouteSearches:
             codes: mutable darray[f32]
             distances: mutable darray[f64]
 
-        # What to try from some codes, as many actions for each.
+        # What to try, and the number of the code that each action is tried from.
         struct Proposed:
+            parents: darray[u64]
             choices: darray[u32]
             vectors: darray[f32]
-            each: usize
 
         def refused(reason: SearchError) -> RouteError:
             match reason:
@@ -87,50 +133,89 @@ module RouteSearches:
         def smaller(left: usize, right: u64) -> usize:
             left if left.u64() < right else right.usize()
 
-        # The likeliest actions toward the goal from the codes that are followed.
-        def proposed(models: RouteModels, aim: RouteAim, reached: Reached&, following: view[u64], goal: view[f32]) -> Proposed error[RouteError] can[Abort.Panic, Memory.Allocate]:
+        # How many actions to try from each code at most.
+        def tries(models: GuidedModels, aim: RouteAim) -> usize:
+            smaller(models.actions if models.parts == 0 else models.parts, aim.proposals)
+
+        # The codes of these numbers, one after another.
+        def codes_of(reached: Reached&, numbers: view[u64], width: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [reached.codes[number.usize() * width + column] for number in numbers for column in 0..<width]
+
+        # The likeliest actions toward the goal from the codes that are followed, by a network.
+        def answered_actions(network: RowNetwork, models: GuidedModels, each: usize, reached: Reached&, following: view[u64], goal: view[f32]) -> Proposed error[RouteError] can[Abort.Panic, Memory.Allocate]:
             answers =
                 read: darray[f32] = [goal[column - models.width] if column >= models.width else reached.codes[number.usize() * models.width + column] for number in following for column in 0..<2 * models.width]
-                try answered(models.inverse, read[:], following.len, models.threads)
+                try answered(network, read[:], following.len, models.threads)
+            parents: darray[u64] = [number for number in following for _ in 0..<each]
             if models.parts == 0:
-                each = smaller(models.actions, aim.proposals)
-                choices: mutable darray[u32] = [0 for _ in 0..<following.len * each]
+                choices: mutable darray[u32] = [0 for _ in parents]
                 _ =
                     shares: mutable darray[f32] = [0.0 for _ in answers]
                     raise RouteError.Shape if not Outcomes::probabilities(answers[:], models.actions, shares[:]) or not GoalRoutes::choices(shares[:], models.actions, choices[:])
-                Proposed{choices: choices, vectors: [], each: each}
+                Proposed{parents: parents, choices: choices, vectors: []}
             else:
-                each = smaller(models.parts, aim.proposals)
-                vectors: mutable darray[f32] = [0.0 for _ in 0..<following.len * each * models.actions]
+                vectors: mutable darray[f32] = [0.0 for _ in 0..<parents.count * models.actions]
                 raise RouteError.Shape if not GoalRoutes::vectors(answers[:], models.parts, models.actions, vectors[:])
-                Proposed{choices: [], vectors: vectors, each: each}
+                Proposed{parents: parents, choices: [], vectors: vectors}
+
+        # What the caller would try from the codes that are followed.
+        def told_actions(models: GuidedModels, each: usize, reached: Reached&, following: view[u64], goal: view[f32]) -> Proposed error[RouteError, GuidanceError] can[RouteGuidance, Abort.Panic, Memory.Allocate]:
+            choices: mutable darray[u32] = [0 for _ in 0..<(following.len * each if models.parts == 0 else 0)]
+            vectors: mutable darray[f32] = [0.0 for _ in 0..<(0 if models.parts == 0 else following.len * each * models.actions)]
+            places: darray[usize] = |choices, vectors|
+                counts: mutable darray[u32] = [each.u32() for _ in following]
+                _ = |choices, vectors, counts|
+                    codes = codes_of(reached, following, models.width)
+                    raise GuidanceError.GivenUp if not RouteGuidance.propose(codes[:], goal, RouteProposals{choices: choices[:], vectors: vectors[:], counts: counts[:]})
+                raise RouteError.Shape if any count in counts where count.usize() > each
+                [row * each + place for row, count in counts.enumerate() for place in 0..<count.usize()]
+            raise RouteError.Shape if models.parts == 0 and (any place in places where choices[place].usize() >= models.actions)
+            Proposed{
+                parents: [following[place / each] for place in places],
+                choices: [choices[place] for place in places] if models.parts == 0 else [],
+                vectors: [vectors[place * models.actions + column] for place in places for column in 0..<models.actions] if models.parts != 0 else []
+            }
+
+        # What to try from the codes that are followed.
+        def proposed(models: GuidedModels, aim: RouteAim, reached: Reached&, following: view[u64], goal: view[f32]) -> Proposed error[RouteError, GuidanceError] can[RouteGuidance, Cancellation, Abort.Panic, Memory.Allocate]:
+            raise GuidanceError.GivenUp if Cancellation.requested()
+            match models.inverse:
+                RouteModel.Rows(network): try answered_actions(network, models, tries(models, aim), reached, following, goal)
+                RouteModel.Told: try told_actions(models, tries(models, aim), reached, following, goal)
 
         # What the forward model reads of one action: a one in the column of a choice, or its numbers where they are any.
-        def told(models: RouteModels, tried: Proposed&, place: usize, column: usize) -> f32 can[Abort.Panic]:
+        def shown(models: GuidedModels, proposals: Proposed&, place: usize, column: usize) -> f32 can[Abort.Panic]:
             if models.parts == 0:
-                1.0 if tried.choices[place].usize() == column else 0.0
+                1.0 if proposals.choices[place].usize() == column else 0.0
             else:
-                value = tried.vectors[place * models.actions + column]
+                value = proposals.vectors[place * models.actions + column]
                 value if value == value else 0.0
 
+        # Where each action should lead.
+        def foreseen(models: GuidedModels, reached: Reached&, proposals: Proposed&) -> darray[f32] error[RouteError, GuidanceError] can[RouteGuidance, Cancellation, Abort.Panic, Memory.Allocate]:
+            raise GuidanceError.GivenUp if Cancellation.requested()
+            match models.forward:
+                RouteModel.Rows(network):
+                    read: darray[f32] = [shown(models, proposals, place, column - models.width) if column >= models.width else reached.codes[parent.usize() * models.width + column] for place, parent in proposals.parents.enumerate() for column in 0..<models.width + models.actions]
+                    try answered(network, read[:], proposals.parents.count, models.threads)
+                RouteModel.Told:
+                    later: mutable darray[f32] = [0.0 for _ in 0..<proposals.parents.count * models.width]
+                    _ =
+                        codes = codes_of(reached, proposals.parents[:], models.width)
+                        raise GuidanceError.GivenUp if not RouteGuidance.foresee(codes[:], proposals.choices[:], proposals.vectors[:], later[:])
+                    later
+
         # Note where each action should lead.
-        def tried(models: RouteModels, reached: mutable Reached&, following: view[u64], proposals: Proposed&, goal: view[f32]) -> void error[RouteError] can[Abort.Panic, Memory.Allocate]:
-            count = following.len * proposals.each
-            led =
-                read: darray[f32] = [told(models, proposals, place, column - models.width) if column >= models.width else reached.codes[following[place / proposals.each].usize() * models.width + column] for place in 0..<count for column in 0..<models.width + models.actions]
-                try answered(models.forward, read[:], count, models.threads)
-            _ =
-                far: mutable darray[f64] = [0.0 for _ in 0..<count]
+        def tried(models: GuidedModels, reached: mutable Reached&, proposals: Proposed&, goal: view[f32]) -> void error[RouteError, GuidanceError] can[RouteGuidance, Cancellation, Abort.Panic, Memory.Allocate]:
+            led = try foreseen(models, reached, proposals)
+            _ = |reached|
+                far: mutable darray[f64] = [0.0 for _ in proposals.parents]
                 raise RouteError.Shape if not GoalRoutes::distances(led[:], goal, far[:])
-                for place, distance in far.enumerate() |reached|:
-                    reached.parents <- reached.parents.push(following[place / proposals.each])
-                    reached.distances <- reached.distances.push(distance)
-            for choice in proposals.choices |reached|:
-                reached.choices <- reached.choices.push(choice)
-            for value in proposals.vectors |reached|:
-                reached.vectors <- reached.vectors.push(value)
-            for value in led |reached|:
-                reached.codes <- reached.codes.push(value)
+                reached.distances <- reached.distances.extend(far)
+            reached.parents <- reached.parents.extend(proposals.parents)
+            reached.choices <- reached.choices.extend(proposals.choices)
+            reached.vectors <- reached.vectors.extend(proposals.vectors)
+            reached.codes <- reached.codes.extend(led)
 
         # Offer the last COUNT codes that were reached, and answer which to follow.
         def offered(search: mutable GrowingSearch&, reached: Reached&, count: usize, close: f64) -> darray[u64] error[RouteError] can[Abort.Panic, Memory.Allocate]:
@@ -141,7 +226,7 @@ module RouteSearches:
                 error reason: raise refused(reason)
 
         # The way to the code of this number, from the start on.
-        def retraced(models: RouteModels, reached: Reached&, last: u64) -> Route can[Abort.Panic, Memory.Allocate]:
+        def retraced(models: GuidedModels, reached: Reached&, last: u64) -> Route can[Abort.Panic, Memory.Allocate]:
             places: darray[usize] =
                 backwards: darray[usize] =
                     while place != 0 |place: u64 = last, found: darray[usize] = []| -> found:
@@ -155,15 +240,19 @@ module RouteSearches:
                 distance: reached.distances[last.usize()]
             }
 
-        def fits(models: RouteModels, aim: RouteAim, code: view[f32], goal: view[f32]) -> void error[RouteError] can[Abort.Panic]:
+        # Whether a network answers with so many numbers. What a caller's own answers is filled into room of the right size.
+        def answers(model: RouteModel, outputs: usize) -> bool can[Abort.Panic]:
+            match model:
+                RouteModel.Rows(network): network.layers.count != 0 and network.layers[network.layers.count - 1].bias.len == outputs
+                RouteModel.Told: true
+
+        def fits(models: GuidedModels, code: view[f32], goal: view[f32]) -> void error[RouteError] can[Abort.Panic]:
             raise RouteError.Shape if models.width == 0 or models.actions == 0 or code.len != models.width or goal.len != models.width
-            raise RouteError.Shape if models.forward.layers.count == 0 or models.inverse.layers.count == 0
-            raise RouteError.Shape if models.forward.layers[models.forward.layers.count - 1].bias.len != models.width
-            raise RouteError.Shape if models.inverse.layers[models.inverse.layers.count - 1].bias.len != (models.actions if models.parts == 0 else models.parts * (1 + 2 * models.actions))
+            raise RouteError.Shape if not answers(models.forward, models.width) or not answers(models.inverse, models.actions if models.parts == 0 else models.parts * (1 + 2 * models.actions))
 
         # How many candidates a search may look at: something, and no more than can be counted.
-        def budget(models: RouteModels, aim: RouteAim) -> u64 error[RouteError]:
-            each = smaller(models.actions if models.parts == 0 else models.parts, aim.proposals)
+        def budget(models: GuidedModels, aim: RouteAim) -> u64 error[RouteError]:
+            each = tries(models, aim)
             raise RouteError.Setting if each == 0 or aim.width == 0 or aim.steps > 0xffffff or aim.width > 0xffffff or each > 0xffff
             aim.steps * aim.width * each.u64()
 
@@ -176,18 +265,45 @@ module RouteSearches:
             found[0]
 
         # Follow the best codes for as long as the search goes on, and answer the number of the nearest one.
-        def pursued(models: RouteModels, aim: RouteAim, search: mutable GrowingSearch&, reached: mutable Reached&, goal: view[f32]) -> u64 error[RouteError] can[Abort.Panic, Memory.Allocate]:
+        def pursued(models: GuidedModels, aim: RouteAim, search: mutable GrowingSearch&, reached: mutable Reached&, goal: view[f32]) -> u64 error[RouteError, GuidanceError] can[RouteGuidance, Cancellation, Abort.Panic, Memory.Allocate]:
             while following.count != 0 |search, reached, best: u64 = 0, following: darray[u64] = [0]| -> best:
                 following <- |search, reached|
                     proposals = try proposed(models, aim, reached, following[:], goal)
-                    try tried(models, reached, following[:], &proposals, goal)
-                    try offered(search, reached, following.count * proposals.each, aim.close)
+                    if proposals.parents.count == 0:
+                        []
+                    else:
+                        try tried(models, reached, &proposals, goal)
+                        try offered(search, reached, proposals.parents.count, aim.close)
                 best <- nearer(reached, search.counts[SearchCount::Best], best)
 
     public:
+        # A network as one of the models, once it is known to be whole and to answer each row on its own. The network stays the caller's.
+        def by_network(network: DenseNetwork) -> RouteModel error[RouteError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::shaped(network):
+                _: pass
+                error _: raise RouteError.Shape
+            own = DenseNetworks::lent(network)
+            raise RouteError.Setting if any model in own.models where model.tau_m.len != 0 or model.tau_r.len != 0
+            RouteModel.Rows(RowNetwork{layers: own.layers, models: own.models})
+
         # The best route of at most so many steps, or the first that ends close to the goal. It has no steps where the start is the nearest.
         def route(models: RouteModels, aim: RouteAim, code: view[f32], goal: view[f32]) -> Route error[RouteError] can[Abort.Panic, Memory.Allocate]:
-            try fits(models, aim, code, goal)
+            guided = GuidedModels{forward: RouteModel.Rows(models.forward), inverse: RouteModel.Rows(models.inverse), width: models.width, actions: models.actions, parts: models.parts, threads: models.threads}
+            can Cancellation with Uncancelled:
+                can RouteGuidance with Unguided:
+                    catch route_by(guided, aim, code, goal):
+                        found: return found
+                        error reason:
+                            match reason:
+                                RouteError.Shape: raise RouteError.Shape
+                                RouteError.Setting: raise RouteError.Setting
+                                RouteError.Nonfinite: raise RouteError.Nonfinite
+                                # Two networks always answer, and nobody listens.
+                                GuidanceError.GivenUp: raise RouteError.Shape
+
+        # The same, where `RouteGuidance` answers for the caller's own models and `Cancellation` may end the search.
+        def route_by(models: GuidedModels, aim: RouteAim, code: view[f32], goal: view[f32]) -> Route error[RouteError, GuidanceError] can[RouteGuidance, Cancellation, Abort.Panic, Memory.Allocate]:
+            try fits(models, code, goal)
             reached: mutable Reached = Reached{parents: [0], choices: [0], vectors: [0.0 for _ in 0..<models.actions], codes: [value for value in code], distances: [try distance(code, goal)]}
             return retraced(models, &reached, 0) if reached.distances[0] <= aim.close or aim.steps == 0
             nearest = |reached|

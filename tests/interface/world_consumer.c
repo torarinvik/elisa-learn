@@ -9,7 +9,7 @@
 #include "elisa_learn_predictions.h"
 
 enum { BATCH = 8, STEPS = 6, ROWS = BATCH * STEPS, FEATURES = 1, ACTIONS = 2, HIDDEN = 16, PLANS = 16, AHEAD = 3 };
-enum { SHAPE = 1, NONFINITE = 2, GIVEN_UP = 5, STORAGE = 6, FORMAT = 7, SETTING = 11 };
+enum { SHAPE = 1, NONFINITE = 2, GIVEN_UP = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, FULL = 23 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -398,6 +398,26 @@ static float *answering(uint64_t *counts, uint64_t inputs, uint64_t outputs, con
     return cells;
 }
 
+/* Says the same as the networks of `routes`, and which of the two it was asked for how often. */
+static int32_t toward(void *asked, uint64_t rows, const float *codes, const float *goal, uint64_t each, uint32_t *choices, float *vectors, uint32_t *counts) {
+    ++((int *)asked)[0];
+    REQUIRE(vectors == NULL && each == 2);
+    for (uint64_t row = 0; row < rows; ++row) counts[row] = 1, choices[2 * row] = codes[row] < goal[0] ? 2 : 0;
+    return 0;
+}
+
+static int32_t along(void *asked, uint64_t rows, const float *codes, const uint32_t *choices, const float *vectors, float *later) {
+    ++((int *)asked)[1];
+    REQUIRE(vectors == NULL);
+    for (uint64_t row = 0; row < rows; ++row) later[row] = codes[row] + (float)choices[row] - 1;
+    return 0;
+}
+
+static int32_t unwilling(void *asked, uint64_t rows, const float *codes, const uint32_t *choices, const float *vectors, float *later) {
+    (void)asked, (void)rows, (void)codes, (void)choices, (void)vectors, (void)later;
+    return 1;
+}
+
 /* On a line, one can go left, stay or go right, or jump by any length. */
 static void routes(void) {
     const float moves[4] = {1, -1, 0, 1}, wanted[6] = {10, -10, 0, 0, -10, 10}, jumps[2] = {1, 1}, lengths[6] = {0, 0, -1, 1, 0, 0};
@@ -416,7 +436,23 @@ static void routes(void) {
     aim.steps = 2;
     REQUIRE(ROUTE(2, chosen, NULL, 0) == 0 && steps == 2 && distance == 1);
     REQUIRE(ROUTE(5, chosen, NULL, 0) == SHAPE);
-    aim.proposals = 0;
+    int asked[2] = {0, 0}, waits = 3;
+    ElisaLearnRouteGuide guide = {.context = asked, .propose = toward, .foresee = along};
+    const ElisaLearnListener listener = {.context = &waits, .cancelled = impatient};
+    aim.steps = 5;
+#define GUIDED(counts, count, cells, size, guide, listener) elisa_learn_goal_route_guided(counts, count, cells, size, NULL, 0, NULL, 0, &aim, \
+        &start, 1, &goal, 1, guide, listener, choices, 5, NULL, 0, codes, 5, &steps, &distance)
+    REQUIRE(GUIDED(NULL, 0, NULL, 0, &guide, NULL) == 0 && steps == 3 && distance == 0 && asked[0] == 3 && asked[1] == 3);
+    for (int step = 0; step < 3; ++step) REQUIRE(choices[step] == 2 && codes[step] == (float)(step + 1));
+    REQUIRE(GUIDED(forward, 9, forward_cells, forward_size, &guide, NULL) == 0 && steps == 3 && asked[0] == 6 && asked[1] == 3);
+    REQUIRE(GUIDED(NULL, 0, NULL, 0, &guide, &listener) == GIVEN_UP);
+    REQUIRE(GUIDED(NULL, 0, NULL, 0, NULL, NULL) == SHAPE);
+    steps = 0, distance = 9;
+    REQUIRE(elisa_learn_goal_route_guided(NULL, 0, NULL, 0, NULL, 0, NULL, 0, &aim, &start, 1, &goal, 1, &guide, NULL, choices, 2, NULL, 0,
+                                          codes, 2, &steps, &distance) == FULL && steps == 3 && distance == 9);
+    guide.foresee = unwilling;
+    REQUIRE(GUIDED(NULL, 0, NULL, 0, &guide, NULL) == GIVEN_UP);
+    aim.steps = 2, aim.proposals = 0;
     REQUIRE(ROUTE(2, chosen, NULL, 0) == SETTING);
     free(forward_cells), free(inverse_cells);
     forward_cells = answering(forward, 2, 1, jumps, &forward_size), inverse_cells = answering(inverse, 2, 3, lengths, &inverse_size);

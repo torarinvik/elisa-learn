@@ -156,6 +156,10 @@ habit.practise(codes=[[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]], actions=[0, 1], eta=0
 action = habit.choose([0.0, 0.0], [1.0, 1.0])
 ```
 
+To search with knowledge of your own, override the encoder's `propose()`,
+which says what to try from each code, or `predict()`, which says where that
+leads. The controller asks each once for every step of the search.
+
 Try a new route out in the world before practising it. The model may be
 wrong.
 

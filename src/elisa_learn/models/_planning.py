@@ -247,33 +247,21 @@ class _Judge:
                  told: Imagined | None = None) -> None:
         self._planner, self._rule, self._features, self._plans, self._told = planner, rule, features, plans, told
         self._shape = rule.steps, rule.candidates, features
-        self._error: BaseException | None = None
         worlds = [_world(model) if _own(model) else _World() for model in planner.models]
         self._worlds = (_World * len(worlds))(*worlds)
         self.models = byref(self._worlds), whole(len(worlds))
         self._listener = Listener()
         judged = planner._score is not None or not all(map(_own, planner.models))
-        self._callbacks = _Callbacks(None, *(kind(self._careful(work)) for (_, kind), work in zip(
+        self._callbacks = _Callbacks(None, *(kind(self._listener.heeding(work)) for (_, kind), work in zip(
             _Callbacks._fields_[1:3], (self._foresee, self._value))), planner._score is not None) if judged else None  # type: ignore[misc]
         self.asked = None if self._callbacks is None else byref(self._callbacks), self._listener.lent()
 
     def answered(self, status: int) -> None:
-        self._listener.raise_failure(self._error)
+        self._listener.raise_failure()
         if status in (_NOT_A_NUMBER, _UNFIT):
             raise ValueError("a plan's score is not a number" if status == _NOT_A_NUMBER
                              else "models must agree on forecast dimensions")
         finished(status)
-
-    def _careful(self, work: Callable[..., None]) -> Callable[..., int]:
-        def called(_: int | None, *arguments: int) -> int:
-            try:
-                work(*arguments)
-            except BaseException as error:  # noqa: BLE001 - raised again once the library has answered
-                self._error = error
-                return 1
-            return 0
-
-        return called
 
     def _foresee(self, place: int, choices: int | None, vectors: int | None, *rooms: int) -> None:
         """Put what a model of the caller's own expects of the plans where the library has room for it."""
@@ -290,7 +278,7 @@ class _Judge:
         """The plans of a round, one list of actions for each."""
         steps, plans, _ = self._shape
         width = self._rule.width
-        chosen, numbers = _copy("I", choices, steps * plans), _copy("d", vectors, steps * plans * width)
+        chosen, numbers = copy_of("I", choices, steps * plans), copy_of("d", vectors, steps * plans * width)
         actions = _listed(chosen, numbers, width)
         return [actions[plan::plans] for plan in range(plans)]
 
@@ -298,15 +286,15 @@ class _Judge:
         """Ask the caller what each plan is worth, by a copy of what a model expects that the caller may keep."""
         steps, plans, features = self._shape
         frames = steps * plans
-        imagined = Imagined(*(frames_view(_copy("f", place, frames * features), self._shape) for place in (means, variances)),
-                            *(frames_view(_copy("f", place, frames), (steps, plans)) for place in (rewards, ended)))
+        imagined = Imagined(*(frames_view(copy_of("f", place, frames * features), self._shape) for place in (means, variances)),
+                            *(frames_view(copy_of("f", place, frames), (steps, plans)) for place in (rewards, ended)))
         worth = array("d", self._planner._score(imagined))  # type: ignore[misc]  # asked only where there is one
         if len(worth) != plans:
             raise ValueError("score must return one value per plan")
         memmove(values, worth.tobytes(), 8 * plans)
 
 
-def _copy(kind: str, place: int | None, size: int) -> array[Any]:
+def copy_of(kind: str, place: int | None, size: int) -> array[Any]:
     """So many numbers that the library lends, or none where it lends nothing."""
     values = array(kind)
     if place is not None:

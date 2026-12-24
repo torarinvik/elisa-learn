@@ -480,7 +480,9 @@ what a forecast is worth, as functions that they call. The first also writes the
 plan and what each model expects to see on the way. With `elisa_learn_planner_plan` the
 library keeps the trust and the random numbers of such a planner, and asks a listener of
 yours before each model of each round whether to go on. `elisa_learn_goal_route` finds
-actions that lead from one code to another, as `GoalController` does, and the
+actions that lead from one code to another, as `GoalController` does. With
+`elisa_learn_goal_route_guided`, functions of yours say what to try, or where it leads,
+in place of one of the networks or of both. The
 other `elisa_learn_goal_` functions turn a way that worked into examples.
 
 `elisa_learn_contingent_plan` plans while it is not known which of several
@@ -565,6 +567,10 @@ To plan with learned models of a world, include `src/prediction/planner_checkpoi
 expected what came, and searches for the best plan; a model or a score of your own answers
 through the effect `PlanJudgement`. `PlannerCheckpoints` keeps the planner, as
 [`world_planner.elisa`](../tests/models/world_planner.elisa) shows.
+To look for a way to a goal, include `src/prediction/goal_search.elisa`. `RouteSearches`
+goes by two models: one proposes what to try from each code, the other foresees where that
+leads. `route` takes a network for each. With `route_by`, either may be `RouteModel.Told`,
+for which your program answers through the effect `RouteGuidance`, as [`goal_search.elisa`](../tests/models/goal_search.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which
