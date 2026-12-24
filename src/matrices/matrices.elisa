@@ -111,25 +111,24 @@ extend Matrices:
         # Adds a row, each value times `scale`.
         def add_scaled(values: mutable view[f32], steps: view[f32], scale: f32) -> void:
             requires values.len == steps.len
-            for position in 0..<values.len:
-                values[position] <- values[position] + scale * steps[position]
+            values[:] <- [element + scale * step for element, step in values.zip(steps[0:values.len])]
 
         # Adds a row, each value times `scale` and times its own share.
         def add_shared_out(values: mutable view[f32], steps: view[f32], scale: f32, shares: view[f32]) -> void:
             requires values.len == steps.len and values.len == shares.len
-            for position in 0..<values.len:
-                values[position] <- values[position] + scale * shares[position] * steps[position]
+            values[:] <- [value + scale * share * step
+                          for value, share, step in values.zip(shares[0:values.len], steps[0:values.len])]
 
         # Adds two rows' products to a third.
         def add_products(totals: mutable view[f32], left: view[f32], right: view[f32]) -> void:
             requires totals.len == left.len and totals.len == right.len
-            for position in 0..<totals.len:
-                totals[position] <- totals[position] + left[position] * right[position]
+            totals[:] <- [total + left_value * right_value
+                          for total, left_value, right_value in totals.zip(left[0:totals.len], right[0:totals.len])]
 
         # Multiplies a row by another, value by value.
         def scale_by(values: mutable view[f32], factors: view[f32]) -> void:
             requires values.len == factors.len
-            values[:] *= [factor for factor in factors[0:values.len]]
+            values[:] *= factors[0:values.len]
 
         # The sum of two rows' products, in no particular order.
         @fast_math

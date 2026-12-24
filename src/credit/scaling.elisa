@@ -26,6 +26,6 @@ module Amounts:
         # Moves every value `share` of the way to `other`.
         def blend(values: mutable view[f32], other: view[f32], share: f32) -> bool:
             return false if values.len != other.len
-            for position in 0..<values.len:
-                values[position] <- values[position] + share * (other[position] - values[position])
+            values[:] <-
+                [value + share * (other_value - value) for value, other_value in values.zip(other[0:values.len])]
             true

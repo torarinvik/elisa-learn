@@ -97,12 +97,12 @@ module HostForward:
                 potentials[:] <- [Activation::rate(layer.kind, value) for value in potentials]
 
         def shown_targets(layer: HostLayers::Layer, targets: view[f32], rates: view[f32], shown: mutable view[f32]) -> void can[Abort.Panic]:
-            for index in 0..<shown.len |shown|:
-                shown[index] <- Activation::slope(layer.kind, rates[index]) * (targets[index] - rates[index])
+            shown[:] <- [Activation::slope(layer.kind, rate) * (target - rate)
+                         for rate, target in rates[0:shown.len].zip(targets[0:shown.len])]
 
         def shown_feedback(layer: HostLayers::Layer, feedback: view[f32], rates: view[f32], shown: mutable view[f32]) -> void can[Abort.Panic]:
-            for index in 0..<shown.len |shown|:
-                shown[index] <- Activation::slope(layer.kind, rates[index]) * feedback[index]
+            shown[:] <- [Activation::slope(layer.kind, rate) * feedback_value
+                         for rate, feedback_value in rates[0:shown.len].zip(feedback[0:shown.len])]
 
         # Move the error neurons one step toward what they are shown, which their prospective errors replace.
         def err(layer: HostLayers::Layer, shown: mutable view[f32], timing: HostLayers::Timing) -> void can[Abort.Panic]:

@@ -248,8 +248,8 @@ extend DenseLayer:
 
         def fade_and_add(traces: mutable view[f32], gained: view[f32], scale: f32, decay: f32) -> void:
             requires traces.len == gained.len
-            for position in 0..<traces.len:
-                traces[position] <- decay * traces[position] + scale * gained[position]
+            traces[:] <-
+                [decay * trace + scale * gained_value for trace, gained_value in traces.zip(gained[0:traces.len])]
 
         # Moves every layer up to the top along one row's traces, no further than the limit.
         def teach_hidden_row(layers: darray[LayerBuffers], hidden: HiddenCredit, row: usize, rows: usize, delta: f64) -> void:

@@ -6,7 +6,7 @@ module Matrices:
 
         def add_row(source: view[f32], destination: mutable view[f32]) -> void:
             requires source.len == destination.len
-            destination[:] += [source_value for source_value in source[0:destination.len]]
+            destination[:] += source[0:destination.len]
 
         def fill(values: mutable view[f32], value: f32) -> void:
             values[:] <- [value for _ in values]

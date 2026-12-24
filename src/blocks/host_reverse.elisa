@@ -109,8 +109,7 @@ module HostReverse:
         def show(shown: Shown, rates: view[f32], signals: mutable view[f32], layer: HostLayers::Layer, extent: HostForward::Extent) -> void can[Abort.Panic]:
             match shown:
                 Shown.Targets(targets):
-                    for index in 0..<signals.len |signals|:
-                        signals[index] <- targets[index] - rates[index]
+                    signals[:] <- [target - rate for target, rate in targets[0:signals.len].zip(rates[0:signals.len])]
                 Shown.Probe(draw):
                     for step in 0..<extent.steps |signals, width = extent.batch * layer.outputs|:
                         first = draw.whole_batch * (extent.length * layer.first_neuron + step * layer.outputs) + draw.first_sample * layer.outputs

@@ -137,8 +137,8 @@ module Rollouts:
                 squares: f32 = for row in 0..<advantages.len |sum: f32 = 0.0| -> sum:
                     sum <- sum + counts[row] * (advantages[row] - mean) * (advantages[row] - mean)
                 1.0 / (sqrtf(squares / number) + 1.0e-6)
-            for row in 0..<advantages.len:
-                advantages[row] <- counts[row] * (advantages[row] - mean) * scale
+            advantages[:] <-
+                [count * (advantage - mean) * scale for count, advantage in counts[0:advantages.len].zip(advantages)]
 
         # One row's choices: each one's probability, and the score it has it from. A score less `whole` is its probability's logarithm.
         struct Choices:

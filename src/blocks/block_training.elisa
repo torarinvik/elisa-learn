@@ -221,8 +221,8 @@ module BlockTraining:
                 raise BlockError.Cancelled if Cancellation.requested()
                 steps = rule.length if stretch.steps - taken > rule.length else stretch.steps - taken
                 try one_block(learner, rule, Stretch{first: stretch.first + taken, steps: steps}, eta, copies, losses)
-                for index, loss in losses.enumerate() |totals|:
-                    totals[index] <- totals[index] + loss * steps.f64()
+                totals[0:losses.len] <-
+                    [total_value + loss * steps.f64() for loss, total_value in losses.zip(totals[0:losses.len])]
                 taken <- taken + steps
             losses[0:totals.len] <- [quotient(total, stretch.steps.f64()) for total in totals]
 

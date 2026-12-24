@@ -38,8 +38,8 @@ module Beliefs:
             total: f64 = for place in 0..<belief.len |total: f64 = 0.0| -> total:
                 total <- total + belief[place] * likelihoods[place]
             return 0.0 / 0.0 if not total > 0.0
-            for place in 0..<belief.len:
-                belief[place] <- belief[place] * likelihoods[place] / total
+            belief[:] <- [belief_value * likelihood / total
+                          for belief_value, likelihood in belief.zip(likelihoods[0:belief.len])]
             log(total)
 
         # Observations are columns packed consecutively. Code zero denotes
@@ -297,8 +297,7 @@ module Beliefs:
             total = for index, value in later.enumerate() |total: f64 = 0.0| -> total:
                 total <- total + value * row[index]
             if total > 0.0:
-                for index, value in later.enumerate():
-                    row[index] <- row[index] * value / total
+                row[0:later.len] <- [row_value * value / total for value, row_value in later.zip(row[0:later.len])]
                 true
             else:
                 false

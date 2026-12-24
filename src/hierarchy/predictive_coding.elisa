@@ -165,8 +165,8 @@ module PredictiveCoding:
             requires weights.len == steepness.len
             reach: f32 = for weight in weights |sum: f32 = 0.0| -> sum:
                 sum <- sum + fabsf(weight)
-            for unit in 0..<weights.len:
-                steepness[unit] <- steepness[unit] + fabsf(weights[unit]) * reach / variance
+            steepness[0:weights.len] <- [steepness_value + fabsf(weight_value) * reach / variance
+                                         for steepness_value, weight_value in steepness[0:weights.len].zip(weights)]
 
         def miss_all(stages: darray[Stage]) -> void:
             for stage in stages:
@@ -214,8 +214,8 @@ module PredictiveCoding:
 
         def write_products(left: view[f32], right: view[f32], products: mutable view[f32]) -> void:
             requires left.len == products.len and right.len == products.len
-            for place in 0..<products.len:
-                products[place] <- left[place] * right[place]
+            products[:] <- [left_value * right_value
+                            for left_value, right_value in left[0:products.len].zip(right[0:products.len])]
 
         # Multiplies every row by another, value by value.
         def scale_rows(values: mutable view[f32], factors: view[f32]) -> void:
@@ -297,8 +297,7 @@ module PredictiveCoding:
         # Turns how precisely values are told by others into how much they vary, where they are known as precisely as `own` says besides.
         def become_variances(values: mutable view[f32], own: view[f32]) -> void:
             requires values.len == own.len
-            for unit in 0..<values.len:
-                values[unit] <- 1.0 / (own[unit] + values[unit])
+            values[:] <- [1.0 / (own_value + value) for own_value, value in own[0:values.len].zip(values)]
 
         struct Trial:
             trust: mutable view[f32]

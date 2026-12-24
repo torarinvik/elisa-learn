@@ -126,8 +126,8 @@ module Kalman:
                     else:
                         seen = Linearize.observe(step, belief.mean, miss[:])
                         return false if seen.len != width * size
-                        for row in 0..<width:
-                            miss[row] <- values[row] - miss[row]
+                        miss[0:width] <-
+                            [value - miss_value for value, miss_value in values[0:width].zip(miss[0:width])]
                         count = known(miss[:])
                         return false if count == 0
                         correct_using(belief, miss[:], seen, observation_noise, count, size, workspace[:], places[:])
@@ -245,7 +245,7 @@ module Kalman:
             requires size > 0
             Linear::multiply(transition, belief.covariance, size, moved)
             Linear::multiply_transposed(moved, transition, size, belief.covariance)
-            belief.covariance[0:size * size] += [noise_value for noise_value in noise[0:size * size]]
+            belief.covariance[0:size * size] += noise[0:size * size]
             Linear::symmetrise(belief.covariance, size)
 
         # How many of the numbers are numbers.
@@ -362,5 +362,5 @@ module Kalman:
             back.gap[:] <- [later.covariance[place] - expected.covariance[place] for place in 0..<back.gap.len]
             Linear::multiply(back.gain, back.gap, size, back.work)
             Linear::multiply_transposed(back.work, back.gain, size, back.gap)
-            now.covariance[0:back.gap.len] += [value for value in back.gap]
+            now.covariance[0:back.gap.len] += back.gap[:]
             Linear::symmetrise(now.covariance, size)

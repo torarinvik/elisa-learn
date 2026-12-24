@@ -99,8 +99,8 @@ module LocalObjectives:
             local.lateral.len == 0 or (local.mean.len % local.group == 0 and local.lateral.len == local.mean.len * local.group)
 
         def learn_row(local: LocalState, rates: view[f32], rate: f32) -> void:
-            for neuron in 0..<rates.len:
-                local.mean[neuron] <- local.mean[neuron] + rate * (rates[neuron] - local.mean[neuron])
+            local.mean[0:rates.len] <- [mean_value + rate * (rate_value - mean_value)
+                                        for mean_value, rate_value in local.mean[0:rates.len].zip(rates)]
             for neuron in 0..<rates.len:
                 away: f32 = rates[neuron] - local.mean[neuron]
                 local.variance[neuron] <- local.variance[neuron] + rate * (away * away - local.variance[neuron])
