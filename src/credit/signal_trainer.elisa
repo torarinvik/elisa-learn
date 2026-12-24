@@ -49,6 +49,13 @@ struct SignalTrainer:
     # How many blocks the gradients come from.
     added: mutable usize
 
+# What a trainer has of its latest block and of the gradients so far.
+struct SignalProgress:
+    rates: view[f32]
+    asked: view[f32]
+    gradients: view[f32]
+    added: usize
+
 module SignalTrainers:
     private:
         def refused(reason: NetworkError) -> SignalError:
@@ -133,6 +140,27 @@ module SignalTrainers:
                 DenseLayer::parameter_count(taught.layers)
             raise SignalError.Shape if decays.len > 1 and decays.len != neurons(network)
             SignalTrainer{rule: rule, decays: decays.clone(), rows: 0, inputs: [], elapsed: [], gates: [], rates: [], asked: [], gradients: [0.0 for _ in 0..<parameters], added: 0}
+
+        # The trainer of networks like this one that remembers this. BLOCK is the latest it ran, which has no inputs before the first.
+        def restored(network: DenseNetwork, rule: NetworkRule, decays: view[f32], block: SignalBlock, progress: SignalProgress) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer = try begin(network, rule, decays)
+            raise SignalError.Shape if progress.gradients.len != trainer.gradients.count
+            if block.inputs.len > 0:
+                raise SignalError.Shape if block.rows == 0
+                try sound(&trainer, network, block)
+            else:
+                raise SignalError.Shape if block.rows + block.elapsed.len + block.gates.len != 0
+            raise SignalError.Shape if progress.rates.len != block.inputs.len / width(network) * neurons(network)
+            raise SignalError.Shape if progress.asked.len not in [0, progress.rates.len if decays.len > 0 else block.gates.len]
+            trainer.rows <- block.rows
+            trainer.inputs <- block.inputs.clone()
+            trainer.elapsed <- block.elapsed.clone()
+            trainer.gates <- block.gates.clone()
+            trainer.rates <- progress.rates.clone()
+            trainer.asked <- progress.asked.clone()
+            trainer.gradients[:] <- progress.gradients
+            trainer.added <- progress.added
+            trainer
 
         # Run a block, whose rates the trainer then has. A refused block leaves the network and the trainer as they were.
         def forward(trainer: mutable SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:

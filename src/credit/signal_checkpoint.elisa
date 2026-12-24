@@ -1,0 +1,54 @@
+"""
+A checkpoint of a trainer that takes signals, in the format of `checkpoints/words.elisa`:
+its settings, its latest block and its gradients. The network has a checkpoint of its own;
+save both together. Training goes on as if it had never stopped, also between running a
+block and learning from it.
+"""
+include "../checkpoints/words.elisa"
+include "./signal_trainer.elisa"
+
+module SignalCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELSIGNA1"
+
+        def with_rule(words: mutable darray[u64], rule: NetworkRule) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            words <- words.extend([1 if rule.nesterov else 0, 1 if rule.adam else 0, 1 if rule.vectorized else 0, rule.threads.u64(), rule.feedback.noise_seed.u64()])
+            numbers: f64[13] = [rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.weight_decay, rule.momentum, rule.second_decay, rule.epsilon, rule.time_rate, rule.feedback.eta, rule.feedback.noise, rule.feedback.noise_rate, rule.feedback.noise_decay]
+            WordFiles::with_numbers(words, numbers[:])
+
+        def rule_taken(left: mutable WordsLeft&) -> NetworkRule error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            marks = try WordFiles::take(left, 5)
+            raise CheckpointError.Format if (any mark in marks[0:3] where mark > 1) or marks[3] > 0xffffffff or marks[4] > 0xffffffff
+            numbers = try WordFiles::numbers(left, 13)
+            feedback = FeedbackRule{eta: numbers[9], noise: numbers[10], noise_rate: numbers[11], noise_decay: numbers[12], noise_seed: marks[4].u32()}
+            NetworkRule{dt: numbers[0], tau_m: numbers[1], tau_r: numbers[2], eta: numbers[3], weight_decay: numbers[4], momentum: numbers[5], nesterov: marks[0] != 0, adam: marks[1] != 0, second_decay: numbers[6], epsilon: numbers[7], feedback: feedback, time_rate: numbers[8], threads: marks[3].u32(), vectorized: marks[2] != 0}
+
+        def words_of(trainer: SignalTrainer&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            for part in [trainer.decays[:], trainer.inputs[:], trainer.elapsed[:], trainer.gates[:], trainer.rates[:], trainer.asked[:], trainer.gradients[:]] |words: mutable darray[u64] = with_rule([trainer.rows.u64(), trainer.added.u64()], trainer.rule)| -> words:
+                words <- WordFiles::with_singles(words, part)
+
+        def taken(left: mutable WordsLeft&, network: DenseNetwork) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            counts = try WordFiles::take(left, 2)
+            rule = try rule_taken(left)
+            decays = try WordFiles::singles(left)
+            inputs = try WordFiles::singles(left)
+            elapsed = try WordFiles::singles(left)
+            gates = try WordFiles::singles(left)
+            rates = try WordFiles::singles(left)
+            asked = try WordFiles::singles(left)
+            gradients = try WordFiles::singles(left)
+            try WordFiles::finish(left)
+            catch SignalTrainers::restored(network, rule, decays[:], SignalBlock{inputs: inputs[:], rows: counts[0].usize(), elapsed: elapsed[:], gates: gates[:], fresh: false}, SignalProgress{rates: rates[:], asked: asked[:], gradients: gradients[:], added: counts[1].usize()}):
+                trainer: trainer
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(trainer: SignalTrainer&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words = words_of(trainer)
+            try WordFiles::save(words[:], magic(), path)
+
+        # The trainer kept at PATH, for networks like this one. A file of another kind of network is refused.
+        def load(path: cstr, network: DenseNetwork) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            try taken(&left, network)

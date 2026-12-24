@@ -544,6 +544,8 @@ To teach a network from signals of your own, include
 `src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
 at its output into gradients and takes the steps, as
 [`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows.
+`SignalCheckpoints` of `src/credit/signal_checkpoint.elisa` keeps the trainer in a file
+between any two of these calls, beside the network's own checkpoint.
 For an agent that acts, include `src/reward/actor_checkpoint.elisa` and
 `src/reward/actor_networks.elisa`. `OwnedActors` makes an actor that owns its
 memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, as
