@@ -35,10 +35,6 @@ extend CreditInterface:
                 BlockError.Diverged: Diverged
                 _: Device
 
-        def timed_rule(rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&) -> NetworkRule:
-            untimed = rule_of(rule)
-            NetworkRule{..untimed, dt: block.dt, tau_m: block.tau_m, tau_r: block.tau_r}
-
         # Bring the network back from the device, however its practice ended, unless the device failed.
         def finished(work: GpuWork, status: i32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             Device if status != Device and not GpuBlocks::finish(work) else status

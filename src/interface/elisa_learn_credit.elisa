@@ -166,6 +166,11 @@ module CreditInterface:
         def rule_of(rule: ElisaLearnCreditRule&) -> NetworkRule:
             NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: 1}
 
+        # The same for a network that runs a block's steps, whose layers may have time constants as short as those.
+        def timed_rule(rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&) -> NetworkRule:
+            untimed = rule_of(rule)
+            NetworkRule{..untimed, dt: block.dt, tau_m: block.tau_m, tau_r: block.tau_r}
+
         # How many rates a row has at each step, how many gradients there are, and how many gates one row of them has.
         def sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if lengths.len != 3
@@ -256,7 +261,7 @@ module CreditInterface:
         def taught_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], reading: Reading, lessons: DenseLayer::BlockLessons, losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Shape if completed.len != 1 or losses.len == 0
             return Setting if practice.shuffled != 0 or not (practice.margin >= 0.0) or any decay in reading.decays where not (decay >= 0.0 and decay <= 1.0)
-            catch DenseNetworks::checked(network(counts, cells), rule_of(rule)):
+            catch DenseNetworks::checked(network(counts, cells), timed_rule(rule, block)):
                 _: pass
                 error reason: return refused(reason)
             catch lent(counts, cells, block):

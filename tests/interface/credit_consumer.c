@@ -42,13 +42,28 @@ static void fill(float *values, size_t count) {
     for (size_t index = 0; index < count; index++) values[index] = drawn();
 }
 
-static Network begun(uint64_t batch, uint64_t seed) {
-    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
+/* EXTRA is what the hidden layer has besides its weights. */
+static Network begun_with(uint64_t batch, uint64_t seed, uint64_t extra) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {extra, 0};
     Network network;
     REQUIRE(elisa_learn_network_describe(network.counts, LENGTH, batch, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 0) == 0);
     network.size = (size_t)elisa_learn_network_cells(network.counts, LENGTH);
     network.cells = calloc(network.size, sizeof *network.cells);
     REQUIRE(network.cells != NULL && elisa_learn_network_begin(WHOLE(network), seed) == 0);
+    return network;
+}
+
+static Network begun(uint64_t batch, uint64_t seed) { return begun_with(batch, seed, 0); }
+
+/* One whose hidden neurons have time constants of their own, a little above the steps' length. */
+static Network begun_apart(uint64_t batch, uint64_t seed) {
+    enum { MEMBRANES = 1, PROSPECTS = 2, FIRST_TIMES = 10 };
+    Network network = begun_with(batch, seed, MEMBRANES + PROSPECTS);
+    for (uint64_t part = 0; part < 2; part++) {
+        uint64_t place[2];
+        REQUIRE(elisa_learn_network_place(network.counts, LENGTH, 0, FIRST_TIMES + part, place, 2) == 0 && place[1] == HIDDEN);
+        for (int neuron = 0; neuron < HIDDEN; neuron++) network.cells[place[0] + neuron] = 0.12f + 0.05f * (float)neuron;
+    }
     return network;
 }
 
@@ -218,9 +233,10 @@ static void practised(void) {
 }
 
 /* Many blocks in one call end where the same blocks do that are run, compared with their targets, reversed and stepped one by one. */
-static void practised_blocks(void) {
+static void practised_blocks(int apart) {
+    Network (*const made)(uint64_t batch, uint64_t seed) = apart ? begun_apart : begun;
     enum { BLOCKS = 4, PASSES = 30, TAKEN = BLOCKS * STEPS - 2 };
-    Network network = begun(ROWS, 8), other = begun(ROWS, 8);
+    Network network = made(ROWS, 8), other = made(ROWS, 8);
     const ElisaLearnCreditRule rule = {.eta = 0.05};
     ElisaLearnPractice practice = {.weight = 1};
     float seen[TAKEN * ROWS * INPUTS], targets[TAKEN * ROWS * OUTPUTS], gradients[WEIGHTS] = {0}, signals[FRAMES * OUTPUTS];
@@ -251,7 +267,7 @@ static void practised_blocks(void) {
     REQUIRE(network.counts[2] == PASSES * TAKEN && other.counts[2] == PASSES * TAKEN);
 
     /* The same through a network that reads none of its outputs, and one that gives up before its first block. */
-    Network third = begun(ROWS, 8);
+    Network third = made(ROWS, 8);
     uint32_t cancelled = 0;
 #define PRACTISE_LOOP(partners, count)                                                                                                    \
     elisa_learn_credit_practise_loop(WHOLE(third), (ElisaLearnCreditRule *)&rule, &block, &practice, NULL, 0, partners, count, seen,      \
@@ -273,7 +289,8 @@ static void practised_blocks(void) {
     REQUIRE(PRACTISE_BLOCKS(&wrong, 1) == SETTING);
     practice.patience = 1;
     practice.margin = 1000;
-    REQUIRE(PRACTISE_BLOCKS(&keeps, 1) == 0 && completed == 2);
+    /* Credit by traces takes no layers with time constants of their own. */
+    REQUIRE(PRACTISE_BLOCKS(&keeps, 1) == (apart ? SHAPE : 0) && (apart || completed == 2));
     practice.shuffled = 1;
     REQUIRE(PRACTISE_BLOCKS(NULL, 0) == SETTING);
     free(network.cells);
@@ -397,7 +414,8 @@ int main(int count, char **arguments) {
     traced();
     looped();
     practised();
-    practised_blocks();
+    practised_blocks(0);
+    practised_blocks(1);
     taught();
     practised_on_a_device(count == 3 ? arguments[1] : NULL, count == 3 ? arguments[2] : NULL);
     return 0;
