@@ -7,7 +7,7 @@ from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from .._arguments import _finite_fp32
-from .._callers import Closed
+from .._callers import Closed, Uncopied
 from .._credit import SignalTrainer
 from .._credit._buffers import flat, frames_view, zeros
 from .._credit._signal_trainer import named_pace
@@ -59,7 +59,7 @@ class PolicyReport(NamedTuple):
     held: float
 
 
-class PolicyTrainer(Closed):
+class PolicyTrainer(Uncopied, Closed):
     """Teach a network to act, from rollouts of as many environments as its batch.
 
     The network's last layer is linear, with one output for each action and
@@ -77,6 +77,8 @@ class PolicyTrainer(Closed):
     The record of a rollout is three arrays this object owns. Elisa fills them
     and learns from them. A network on a GPU runs and learns there.
     """
+
+    _own_copy = "copy.deepcopy"
 
     network: MultilayerGLE
 

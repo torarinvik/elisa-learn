@@ -7,7 +7,7 @@ from ctypes import Structure, byref, c_double, c_uint32, c_uint64
 from typing import TYPE_CHECKING, Any, Literal
 
 from .._arguments import _finite_fp32
-from .._callers import Closed, ShownArray
+from .._callers import Closed, ShownArray, sharing
 from .._credit._buffers import copied, zeros
 from .._handles import Handle, done
 from .._library_calls import choice, fields, lend, measuring, quick, real, sizing, whole
@@ -211,8 +211,7 @@ class Protection(Closed):
 
     def _for(self, trainer: SignalTrainer) -> Protection:
         """The same protection for a copy of the network, which goes its own way from here."""
-        other = type(self).__new__(type(self))
-        other.__dict__.update(self.__dict__)
+        other = sharing(self)
         other._on(trainer, self.keep)
         other._handle = Handle("guard", self._handle.number, how="copy")
         return other

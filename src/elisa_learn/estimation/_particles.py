@@ -9,6 +9,7 @@ from random import Random
 from struct import iter_unpack
 from typing import TYPE_CHECKING, Any
 
+from .._callers import Uncopied
 from .._layers import _cpu_backend
 from .._library_calls import count, lend, quick
 from ._estimators import Belief, Estimator
@@ -81,7 +82,7 @@ class ParticleWalk:
         self._states, self._weights = states, weights
 
 
-class ParticleFilter(Estimator):
+class ParticleFilter(Uncopied, Estimator):
     """A belief of any shape, held as many guesses of the state.
 
     move(guess, action, dt, random) returns where one guess goes, drawn at
@@ -89,6 +90,8 @@ class ParticleFilter(Estimator):
     seen. Guesses are drawn anew from the likelier ones once only the share
     `renew` of them still counts.
     """
+
+    _own_copy = "copy.deepcopy"
 
     def __init__(self, guesses: Iterable[Iterable[float]], move: Callable[[Guess, Any, float, Random], Iterable[float]],
                  likelihood: Callable[[Any, Guess], float], *, renew: float = 0.5, seed: int = 0) -> None:

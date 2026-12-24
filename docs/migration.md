@@ -24,6 +24,7 @@ another in Python is two to three times slower than it was with an array.
 | `layer.weights.append(...)`, `.pop()` and `del layer.velocity[:]` | A layer keeps its size. Write `layer.velocity = array("f")` to start a moment again from zero. |
 | `other.weights = layer.weights` let two layers share one buffer | It copies. Put the same layers into both networks with `MultilayerGLE(network.layers)`. |
 | `MultilayerGLE(network.layers[:1])`, or layers of several networks | Refused while those networks are there. Copy the layers first: `copy.deepcopy(layer)`. |
+| `copy.copy` of a network, a population, a layer, a trainer of signals, rows or rollouts, a filter, a `PredictiveHierarchy`, an `ExpertNetwork` or `Controls` gave one that shared its numbers and counted on its own, and could spoil the original | Refused with a `TypeError` that names the way to an independent one, such as `network.copy()` or `copy.deepcopy(estimator)`. Where the same one is meant, use it itself. |
 | An array taken from a layer before it joined a network showed what the layer learned | It keeps the first values. Read `layer.weights` again after making the network. |
 | A buffer taken before the first step with momentum or Adam showed what was learned after it | It stays readable and keeps the values from before that step. Read `layer.weights` again. |
 | `velocity` and `second_moment` were kept for each layer apart | All layers of a network have them once one has. They are zero where nothing was learned. |

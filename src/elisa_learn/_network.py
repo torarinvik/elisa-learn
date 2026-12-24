@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from array import array
-from copy import copy
 from dataclasses import dataclass
 from operator import index, is_not
 from typing import TYPE_CHECKING, Any, Literal, SupportsIndex, Union, overload
 from weakref import ref
 
+from ._callers import Uncopied
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
 from ._descent import (_check_moments, _descent, _restore_moments, _wanted_moments)
@@ -50,8 +50,10 @@ class _CpuBinding:
     arguments: PendingBindings
 
 
-class MultilayerGLE(NetworkWorkflow, BlockMethods):
+class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
     """A chain of dense layers with staggered, one-step feedback at each connection."""
+
+    _own_copy = "its copy()"
 
     __slots__ = ("_expert_binding_watchers",)
 
@@ -140,7 +142,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             return None
         self._validated_state()
         network = type(self).__new__(type(self))
-        network._layers = tuple(copy(layer) for layer in self._layers)
+        network._layers = tuple(layer._sharing() for layer in self._layers)
         network._device, network._gpu = self._device, None
         network._owned = owned.duplicate(network)
         network._steps, network._adam_steps = self._steps, self._adam_steps

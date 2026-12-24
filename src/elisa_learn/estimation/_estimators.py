@@ -10,7 +10,7 @@ from operator import index
 from struct import iter_unpack
 from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
 
-from .._callers import Closed, refuse_own
+from .._callers import Closed, Uncopied, refuse_own
 from .._layers import _cpu_backend
 from .._library_calls import lend, quick
 from ._pooling import pooled
@@ -88,7 +88,7 @@ def _diagonal(values: Covariance) -> Iterable[Iterable[float]]:
     return rows
 
 
-class CategoricalFilter(Closed, Estimator):
+class CategoricalFilter(Uncopied, Closed, Estimator):
     """Which of a few situations one is in, by Bayes' rule.
 
     transition[i][j] is the probability of going from situation i to j, or a
@@ -96,6 +96,8 @@ class CategoricalFilter(Closed, Estimator):
     probability of observing o in situation i, or a mapping from actions too,
     where what is seen depends on the action just taken.
     """
+
+    _own_copy = "copy.deepcopy"
 
     def __init__(self, transition: Matrix | dict[Any, Matrix], chances: Matrix | dict[Any, Matrix],
                  prior: Iterable[float] | None = None) -> None:
@@ -224,7 +226,7 @@ def _of(matrices: dict[Any, Kept], action: Hashable) -> Kept:
     return matrices[action] if action in matrices else matrices[None]
 
 
-class ExtendedKalmanFilter(Estimator):
+class ExtendedKalmanFilter(Uncopied, Estimator):
     """A state that moves and is seen by functions that are nearly straight.
 
     move(mean, action, dt) returns where the state goes and the matrix of how
@@ -234,6 +236,8 @@ class ExtendedKalmanFilter(Estimator):
     variances along one. A number of an observation that is None or not a
     number is missing.
     """
+
+    _own_copy = "copy.deepcopy"
 
     def __init__(self, move: Callable[[tuple[float, ...], Any, float], Moved],
                  see: Callable[[tuple[float, ...]], tuple[Sequence[float], Matrix]], *, mean: Iterable[float],
@@ -404,12 +408,14 @@ class KalmanFilter(ExtendedKalmanFilter):
             raise ValueError("invalid observation model or non-positive observation covariance")
 
 
-class MixtureEstimator(Estimator):
+class MixtureEstimator(Uncopied, Estimator):
     """Several estimators of the same thing, trusted by how well each has expected what came.
 
     switch is the chance, at each step, that another of them is the right one
     from now on.
     """
+
+    _own_copy = "copy.deepcopy"
 
     def __init__(self, estimators: Iterable[Estimator], *, prior: Iterable[float] | None = None,
                  switch: float = 0.0) -> None:
