@@ -235,6 +235,7 @@ module PolicyLearners:
 
         # Say anew how much each critic's error counts in what teaches the policy. Refused weights change nothing.
         def reweigh(learner: PolicyLearner, weights: view[f64]) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(learner)
             raise PolicyError.Setting if any weight in weights where not finite(weight)
             kept = part(learner, PolicyPart::CriticWeights)
             raise PolicyError.Shape if weights.len != kept.len

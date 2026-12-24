@@ -270,7 +270,7 @@ class BatchActorCritic:
 
     def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
-        self._critics.set_weights(self._part(_CRITIC_WEIGHTS), weights)
+        _call("reweigh", *self._policy, *_borrowed(self._critics.reweighed(self._part(_CRITIC_WEIGHTS), weights)))
 
     @property
     def actions(self) -> memoryview[int]:

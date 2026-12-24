@@ -11,10 +11,10 @@ from random import Random
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .._arguments import _step_parameters, _thread_count
-from .._handles import Handle
+from .._handles import Handle, done
 from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
 from .._library_binding import explained
-from .._library_calls import in_pieces, lend, measuring
+from .._library_calls import in_pieces, lend, measuring, quick
 from .._network import MultilayerGLE
 from .._owned import at_home
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
@@ -304,7 +304,8 @@ class ActorCritic:
 
     def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
-        self._critics.set_weights(self._part(_WEIGHTS), weights)
+        changed = self._critics.reweighed(self._part(_WEIGHTS), weights)
+        done(quick("actor_reweigh")(*lend(self._actor[0]), *lend(self._actor[1]), *lend(self._actor[2]), *lend(changed)))
 
     def critic_values(self, *, environment: SupportsIndex = 0) -> dict[str, float]:
         """What each critic, by name, predicts from the pending decision's hidden activity."""

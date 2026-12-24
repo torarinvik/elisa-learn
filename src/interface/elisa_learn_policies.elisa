@@ -44,6 +44,8 @@ turns were learned from. An environment that answers anything but 0, or a
 and the next call carries on. `elisa_learn_recording_begin` sets an environment up
 that answers from an `ElisaLearnRecording`, which has to stay where it is.
 
+`reweigh` changes how much each critic's error counts in what teaches the policy.
+
 A call that is refused leaves the policy as it was, except that a policy whose
 status is 31 has diverged and has to begin again or load a checkpoint.
 
@@ -61,6 +63,7 @@ include "../reward/policy_checkpoint.elisa"
 include "./flag.elisa"
 include "./rollouts.elisa"
 include "./actors.elisa"
+include "./critic_sets.elisa"
 include "./quantiles.elisa"
 
 # How a policy learns. Its rates may be zero, and no decay is more than one.
@@ -160,6 +163,11 @@ module PolicyInterface:
         def answer_from(recording: mutable ElisaLearnRecording&, environment: mutable ElisaLearnEnvironment&) -> i32 can[Unsafe.PointerCast]:
             Success if Environments::of_recording(recording, environment) else Shape
 
+        def reweigh(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], weights: view[f64]) -> i32 can[Abort.Panic]:
+            catch PolicyLearners::reweigh(PolicyLearner{counts: counts, cells: cells, values: values}, weights):
+                _: Success
+                error reason: refused(reason)
+
         def save(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch PolicyCheckpoints::save(PolicyLearner{counts: counts, cells: cells, values: values}, path):
                 _: Success
@@ -191,6 +199,7 @@ export fn elisa_learn_policy_act(counts: mutable view[u64], cells: mutable view[
 export fn elisa_learn_policy_learn(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], rewards: view[f64], elapsed: view[f64], ended: view[u32], observations: view[f32], threads: u32, actions: mutable view[u32]) -> i32 = PolicyInterface::learn
 export fn elisa_learn_policy_practise(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: ElisaLearnEnvironment&, threads: u32, actions: mutable view[u32], gained: mutable view[f64], turns: mutable view[u64], cancelled: u32&?) -> i32 = PolicyInterface::practise
 export fn elisa_learn_recording_begin(recording: mutable ElisaLearnRecording&, environment: mutable ElisaLearnEnvironment&) -> i32 = PolicyInterface::answer_from
+export fn elisa_learn_policy_reweigh(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], weights: view[f64]) -> i32 = PolicyInterface::reweigh
 export fn elisa_learn_policy_save(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 = PolicyInterface::save
 export fn elisa_learn_policy_saved(path: cstr, lengths: mutable view[u64]) -> i32 = PolicyInterface::saved
 export fn elisa_learn_policy_load(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 = PolicyInterface::resume

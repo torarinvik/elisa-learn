@@ -347,9 +347,9 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
+	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/critic_sets.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
-	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa $(NETWORK_SOURCES)
+	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa src/samples/labels.elisa $(NETWORK_SOURCES)
 CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches guards growths gatings importances signal_statuses owned_learners) src/handles/handles.elisa \
 	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints guarded_steps guard_checkpoint adaptive_capacity capacity_checkpoint capacity picking gate_learning gate_checkpoints importance_learning importance_checkpoint) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
@@ -479,6 +479,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/sample_consumer \
 	build/table_consumer \
 	build/sample_set_consumer \
+	build/critic_set_consumer \
 	build/network_consumer \
 	build/owned_network_consumer \
 	build/observed_fit_consumer \
@@ -524,6 +525,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/sample_consumer
 	./build/table_consumer build/library_test/flowers.csv
 	./build/sample_set_consumer
+	./build/critic_set_consumer
 	./build/network_consumer build/library_test/network
 	./build/owned_network_consumer
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit

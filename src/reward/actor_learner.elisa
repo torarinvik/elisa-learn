@@ -334,6 +334,7 @@ module Actors:
 
         # Say anew how much each critic's error counts in what teaches the policy. Refused weights change nothing.
         def reweigh(actor: Actor, weights: view[f64]) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, 0)
             raise PolicyError.Setting if any weight in weights where not finite(weight)
             kept = part(actor, ActorPart::CriticWeights)
             raise PolicyError.Shape if weights.len != kept.len
