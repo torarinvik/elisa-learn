@@ -307,8 +307,11 @@ module DeviceNetworks:
 
         def emptied(copy: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             _ =
-                held = held_at(copy)
-                GpuLibrary::released(device_of(held), held.trainer) if held.trainer != 0
+                gone: DeviceLearning =
+                    held = held_at(copy)
+                    GpuLibrary::released(device_of(held), held.trainer) if held.trainer != 0
+                    move held.learning
+                destroy gone
             free(copy.uintptr().cast[heap void&])
 
         def quiet() -> DeviceReport:

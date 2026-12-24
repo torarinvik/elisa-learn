@@ -1,0 +1,119 @@
+"""
+A program that copies networks to a GPU again and again, lets them learn there and
+lets go of them needs no more memory than one that does it a few times. The arguments
+are the device's name and the folder of its backend. Without them there is nothing to
+test.
+"""
+include "../../src/blocks/device_learning.elisa"
+include "../../src/blocks/host_device.elisa"
+include "std:elisacore_program.elisa"
+include "./growth.elisa"
+
+# Anything that a round runs into.
+error Mishap:
+    Refused
+
+module DeviceCopyTests:
+    private:
+        const Batch: usize = 2
+        const Inputs: usize = 3
+        const Outputs: usize = 2
+        # A device takes hundreds of rounds to have all that it keeps for the next, and each of them is slow.
+        const Fewest: usize = 1000
+        const Most: usize = 2000
+        const Shown: f32[24] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75, -0.25, 0.5, 1.0, 0.0, 0.5, -0.75, 0.5, -1.0, 0.25, 1.0, -0.5, 0.75, -0.25, 0.5, 1.0, 0.0, 0.5, -0.75]
+        const Asked: f32[16] = [0.1, -0.2, 0.05, 0.1, -0.1, 0.2, 0.0, -0.05, 0.1, -0.2, 0.05, 0.1, -0.1, 0.2, 0.0, -0.05]
+
+        def network() -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 6, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64()}]
+            catch DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], Descent.Plain, 3):
+                made:
+                    catch NetworkHandles::held(move made):
+                        number: number
+                        error _: raise Mishap.Refused
+                error _: raise Mishap.Refused
+
+        def copied(network: u64, device: uintptr) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            catch DeviceNetworks::lent(network, device, message[:]):
+                copy: copy
+                error _: raise Mishap.Refused
+
+        def let_go(network: u64) -> void error[Mishap] can[Memory.Release, Unsafe.PointerCast]:
+            catch NetworkHandles::release(network):
+                _: pass
+                error _: raise Mishap.Refused
+
+        def pace() -> NetworkRule:
+            rows = DenseNetworks::rule_for_rows(0.0, Descent.Plain)
+            NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+        def blocks(source: CurvatureSource) -> BlockRule:
+            curvature = CurvatureRule{source: source, damping: 0.1, floor: 0.01, decay: 0.95, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 4, trust: false}
+            BlockRule{length: 4, sequence: 0, boundary: BlockLayout::Boundary.Calibrated, forgetting: 0.99, whitening: BlockLayout::Whitening{strength: 0.0, cut: 0.1, band: 0.0}, curvature: curvature, samples: SampleRange{first: 0, whole: 0}, device: BlockRules::fastest()}
+
+        # A block, along the curvature that SOURCE names.
+        def taught(copy: u64, source: CurvatureSource) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message: mutable u8[256] = []
+            rates: f64[1] = [0.01]
+            losses: mutable f64[1] = []
+            can Cancellation with Uncancelled():
+                can BlockPauses with Unwatched():
+                    catch DeviceNetworks::trained(DeviceNetworks::lying_at(copy), pace(), blocks(source), BlockLessons{rates: rates[:], inputs: Shown[:], targets: Asked[:]}, losses[:], message[:]):
+                        _: pass
+                        error _: raise Mishap.Refused
+
+        # One network has one copy after another, each of which learns.
+        def copies(device: uintptr, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            lent = try network()
+            for _ in 0..<rounds:
+                copy = try copied(lent, device)
+                try taught(copy, CurvatureSource.Plain)
+                DeviceNetworks::released(copy)
+            try let_go(lent)
+
+        # One copy learns block after block.
+        def lessons(device: uintptr, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            lent = try network()
+            _ =
+                copy = try copied(lent, device)
+                for _ in 0..<rounds:
+                    try taught(copy, CurvatureSource.GaussNewton)
+                DeviceNetworks::released(copy)
+            try let_go(lent)
+
+        def taken(device: uintptr, owner: usize, rounds: usize) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match owner:
+                0: try copies(device, rounds)
+                _: try lessons(device, rounds)
+
+        handler static OnDevice(device: uintptr) for Lasting:
+            def lasts(owner: usize, rounds: usize) -> bool:
+                catch taken(device, owner, Most if rounds > Fewest else Fewest):
+                    _: true
+                    error _: false
+
+    public:
+        # The number of the first that fails or grows, or 0.
+        def run(device: uintptr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can Lasting with OnDevice(device):
+                return MemoryGrowth::first_to_grow(2)
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    DeviceCopyTests::run(device)
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

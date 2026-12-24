@@ -150,6 +150,8 @@ test-native-devices:
 	./build/test_device_trials $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_gpu_training tests/training/gpu_training.elisa
 	./build/test_gpu_training $(BUILT_GPU) build/gpu_training.bin
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_copies tests/memory/device_copies.elisa
+	./build/test_device_copies $(BUILT_GPU)
 
 .PHONY: test-native-rows
 test-native-rows:

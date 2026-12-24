@@ -1,0 +1,36 @@
+"""Whether the process needs more memory the longer it goes on with the same things."""
+
+# What the system says of this process: `struct rusage`, whose fifth number is the most memory it ever had.
+extern getrusage(whose: i32, usage: mutable i64&) -> i32
+
+# The things that a program keeps while it learns or acts, by number.
+effect Lasting:
+    # Make one and let it take so many rounds. False where it fails.
+    def lasts(owner: usize, rounds: usize) -> bool
+
+module MemoryGrowth:
+    private:
+        const Few: usize = 100
+        const Many: usize = 10000
+        const MostMemory: usize = 4
+
+        # Half a MiB, or some fifty bytes a round. A Mac counts in bytes, and other systems in KiB.
+        static if ELISA_TARGET_OS_MACOS:
+            const Allowed: i64 = 524288
+        static else:
+            const Allowed: i64 = 512
+
+        # The most memory that this process ever had, in the system's own unit.
+        def most_memory() -> i64 can[Abort.Panic]:
+            usage: mutable i64[36] = []
+            _ = getrusage(0, &usage[0])
+            usage[MostMemory]
+
+    public:
+        # The number of the first, counted from 1, that fails or needs more memory for many rounds than for few, or 0.
+        def first_to_grow(owners: usize) -> i32 can[Lasting, Abort.Panic]:
+            for owner in 0..<owners:
+                return owner.i32() + 1 if not Lasting.lasts(owner, Few)
+                before = most_memory()
+                return owner.i32() + 1 if not Lasting.lasts(owner, Many) or most_memory() - before > Allowed
+            0
