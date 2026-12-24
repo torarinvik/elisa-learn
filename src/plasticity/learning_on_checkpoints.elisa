@@ -82,7 +82,7 @@ module RehearsalCheckpoints:
         def save(store: mutable RehearsalStore&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words: darray[u64] =
                 widths: darray[u64] = [width.u64() for width in store.widths]
-                started = WordFiles::with_words([store.capacity.u64(), store.seed.u64(), store.seen.u64(), store.drawn.u64()], widths[:])
+                started: mutable darray[u64] = WordFiles::with_words([store.capacity.u64(), store.seed.u64(), store.seen.u64(), store.drawn.u64()], widths[:])
                 for part in 0..<store.widths.count |words: darray[u64] = started, store| -> words:
                     numbers: darray[f64] = [value.f64() for value in RehearsalStores::filled(store, part)]
                     words <- WordFiles::with_numbers(words, numbers[:])

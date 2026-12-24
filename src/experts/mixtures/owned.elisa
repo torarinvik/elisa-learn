@@ -26,9 +26,9 @@ struct MixturePlan:
 # The arrays of a mixture, freed with it. It can be moved but not copied.
 struct OwnedMixture:
     memory: owned region
-    router: OwnedNetwork
+    router: mutable OwnedNetwork
     # The networks among the experts, one after another.
-    experts: OwnedNetwork
+    experts: mutable OwnedNetwork
     state: mutable darray[f64] @memory
     choices: mutable darray[u32] @memory
     cells: mutable darray[f32] @memory

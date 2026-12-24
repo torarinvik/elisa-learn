@@ -37,7 +37,7 @@ module CriticCheckpoints:
     public:
         def save(critics: CriticSet&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words =
-                named = WordFiles::with_words(WordFiles::with_letters(WordFiles::with_counted([], critics.settings[:]), critics.names[:]), critics.name_ends[:])
+                named: mutable darray[u64] = WordFiles::with_words(WordFiles::with_letters(WordFiles::with_counted([], critics.settings[:]), critics.names[:]), critics.name_ends[:])
                 with_streams(named, critics)
             try WordFiles::save(words[:], magic(), path)
 
