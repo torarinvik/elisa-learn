@@ -57,6 +57,27 @@ struct BlockRule:
     samples: SampleRange
     device: PassRule
 
+# What is wrong with a rule.
+enum BlockMistake:
+    Nothing
+    Length
+    Sequence
+    # Rates in half precision without products to match.
+    Rates
+    Forgetting
+    Whitening
+    WhiteningBand
+    WhiteningCut
+    Damping
+    Floor
+    Decay
+    Bound
+    ProbeInterval
+    InversionInterval
+    DiagonalBlock
+    # The samples do not lie in the whole batch, or are too many for the noise's counters.
+    Samples
+
 module BlockRules:
     private:
         const LargestCount: u64 = 0xffffffff
@@ -65,11 +86,15 @@ module BlockRules:
             narrowed = value.f32()
             narrowed - narrowed == 0.0
 
-        def curvature_valid(rule: CurvatureRule) -> bool:
-            return true if not divides(rule)
-            return false if rule.probe_every == 0 or rule.invert_every == 0 or rule.block > 0x7fffffff
-            return false if not (finite(rule.damping) and finite(rule.floor) and finite(rule.bound))
-            rule.damping >= 0.0 and rule.floor >= 0.0 and rule.bound >= 0.0 and rule.decay >= 0.0 and rule.decay < 1.0
+        def curvature_mistake(rule: CurvatureRule) -> BlockMistake:
+            return BlockMistake.Nothing if not divides(rule)
+            return BlockMistake.Damping if not (finite(rule.damping) and rule.damping >= 0.0)
+            return BlockMistake.Floor if not (finite(rule.floor) and rule.floor >= 0.0)
+            return BlockMistake.Decay if not (rule.decay >= 0.0 and rule.decay < 1.0)
+            return BlockMistake.Bound if not (finite(rule.bound) and rule.bound >= 0.0)
+            return BlockMistake.ProbeInterval if rule.probe_every == 0
+            return BlockMistake.InversionInterval if rule.invert_every == 0
+            BlockMistake.DiagonalBlock if rule.block > 0x7fffffff else BlockMistake.Nothing
 
     public:
         # A GPU's fastest passes, in single precision.
@@ -119,10 +144,41 @@ module BlockRules:
         def whitens(rule: BlockRule) -> bool:
             rule.whitening.strength != 0.0 or rule.whitening.band != 0.0
 
+        # What keeps every network from following RULE.
+        def mistake(rule: BlockRule) -> BlockMistake:
+            return BlockMistake.Length if rule.length == 0 or rule.length.u64() > LargestCount
+            return BlockMistake.Sequence if rule.sequence.u64() > LargestCount
+            return BlockMistake.Rates if rule.device.rates == ScanGroups::Rates.Half and not BlockHost::in_half_precision(rule.device.products)
+            return BlockMistake.Forgetting if not (rule.forgetting >= 0.0 and rule.forgetting <= 1.0)
+            return BlockMistake.Whitening if not (finite(rule.whitening.strength.f64()) and rule.whitening.strength >= 0.0)
+            return BlockMistake.WhiteningBand if not (finite(rule.whitening.band.f64()) and rule.whitening.band >= 0.0)
+            return BlockMistake.WhiteningCut if not (finite(rule.whitening.cut.f64()) and rule.whitening.cut > 0.0)
+            curvature_mistake(rule.curvature)
+
+        # The same for networks with BATCH samples.
+        def mistake_for(rule: BlockRule, batch: u64) -> BlockMistake:
+            found = mistake(rule)
+            BlockMistake.Samples if found == BlockMistake.Nothing and not samples_fit(rule.samples, batch) else found
+
         def valid(rule: BlockRule) -> bool:
-            return false if rule.length == 0 or rule.length.u64() > LargestCount or rule.sequence.u64() > LargestCount
-            return false if rule.device.rates == ScanGroups::Rates.Half and not BlockHost::in_half_precision(rule.device.products)
-            return false if not (rule.forgetting >= 0.0 and rule.forgetting <= 1.0)
-            return false if not (rule.whitening.strength >= 0.0 and rule.whitening.band >= 0.0 and rule.whitening.cut > 0.0)
-            return false if not (finite(rule.whitening.strength.f64()) and finite(rule.whitening.band.f64()) and finite(rule.whitening.cut.f64()))
-            curvature_valid(rule.curvature)
+            mistake(rule) == BlockMistake.Nothing
+
+        # What a caller hears of a mistake, by the names that the C interface and Python have for the settings. Nothing to say is no text.
+        def explained(mistake: BlockMistake) -> sview:
+            match mistake:
+                BlockMistake.Nothing: ""
+                BlockMistake.Length: "a block must have at least one step, and fewer than 2^32"
+                BlockMistake.Sequence: "a sequence must have fewer than 2^32 steps"
+                BlockMistake.Rates: BlockPhases::half_rates_refusal()
+                BlockMistake.Forgetting: "forgetting must lie between zero and one"
+                BlockMistake.Whitening: "whiten must be a finite number that is not negative"
+                BlockMistake.WhiteningBand: "whiten_band must be a finite number that is not negative"
+                BlockMistake.WhiteningCut: "whiten_cut must be a finite number above zero"
+                BlockMistake.Damping: "damping must be a finite number that is not negative"
+                BlockMistake.Floor: "damping_floor must be a finite number that is not negative"
+                BlockMistake.Decay: "curvature_decay must be at least zero and below one"
+                BlockMistake.Bound: "step_bound must be a finite number that is not negative"
+                BlockMistake.ProbeInterval: "probe_every must be at least one block"
+                BlockMistake.InversionInterval: "invert_every must be at least one probe"
+                BlockMistake.DiagonalBlock: "curvature_block must be fewer than 2^31 rows"
+                BlockMistake.Samples: "the samples from first_sample on must lie inside whole_batch, which 32-bit counters must be able to number"

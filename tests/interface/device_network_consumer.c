@@ -511,6 +511,30 @@ static void forgets_nothing(const char *ways, size_t count, double floor) {
     for (int there = 0; there < 2; there++) let_go(grown[there]), let_go(made[there]);
 }
 
+/* A refusal names the setting, before anything runs. */
+static void names_the_mistake(void) {
+    const uint64_t network = owned(1), copy = copied(network);
+    ElisaLearnBlockPlan good = planned(1, 0.01), wrong[8];
+    ElisaLearnBlockDetails details = {.samples = {.first = 9, .whole = 10}}, unknown = {.device = {.passes = 77}};
+    static const char *const names[8] = {"block", "forgetting", "whiten", "whiten_band", "curvature_decay", "step_bound", "probe_every", "invert_every"};
+    double loss;
+    for (size_t index = 0; index < 8; index++) wrong[index] = good;
+    wrong[0].length = 0, wrong[1].forgetting = 1.5, wrong[2].whiten = -1, wrong[3].whiten_band = NAN;
+    wrong[4].curvature_decay = 1, wrong[5].step_bound = INFINITY, wrong[6].probe_every = 0, wrong[7].invert_every = 0;
+    REQUIRE(elisa_learn_blocks_check(&good, &nothing, 0.1, BATCH, message, sizeof message) == 0 && message[0] == 0);
+    for (size_t index = 0; index < 8; index++) {
+        REQUIRE(elisa_learn_blocks_check(&wrong[index], &nothing, 0.1, BATCH, message, sizeof message) == SETTING);
+        REQUIRE(strstr((const char *)message, names[index]) != NULL);
+        message[0] = 0;
+        REQUIRE(taught(copy, &wrong[index], 0.05, &loss, &nobody) == SETTING && strstr((const char *)message, names[index]) != NULL);
+    }
+    REQUIRE(elisa_learn_blocks_check(&good, &details, 0.1, BATCH, message, sizeof message) == SETTING);
+    REQUIRE(strstr((const char *)message, "first_sample") != NULL);
+    REQUIRE(elisa_learn_blocks_check(&good, &unknown, 0.1, BATCH, message, sizeof message) == SETTING);
+    REQUIRE(elisa_learn_blocks_check(&good, &nothing, 0.1, BATCH, message, 0) == 0);
+    close_both(copy, network);
+}
+
 /* A copy goes on from its file as it would have without, and the block learner here can read it. */
 static void goes_on_from(const char *path, uint32_t curvature, double floor, int mixed) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -1037,6 +1061,7 @@ int main(int count, char **values) {
             forgets_nothing(ways[which], count, 0.0001);
         }
     }
+    names_the_mistake();
     moves_learning(0, 0);
     moves_learning(1, 0.01);
     moves_learning(1, 0.0001);

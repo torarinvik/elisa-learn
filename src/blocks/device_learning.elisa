@@ -202,7 +202,11 @@ extend DeviceNetworks:
             if not NetworkLayout::learns_weights_alone(network.counts):
                 GpuLibrary::say(message, "blocks carry credit through the forward weights, which must be all that learns")
                 raise BlockError.Setting
-            raise BlockError.Setting if not BlockRules::valid(rule) or not BlockRules::samples_fit(rule.samples, network.counts[0])
+            _ =
+                mistake = BlockRules::mistake_for(rule, network.counts[0])
+                if mistake != BlockMistake.Nothing:
+                    GpuLibrary::say(message, BlockRules::explained(mistake))
+                    raise BlockError.Setting
             raise BlockError.Setting if not BlockLearners::suits(network_rule, rule)
             raise BlockError.Setting if any rate in rates where not DenseNetworks::rule_valid(network, NetworkRule{..network_rule, eta: rate})
 

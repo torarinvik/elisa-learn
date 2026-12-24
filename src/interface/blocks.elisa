@@ -28,6 +28,9 @@ that `elisa_learn_device_open` opened. Each call hands the learner to the GPU
 and brings it back, so a call should take many passes. MESSAGE, which may be
 empty, receives a device's own words for a refusal. After the status 21 of a
 training the learner is not to be used.
+
+`check` answers 11 for a plan that no network with BATCH samples can follow, and
+MESSAGE then says which setting is wrong and what it may be.
 """
 include "./flag.elisa"
 include "./block_partner.elisa"
@@ -143,6 +146,16 @@ module BlockInterface:
                 count: count.u64()
                 error _: 0
 
+        # Check a plan for networks of BATCH samples whose steps are DT long, and tell MESSAGE what is wrong with it.
+        def check(plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, dt: f64, batch: u64, message: mutable view[u8]) -> i32:
+            if not BlockPlans::known(plan) or not BlockPlans::device_known(&details.device):
+                GpuLibrary::say(message, "a choice of the plan has a number without a meaning")
+                return Setting
+            return Shape if batch == 0
+            mistake = BlockRules::mistake_for(BlockPlans::detailed(plan, details, dt), batch)
+            GpuLibrary::say(message, BlockRules::explained(mistake))
+            Success if mistake == BlockMistake.Nothing else Setting
+
         def begin(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], plan: ElisaLearnBlockPlan&) -> i32 can[Abort.Panic]:
             catch BlockLearners::begin(learner_of(counts, cells, progress, values), BlockPlans::rule_of(plan, 1.0)):
                 _: Success
@@ -213,6 +226,7 @@ module BlockInterface:
                 error reason: keeping(reason)
 
 export fn elisa_learn_blocks_values(counts: view[u64], networks: u64, plan: ElisaLearnBlockPlan&) -> u64 = BlockInterface::values
+export fn elisa_learn_blocks_check(plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, dt: f64, batch: u64, message: mutable view[u8]) -> i32 = BlockInterface::check
 export fn elisa_learn_blocks_begin(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], plan: ElisaLearnBlockPlan&) -> i32 = BlockInterface::begin
 export fn elisa_learn_blocks_train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train
 export fn elisa_learn_blocks_train_detailed(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train_detailed
