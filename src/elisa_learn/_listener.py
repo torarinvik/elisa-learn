@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_int32, c_void_p
-from itertools import repeat
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
@@ -27,15 +26,18 @@ def _answers(errors: list[BaseException]) -> Generator[int, None, None]:
     """Tell the library to go on until something raises, which is kept in `errors`.
 
     Nothing here raises by itself. Python handles a signal such as Ctrl-C as soon as it runs again, and a generator goes on
-    within its `try`, whereas a function would lose the exception before it got that far.
+    within its `try`, whereas a function would lose the exception before it got that far. It has to be a loop of its own, as
+    Python handles no signals within `yield from`.
     """
     try:
-        yield from repeat(_GO_ON)
+        while True:
+            yield _GO_ON
     except GeneratorExit:
         return
     except BaseException as error:  # noqa: BLE001 - raised again once the library has returned
         errors.append(error)
-    yield from repeat(_GIVE_UP)
+    while True:
+        yield _GIVE_UP
 
 
 class Listener:

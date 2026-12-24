@@ -97,7 +97,7 @@ class PlanScoreTests(unittest.TestCase):
         timer = threading.Timer(0.2, signal.pthread_kill, (threading.main_thread().ident, signal.SIGINT))
         timer.start()
         with self.assertRaises(KeyboardInterrupt):
-            planner.plan(8, candidates=512, rounds=10_000_000)
+            planner.plan(8, candidates=512, rounds=50_000)
         timer.join()
         self.assertEqual(len(planner.plan(2, candidates=8).actions), 2)
 

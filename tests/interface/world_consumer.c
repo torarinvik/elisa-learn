@@ -244,8 +244,8 @@ static int32_t impatient(void *context) {
 }
 
 /* A planner that starts from the same trust and random numbers finds in one call what the search finds, unless a listener ends it. */
-static void planned(const ElisaLearnWorld *worlds, const double *trust, ElisaLearnPlanJudge *judge, const uint32_t *lead, double looks,
-                    const float *expected) {
+static void planned_by_one_call(const ElisaLearnWorld *worlds, const double *trust, ElisaLearnPlanJudge *judge, const uint32_t *lead,
+                                double looks, const float *expected) {
     enum { MODELS = 2, SEEN = AHEAD * PLANS };
     ElisaLearnPlannerRule weighs = {.gamma = 0.9, .caution = 0.1, .curiosity = 0.5};
     ElisaLearnPlanRule search = {.steps = AHEAD, .width = ACTIONS, .candidates = PLANS, .elite = 3, .choosing = 1};
@@ -313,8 +313,8 @@ static void judged(World world) {
     REQUIRE(memcmp(alone, expected[0], sizeof alone) == 0 && memcmp(alone, expected[0] + AHEAD, sizeof alone) == 0);
     REQUIRE(memcmp(alone, expected[1], sizeof alone) == 0);
     for (int step = 0; step < AHEAD; ++step) REQUIRE(expected[1][AHEAD + step] == 0);
-    planned(known, trust, NULL, lead, looks[0], expected[0]);
-    planned(told, trust, &judge, lead + AHEAD, looks[1], expected[1]);
+    planned_by_one_call(known, trust, NULL, lead, looks[0], expected[0]);
+    planned_by_one_call(told, trust, &judge, lead + AHEAD, looks[1], expected[1]);
     caller.foreseen = 3;
     REQUIRE(elisa_learn_worlds_plan(known, MODELS, trust, MODELS, state, cells, random, 627, 0, &worth, NULL, lead, AHEAD, NOTHING, looks, 1,
                                     expected[0], AHEAD) == SHAPE);
