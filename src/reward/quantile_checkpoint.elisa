@@ -1,0 +1,46 @@
+"""
+Checkpoints of a critic that owns its networks, in the format of `checkpoints/words.elisa`: its rule,
+its descent, its random numbers and both networks. It goes on as if it had never stopped.
+"""
+include "../checkpoints/words.elisa"
+include "../networks/network_words.elisa"
+include "./quantile_learner.elisa"
+
+module QuantileCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELQUANT1"
+
+        def with_rule(rule: QuantileRule) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            settings: f64[5] = [rule.discount, rule.low, rule.high, rule.knee, rule.pace]
+            WordFiles::with_numbers([rule.actions.u64(), rule.threads.u64()], settings[:])
+
+        def rule_taken(left: mutable WordsLeft&) -> QuantileRule error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            sizes = try WordFiles::take(left, 2)
+            raise CheckpointError.Format if sizes[1] > 0xffffffff
+            settings = try WordFiles::numbers(left, 5)
+            QuantileRule{actions: sizes[0].usize(), discount: settings[0], low: settings[1], high: settings[2], knee: settings[3], pace: settings[4], threads: sizes[1].u32()}
+
+        def taken(left: mutable WordsLeft&) -> QuantileLearner error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            rule = try rule_taken(left)
+            descent = try NetworkWords::descent_taken(left)
+            draws = try WordFiles::counted(left)
+            network = try NetworkWords::network_taken(left)
+            slow = try NetworkWords::network_taken(left)
+            catch QuantileLearners::over(move network, move slow, rule, descent, draws[:]):
+                learner: return move learner
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(learner: QuantileLearner&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if not NetworkWords::finite(learner.network.cells[:]) or not NetworkWords::finite(learner.slow.cells[:])
+            words: darray[u64] =
+                settings = WordFiles::with_counted(NetworkWords::with_descent(with_rule(learner.rule), learner.descent), learner.draws[:])
+                NetworkWords::with_network(NetworkWords::with_network(settings, &learner.network), &learner.slow)
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> QuantileLearner error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            learner = try taken(&left)
+            try WordFiles::finish(&left)
+            move learner

@@ -1,0 +1,116 @@
+"""
+A critic that owns its networks learns from recorded turns how all the reward to come may turn out,
+chooses by the average or by the worst of it, and goes on from a file in `build` as if it had never
+stopped.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/reward/quantile_checkpoint.elisa"
+
+module QuantileLearnerTests:
+    private:
+        const Path: cstr = "build/test_quantile_critic"
+        const Actions: usize = 2
+        const Quantiles: usize = 8
+        const Rows: usize = 16
+        const Nothing: f32[1] = [0.0]
+
+        def network_made(outputs: u64, descent: Descent) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 8, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: outputs}]
+            try DenseNetworks::made(Rows.u64(), Actions.u64(), layers[:], descent, 7)
+
+        # The first action pays 1 every time. The second pays 3 in three of four turns and loses 3 in the other: more on
+        # average, but not in the worst turns.
+        def came_of(place: usize) -> f32:
+            return 1.0 if place % 2 == 0 else (-3.0 if place / 2 % 4 == 0 else 3.0)
+
+        def critic_made() -> QuantileLearner error[NetworkError, QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            descent = Descent.Adam(0.9, 0.999, 1e-8)
+            try QuantileLearners::made(try network_made((Actions * Quantiles).u64(), descent), QuantileRule{actions: Actions, discount: 0.5, knee: 0.1, pace: 0.05}, descent, 5)
+
+        # Learn from sixteen turns, after each of which the episode ended, so many times. Answers the last loss.
+        def taught(critic: mutable QuantileLearner&, rounds: usize) -> f64 error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            seen: f32[Actions * Rows] = [1.0 for _ in 0..<Actions * Rows]
+            taken: u32[Rows] = [(place % 2).u32() for place in 0..<Rows]
+            rewards: f32[Rows] = [came_of(place) for place in 0..<Rows]
+            ended: u32[Rows] = [1 for _ in 0..<Rows]
+            happened = Transitions{observations: seen[:], taken: taken[:], rewards: rewards[:], following: seen[:], ended: ended[:], elapsed: Nothing[0:0], next: taken[0:0]}
+            for _ in 0..<rounds |critic, last: f64 = 0.0| -> last:
+                losses: mutable f64[2] = []
+                try QuantileLearners::learn(critic, 0.005, happened, losses[:])
+                last <- losses[1]
+
+        def chosen(critic: mutable QuantileLearner&) -> u32 error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            (try QuantileLearners::choose(critic, [1.0.f32(), 1.0][:]))[0]
+
+        # Half of the choices are drawn, so that a quarter of all is the action that is not the best.
+        def tries(critic: mutable QuantileLearner&) -> bool error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            rows: darray[f32] = [1.0 for _ in 0..<2000 * Actions]
+            other = (count + (1 if action == 0 else 0) for action in (try QuantileLearners::choose(critic, rows[:], 0.5)) with count: usize = 0)
+            other > 400 and other < 600
+
+        def knows_the_worst(critic: mutable QuantileLearner&) -> bool error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            _ = |critic|
+                average = try QuantileLearners::values(critic, [1.0.f32(), 1.0][:])
+                return false if fabsf(average[0] - 1.0) > 0.1 or fabsf(average[1] - 1.5) > 0.4 or (try chosen(critic)) != 1 or not (try tries(critic))
+            try QuantileLearners::heed(critic, 0.0, 0.125)
+            worst = try QuantileLearners::values(critic, [1.0.f32(), 1.0][:])
+            careful = (try chosen(critic)) == 0
+            try QuantileLearners::heed(critic, 0.0, 1.0)
+            careful and worst[1] < -2.0
+
+        def goes_on() -> bool error[NetworkError, QuantileLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable QuantileLearner = try critic_made()
+            _ = try taught(&first, 1500)
+            return false if not (try knows_the_worst(&first))
+            try QuantileCheckpoints::save(&first, Path)
+            second: mutable QuantileLearner = try QuantileCheckpoints::load(Path)
+            return false if (try taught(&first, 20)) != (try taught(&second, 20)) or (try tries(&first)) != (try tries(&second))
+            return false if any place, number in first.draws.enumerate() where f64_to_bits(number) != f64_to_bits(second.draws[place])
+            (all place, cell in first.network.cells.enumerate() where cell == second.network.cells[place]) and all place, cell in first.slow.cells.enumerate() where cell == second.slow.cells[place]
+
+        # A number of its own for every setting, so that no two can change places in the file unnoticed.
+        def keeps_its_rule() -> bool error[NetworkError, QuantileLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                critic: mutable QuantileLearner = try QuantileLearners::made(try network_made(12, Descent.Momentum(0.5, true)), QuantileRule{actions: 4, discount: 0.75, low: 0.125, high: 0.875, knee: 1.5, pace: 0.25, threads: 3}, Descent.Momentum(0.5, true), 5)
+                try QuantileCheckpoints::save(&critic, Path)
+            loaded: mutable QuantileLearner = try QuantileCheckpoints::load(Path)
+            descends =
+                match loaded.descent:
+                    Descent.Momentum(decay, nesterov): decay == 0.5 and nesterov
+                    _: false
+            own = loaded.rule
+            descends and own.actions == 4 and own.discount == 0.75 and own.low == 0.125 and own.high == 0.875 and own.knee == 1.5 and own.pace == 0.25 and own.threads == 3
+
+        def refused_rule(rule: QuantileRule, outputs: u64, expected: QuantileLearningError) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            catch QuantileLearners::made(try network_made(outputs, Descent.Plain), rule, Descent.Plain, 1):
+                _: false
+                error reason: reason == expected
+
+        def refuses() -> bool error[NetworkError, QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            return false if not (try refused_rule(QuantileRule{actions: 3}, 16, QuantileLearningError.Shape)) or not (try refused_rule(QuantileRule{actions: 2, low: 1.0}, 16, QuantileLearningError.Setting)) or not (try refused_rule(QuantileRule{actions: 2, knee: 0.0}, 16, QuantileLearningError.Setting))
+            critic: mutable QuantileLearner = try critic_made()
+            uneven =
+                catch QuantileLearners::values(&critic, Nothing[:]):
+                    _: false
+                    error reason: reason == QuantileLearningError.Shape
+            backwards =
+                catch QuantileLearners::heed(&critic, 0.5, 0.25):
+                    _: false
+                    error reason: reason == QuantileLearningError.Setting and critic.rule.high == 1.0
+            uneven and backwards
+
+        def every() -> i32 error[NetworkError, QuantileLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try goes_on())
+            return 2 if not (try keeps_its_rule())
+            0 if (try refuses()) else 3
+
+    public:
+        # The number of the first check that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    QuantileLearnerTests::run()

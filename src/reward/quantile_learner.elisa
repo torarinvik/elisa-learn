@@ -1,0 +1,180 @@
+"""
+A critic of all the reward to come that owns its networks, for programs that make one in Elisa:
+the network that learns, the copy that follows it slowly, what counts where it chooses, and the
+random numbers of its choices. `quantile_critic.elisa` explains how it learns.
+"""
+include "../networks/owned_network.elisa"
+include "../networks/lending.elisa"
+include "./quantile_critic.elisa"
+
+error QuantileLearningError:
+    # The rows do not fit the network or each other, or the network does not have as many quantiles for each action.
+    Shape
+    # A setting is outside its range, or a layer has time constants of its own.
+    Setting
+    # The quantiles are no longer numbers.
+    Nonfinite
+
+struct QuantileRule:
+    actions: usize
+    # What a reward one step later is worth, from 0 to 1.
+    discount: f64 = 0.99
+    # The outcomes that count where the critic chooses, from the worst, 0, to the best, 1. From 0 to 1 is the average, and
+    # from 0 to 0.1 the worst tenth.
+    low: f64 = 0.0
+    high: f64 = 1.0
+    # Misses beyond this count in proportion to their size, and smaller ones to their square.
+    knee: f64 = 1.0
+    # How far the slow copy goes toward the network with each step, from 0 to 1.
+    pace: f64 = 0.01
+    threads: u32 = 1
+
+# It can be moved but not copied, so no two critics share what they learn.
+struct QuantileLearner:
+    memory: owned region
+    network: mutable OwnedNetwork
+    # The same network without room for moments.
+    slow: mutable OwnedNetwork
+    rule: mutable QuantileRule
+    descent: Descent
+    # `KeptRandom`'s numbers.
+    draws: mutable darray[f64] @memory
+
+module QuantileLearners:
+    private:
+        def share(value: f64) -> bool:
+            value >= 0.0 and value <= 1.0
+
+        def sound(rule: QuantileRule) -> bool:
+            return false if rule.actions == 0 or rule.actions > 0xffffffff or not share(rule.discount) or not share(rule.pace)
+            rule.low >= 0.0 and rule.low < rule.high and rule.high <= 1.0 and rule.knee.f32() > 0.0 and rule.knee.f32() < 1.0 / 0.0
+
+        def refused(reason: NetworkError) -> QuantileLearningError:
+            match reason:
+                NetworkError.Shape: QuantileLearningError.Shape
+                NetworkError.Setting: QuantileLearningError.Setting
+
+        # How many quantiles the network has for each of so many actions, or 0.
+        def quantiles(counts: view[u64], actions: usize) -> usize can[Abort.Panic]:
+            outputs = NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()
+            outputs / actions if actions != 0 and outputs % actions == 0 else 0
+
+        # One network whose layers answer every row on its own, with quantiles for each action.
+        def fits(network: DenseNetwork, actions: usize) -> void error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                networks =
+                    catch DenseNetworks::networks(network):
+                        count: count
+                        error reason: raise refused(reason)
+                raise QuantileLearningError.Shape if networks != 1 or quantiles(network.counts, actions) == 0
+            raise QuantileLearningError.Setting if not DenseNetworks::runs_at(network, 1.0, 1.0, 1.0)
+            raise QuantileLearningError.Setting if any layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & (NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes) != 0
+
+        # Whether the network can learn by this rule.
+        def descends(network: DenseNetwork, rule: NetworkRule) -> void error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule):
+                _: pass
+                error reason: raise refused(reason)
+
+        def taught(owned: mutable OwnedNetwork&) -> TaughtNetwork can[Abort.Panic, Memory.Allocate]:
+            network = DenseNetworks::views(owned)
+            lent = DenseNetworks::lent(network)
+            TaughtNetwork{layers: lent.layers, models: lent.models, taken: network.counts[2:4]}
+
+        def weights(learner: QuantileLearner&) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            found: mutable darray[f32] = [0.0 for _ in 0..<quantiles(learner.network.counts[:], learner.rule.actions)]
+            _ = QuantileCritics::weigh_outcomes(learner.rule.low, learner.rule.high, found[:])
+            found
+
+        def aims(rule: QuantileRule, weights: view[f32]) -> QuantileAims:
+            QuantileAims{actions: rule.actions, discount: rule.discount.f32(), knee: rule.knee.f32(), pace: rule.pace.f32(), weights: weights, threads: rule.threads.usize() if rule.threads > 0 else 1}
+
+        # How many rows these are, at least one.
+        def rows(learner: QuantileLearner&, observations: view[f32]) -> usize error[QuantileLearningError] can[Abort.Panic]:
+            width = NetworkLayout::width(learner.network.counts[:], 0).usize()
+            raise QuantileLearningError.Shape if observations.len == 0 or observations.len % width != 0
+            observations.len / width
+
+    public:
+        # The learner whose parts these are. Both networks have the same layers, and DRAWS is a state of `KeptRandom`.
+        def over(network: OwnedNetwork, slow: OwnedNetwork, rule: QuantileRule, descent: Descent, draws: view[f64]) -> QuantileLearner error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise QuantileLearningError.Setting if not sound(rule)
+            raise QuantileLearningError.Shape if draws.len != KeptRandom::Cells or network.counts.count != slow.counts.count or any place in NetworkLayout::Fixed..<network.counts.count where network.counts[place] != slow.counts[place]
+            learning: mutable OwnedNetwork = move network
+            following: mutable OwnedNetwork = move slow
+            _ = |learning, following|
+                try fits(DenseNetworks::views(&learning), rule.actions)
+                try fits(DenseNetworks::views(&following), rule.actions)
+                try descends(DenseNetworks::views(&learning), DenseNetworks::rule_for_rows(0.0, descent))
+                kept: mutable darray[f64] = draws.clone()
+                raise QuantileLearningError.Setting if not KeptRandom::valid(KeptRandom::lent(kept[:]))
+            region memory(8192)
+            own: mutable darray[f64] @memory = draws.clone()
+            QuantileLearner{memory: move memory, network: move learning, slow: move following, rule: rule, descent: descent, draws: move own}
+
+        # A critic over NETWORK, whose last layer has as many quantiles for each action, the first action's first. The slow copy
+        # starts as it is, and SEED draws what is tried at random.
+        def made(network: OwnedNetwork, rule: QuantileRule, descent: Descent, seed: u64) -> QuantileLearner error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            learning: mutable OwnedNetwork = move network
+            slow: mutable OwnedNetwork = |learning|
+                source = DenseNetworks::views(&learning)
+                try fits(source, rule.actions)
+                copy: mutable OwnedNetwork =
+                    counts: mutable darray[u64] = source.counts.clone()
+                    counts[4] <- 0
+                    catch DenseNetworks::cells(counts[:]):
+                        size: DenseNetworks::holding(counts[:], size)
+                        error reason: raise refused(reason)
+                catch DenseNetworks::copy_parameters(source, DenseNetworks::views(&copy)):
+                    _: pass
+                    error reason: raise refused(reason)
+                move copy
+            draws: mutable darray[f64] = [0.0 for _ in 0..<KeptRandom::Cells]
+            KeptRandom::begin(KeptRandom::lent(draws[:]), seed)
+            try over(move learning, move slow, rule, descent, draws[:])
+
+        # Let other outcomes count where the critic chooses from now on.
+        def heed(learner: mutable QuantileLearner&, low: f64, high: f64) -> void error[QuantileLearningError]:
+            changed = QuantileRule{..learner.rule, low: low, high: high}
+            raise QuantileLearningError.Setting if not sound(changed)
+            learner.rule <- changed
+
+        # The network, on which every operation on networks works too.
+        def network(learner: mutable QuantileLearner&) -> DenseNetwork can[Abort.Panic]:
+            DenseNetworks::views(&learner.network)
+
+        # What each action is worth by the outcomes that count, a row for each of OBSERVATIONS.
+        def values(learner: mutable QuantileLearner&, observations: view[f32]) -> darray[f32] error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            found: mutable darray[f32] = [0.0 for _ in 0..<(try rows(learner, observations)) * learner.rule.actions]
+            _ = |learner, found|
+                counted = weights(learner)
+                raise QuantileLearningError.Nonfinite if not QuantileCritics::value(taught(&learner.network), aims(learner.rule, counted[:]), observations, found[:])
+            found
+
+        # The best action for each row, or any at all with the probability EXPLORE.
+        def choose(learner: mutable QuantileLearner&, observations: view[f32], explore: f64 = 0.0) -> darray[u32] error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise QuantileLearningError.Setting if not share(explore)
+            chosen: mutable darray[u32] = [0 for _ in 0..<try rows(learner, observations)]
+            _ = |learner, chosen|
+                counted = weights(learner)
+                raise QuantileLearningError.Nonfinite if not QuantileCritics::choose(taught(&learner.network), aims(learner.rule, counted[:]), observations, explore, KeptRandom::lent(learner.draws[:]), chosen[:])
+            chosen
+
+        # Learn from transitions, seen just now or long ago, in as many equal batches as LOSSES has room for, one after another.
+        # It receives how far off the quantiles were before each. A refusal leaves every weight as the batches before it did.
+        def learn(learner: mutable QuantileLearner&, eta: f64, happened: Transitions, losses: mutable view[f64]) -> void error[QuantileLearningError] can[Abort.Panic, Memory.Allocate]:
+            pace = |learner|
+                network = DenseNetworks::views(&learner.network)
+                rule = DenseNetworks::rule_for_rows(eta, learner.descent)
+                try descends(network, rule)
+                DenseNetworks::lent_pace(network, rule)
+            learning = taught(&learner.network)
+            gradients: mutable darray[f32] = [0.0 for _ in 0..<DenseLayer::parameter_count(learning.layers)]
+            counted = weights(learner)
+            descent = QuantileCritics::QuantileDescent{pace: pace, decays: counted[0:0], gradients: gradients[:]}
+            catch QuantileCritics::learn_batches(learning, taught(&learner.slow), aims(learner.rule, counted[:]), descent, happened, losses):
+                _: pass
+                error reason:
+                    match reason:
+                        QuantileError.Shape: raise QuantileLearningError.Shape
+                        QuantileError.Nonfinite: raise QuantileLearningError.Nonfinite
