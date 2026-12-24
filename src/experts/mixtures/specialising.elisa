@@ -58,8 +58,7 @@ extend ExpertMixtures:
                 raise MixtureError.Shape if not Specialists::follows(specialists, experts) or change.expert.usize() >= experts
                 members_after(experts, change)
             if change.advice != SpecialistAdvice::Keep:
-                # Every lesson has a number of its own, so no two copies are drawn alike.
-                changed: mutable OwnedMixture = try regrouped(owned, competing(growth, members.count), members[:], growth.nudge, growth.seed + specialists[SpecialistCell::Lessons].u64())
+                changed: mutable OwnedMixture = try regrouped(owned, competing(growth, members.count), members[:], growth.nudge, Specialists::draw(specialists, growth.seed))
                 _ =
                     outgrown: OwnedMixture = move owned[0]
                     destroy outgrown

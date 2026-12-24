@@ -11,7 +11,7 @@ from .._arguments import _finite_fp32
 from .._callers import Closed, ShownList, Uncopied, refuse_own
 from .._credit._buffers import flat
 from .._library_calls import lend, quick
-from ..networks._competing_mixture import Contest, SpecialistRule
+from ..networks._competing_mixture import Contest, SpecialistRule, copy_seed
 from ..networks._resident import finished
 from ._network import _CALLED, ExpertNetwork
 
@@ -143,7 +143,6 @@ class SpecialisingExperts(Uncopied, Closed):
         if advice == _REMOVE:
             self.experts.remove(expert)
         elif advice == _SPLIT:
-            self._seed += 1
-            self.experts.split(expert, nudge=self._nudge, seed=self._seed)
+            self.experts.split(expert, nudge=self._nudge, seed=copy_seed(self._state, self._seed))
         if advice:
             finished(quick("specialists_restart")(*lend(self._state), c_uint64(len(self.experts.experts))))

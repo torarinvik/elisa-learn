@@ -9,7 +9,8 @@ takes how much of the rows each expert got and missed by there, and `advice`
 receives what to do and with which expert: 0 for nothing, 1 to keep them all, 2 to
 take that one out and 3 to put a copy of it at the end that differs a little. After
 2 and 3 change the experts, and after anything but 0 call `restart` with how many
-there are now. `elisa_learn_mixture_compete` follows a mixture by itself.
+there are now. `elisa_learn_mixture_compete` follows a mixture by itself. `draw` answers
+the seed for a copy made now, another after every lesson, or 0 where STATE is too short.
 
 A new expert is on trial until the error stops falling again, and is taken out if
 that did not lower the error by `gain` of it. Every expert that had to go doubles
@@ -43,6 +44,9 @@ module SpecialistInterface:
             return Shape if experts == 0 or experts > 0xffffffff or state.len < Specialists::cells(experts.usize())
             Success if Specialists::begin(state, experts.usize(), SpecialistRule{good: rule.good, gain: rule.gain, idle: rule.idle, most: rule.most.f64(), settle: rule.settle.f64(), least: rule.least.f64()}) else Setting
 
+        def draw(state: view[f64], seed: u64) -> u64 can[Abort.Panic]:
+            Specialists::draw(state, seed) if state.len >= Specialists::cells(1) else 0
+
         def restart(state: mutable view[f64], experts: u64) -> i32 can[Abort.Panic]:
             return Shape if experts == 0 or experts > 0xffffffff
             Success if Specialists::restart(state, experts.usize()) else Shape
@@ -57,4 +61,5 @@ module SpecialistInterface:
 export fn elisa_learn_specialists_cells(experts: u64) -> u64 = SpecialistInterface::cells
 export fn elisa_learn_specialists_begin(state: mutable view[f64], experts: u64, rule: ElisaLearnSpecialistRule&) -> i32 = SpecialistInterface::begin
 export fn elisa_learn_specialists_restart(state: mutable view[f64], experts: u64) -> i32 = SpecialistInterface::restart
+export fn elisa_learn_specialists_draw(state: view[f64], seed: u64) -> u64 = SpecialistInterface::draw
 export fn elisa_learn_specialists_follow(state: mutable view[f64], rows: mutable view[f32], misses: mutable view[f32], count: u64, outputs: u64, loss: f64, advice: mutable view[u32]) -> i32 = SpecialistInterface::follow

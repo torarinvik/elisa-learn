@@ -11,7 +11,7 @@
 
 enum { ROWS = 32, INPUTS = 2, OUTPUTS = 1, EXPERTS = 4, KEPT = 2, HIDDEN = 8, LESSONS = 1500, USAGE = 9, CHOSEN = 7 };
 /* What the library advises to do with an expert. */
-enum { TAKE_OUT = 2, COPY = 3 };
+enum { TAKE_OUT = 2, COPY = 3, SEED = 9 };
 enum { SHAPE = 1, CANCELLED = 5, FORMAT = 7, SETTING = 11, UNANSWERED = 30, ASLEEP = 50 };
 
 #define REQUIRE(condition)                                            \
@@ -130,7 +130,7 @@ static uint64_t grown(double *error) {
     ElisaLearnSpecialistRule aim = {.good = 1e-3, .gain = 0.05, .idle = 0.005, .most = 3, .settle = 200, .least = 1};
     double loss;
     ElisaLearnMixtureRule rule = {.seed = 3};
-    uint64_t experts = 1, copies = 0, length = elisa_learn_specialists_cells(aim.most);
+    uint64_t experts = 1, length = elisa_learn_specialists_cells(aim.most);
     double *specialists = calloc(length, sizeof *specialists);
     Mixture m = described(experts, 1);
     REQUIRE(elisa_learn_network_begin(m.router, m.router_length, m.router_cells, m.router_size, 1) == 0);
@@ -157,14 +157,17 @@ static uint64_t grown(double *error) {
             Mixture other = described(kept, 1);
             REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept - 1, 0.3, 0) == SHAPE);
             REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, NAN, 0) == SETTING);
-            copies += advice[0] == COPY;
-            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, 0.3, copies) == 0);
+            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, 0.3,
+                                                elisa_learn_specialists_draw(specialists, length, SEED)) == 0);
             released(&m);
             m = other;
             experts = kept;
         }
         if (advice[0] != 0) REQUIRE(elisa_learn_specialists_restart(specialists, length, experts) == 0);
     }
+    /* Another seed draws other copies, and there is none for less than one expert needs. */
+    REQUIRE(elisa_learn_specialists_draw(specialists, length, 0) != elisa_learn_specialists_draw(specialists, length, SEED));
+    REQUIRE(elisa_learn_specialists_draw(specialists, 1, SEED) == 0);
     released(&m);
     free(specialists);
     return experts;
@@ -211,7 +214,7 @@ static double contended(uint64_t *experts) {
     static float inputs[EXAMPLES * INPUTS], targets[EXAMPLES];
     static uint32_t order[EXAMPLES];
     static double losses[ROUNDS];
-    uint64_t next[2] = {0, 0}, copies = 0, length = elisa_learn_specialists_cells(3);
+    uint64_t next[2] = {0, 0}, length = elisa_learn_specialists_cells(3);
     uint32_t random = 11, advice[2] = {0, 0}, members[4], cancelled = 1;
     ElisaLearnMixtureStep step = {.eta = 0.01, .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
     ElisaLearnSpecialistRule aim = {.good = 1e-3, .gain = 0.05, .idle = 0.005, .most = 3, .settle = 200, .least = 1};
@@ -241,8 +244,8 @@ static double contended(uint64_t *experts) {
                 if (advice[0] == COPY || expert != advice[1]) members[kept++] = expert;
             if (advice[0] == COPY) members[kept++] = advice[1];
             Mixture other = described(kept, 1);
-            copies += advice[0] == COPY;
-            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, 0.3, copies) == 0);
+            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, 0.3,
+                                                elisa_learn_specialists_draw(specialists, length, SEED)) == 0);
             released(&m);
             m = other;
             *experts = kept;
