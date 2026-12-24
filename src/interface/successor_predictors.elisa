@@ -12,6 +12,7 @@ gives the time constants and, but for its rate, how weights follow their gradien
 it has learned and where its histories are. Of `design` it reads the actions and the features.
 `describe` writes what a model was made with: its design, whose seed is 0, its rule, whose rate
 is 0, and the descriptors of all actions, which are as many numbers as `described` answers.
+It refuses a model that follows Nesterov's momentum, which a rule cannot say.
 
 `observe` shows it steps of observations, a row for each history. `expected` writes the
 features that each of `actions`, counted from 0, would lead to after what the history `row`
@@ -42,6 +43,7 @@ module SuccessorPredictorInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Setting: i32 = 11
 
         def model_at(model: u64) -> mutable SuccessorPredictor& can[Unsafe.PointerCast]:
             Handles::at[SuccessorPredictor](model)
@@ -64,6 +66,12 @@ module SuccessorPredictorInterface:
                 Descent.Plain: plain
                 Descent.Momentum(momentum, _): ElisaLearnSuccessorRule{..plain, momentum: momentum}
                 Descent.Adam(momentum, second_decay, epsilon): ElisaLearnSuccessorRule{..plain, momentum: momentum, second_decay: second_decay, epsilon: epsilon, adam: 1}
+
+        # The rule of C has no place for Nesterov's look ahead.
+        def beyond_rule(descent: Descent) -> bool:
+            match descent:
+                Descent.Momentum(_, nesterov): nesterov
+                _: false
 
         # A copy of a network that a caller lends.
         def copied(counts: mutable view[u64], cells: mutable view[f32]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
@@ -103,6 +111,7 @@ module SuccessorPredictorInterface:
         def describe(model: u64, design: mutable ElisaLearnSuccessorDesign&, rule: mutable ElisaLearnSuccessorRule&, descriptors: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if model == 0
             return Shape if descriptors.len.u64() != described(model)
+            return Setting if beyond_rule(model_at(model).descent)
             design <- design_of(model_at(model))
             rule <- rule_of(model_at(model).timing, model_at(model).descent)
             if descriptors.len > 0:

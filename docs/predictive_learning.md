@@ -88,8 +88,17 @@ experience. The default readout stores one group of rows per discrete action.
 
 `predictor.save(path)` keeps the predictor in a file, descriptors, time constants and
 running histories included, and `SuccessorPredictor.load(path)` brings it back. Programs
-in Elisa and C [use the same file](library.md). They keep one optimizer for the whole
-model, which is Adam unless you save with `optimizer="sgd"`.
+in Elisa and C [use the same file](library.md). It holds the weights with their optimizer's
+moments, and one optimizer with its settings that such a program goes on learning by:
+
+- the one that all training calls used, or Adam with its default settings if there were none;
+- the one you name with `predictor.save(path, optimizer="sgd")`. `save` asks for it where the
+  calls used different ones, or where the network took steps of Adam without the predictor.
+  Name it too if you train `predictor.network` itself by plain descent, which leaves no trace.
+
+The file does not hold a learning rate, which every training call names. A training call in
+Python names its optimizer too, and `"adam"` or `"sgd"` keep the settings that a loaded file
+has for them. On a GPU they have to be the default ones.
 
 ## Generalize to new action combinations
 
