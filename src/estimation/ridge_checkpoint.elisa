@@ -1,6 +1,7 @@
 """
 A ridge learner's checkpoint: its counts and its cells, in the format of
-`checkpoints/files.elisa`.
+`checkpoints/files.elisa`. The magic says whether the learner keeps what
+rounding takes. One that drops it can be read by every version.
 """
 include "../checkpoints/files.elisa"
 include "./ridge_learner.elisa"
@@ -9,8 +10,16 @@ module RidgeCheckpoints:
     private:
         const HeaderBytes: usize = CheckpointFiles::MagicBytes + 8 * RidgeLearners::Counts
 
-        def magic() -> sview:
-            "ELRIDGE1"
+        # Learners that drop what rounding takes are saved as they were before there was a choice.
+        def magic(rounding: Rounding) -> sview:
+            match rounding:
+                Rounding.Dropped: "ELRIDGE1"
+                Rounding.Kept: "ELRIDGE2"
+
+        # Which learner undamaged bytes hold, or null.
+        def kind(bytes: view[u8]) -> Rounding? can[Abort.Panic]:
+            return Rounding.Dropped if CheckpointFiles::intact(bytes, magic(Rounding.Dropped))
+            Rounding.Kept if CheckpointFiles::intact(bytes, magic(Rounding.Kept)) else null
 
         def usable(learner: RidgeLearner) -> bool can[Abort.Panic]:
             return false if learner.counts[4] > 1 or (any value in learner.cells where not (value - value == 0.0))
@@ -21,20 +30,20 @@ module RidgeCheckpoints:
 
         # Whether the learner's own dimensions account for all that it was lent.
         def whole(learner: RidgeLearner) -> bool can[Abort.Panic]:
-            return false if learner.counts.len != RidgeLearners::Counts
-            catch RidgeLearners::cells(learner.counts[0], learner.counts[1]):
-                count: count == learner.cells.len and usable(learner)
+            catch RidgeLearners::checked(learner):
+                _: usable(learner)
                 error _: false
 
     public:
         def encoded(learner: RidgeLearner) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            CheckpointFiles::sealed[f64](magic(), learner.counts, learner.cells)
+            CheckpointFiles::sealed[f64](magic(RidgeLearners::rounding(learner)), learner.counts, learner.cells)
 
         # The cells a learner needs to hold this checkpoint. Checks the whole of it but the values.
         def cells(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:
-            raise CheckpointError.Format if bytes.len < HeaderBytes + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            raise CheckpointError.Format if bytes.len < HeaderBytes + CheckpointFiles::DigestBytes
             count: usize =
-                catch RidgeLearners::cells(CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes), CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8)):
+                rounding = get kind(bytes) else raise CheckpointError.Format
+                catch RidgeLearners::cells(CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes), CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8), rounding):
                     cells:
                         cells
                     error _:

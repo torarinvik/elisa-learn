@@ -5,14 +5,14 @@ memory. The caller lends its counts and values, as `correction_layout.elisa`
 lays them out.
 
 The errors of the predictor are regressed on the rates of its last hidden layer
-and an intercept, by the square root ridge of `square_root_ridge.elisa`. An
+and an intercept, by the square root ridge of `ridge_factor.elisa`. An
 action with descriptors multiplies those by its coefficients, so what one
 action teaches carries over to the others. The variances say how unsure the
 correction is, without the noise of the observations.
 """
 include "./correction_layout.elisa"
 include "./recorded_rows.elisa"
-include "../estimation/square_root_ridge.elisa"
+include "../estimation/ridge_factor.elisa"
 
 error CorrectionError:
     # The arrays do not have the sizes the counts or the call need.
@@ -106,6 +106,11 @@ module Corrections:
                 upper[offset] <- sqrt(precision)
                 offset <- offset + (width - row)
 
+        # What a head knows, as `ridge_factor.elisa` takes it.
+        def factor_of(head: CorrectionHead) -> RidgeFactor can[Abort.Panic]:
+            numbers, block = (head.upper.len / 2, head.targets.len / 2)
+            RidgeFactor{upper: head.upper[0:numbers], targets: head.targets[0:block], upper_low: head.upper[numbers:], targets_low: head.targets[block:]}
+
         def usable_factor(upper: view[f64], width: usize) -> bool can[Abort.Panic]:
             return false if any value in upper where not finite(value)
             for row in 0..<width |offset: usize = 0| -> true:
@@ -145,7 +150,8 @@ module Corrections:
             _ =
                 solved = CorrectionLayout::solved(correction.counts)
                 if solved[index] == 0:
-                    catch SquareRootRidge::coefficients(head.upper, head.targets, CorrectionLayout::design_length(correction.counts), head.weights):
+                    known = factor_of(head)
+                    catch SquareRootRidge::coefficients(known.upper, known.targets, CorrectionLayout::design_length(correction.counts), head.weights):
                         _:
                             pass
                         error reason:
@@ -167,7 +173,7 @@ module Corrections:
             basis = CorrectionLayout::basis(correction)
             if means.len != 0:
                 basis[:] <- [Activity.rate(place) for place in 0..<basis.len]
-            catch SquareRootRidge::forecast(head.upper, head.weights, correction.values[0], point, CorrectionLayout::catalog(correction), actions, basis, CorrectionLayout::design(correction), means, variances):
+            catch SquareRootRidge::forecast(head.upper[0:head.upper.len / 2], head.weights, correction.values[0], point, CorrectionLayout::catalog(correction), actions, basis, CorrectionLayout::design(correction), means, variances):
                 _:
                     pass
                 error reason:
@@ -184,7 +190,7 @@ module Corrections:
                 means[:] <- [baseline(correction, action, output) + means[output] for output in 0..<means.len]
             if variance.len != 0:
                 variance[0] <-
-                    catch SquareRootRidge::variance(CorrectionLayout::head(correction, index).upper, design):
+                    catch SquareRootRidge::variance(factor_of(CorrectionLayout::head(correction, index)).upper, design):
                         value:
                             value
                         error reason:
@@ -274,32 +280,39 @@ module Corrections:
                 slots[owner] <- index.u64() + 1
             index
 
-        def kept(correction: Correction, index: usize, upper: view[f64], targets: view[f64]) -> void can[Abort.Panic]:
-            _ =
-                head = CorrectionLayout::head(correction, index)
-                copied(upper, head.upper)
-                copied(targets, head.targets)
+        # A head knows more than when its coefficients were last worked out.
+        def taught(correction: Correction, index: usize) -> void can[Abort.Panic]:
             _ =
                 solved = CorrectionLayout::solved(correction.counts)
                 solved[index] <- 0
             correction.counts[CorrectionCount::Revision] <- correction.counts[CorrectionCount::Revision] + 1
 
-        # Rotate evidence into copies of a head's factor and targets, or of the prior's where INDEX is zero, so that a refusal leaves the head as it was.
-        def rotated(correction: Correction, index: usize, design: mutable view[f64], residuals: mutable view[f64]) -> (factor: darray[f64], targets: darray[f64]) error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
-            factor: mutable darray[f64] = [0.0 for _ in 0..<design.len * (design.len + 1) / 2]
-            targets: mutable darray[f64] = [0.0 for _ in 0..<design.len * residuals.len]
-            if index == 0:
-                prior(factor[:], design.len, correction.values[0])
-            else:
-                head = CorrectionLayout::head(correction, index - 1)
-                copied(head.upper, factor[:])
-                copied(head.targets, targets[:])
-            catch SquareRootRidge::update(factor[:], targets[:], design.len, design, residuals):
+        # Fill a head. What comes without low parts, as from before there were any, gets low parts of nought.
+        def kept(correction: Correction, index: usize, upper: view[f64], targets: view[f64]) -> void can[Abort.Panic]:
+            _ =
+                head = CorrectionLayout::head(correction, index)
+                head.upper[:] <- [0.0 for _ in head.upper]
+                head.targets[:] <- [0.0 for _ in head.targets]
+                copied(upper, head.upper)
+                copied(targets, head.targets)
+            taught(correction, index)
+
+        def added(factor: RidgeFactor, design: mutable view[f64], residuals: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            catch RidgeFactors::add(factor, design.len, design, residuals):
                 _:
                     pass
                 error reason:
                     raise translated(reason)
-            (factor, targets)
+
+        # Give what OWNER is the first to learn a head, once it is sure that nothing refuses it.
+        def begun(correction: Correction, owner: usize, design: mutable view[f64], residuals: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            factor: mutable darray[f64] = [0.0 for _ in 0..<design.len * (design.len + 1)]
+            targets: mutable darray[f64] = [0.0 for _ in 0..<2 * design.len * residuals.len]
+            _ = |factor, targets|
+                fresh = factor_of(CorrectionHead{upper: factor[:], targets: targets[:], weights: residuals})
+                prior(fresh.upper, design.len, correction.values[0])
+                try added(fresh, design, residuals)
+            kept(correction, try opened(correction, owner), factor[:], targets[:])
 
         def learn(correction: Correction, hidden: usize, rates: usize, action: u64, target: view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Activity]:
             try checked(correction)
@@ -308,12 +321,14 @@ module Corrections:
             raise CorrectionError.Nonfinite if any value in target where not finite(value)
             index = try slot(correction, action.usize())
             raise CorrectionError.Full if index == 0 and correction.counts[CorrectionCount::Heads] == correction.counts[CorrectionCount::Room]
-            learned =
-                design: mutable darray[f64] = weighed_design(correction, try pointed(correction, hidden), action.usize())
-                residuals: mutable darray[f64] = weighed_errors(correction, action.usize(), target)
-                raise CorrectionError.Nonfinite if (any value in design where not finite(value)) or (any value in residuals where not finite(value))
-                try rotated(correction, index, design[:], residuals[:])
-            kept(correction, index - 1 if index != 0 else try opened(correction, 0 if composed(correction) else action.usize()), learned.factor[:], learned.targets[:])
+            design: mutable darray[f64] = weighed_design(correction, try pointed(correction, hidden), action.usize())
+            residuals: mutable darray[f64] = weighed_errors(correction, action.usize(), target)
+            raise CorrectionError.Nonfinite if (any value in design where not finite(value)) or (any value in residuals where not finite(value))
+            if index == 0:
+                try begun(correction, 0 if composed(correction) else action.usize(), design[:], residuals[:])
+            else:
+                try added(factor_of(CorrectionLayout::head(correction, index - 1)), design[:], residuals[:])
+                taught(correction, index - 1)
 
         # How many heads ACTIONS still need, which are all in the catalog.
         def unseen(counts: mutable view[u64], actions: view[u64]) -> usize can[Abort.Panic, Memory.Allocate]:
@@ -329,7 +344,7 @@ module Corrections:
             return room if heads <= room
             min(max(2 * room, heads), CorrectionLayout::owners(counts))
 
-        # How long a head's factor and its targets are.
+        # How long a head's factor and its targets are, each with its low parts.
         def lengths(counts: view[u64]) -> (factor: usize, block: usize) can[Abort.Panic]:
             place = CorrectionLayout::bounds(counts, 0)
             (place.targets - place.first, place.weights - place.targets)
@@ -425,14 +440,15 @@ module Corrections:
                 CorrectionLayout::bounds(counts, found.usize() - 1)
             (place.first, place.targets - place.first, place.targets, place.weights - place.targets)
 
-        # Give an action that has learned nothing a factor and targets that `place` showed.
+        # Give an action that has learned nothing a factor and targets that `place` showed, or their first halves, which lack the low parts.
         def restore(correction: Correction, owner: u64, upper: view[f64], targets: view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
             try checked(correction)
             raise CorrectionError.Action if owner >= CorrectionLayout::owners(correction.counts).u64()
             raise CorrectionError.Setting if (try slot(correction, owner.usize())) != 0
             _ =
                 width = CorrectionLayout::design_length(correction.counts)
-                raise CorrectionError.Shape if upper.len != width * (width + 1) / 2 or targets.len != width * CorrectionLayout::outputs(correction.counts)
+                factor, block = lengths(correction.counts)
+                raise CorrectionError.Shape if not (upper.len == factor and targets.len == block) and not (2 * upper.len == factor and 2 * targets.len == block)
                 raise CorrectionError.Setting if not usable_factor(upper, width) or (any value in targets where not finite(value))
             kept(correction, try opened(correction, owner.usize()), upper, targets)
 
@@ -487,7 +503,7 @@ module Corrections:
                 try update_wide(correction, activity, read, action, actual)
                 taken[0] <- step.u64() + 1
 
-        # How long the factor and the targets of an action that has learned are.
+        # How long the factor and the targets of an action that has learned are, each with its low parts behind it.
         def rows(counts: view[u64]) -> (factor: usize, block: usize) error[CorrectionError] can[Abort.Panic]:
             _ = try values(counts)
             lengths(counts)
@@ -508,11 +524,12 @@ module Corrections:
                         copied(head.targets, heads.targets[row * block:(row + 1) * block])
                     row <- row + 1
 
-        # Give a correction that has learned nothing the heads that `shown` wrote. After a refusal it may hold some of them.
+        # Give a correction that has learned nothing the heads that `shown` wrote, or the first halves of their rows. After a refusal it may hold some of them.
         def filled(correction: Correction, heads: CorrectionHeads) -> void error[CorrectionError] can[Abort.Panic]:
             try checked(correction)
-            factor, block = lengths(correction.counts)
-            raise CorrectionError.Shape if heads.factors.len != heads.owners.len * factor or heads.targets.len != heads.owners.len * block
+            return if heads.owners.len == 0 and heads.factors.len == 0 and heads.targets.len == 0
+            raise CorrectionError.Shape if heads.owners.len == 0 or heads.factors.len % heads.owners.len != 0 or heads.targets.len % heads.owners.len != 0
+            factor, block = (heads.factors.len / heads.owners.len, heads.targets.len / heads.owners.len)
             for row, owner in heads.owners.enumerate() |correction|:
                 try restore(correction, owner, heads.factors[row * factor:(row + 1) * factor], heads.targets[row * block:(row + 1) * block])
 

@@ -4,7 +4,8 @@ and say which actions have learned something. The values hold its settings, the
 action descriptors, room to work in and the heads.
 
 A head is one ridge regression: a packed factor, its transformed targets, and
-the coefficients that solve them. Where every action answers for itself, each
+the coefficients that solve them. The low parts of `ridge_factor.elisa` lie
+right behind the factor and right behind the targets. Where every action answers for itself, each
 gets a head once it has been seen. Actions with descriptors share one head.
 """
 const module CorrectionCount:
@@ -31,6 +32,7 @@ struct Correction:
 
 # The parts of a head.
 struct CorrectionHead:
+    # The factor and the targets, each followed by its low parts.
     upper: mutable view[f64]
     targets: mutable view[f64]
     weights: mutable view[f64]
@@ -58,7 +60,7 @@ module CorrectionLayout:
             outputs = counts[CorrectionCount::Features].f64()
             point = counts[CorrectionCount::Selected].f64() + 1.0
             design = point * (groups if groups > 0.0 else 1.0)
-            Settings.f64() + counts[CorrectionCount::Actions].f64() * groups + point + groups * outputs + design + counts[CorrectionCount::Room].f64() * (design * (design + 1.0) / 2.0 + 2.0 * design * outputs)
+            Settings.f64() + counts[CorrectionCount::Actions].f64() * groups + point + groups * outputs + design + counts[CorrectionCount::Room].f64() * (design * (design + 1.0) + 3.0 * design * outputs)
 
     public:
         const Settings: usize = 2
@@ -93,7 +95,11 @@ module CorrectionLayout:
                 counts[CorrectionCount::Heads] > counts[CorrectionCount::Room]
                 counts.len != counts_length(counts[CorrectionCount::Selected], owners(counts).u64(), counts[CorrectionCount::Room])
                 largest_length(counts) > Largest
-            ahead(counts) + count(counts, CorrectionCount::Room) * (triangle(design_length(counts)) + 2 * design_length(counts) * outputs(counts))
+            ahead(counts) + count(counts, CorrectionCount::Room) * (2 * triangle(design_length(counts)) + 3 * design_length(counts) * outputs(counts))
+
+        # The same before heads had low parts. The counts are those of a correction that there can be.
+        def values_length_without_low_parts(counts: view[u64]) -> usize can[Abort.Panic]:
+            values_length(counts) - count(counts, CorrectionCount::Room) * (triangle(design_length(counts)) + design_length(counts) * outputs(counts))
 
         def selected(counts: mutable view[u64]) -> mutable view[u64] can[Abort.Panic]:
             counts[CorrectionCount::Fixed:CorrectionCount::Fixed + count(counts, CorrectionCount::Selected)]
@@ -123,10 +129,10 @@ module CorrectionLayout:
 
         # Where the head at INDEX begins, and where its targets, its weights and it itself end.
         def bounds(counts: view[u64], index: usize) -> (first: usize, targets: usize, weights: usize, last: usize) can[Abort.Panic]:
-            factor = triangle(design_length(counts))
+            factor = 2 * triangle(design_length(counts))
             block = design_length(counts) * outputs(counts)
-            first = ahead(counts) + index * (factor + 2 * block)
-            (first, first + factor, first + factor + block, first + factor + 2 * block)
+            first = ahead(counts) + index * (factor + 3 * block)
+            (first, first + factor, first + factor + 2 * block, first + factor + 3 * block)
 
         def head(correction: Correction, index: usize) -> CorrectionHead can[Abort.Panic]:
             place = bounds(correction.counts, index)

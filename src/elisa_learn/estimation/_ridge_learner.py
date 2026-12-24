@@ -6,6 +6,7 @@ import ctypes
 import os
 from array import array
 from ctypes import POINTER, c_char_p, c_double, c_int32, c_size_t, c_uint32, c_uint64
+from enum import Enum
 from functools import lru_cache
 from typing import TYPE_CHECKING, Final
 
@@ -28,6 +29,8 @@ _LEARNER = (*_COUNT, *_REAL)
 # The parameters of each function that answers a status, as elisa_learn.h declares them.
 SIGNATURES: Final = {
     "begin": (*_LEARNER, c_uint64, c_uint64, c_double),
+    "begin_rounded": (*_LEARNER, c_uint64, c_uint64, c_double, c_uint32),
+    "rounding": (*_LEARNER, POINTER(c_uint32), c_size_t),
     "share": (*_LEARNER, c_uint64),
     "observe": (*_LEARNER, *_REAL, *_REAL, POINTER(c_uint32)),
     "merge": (*_LEARNER, *_LEARNER),
@@ -39,6 +42,15 @@ SIGNATURES: Final = {
     "saved_cells": (c_char_p, *_COUNT),
     "load": (*_LEARNER, c_char_p),
 }
+
+
+class Rounding(Enum):
+    """What a learner does with what rounding takes from its numbers at every row."""
+
+    DROPPED = 0
+    """It is lost. This is the fastest, and exact enough for ordinary data."""
+    KEPT = 1
+    """It is kept and added again, for data whose features nearly repeat each other."""
 
 
 class RidgeError(ValueError):
@@ -60,7 +72,7 @@ def _functions() -> dict[str, Callable[..., int]]:
 
 @lru_cache(maxsize=1)
 def _cells() -> Callable[..., int]:
-    return _library_binding.functions("ridge_", {"cells": (c_uint64, c_uint64)}, c_uint64)["cells"]
+    return _library_binding.functions("ridge_", {"rounded_cells": (c_uint64, c_uint64, c_uint32)}, c_uint64)["rounded_cells"]
 
 
 def _call(name: str, *arguments: object) -> None:
@@ -77,14 +89,15 @@ class RidgeLearner(Closed):
     """Fit a linear map to rows of features and responses, a few rows at a time.
 
     The state is two arrays this object owns. Everything else happens in the library, which releases the
-    interpreter while it works. Use one learner from one thread at a time.
+    interpreter while it works. Use one learner from one thread at a time. How rows are divided into calls
+    does not change a bit of what it learns.
     """
 
-    def __init__(self, width: int, outputs: int, penalty: float) -> None:
+    def __init__(self, width: int, outputs: int, penalty: float, rounding: Rounding = Rounding.DROPPED) -> None:
         if width < 0 or outputs < 0:
             raise ValueError("a learner's dimensions are positive")
-        self._lend(_cells()(width, outputs))
-        _call("begin", *self._learner, width, outputs, penalty)
+        self._lend(_cells()(width, outputs, rounding.value))
+        _call("begin_rounded", *self._learner, width, outputs, penalty, rounding.value)
 
     def _lend(self, cells: int) -> None:
         self._counts = array("Q", bytes(8 * _COUNTS))
@@ -117,6 +130,13 @@ class RidgeLearner(Closed):
         return self._counts[1]
 
     @property
+    def rounding(self) -> Rounding:
+        """What the learner does with rounding, as chosen when it was made."""
+        kind = c_uint32()
+        _call("rounding", *self._learner, ctypes.byref(kind), 1)
+        return Rounding(kind.value)
+
+    @property
     def observations(self) -> int:
         return self._counts[2]
 
@@ -134,7 +154,7 @@ class RidgeLearner(Closed):
         _call("observe", *self._learner, *_reals(features), *_reals(responses), _library_binding.flag(cancelled))
 
     def merge(self, other: RidgeLearner) -> None:
-        """Add everything `other` has seen."""
+        """Add everything `other` has seen, which treats rounding as this one does."""
         _call("merge", *self._learner, *other._learner)
 
     def solve(self) -> None:

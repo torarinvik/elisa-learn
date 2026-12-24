@@ -32,7 +32,7 @@ module RidgeDirect:
             }
 
         def fresh(learner: RidgeLearner) -> void error[Failure] can[Abort.Panic]:
-            catch RidgeLearners::begin(learner, Width.u64(), Outputs.u64(), 0.5):
+            catch RidgeLearners::begin(learner, Width.u64(), Outputs.u64(), 0.5, Rounding.Dropped):
                 _:
                     pass
                 error _:
@@ -82,7 +82,7 @@ module RidgeDirect:
                 error _: false
 
         def cells() -> darray[f64] error[Failure] can[Abort.Panic, Memory.Allocate]:
-            catch RidgeLearners::cells(Width.u64(), Outputs.u64()):
+            catch RidgeLearners::cells(Width.u64(), Outputs.u64(), Rounding.Dropped):
                 count: [0.0 for _ in 0..<count]
                 error _: raise Failure.Unexpected
 

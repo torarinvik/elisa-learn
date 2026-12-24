@@ -7,7 +7,8 @@ what actions lead to, experts that divide work, estimation, exploration,
 learning-rate schedules and evaluation measures.
 
 The ridge learner fits a linear map to rows of features and responses, a few
-rows at a time. Learners and networks can stop, save what they have learned,
+rows at a time. How the rows are divided into calls does not change a bit of the
+result. Learners and networks can stop, save what they have learned,
 and carry on later in another process or another language.
 
 Some of what this documentation describes still needs Python, mostly on a GPU:
@@ -61,6 +62,11 @@ elisa_learn_ridge_solve(counts, 5, cells, size);
 elisa_learn_ridge_predict(counts, 5, cells, size, features, 4, means, 2);
 elisa_learn_ridge_save(counts, 5, cells, size, "learner.ridge");
 ```
+
+A learner drops what rounding takes from its numbers at every row, unless
+`elisa_learn_ridge_rounded_cells` and `elisa_learn_ridge_begin_rounded` make one
+that keeps it. [What rounding takes](estimation.md#what-rounding-takes) says when
+that is worth its time.
 
 Check every returned status. The comment at the top of `elisa_learn.elisa`
 is the contract: who owns what, what may overlap, which calls may run at the
@@ -605,6 +611,9 @@ learner.solve()
 print(learner.predict(array("d", [5, 6])))
 learner.save("learner.ridge")
 ```
+
+`RidgeLearner(2, 1, 1.0, Rounding.KEPT)` keeps what rounding takes from its
+numbers, for data [whose features nearly repeat each other](estimation.md#what-rounding-takes).
 
 Any contiguous `float64` buffer works, NumPy arrays included, and none is
 copied unless it is read-only. The library releases the interpreter while it

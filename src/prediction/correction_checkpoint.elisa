@@ -1,7 +1,8 @@
 """
 A correction's checkpoint: its counts and its values, in the format of
 `checkpoints/files.elisa`. It does not hold the predictor, which has to be the
-one the correction learned with.
+one the correction learned with. Files from before heads had low parts load
+with low parts of nought.
 """
 include "../checkpoints/files.elisa"
 include "./correction_learner.elisa"
@@ -9,12 +10,17 @@ include "./correction_learner.elisa"
 module CorrectionCheckpoints:
     private:
         def magic() -> sview:
+            "ELCORRE2"
+
+        def magic_without_low_parts() -> sview:
             "ELCORRE1"
 
-        # The lengths of the arrays, once the counts are known to account for every byte.
+        # The lengths of the arrays that the checkpoint needs, once its counts are known to account for every byte.
         def lengths(bytes: view[u8]) -> (counts: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             first = CheckpointFiles::MagicBytes
-            raise CheckpointError.Format if bytes.len < first + 8 * CorrectionCount::Fixed + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            raise CheckpointError.Format if bytes.len < first + 8 * CorrectionCount::Fixed + CheckpointFiles::DigestBytes
+            complete = CheckpointFiles::intact(bytes, magic())
+            raise CheckpointError.Format if not complete and not CheckpointFiles::intact(bytes, magic_without_low_parts())
             length =
                 selected = CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Selected)
                 owners = CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Actions) if CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Groups) == 0 else 1
@@ -23,10 +29,31 @@ module CorrectionCheckpoints:
             counts: darray[u64] = [CheckpointFiles::word(bytes, first + 8 * index) for index in 0..<length]
             catch Corrections::values(counts[:]):
                 values:
-                    raise CheckpointError.Format if bytes.len != first + 8 * (length + values) + CheckpointFiles::DigestBytes
+                    raise CheckpointError.Format if:
+                        complete and bytes.len != first + 8 * (length + values) + CheckpointFiles::DigestBytes
+                        not complete and bytes.len != first + 8 * (length + CorrectionLayout::values_length_without_low_parts(counts[:])) + CheckpointFiles::DigestBytes
                     (length, values)
                 error _:
                     raise CheckpointError.Format
+
+        # Copy numbers of the file, from its number FIRST on.
+        def taken(bytes: view[u8], first: usize, numbers: mutable view[f64]) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            if numbers.len > 0:
+                _ = memcpy((&numbers[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes + 8 * first]).cast[void&], 8 * numbers.len)
+
+        # Spread the values of a file without low parts, which begin at its number FIRST, over the places they have now.
+        def spread(correction: Correction, bytes: view[u8], first: usize) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            place = CorrectionLayout::bounds(correction.counts, 0)
+            correction.values[:] <- [0.0 for _ in correction.values]
+            taken(bytes, first, correction.values[0:place.first])
+            factor, block = ((place.targets - place.first) / 2, place.last - place.weights)
+            for index in 0..<correction.counts[CorrectionCount::Room].usize() |next: mutable usize = first + place.first|:
+                _ =
+                    head = CorrectionLayout::head(correction, index)
+                    taken(bytes, next, head.upper[0:factor])
+                    taken(bytes, next + factor, head.targets[0:block])
+                    taken(bytes, next + factor + block, head.weights)
+                next <- next + factor + 2 * block
 
         def sound(correction: Correction) -> void error[CheckpointError] can[Abort.Panic]:
             catch Corrections::checked(correction):
@@ -56,5 +83,8 @@ module CorrectionCheckpoints:
                 needed = try lengths(bytes[:])
                 raise CheckpointError.Format if correction.counts.len != needed.counts or correction.values.len != needed.values
                 _ = memcpy((&correction.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * needed.counts)
-                _ = memcpy((&correction.values[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes + 8 * needed.counts]).cast[void&], 8 * needed.values)
+                if CheckpointFiles::intact(bytes[:], magic()):
+                    taken(bytes[:], needed.counts, correction.values)
+                else:
+                    spread(correction, bytes[:], needed.counts)
             try sound(correction)
