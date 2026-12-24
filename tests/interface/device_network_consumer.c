@@ -621,6 +621,36 @@ static void is_lent(size_t count) {
     close_both(copy, network);
 }
 
+/* A borrower that has the library practise with the trainer it was lent teaches what the copy's own practice does. */
+static void practises_with_a_lent_trainer(void) {
+    enum { WORDS = 64 * LAYERS };
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    const size_t words = (size_t)elisa_learn_device_network_lent_words(copy);
+    uint32_t layers[WORDS], ranges[2 * LAYERS];
+    ElisaLearnLentTrainer trainer = {0};
+    ElisaLearnCreditRule descent = {.eta = rule.eta};
+    ElisaLearnPractice practice = {.weight = 1};
+    ElisaLearnCreditBlock block = {.dt = rule.dt, .tau_m = rule.tau_m, .tau_r = rule.tau_r, .steps = 7, .fresh = 1};
+    double losses[3], expected[3];
+    uint64_t counts[LENGTH], rounds = 0, wanted = 0;
+    memcpy(counts, lent(network).counts, sizeof counts);
+    REQUIRE(words <= WORDS);
+    REQUIRE(elisa_learn_device_network_lend(copy, 1, &trainer, layers, words, ranges, 2 * LAYERS, message, sizeof message) == 0);
+    const uint64_t live[4] = {trainer.library, trainer.trainer, (uint64_t)(uintptr_t)layers, trainer.state};
+#define PRACTISE_LIVE(size)                                                                                                             \
+    elisa_learn_credit_practise_live(live, size, counts, LENGTH, ranges, 2 * LAYERS, &descent, &block, &practice, NULL, 0, inputs,      \
+                                     FRAMES * INPUTS, targets, FRAMES * OUTPUTS, losses, 3, &rounds, 1, message, sizeof message, NULL)
+    REQUIRE(PRACTISE_LIVE(3) == SHAPE);
+    REQUIRE(PRACTISE_LIVE(4) == 0 && rounds == 3 && counts[2] == 3 * STEPS);
+#undef PRACTISE_LIVE
+    REQUIRE(elisa_learn_device_network_return(copy, &(ElisaLearnOutsideWork){.steps = 3 * STEPS}) == 0);
+    REQUIRE(practised(plain, &block, STEPS, expected, &wanted, NULL) == 0 && wanted == 3);
+    REQUIRE(memcmp(losses, expected, sizeof losses) == 0 && lent(network).counts[2] == lent(other).counts[2]);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) == 0);
+    close_both(copy, network);
+    close_both(plain, other);
+}
+
 /* A borrower's descent begins with empty averages where the network's belong to another kind, as the copy's own does. */
 static void begins_a_descent(size_t count) {
     const uint64_t network = owned(count), other = owned(count), copy = copied(network), plain = copied(other);
@@ -786,6 +816,7 @@ int main(int count, char **values) {
     loses_what_nobody_read(NETWORKS);
     is_lent(1);
     is_lent(NETWORKS);
+    practises_with_a_lent_trainer();
     begins_a_descent(1);
     begins_a_descent(NETWORKS);
     hands_over(0, 0);

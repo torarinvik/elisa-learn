@@ -294,6 +294,66 @@ static void practised_on_a_copy(const char *kind, const char *folder) {
     free(network.cells);
 }
 
+/* A borrower that has the library act and learn with the trainer it was lent gets the rollouts of a copy. */
+static void practised_with_a_lent_trainer(const char *kind, const char *folder) {
+    enum { WORDS = 64 * LAYERS, PAIRS = 2 * LAYERS };
+    static double reports[4 * ROLLOUTS], expected[4 * ROLLOUTS];
+    Network network = begun();
+    Record record = recorded(&network, ROOM), other = recorded(&network, ROOM);
+    World world = {.draw = 5}, same = {.draw = 5};
+    ElisaLearnEnvironment environment = {.context = &world, .answer = lit}, others = {.context = &same, .answer = lit};
+    ElisaLearnRolloutRule *paced = (ElisaLearnRolloutRule *)&rule;
+    ElisaLearnLentTrainer trainer = {0};
+    uint64_t completed = 9, device = 0, owned[2] = {0}, copies[2] = {0}, found[4];
+    uint32_t layers[WORDS], ranges[PAIRS], actions[ROWS];
+    uint8_t message[256] = "";
+    double report[4], wanted[4];
+    REQUIRE(elisa_learn_device_open(kind, folder, &device, 1, message, sizeof message) == 0);
+    for (int place = 0; place < 2; place++) {
+        REQUIRE(elisa_learn_network_own(NET(network), &owned[place], 1) == 0);
+        REQUIRE(elisa_learn_device_network_open(owned[place], device, &copies[place], 1, message, sizeof message) == 0);
+    }
+    const size_t words = (size_t)elisa_learn_device_network_lent_words(copies[0]);
+    REQUIRE(words <= WORDS);
+    REQUIRE(elisa_learn_device_network_lend(copies[0], 1, &trainer, layers, words, ranges, PAIRS, message, sizeof message) == 0);
+    const uint64_t live[4] = {trainer.library, trainer.trainer, (uint64_t)(uintptr_t)layers, trainer.state};
+#define LEARN_LIVE()                                                                                                                \
+    elisa_learn_rollout_learn_live(live, 4, network.counts, network.length, ranges, PAIRS, WHOLE(record), paced, 1, report, 4, message, \
+                                   sizeof message)
+    REQUIRE(LEARN_LIVE() == UNSTARTED);
+    REQUIRE(elisa_learn_rollout_practise_live(live, 4, network.counts, network.length, ranges, PAIRS, WHOLE(record), paced, &environment,
+                                              ROOM - 1, 1, reports, 4 * ROLLOUTS, &completed, 1, message, sizeof message, NULL) == 0);
+    REQUIRE(completed == ROLLOUTS);
+    REQUIRE(elisa_learn_device_network_rollout_practise(copies[1], WHOLE(other), paced, &others, ROOM - 1, 1, expected, 4 * ROLLOUTS,
+                                                        &completed, 1, message, sizeof message, NULL) == 0);
+    REQUIRE(completed == ROLLOUTS && memcmp(reports, expected, sizeof reports) == 0);
+
+    static const float seen[ROWS * INPUTS] = {1, 0, 1, 0, 1, 1}, pays[ROWS] = {1, 0, 0, 1};
+    REQUIRE(elisa_learn_rollout_start(NET(network), WHOLE(record), paced, seen, ROWS * INPUTS, actions, ROWS) == 0);
+    for (int step = 1; step < ROOM; step++) REQUIRE(stepped(&network, &record, pays, NULL, seen, actions) == 0);
+    memcpy(other.counts, record.counts, sizeof other.counts);
+    memcpy(other.choices, record.choices, other.choice_count * sizeof *other.choices);
+    memcpy(other.cells, record.cells, other.cell_count * sizeof *other.cells);
+    REQUIRE(LEARN_LIVE() == 0);
+#undef LEARN_LIVE
+    REQUIRE(elisa_learn_device_network_rollout_learn(copies[1], WHOLE(other), paced, 1, wanted, 4, message, sizeof message) == 0);
+    REQUIRE(memcmp(report, wanted, sizeof report) == 0);
+    REQUIRE(elisa_learn_device_network_return(copies[0], &(ElisaLearnOutsideWork){0}) == 0);
+    /* Both networks have learned the same. */
+    REQUIRE(elisa_learn_network_lend(owned[1], found, 4) == 0 && found[3] == network.size);
+    memcpy(network.cells, (const float *)(uintptr_t)found[2], network.size * sizeof *network.cells);
+    REQUIRE(furthest(&network, owned[0]) == 0);
+    for (int place = 0; place < 2; place++) {
+        elisa_learn_device_network_close(copies[place]);
+        REQUIRE(elisa_learn_network_disown(owned[place]) == 0);
+    }
+    elisa_learn_device_close(device);
+    released(&record);
+    released(&other);
+    free(network.counts);
+    free(network.cells);
+}
+
 int main(int count, char **values) {
     REQUIRE((count == 3 || count == 5) && elisa_learn_abi_version() == 1);
     Network network = begun();
@@ -364,5 +424,6 @@ int main(int count, char **values) {
     faded();
     practised_on_a_device(count == 5 ? values[3] : NULL, count == 5 ? values[4] : NULL);
     if (count == 5) practised_on_a_copy(values[3], values[4]);
+    if (count == 5) practised_with_a_lent_trainer(values[3], values[4]);
     return 0;
 }

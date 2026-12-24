@@ -234,8 +234,8 @@ class PolicyTrainer(Uncopied, Closed):
                                                       whole(passes), *lend(report))
             network._block_learner.continues = False
         else:
-            from .._gpu_training._live_rollouts import learn
-            status = learn(network, self._record, self._gpu_rule(eta), passes, report)
+            from .._gpu_training._practice import learn_rollout
+            status = learn_rollout(network, self._record, self._gpu_rule(eta), passes, report)
         self._checked(status, "the rollout must match the network")
         # Rollouts of one length then leave their rates as a block of that length has them.
         if frames != self._record[0][_ROOM]:
@@ -258,7 +258,6 @@ class PolicyTrainer(Uncopied, Closed):
         if self._native:
             rule, owned = teaching(self._trainer, eta)
         else:
-            from .._gpu_training import _live_rollouts
             rule = self._gpu_rule(eta)
         self._checked(_cpu_backend().rollout_finish(*self._record))
         if self._record[0][_ROOM] != steps + 1:
@@ -270,7 +269,8 @@ class PolicyTrainer(Uncopied, Closed):
                 whole(passes), *lend(reports), *lend(completed), None)
             network._block_learner.continues = False
         else:
-            status = _live_rollouts.practise(network, self._record, rule, environment.address, steps, passes, reports, completed)
+            from .._gpu_training._practice import practise_rollouts
+            status = practise_rollouts(network, self._record, rule, environment.address, steps, passes, reports, completed)
         environment.raise_failure()
         if status not in (0, _CANCELLED):
             self._checked(status, f"the environments must match the network: {explained(status)}")
@@ -278,6 +278,6 @@ class PolicyTrainer(Uncopied, Closed):
 
     def _gpu_rule(self, eta: float) -> Rule:
         """How the network runs and a step moves its weights on a GPU, which then keeps the moments that the step needs."""
-        from .._gpu_training._live_rollouts import rollout_rule
+        from .._gpu_training._practice import rollout_rule
         fine, _, momentum, nesterov, adam = self._trainer._pace(eta)
         return rollout_rule(self._timing, fine, self._trainer._weight_decay, momentum, nesterov, adam)

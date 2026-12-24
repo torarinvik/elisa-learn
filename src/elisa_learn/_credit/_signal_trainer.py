@@ -417,7 +417,7 @@ class SignalTrainer(Uncopied):
             taught = self._practise(frames, wanted, epochs, eta, block=block, goal=goal, fresh=fresh, patience=patience,
                                     margin=min_delta)
         else:
-            from .._gpu_training._live_signals import Practice, practise
+            from .._gpu_training._practice import Practice, practise
             # The moments that the optimizer needs are there once the pace is known.
             eta, _, momentum, nesterov, adam = self._pace(eta)
             taught = practise(self.network, Practice(block, goal, self._timing, eta, self._weight_decay, momentum, nesterov,

@@ -13,7 +13,6 @@ from random import Random
 from typing import TYPE_CHECKING, Any
 
 from elisa_learn import MultilayerGLE, PolicyTrainer
-from elisa_learn._gpu_training import _live_rollouts, _live_signals
 from elisa_learn._reward import _actor_batch, _environment
 from elisa_learn.networks import (
     DenseNetwork,
@@ -36,8 +35,8 @@ KINDS = {
     "ElisaLearnPracticeListener *": "LP_NativeListener",
     "ElisaLearnJudge *": "LP__Judge",
 }
-# What only C callers use, as Python lends the networks that its own trainers have on a GPU.
-OF_C = {"practise_device"}
+# What only C callers use, as Python's networks on a GPU are copies of the library's.
+OF_C = {"practise_device", "practise_live", "learn_live"}
 ROWS, INPUTS, ACTIONS = 5, 3, 2
 WIDTHS, ACTIVATIONS = (INPUTS, 6, ACTIONS + 1), ("tanh", "linear")
 TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
@@ -66,12 +65,8 @@ class HeaderTest(unittest.TestCase):
 
     def test_bindings_declare_what_the_header_does(self) -> None:
         self.agrees("policy", _actor_batch.SIGNATURES, "ElisaLearnPolicyRule", _actor_batch.Rule)
-        rollouts = {**_rollout_learner.SIGNATURES, **_live_rollouts.SIGNATURES}
-        self.agrees("rollout", rollouts, "ElisaLearnRolloutAims", _rollout_learner.Aims)
-        self.agrees("rollout", rollouts, "ElisaLearnRolloutRule", _rollout_learner.Rule)
-        signals = self.declared(HEADER.with_name("elisa_learn_credit.h").read_text(), "credit")
-        self.assertEqual({"practise_live": signals["practise_live"]},
-                         {call: [part.__name__ for part in parts] for call, parts in _live_signals.SIGNATURES.items()})
+        self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutAims", _rollout_learner.Aims)
+        self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutRule", _rollout_learner.Rule)
 
     def test_environments_have_the_fields_of_the_header(self) -> None:
         for kind, name in ((_environment.EnvironmentTurn, "Turn"), (_environment._Environment, "Environment"),
