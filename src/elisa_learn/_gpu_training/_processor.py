@@ -135,7 +135,7 @@ class ProcessorTraining(Trainer):
         state = array("f")
         for parts in self._parts(model):
             for part in parts:
-                state.extend(() if part is None else part)
+                state.frombytes(b"" if part is None else as_view(part).tobytes())
         self.set_raw_state(state)
         for position, layer in enumerate(model._layers):
             width = len(self._layout) // self._layer_count
