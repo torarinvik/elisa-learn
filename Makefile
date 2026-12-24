@@ -126,6 +126,8 @@ test-native-memory:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_learning_owners tests/memory/learning_owners.elisa
 	./build/test_learning_owners
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_values tests/handles/owned_values.elisa
+	./build/test_owned_values
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_acting_owners tests/memory/acting_owners.elisa
 	./build/test_acting_owners
 

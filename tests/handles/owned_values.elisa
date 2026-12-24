@@ -1,0 +1,77 @@
+"""
+Hierarchies and bandits that own their memory: they learn, are kept in a file and go on
+from it as if they had never stopped. It writes its files into `build`.
+"""
+include "../../src/hierarchy/owned_hierarchies.elisa"
+include "../../src/exploration/owned_bandits.elisa"
+
+module OwnedValueTests:
+    private:
+        const Widths: u64[2] = [3, 2]
+        const Rows: u64 = 2
+        const Seen: f32[6] = [1.0, -1.0, 0.5, -0.5, 1.0, 0.25]
+        const Worth: f64[3] = [0.25, 1.0, 0.5]
+        const Options: u32[3] = [0, 1, 2]
+
+        def hierarchy_made() -> Owned[Hierarchy] error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            try OwnedHierarchies::made(Widths[:], Rows, 1.0, 3)
+
+        def explained(hierarchy: Hierarchy, rounds: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            all _ in 0..<rounds where Hierarchies::see(hierarchy, 1.0, 4, Seen[:], false) and Hierarchies::learn(hierarchy, 1.0, 0.1, 0.05, 0.01)
+
+        def hierarchies(path: cstr) -> bool error[HierarchyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[Hierarchy] = try hierarchy_made()
+            return false if not explained(OwnedValues::lent[Hierarchy](&first), 5)
+            try OwnedValues::save[Hierarchy](&first, path)
+            second: mutable Owned[Hierarchy] = try OwnedValues::load[Hierarchy](path)
+            return false if not explained(OwnedValues::lent[Hierarchy](&first), 5) or not explained(OwnedValues::lent[Hierarchy](&second), 5)
+            first.singles.count == second.singles.count and all place, cell in first.singles.enumerate() where cell == second.singles[place]
+
+        def bandit_made() -> Owned[BanditLearner] error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            try OwnedBandits::made(BanditRule{kind: BanditKind::Sampled, arms: Worth.len, features: 0, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 1.0, prior: 1.0, drift: 0.0}, 5)
+
+        def played(bandit: BanditLearner, rounds: usize) -> void error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            for _ in 0..<rounds:
+                option = try BanditLearners::choose(bandit, Worth[0:0], Options[:])
+                try BanditLearners::learn(bandit, option.u64(), Worth[option.usize()], 0.0, Worth[0:0])
+
+        def bandits(path: cstr) -> bool error[BanditError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[BanditLearner] = try bandit_made()
+            try played(OwnedValues::lent[BanditLearner](&first), 40)
+            try OwnedValues::save[BanditLearner](&first, path)
+            second: mutable Owned[BanditLearner] = try OwnedValues::load[BanditLearner](path)
+            try played(OwnedValues::lent[BanditLearner](&first), 40)
+            try played(OwnedValues::lent[BanditLearner](&second), 40)
+            best = try BanditLearners::best(OwnedValues::lent[BanditLearner](&second))
+            best == 1 and all place, cell in first.doubles.enumerate() where cell == second.doubles[place]
+
+        def loads(path: cstr, expected: CheckpointError) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch OwnedValues::load[Hierarchy](path):
+                _: false
+                error reason: reason == expected
+
+        # A file of another kind, no file, no level above the lowest and no variance.
+        def refuses(bandit: cstr) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            flat =
+                catch OwnedHierarchies::made(Widths[0:1], Rows, 1.0, 3):
+                    _: false
+                    error reason: reason == HierarchyError.Shape
+            certain =
+                catch OwnedHierarchies::made(Widths[:], Rows, 0.0, 3):
+                    _: false
+                    error reason: reason == HierarchyError.Setting
+            flat and certain and loads(bandit, CheckpointError.Format) and loads("build/no_such_file", CheckpointError.Storage)
+
+        def every(hierarchy: cstr, bandit: cstr) -> i32 error[HierarchyError, BanditError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try hierarchies(hierarchy))
+            return 2 if not (try bandits(bandit))
+            0 if refuses(bandit) else 3
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every("build/owned_hierarchy", "build/owned_bandit"):
+                failed: failed
+                error _: 4
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedValueTests::run()

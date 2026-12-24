@@ -12,6 +12,8 @@ include "../../src/plasticity/importance_learning.elisa"
 include "../../src/plasticity/gate_learning.elisa"
 include "../../src/plasticity/fitted_contexts.elisa"
 include "../../src/plasticity/rehearsal_store.elisa"
+include "../../src/hierarchy/owned_hierarchies.elisa"
+include "../../src/exploration/owned_bandits.elisa"
 include "./growth.elisa"
 
 module LearningOwnerTests:
@@ -22,6 +24,9 @@ module LearningOwnerTests:
         # Nothing, cut from something.
         const Some: f32[1] = [0.0]
         const Hidden: u64[1] = [6]
+        const Widths: u64[2] = [3, 2]
+        const NoContext: f64[1] = [0.0]
+        const Options: u32[3] = [0, 1, 2]
         const Shown: f32[12] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75, -0.25, 0.5, 1.0, 0.0, 0.5, -0.75]
         const Asked: f32[8] = [0.1, -0.2, 0.05, 0.1, -0.1, 0.2, 0.0, -0.05]
 
@@ -112,7 +117,18 @@ module LearningOwnerTests:
                 targets: mutable f32[2 * Outputs] = []
                 try RehearsalStores::sample(&store, [inputs[:], targets[:]][:])
 
-        def taken(owner: usize, rounds: usize) -> void error[NetworkError, FitError, SignalError, SuccessorLearningError, AdapterError, RehearsalError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # What an owner of arrays lends is used in every round.
+        def hierarchies(rounds: usize) -> bool error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable Owned[Hierarchy] = try OwnedHierarchies::made(Widths[:], 1, 1.0, 3)
+            all _ in 0..<rounds where Hierarchies::see(OwnedValues::lent[Hierarchy](&own), 1.0, 2, Shown[0:Inputs], false) and Hierarchies::learn(OwnedValues::lent[Hierarchy](&own), 1.0, 0.01, 0.01, 0.01)
+
+        def bandits(rounds: usize) -> void error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable Owned[BanditLearner] = try OwnedBandits::made(BanditRule{kind: BanditKind::Sampled, arms: 3, features: 0, discount: 0.99, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 1.0, prior: 1.0, drift: 0.0}, 5)
+            for _ in 0..<rounds |own|:
+                option = try BanditLearners::choose(OwnedValues::lent[BanditLearner](&own), NoContext[0:0], Options[:])
+                try BanditLearners::learn(OwnedValues::lent[BanditLearner](&own), option.u64(), option.f64(), 0.0, NoContext[0:0])
+
+        def taken(owner: usize, rounds: usize) -> void error[NetworkError, FitError, SignalError, SuccessorLearningError, AdapterError, RehearsalError, HierarchyError, BanditError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             match owner:
                 0: try network_steps(rounds)
                 1: try history_passes(rounds)
@@ -120,7 +136,9 @@ module LearningOwnerTests:
                 3: try importance_blocks(rounds)
                 4: try gate_lessons(rounds)
                 5: try context_fits(rounds)
-                _: try rehearsals(rounds)
+                6: try rehearsals(rounds)
+                7: raise HierarchyError.Setting if not (try hierarchies(rounds))
+                _: try bandits(rounds)
 
         handler static Kept for Lasting:
             def lasts(owner: usize, rounds: usize) -> bool:
@@ -132,7 +150,7 @@ module LearningOwnerTests:
         # The number of the first that fails or grows, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             can Lasting with Kept:
-                return MemoryGrowth::first_to_grow(7)
+                return MemoryGrowth::first_to_grow(9)
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     LearningOwnerTests::run()

@@ -1,0 +1,36 @@
+"""Hierarchies with memory of their own: made, lent, kept in a file and loaded."""
+include "../handles/owned_values.elisa"
+include "./hierarchy_checkpoint.elisa"
+
+error HierarchyError:
+    # A hierarchy needs a row and two levels or more, each with a unit, and has to fit into memory.
+    Shape
+    # The variance has to be positive.
+    Setting
+
+impl LiesInArrays for Hierarchy:
+    def over(arrays: LentArrays) -> Hierarchy can[Abort.Panic]:
+        Hierarchy{counts: arrays.counts, cells: arrays.singles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        needed = try HierarchyCheckpoints::sizes(path)
+        ArraySizes{counts: needed.counts, singles: needed.cells}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try HierarchyCheckpoints::resume(arrays.counts, arrays.singles, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try HierarchyCheckpoints::save(self, path)
+
+module OwnedHierarchies:
+    public:
+        # One that has learned nothing. WIDTHS are its levels' from the lowest up, and it sees so many ROWS at once.
+        def made(widths: view[u64], rows: u64, variance: f64, seed: u64) -> Owned[Hierarchy] error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [widths.len.u64(), rows]
+            counts <- counts.extend(widths)
+            raise HierarchyError.Shape if not Hierarchies::described(counts[:])
+            owned: mutable Owned[Hierarchy] = OwnedValues::empty[Hierarchy](ArraySizes{counts: counts.count, singles: Hierarchies::cells(counts[:])})
+            _ = |owned|
+                owned.counts[:] <- counts[:]
+                raise HierarchyError.Setting if not Hierarchies::begin(OwnedValues::lent[Hierarchy](&owned), variance, seed)
+            move owned

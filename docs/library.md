@@ -247,6 +247,22 @@ rewards for finding out. The contracts are
 complete program. In Python, [`elisa_learn.exploration`](exploration.md) works on
 the same arrays with the same code.
 
+In Elisa, `OwnedBandits::made` of
+[`owned_bandits.elisa`](../src/exploration/owned_bandits.elisa) makes a bandit that holds its
+own memory:
+
+```elisa
+owned: mutable Owned[BanditLearner] = try OwnedBandits::made(rule, 5)
+bandit = OwnedValues::lent[BanditLearner](&owned)      # what every function of BanditLearners takes
+option = try BanditLearners::choose(bandit, context[:], allowed[:])
+try BanditLearners::learn(bandit, option.u64(), reward, cost, context[:])
+try OwnedValues::save[BanditLearner](&owned, "bandit")
+again = try OwnedValues::load[BanditLearner]("bandit")
+```
+
+`Owned` of [`owned_values.elisa`](../src/handles/owned_values.elisa) does this for every kind
+of value that implements `LiesInArrays`, also for one of your own.
+
 ## Estimation from C
 
 `elisa_learn_estimation.h` follows states that cannot be seen outright: which of a
@@ -500,7 +516,9 @@ and gives up where that says so.
 A [`PredictiveHierarchy`](world_models.md#explain-what-is-seen) is an array of
 counts and one of floats here. `elisa_learn_hierarchy_see` finds what lies behind
 the rows it is given, `_learn` makes its predictions miss less, and `_complete`
-fills in what was not seen.
+fills in what was not seen. In Elisa, `OwnedHierarchies::made` of
+[`owned_hierarchies.elisa`](../src/hierarchy/owned_hierarchies.elisa) makes one that holds
+its own memory, which `OwnedValues` lends, saves and loads as it does a bandit's.
 
 [`successors.elisa`](../src/interface/successors.elisa),
 [`searches.elisa`](../src/interface/searches.elisa),
