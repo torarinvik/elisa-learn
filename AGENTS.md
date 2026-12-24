@@ -31,7 +31,7 @@ for place, value in source.enumerate() |totals: f32[COUNT] = [], total: f32 = 0.
     totals[place] <- total
 ```
 
-* Fill the elements of an array or view with one store into a slice, not with a loop that stores at an index, wherever the store is the better form: for copies, conversions, clearing, arithmetic on each element and updates in place. The store needs no memory of its own, and both lengths must agree, which is checked once. Keep the loop where it does more or reads better: it carries a value from one element to the next, fills several arrays in one pass, leaves elements out or stops early. A new array of its own is a comprehension, and a plain copy of one is `clone()`.
+* Fill the elements of an array or view with one store into a slice, not with a loop that stores at an index, wherever the store is the better form: for copies, conversions, clearing, arithmetic on each element and updates in place. The store needs no memory of its own, and both lengths must agree, which is checked once. Keep the loop where it does more or reads better: it carries a value from one element to the next, fills several arrays in one pass, leaves elements out or stops early. A new array of its own is a comprehension, and a plain copy of one is `clone()`. Several values are added to a list with one `extend([first, second, third])`, not with a `push` for each.
 
 ```elisa
 output[0:places.len] <- places                            # copies
