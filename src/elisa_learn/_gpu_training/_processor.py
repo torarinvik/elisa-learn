@@ -117,6 +117,7 @@ class ProcessorTraining(Trainer):
         initial, offsets, dynamic = _packed(layers, self._parts(model))
         self._count, self._networks, self._layer_count = len(initial), 1, len(layers)
         self._layout, self._dynamic = (c_uint * len(offsets))(*offsets), (c_uint * len(dynamic))(*dynamic)
+        self.has_backward_weights = any(layer.backward_weights is not None for layer in layers)
         self.parameter_count = sum((layer.inputs + 1) * layer.outputs for layer in layers)
         self._block_kept = self.parameter_count + 3 * sum(layer.outputs for layer in layers)
         error, (lent, _owner) = create_string_buffer(1024), _view(initial)
