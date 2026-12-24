@@ -1,0 +1,28 @@
+"""Bandits with memory of their own: made, lent, kept in a file and loaded."""
+include "../handles/owned_values.elisa"
+include "./bandit_checkpoint.elisa"
+
+impl LiesInArrays for BanditLearner:
+    def over(arrays: LentArrays) -> BanditLearner can[Abort.Panic]:
+        BanditLearner{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try BanditCheckpoints::cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BanditCheckpoints::resume(BanditLearner{cells: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try BanditCheckpoints::save(self, path)
+
+module OwnedBandits:
+    public:
+        # One that knows nothing yet. SEED picks its draws.
+        def made(rule: BanditRule, seed: u64) -> Owned[BanditLearner] error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[BanditLearner] =
+                needed = BanditLearners::cells(rule.arms.u64(), rule.features.u64())
+                raise BanditError.Shape if needed == 0
+                OwnedValues::empty[BanditLearner](ArraySizes{doubles: needed})
+            _ = |owned|
+                try BanditLearners::begin(OwnedValues::lent[BanditLearner](&owned), rule, seed)
+            move owned

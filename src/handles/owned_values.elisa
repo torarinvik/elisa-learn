@@ -1,0 +1,62 @@
+"""
+Memory for a value that only borrows its arrays, such as a hierarchy or a bandit. Such a
+value lies over at most three arrays: counts, single and double precision numbers.
+`LiesInArrays` is what each kind of value says of itself, and `Owned` does the rest for all
+of them: it holds the arrays, lends the value, keeps it in a file and loads it.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../checkpoints/files.elisa"
+
+struct ArraySizes:
+    counts: usize = 0
+    singles: usize = 0
+    doubles: usize = 0
+
+struct LentArrays:
+    counts: mutable view[u64]
+    singles: mutable view[f32]
+    doubles: mutable view[f64]
+
+protocol LiesInArrays:
+    # The value that lies over ARRAYS.
+    def over(arrays: LentArrays) -> Self can[Abort.Panic]
+    # How long the arrays of the value saved at PATH are.
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]
+    # Fill arrays of these lengths with what was saved at PATH.
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic, Unsafe.UncheckedIndex]
+
+# The arrays of a value, freed with it. It can be moved but not copied.
+struct Owned[Value]:
+    memory: owned region
+    counts: mutable darray[u64] @memory
+    singles: mutable darray[f32] @memory
+    doubles: mutable darray[f64] @memory
+
+module OwnedValues:
+    private:
+        def arrays[Value](owned: mutable Owned[Value]&) -> LentArrays can[Abort.Panic]:
+            LentArrays{counts: owned.counts[:], singles: owned.singles[:], doubles: owned.doubles[:]}
+
+    public:
+        # Arrays of these lengths, filled with zeros, for a value that has yet to begin.
+        def empty[Value: LiesInArrays](sizes: ArraySizes) -> Owned[Value] can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            counts: mutable darray[u64] @memory = [0 for _ in 0..<sizes.counts]
+            singles: mutable darray[f32] @memory = [0.0 for _ in 0..<sizes.singles]
+            doubles: mutable darray[f64] @memory = [0.0 for _ in 0..<sizes.doubles]
+            Owned[Value]{memory: move memory, counts: move counts, singles: move singles, doubles: move doubles}
+
+        # The value itself, for as long as its owner stays where it is.
+        def lent[Value: LiesInArrays](owned: mutable Owned[Value]&) -> Value can[Abort.Panic]:
+            Value.over(arrays[Value](owned))
+
+        def save[Value: LiesInArrays](owned: mutable Owned[Value]&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            value: Value = lent[Value](owned)
+            try value.keep(path)
+
+        def load[Value: LiesInArrays](path: cstr) -> Owned[Value] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable Owned[Value] = empty[Value](try Value.sizes(path))
+            _ = |owned|
+                try Value.resume(arrays[Value](&owned), path)
+            move owned
