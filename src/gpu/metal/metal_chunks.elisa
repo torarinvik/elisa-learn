@@ -1,0 +1,120 @@
+"""
+A Metal chunk that takes a step at a time: stages it, encodes a dispatch for
+each slot of its schedule, and hands its losses and rates out.
+"""
+include "./metal_host.elisa"
+include "./metal_schedule.elisa"
+include "./metal_commands.elisa"
+include "./metal_kernels.elisa"
+
+module Chunk:
+    public:
+        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, shape: Shape::ChunkShape, inputs: uintptr, signals: uintptr, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, "unable to allocate Metal training workspace") if not reserve(trainer, Shape::byte_count(shape), Schedule::byte_count(shape))
+            stage(Objc::call(trainer.chunk, "contents"), shape, inputs, signals)
+            timed: Profile::Slots = Profile::create(shape, phase_seconds)
+            status: i32 =
+                table: Schedule::SlotTable = Schedule::build(layers, shape, Objc::call(trainer.schedule, "contents"), Profile::timing(&timed))
+                outcome: i32 = |losses, gpu_seconds, memory_bytes|
+                    completed: Commands::Buffer[Completed] =
+                        committed: Commands::Buffer[Committed] =
+                            recording: Commands::Buffer[Recording] = Commands::begin(trainer)
+                            encode_slots(trainer, &recording, &table, &timed)
+                            Commands::commit(move recording)
+                        Commands::wait(move committed)
+                    status: i32 = finish(trainer, shape, &completed, table.slots != 0, &timed, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
+                    Commands::finished(trainer, move completed, status)
+                Schedule::discard(move table, outcome)
+            Profile::close(move timed, status)
+
+        # The bytes of every buffer the trainer holds on the device.
+        def held_bytes_of(trainer: Host::Trainer&) -> usize can[Unsafe.IndirectCall]:
+            Objc::call(trainer.state, "length") + Objc::call(trainer.chunk, "length") + Objc::call(trainer.schedule, "length") + Objc::call(trainer.blocks, "length") + Objc::call(trainer.spans.scales, "length") + Objc::call(trainer.spans.halves, "length") + newton_bytes(trainer.newton) + Objc::call(trainer.sequences.losses, "length") + Objc::call(trainer.sequences.batches, "length")
+
+    private:
+        # Makes the chunk and schedule buffers at least as long as asked. False if the device has no room.
+        def reserve(trainer: mutable Host::Trainer&, chunk_bytes: usize, schedule_bytes: usize) -> bool can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            trainer.chunk <- SharedBuffers::with_room(trainer.device, trainer.chunk, chunk_bytes, 0)
+            trainer.schedule <- SharedBuffers::with_room(trainer.device, trainer.schedule, schedule_bytes, 0)
+            Objc::call(trainer.chunk, "length") >= chunk_bytes and Objc::call(trainer.schedule, "length") >= schedule_bytes
+
+        # Copies every network's input frames and signals to the start of the chunk buffer.
+        def stage(staging: uintptr, shape: Shape::ChunkShape, inputs: uintptr, signals: uintptr) -> void:
+            _ = memcpy(staging, inputs, shape.signal_offset.usize() * size_of(f32))
+            _ = memcpy(float_at(staging, shape.signal_offset), signals, Shape::signal_count(shape).usize() * size_of(f32))
+
+        def float_at(base: uintptr, index: u32) -> uintptr:
+            base + index.usize() * size_of(f32)
+
+        # Encodes one dispatch per slot of the chunk's schedule.
+        def encode_slots(trainer: Host::Trainer&, recording: Commands::Buffer[Recording]&, table: Schedule::SlotTable&, timed: Profile::Slots&) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if table.slots != 0:
+                slots: Schedule::Slot& = table.slots.cast[Schedule::Slot&] can Unsafe.PointerCast
+                segments: Schedule::Segment& = Objc::call(trainer.schedule, "contents").cast[Schedule::Segment&] can Unsafe.PointerCast
+                for slot in 1..<table.count + 1 |slots, segments|:
+                    first: Schedule::Segment = segments[slots[slot].first]
+                    pipeline: Host::Pipeline = Kernels::for_slot(trainer.pipelines, first.kind, slots[slot].count)
+                    submit(trainer, recording, pipeline, settings_of(table, segments, slot, slots[slot]), settings_length(slots[slot], first.kind), threads_of(segments, slots[slot], pipeline), first.timed_slot, timed)
+
+        # The threads of a slot's dispatch, in whole threadgroups as wide as its pipeline's, since a kernel finds its threads' places from those widths.
+        def threads_of(segments: Schedule::Segment&, slot: Schedule::Slot, pipeline: Host::Pipeline) -> u32:
+            requires pipeline.width > 0
+            return segments[slot.first].threads * pipeline.width if Schedule::sweeps(segments[slot.first].kind)
+            Segments::groups_of(Schedule::threads_in(segments, slot), pipeline.width) * pipeline.width
+
+        """
+        Where the kernel of slot number `slot` finds its settings: its
+        segment's own where `run` has one segment, else the slot. A sweep reads
+        the slot however many layers it has.
+        """
+        def settings_of(table: Schedule::SlotTable&, segments: Schedule::Segment&, slot: u32, run: Schedule::Slot) -> uintptr can[Unsafe.PointerCast]:
+            return table.slots + slot.usize() * size_of(Schedule::Slot) if run.count != 1 or Schedule::sweeps(segments[run.first].kind)
+            address_of_reduction(&segments[run.first].reduction) if segments[run.first].kind == Schedule::Work.Reduce else address_of_dispatch(&segments[run.first].every)
+
+        def settings_length(slot: Schedule::Slot, kind: Schedule::Work) -> usize:
+            return size_of(Schedule::Slot) if slot.count != 1 or Schedule::sweeps(kind)
+            size_of(Segments::LossReduction) if kind == Schedule::Work.Reduce else size_of(Segments::PopulationDispatch)
+
+        def address_of_dispatch(every: Segments::PopulationDispatch&) -> uintptr can[Unsafe.PointerCast]:
+            every.cast[uintptr]
+
+        def address_of_reduction(reduction: Segments::LossReduction&) -> uintptr can[Unsafe.PointerCast]:
+            reduction.cast[uintptr]
+
+        """
+        Encodes one slot's dispatch of `threads` threads of `pipeline` into
+        the chunk's buffer, or, where its one segment is being timed, into a
+        command buffer of its own, committed before the chunk's.
+        """
+        def submit(trainer: Host::Trainer&, recording: Commands::Buffer[Recording]&, pipeline: Host::Pipeline, settings: uintptr, length: usize, threads: u32, timed_slot: u32, timed: Profile::Slots&) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if not Profile::timing(timed) or timed_slot == Layout::ABSENT:
+                Commands::dispatch(trainer.selectors, recording, pipeline, settings, length, threads)
+            else:
+                isolated: Commands::Buffer[Recording] = Commands::begin(trainer)
+                Commands::dispatch(trainer.selectors, &isolated, pipeline, settings, length, threads)
+                Profile::keep(timed, timed_slot.usize(), Commands::commit(move isolated))
+
+        # Checks that the chunk ran and copies its results out. Returns one on success.
+        def finish(trainer: Host::Trainer&, shape: Shape::ChunkShape, completed: Commands::Buffer[Completed]&, scheduled: bool, timed: Profile::Slots&, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, Commands::refusal(completed)) if not Commands::recorded(completed)
+            return Message::fail(message, "unable to create a Metal compute command encoder") if not scheduled
+            return Message::fail_with(message, Commands::failure(completed), "Metal training failed") if not Commands::completed(completed)
+            if Profile::timing(timed):
+                return Message::fail(message, "Metal phase profiling failed") if not Profile::collect(timed, shape, (phase_seconds.cast[mutable f64&] can Unsafe.PointerCast), completed)
+            copy_results(Objc::call(trainer.chunk, "contents"), shape, losses, trajectory)
+            gpu_seconds[0] <- Commands::seconds_on_device(completed)
+            memory_bytes[0] <- held_bytes_of(trainer).u64()
+            1
+
+        # The bytes of the buffers the Gauss-Newton step keeps.
+        def newton_bytes(buffers: Host::NewtonBuffers) -> usize:
+            Objc::call(buffers.curvature, "length") + Objc::call(buffers.table, "length") + Objc::call(buffers.steps.buffer, "length") + Objc::call(buffers.covers.buffer, "length")
+
+        # Copies each network's loss and recorded rates out of the chunk buffer.
+        def copy_results(staging: uintptr, shape: Shape::ChunkShape, losses: mutable f32&, trajectory: uintptr) -> void can[Unsafe.PointerCast]:
+            if shape.supervised != 0:
+                values: f32& = staging.cast[f32&] can Unsafe.PointerCast
+                for network in 0..<shape.network_count |losses|:
+                    losses[network] <- values[Shape::chunk_loss_of(shape, network)]
+            if shape.capture_stride != 0:
+                _ = memcpy(trajectory, float_at(staging, shape.capture_offset), Shape::capture_count(shape).usize() * size_of(f32))

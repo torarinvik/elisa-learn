@@ -3,6 +3,6 @@ The CUDA backend: the shared GPU host and its C interface over the CUDA
 driver API and cuBLAS. Python loads the library built from this file.
 """
 include "./cuda_driver.elisa"
-include "./gpu_session.elisa"
+include "./gpu_chunks.elisa"
 include "./gpu_sequences.elisa"
 include "./passes.elisa"
