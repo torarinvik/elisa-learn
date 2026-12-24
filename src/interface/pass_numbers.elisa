@@ -1,6 +1,6 @@
 """
 The numbers by which programs without Elisa's enums say how a GPU takes its blocks, as
-`ElisaLearnPassPlan` in `blocks.elisa` lists them. This file exports nothing, so that
+`ElisaLearnPassPlan` in `block_plans.elisa` lists them. This file exports nothing, so that
 every part of the library may include it.
 """
 include "../blocks/block_rule.elisa"

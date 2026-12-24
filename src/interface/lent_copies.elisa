@@ -86,7 +86,7 @@ extend DeviceNetworkInterface:
 
         def settle(copy: u64, plan: mutable ElisaLearnBlockPlan&, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
-            catch DeviceNetworks::settled_for(DeviceNetworks::lying_at(copy), BlockInterface::rule_of(plan, 1.0), message):
+            catch DeviceNetworks::settled_for(DeviceNetworks::lying_at(copy), BlockPlans::rule_of(plan, 1.0), message):
                 rule:
                     given, settled = (plan[0], rule.curvature)
                     plan[0] <- ElisaLearnBlockPlan{..given, damping: settled.damping, damping_floor: settled.floor, curvature_decay: settled.decay, step_bound: settled.bound, invert_every: settled.invert_every, curvature_block: settled.block}

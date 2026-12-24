@@ -155,7 +155,7 @@ module DeviceNetworkInterface:
             return Pace.Timed if chunk.timed != 0
             return Pace.Fastest if chunk.block == 0
             # A choice without a meaning becomes a length that no device takes.
-            Pace.Blocks(chunk.block.usize() if BlockInterface::device_known(&chunk.device) else 0, BlockInterface::device_of(&chunk.device))
+            Pace.Blocks(chunk.block.usize() if BlockPlans::device_known(&chunk.device) else 0, BlockPlans::device_of(&chunk.device))
 
         def reported(held: DeviceNetwork&) -> ElisaLearnDeviceReport can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             latest = held.report
@@ -296,13 +296,13 @@ module DeviceNetworkInterface:
 
         def train(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
-            learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, false, losses, watcher, message, cancelled)
+            learned(copy, NetworkSettings::rule_of(rule), BlockPlans::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, false, losses, watcher, message, cancelled)
 
         # The same with a partner in every block, for one network or a population.
         def train_with(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
             held = DeviceNetworks::lying_at(copy)
-            blocks = BlockInterface::detailed(plan, details, rule.dt)
+            blocks = BlockPlans::detailed(plan, details, rule.dt)
             room: mutable darray[f32] =
                 count =
                     catch DeviceNetworks::numbers(held, blocks):
@@ -317,7 +317,7 @@ module DeviceNetworkInterface:
 
         def train_each(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
-            learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, true, losses, watcher, message, cancelled)
+            learned(copy, NetworkSettings::rule_of(rule), BlockPlans::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, true, losses, watcher, message, cancelled)
 
         def keep_examples(copy: u64, inputs: view[f32], targets: view[f32], kept: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0 or kept.len != 2
@@ -336,7 +336,7 @@ module DeviceNetworkInterface:
             lessons = ExampleLessons{rates: rates, inputs: inputs, targets: targets, place: examples_at(kept_inputs, kept_targets), batches: batches}
             can Cancellation with Flagged(cancelled):
                 can BlockPauses with Watching(watcher):
-                    catch DeviceNetworks::trained_examples(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), &lessons, losses, message):
+                    catch DeviceNetworks::trained_examples(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), BlockPlans::detailed(plan, details, rule.dt), &lessons, losses, message):
                         _: Success
                         error reason: BlockInterface::refused(reason)
 

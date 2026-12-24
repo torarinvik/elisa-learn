@@ -135,12 +135,12 @@ extend BlockInterface:
             return Shape if plan.sequence != 0
             none: mutable f32[1] = []
             rates: f64[1] = [rule.eta]
-            followed(live, unseen(counts, progress, values, none[0:0]), ranges, rule, rule_of(plan, rule.dt), BlockLessons{rates: rates[:], inputs: inputs, targets: targets}, losses, settled, message, cancelled)
+            followed(live, unseen(counts, progress, values, none[0:0]), ranges, rule, BlockPlans::rule_of(plan, rule.dt), BlockLessons{rates: rates[:], inputs: inputs, targets: targets}, losses, settled, message, cancelled)
 
         def follow_each(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if plan.sequence == 0 or rates.len == 0
             none: mutable f32[1] = []
-            followed(live, unseen(counts, progress, values, none[0:0]), ranges, rule, rule_of(plan, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, settled, message, cancelled)
+            followed(live, unseen(counts, progress, values, none[0:0]), ranges, rule, BlockPlans::rule_of(plan, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, settled, message, cancelled)
 
         # How many numbers one network's factors take, or none for counts that describe no network.
         def factor_values(counts: view[u64]) -> u64 can[Abort.Panic]:

@@ -1,0 +1,103 @@
+"""
+How a caller of the C interface says how a network's blocks learn. This file exports
+nothing, so that every part of the library may include it, and other libraries that
+take the same settings.
+"""
+include "./pass_numbers.elisa"
+
+# Which samples of a larger batch the lessons have, where several learners share one: the first of them, and that
+# batch's size. A probe's noise is then the same however the batch is shared out. Zeros for the whole batch.
+struct ElisaLearnSampleRange layout(c):
+    first: u32
+    whole: u32
+
+# How a GPU takes the blocks, which changes rounding, time and memory. Zeros for its fastest passes in single
+# precision. The processor reads none of it.
+struct ElisaLearnPassPlan layout(c):
+    # 0 for the fastest, 1 for a layer at a time, 2 for spans or 3 for wavefronts, where the network and the GPU allow it.
+    passes: u32
+    # What wide matrix products read: 0 for what the plan's `halves` says and else single precision, 1 for halves with the remainder of each layer's inputs,
+    # or 2 for halves alone.
+    products: u32
+    # Where those keep the halves of the inputs: 0 for the fastest place, 1 for one to each layer or 2 for a shared one.
+    input_halves: u32
+    # Nonzero to keep the rates of a block as halves. This needs CUDA or ROCm, products that read halves, and blocks
+    # that run as spans, which have at least 64 steps.
+    half_rates: u32
+
+# How a learner's blocks take their credit, and how a curvature divides their gradients.
+struct ElisaLearnBlockPlan layout(c):
+    # Steps in a block, and in each independent sequence, or 0 for one trajectory.
+    length: u64
+    sequence: u64
+    forgetting: f64
+    whiten: f64
+    # Zero for the step.
+    whiten_cut: f64
+    whiten_band: f64
+    damping: f64
+    damping_floor: f64
+    curvature_decay: f64
+    # Zero for no bound.
+    step_bound: f64
+    # Nonzero for the calibrated boundary.
+    calibrated: u32
+    # 0 for none, 1 for Gauss-Newton and 2 for the empirical Fisher.
+    curvature: u32
+    probe_every: u32
+    invert_every: u32
+    curvature_block: u32
+    probe_seed: u32
+    # Nonzero to keep only the steps that lower their block's loss.
+    trust: u32
+    # Nonzero to let wide matrix products on a GPU read half-precision operands, as 1 does in `ElisaLearnPassPlan`.
+    halves: u32
+
+# What a plan has no room for. With zeros, `train_detailed` is `train`.
+struct ElisaLearnBlockDetails layout(c):
+    samples: ElisaLearnSampleRange
+    device: ElisaLearnPassPlan
+
+module BlockPlans:
+    private:
+        def source_of(number: u32) -> CurvatureSource:
+            match number:
+                1: CurvatureSource.GaussNewton
+                2: CurvatureSource.EmpiricalFisher
+                _: CurvatureSource.Plain
+
+    public:
+        def device_of(plan: ElisaLearnPassPlan&) -> PassRule:
+            PassNumbers::rule(plan.passes, plan.products, plan.input_halves, plan.half_rates)
+
+        def device_known(plan: ElisaLearnPassPlan&) -> bool:
+            PassNumbers::known(plan.passes, plan.products, plan.input_halves)
+
+        # Whether every choice in a plan is one of those there are.
+        def known(plan: ElisaLearnBlockPlan&) -> bool:
+            plan.curvature <= 2
+
+        # A plan's rule. The numbers without a meaning become a length of zero, which no learner takes.
+        def rule_of(plan: ElisaLearnBlockPlan&, dt: f64) -> BlockRule:
+            fastest = BlockRules::fastest()
+            BlockRule{
+                length: plan.length.usize() if known(plan) else 0,
+                sequence: plan.sequence.usize(),
+                boundary: BlockLayout::Boundary.Calibrated if plan.calibrated != 0 else BlockLayout::Boundary.Zero,
+                forgetting: plan.forgetting.f32(),
+                whitening: BlockLayout::Whitening{strength: plan.whiten.f32(), cut: (plan.whiten_cut if plan.whiten_cut != 0.0 else dt).f32(), band: plan.whiten_band.f32()},
+                curvature: CurvatureRule{source: source_of(plan.curvature), damping: plan.damping, floor: plan.damping_floor, decay: plan.curvature_decay, bound: plan.step_bound, probe_every: plan.probe_every, invert_every: plan.invert_every, block: plan.curvature_block, seed: plan.probe_seed, trust: plan.trust != 0},
+                samples: SampleRange{first: 0, whole: 0},
+                device: PassRule{..fastest, products: BlockHost::Products.Half if plan.halves != 0 else BlockHost::Products.Single}
+            }
+
+        # The same with what the plan has no room for.
+        def detailed(plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, dt: f64) -> BlockRule:
+            rule = rule_of(plan, dt)
+            device = device_of(&details.device)
+            BlockRule{
+                ..rule,
+                length: rule.length if device_known(&details.device) else 0,
+                samples: SampleRange{first: details.samples.first, whole: details.samples.whole},
+                device: PassRule{..device, products: rule.device.products if details.device.products == 0 else device.products}
+            }
