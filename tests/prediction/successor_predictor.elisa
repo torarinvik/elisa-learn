@@ -80,6 +80,31 @@ module SuccessorTests:
             other: mutable SuccessorPredictor = try SuccessorPredictors::over_described(copied(&model), Timing, model.descent, 1, 3, described[:])
             (try taught(&model, 20)) == (try taught(&other, 20))
 
+        def made_by(descent: Descent) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            try SuccessorPredictors::made(SuccessorDesign{batch: Batch.u64(), inputs: 1, hidden: Hidden[:], actions: 3, features: 1, descriptors: Effects[0:0], timing: Timing, descent: descent, seed: 3})
+
+        # The weights of every layer, one layer after another.
+        def weights_of(network: OwnedNetwork&) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            weights: mutable darray[f32] = []
+            for place in NetworkLayout::places(network.counts[:]) |weights| -> weights:
+                weights <- weights.extend(network.cells[place.starts[NetworkPart::Weights]:place.starts[NetworkPart::Bias]])
+
+        # Whether the weights moved by STEP, and HALF of that is what momentum adds to the next step.
+        def gathers(step: f32, half: f32) -> bool:
+            step != 0.0 and fabs(half.f64() - 0.5 * step.f64()) < 0.000001
+
+        # Under momentum a second step also takes the first one again, times the momentum.
+        def gathers_momentum() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try made_by(Descent.Momentum(0.5, false))
+            before = weights_of(&model.network)
+            _ = try taught(&model, 1)
+            first = weights_of(&model.network)
+            alone: mutable SuccessorPredictor = try SuccessorPredictors::over(copied(&model), Timing, Descent.Plain, 1, 3, Effects[0:0])
+            _ = try taught(&model, 1)
+            _ = try taught(&alone, 1)
+            second = weights_of(&model.network)
+            all place, weight in weights_of(&alone.network).enumerate() where gathers(first[place] - before[place], second[place] - weight)
+
         def refuses() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             model: mutable SuccessorPredictor = try made(3, 1, Effects[0:0])
             unknown: u64[1] = [3]
@@ -146,6 +171,7 @@ module SuccessorTests:
                 3: try keeps()
                 4: try refuses()
                 5: try continues()
+                6: try gathers_momentum()
                 _: try tells_events()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -156,7 +182,7 @@ module SuccessorTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<7:
+            for number in 1..<8:
                 return number if not passes(number)
             0
 

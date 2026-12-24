@@ -48,7 +48,7 @@ extend DenseLayer:
             squared_error / targets.len.f64()
 
         def prediction_moments_valid(layers: darray[LayerBuffers], rule: Rule) -> bool:
-            optimizer_buffers_valid(layers, rule.adam)
+            optimizer_buffers_valid(layers, rule.adam, rule.momentum != 0.0)
 
         def prediction_shape_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], mix: view[f32], batch: Dimension, steps: Dimension) -> bool:
             return false if not predictive_models(models) or targets.len == 0
@@ -332,9 +332,15 @@ extend DenseLayer:
                 parameter: usize = output * width + feature
                 gradient[parameter] <- gradient[parameter] + credit * inputs[input_offset + feature]
 
-        def step_prediction(layers: darray[LayerBuffers], gradients: view[f32], rule: Rule, batch: Dimension, loss: f64) -> f64:
-            for position in 0..<layers.count |offset: usize = 0|:
-                offset <- offset + descend_layer(layers[position], gradients[offset:gradients.len], rule, rule.adam.stepping, batch)
+        # Moves every layer along the sum of a batch's gradients. A velocity follows their mean, as it does in blocks on every device.
+        def step_prediction(layers: darray[LayerBuffers], gradients: mutable view[f32], rule: Rule, batch: Dimension, loss: f64) -> f64:
+            _ = |gradients|
+                carried: bool = rule.adam.stepping or rule.momentum != 0.0
+                count: Dimension = 1 if carried and not rule.adam.stepping else batch
+                if count != batch:
+                    gradients[:] <- [gradient / batch.f32() for gradient in gradients]
+                for position in 0..<layers.count |offset: usize = 0|:
+                    offset <- offset + descend_layer(layers[position], gradients[offset:gradients.len], rule, carried, count)
             loss
 
         def apply_prediction_gradient[Carries: usize](layer: LayerBuffers, gradients: view[f32], descent: Descent, batch: Dimension) -> void:
