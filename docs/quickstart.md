@@ -248,6 +248,32 @@ reference, low=0.0, high=1.0)` maps each feature's range over
 `spirals(count, classes=3)` return small `(samples, labels)` point sets
 that no straight line separates, for trying a classifier.
 
+All of these take and return Python's lists. A `SampleSet` stays in the library
+instead, which suits larger sets and saves the lists: `SampleSet(samples, labels)`,
+`SampleSet.read(path)` or `SampleSet.two_moons(1000)` makes one, and what it gives
+goes straight to a network:
+
+```python
+from elisa_learn import MultilayerGLE, SampleScale, SampleSet, accuracy, final_rates
+
+train, held = SampleSet.two_moons(1000).split(0.2, stratify=True)
+scale = SampleScale.standard(train)        # found in the training samples alone
+scale.apply(train)
+scale.apply(held)
+network = MultilayerGLE.from_widths(32, (2, 32, 2), seed=1)
+settings = {"repeat": 20, "dt": 0.1, "tau_m": 0.4, "tau_r": 0.4}
+network.fit(train.inputs(32, 1), train.targets(32, 1), epochs=10, eta=0.05, shuffle=True, **settings)
+rates = network.predict(held.inputs(32, 1), **settings)
+print(accuracy(final_rates(rates, 20, len(held)), held.classes.tolist()))
+```
+
+Labels are text there, and `names` lists them in the order of their numbers.
+`fold(part, count)` holds out one part of several, `take(places)` picks samples,
+and `numbered_as(other)` numbers the classes as another set does. `save` and
+`load` keep a set or a scale in a file, which Elisa and C programs read too.
+Seeds are whole numbers, and the library's own generator draws from them, so the
+points and the splits differ from those of the functions above.
+
 Your own data can come from a CSV file of numbers with one label column.
 `read_csv(path, label_column=-1, label_type=str, header=False,
 delimiter=",")` returns `(samples, labels)`: each row's other columns as a

@@ -68,7 +68,7 @@ module ActorCheckpoints:
             _ =
                 bytes =
                     kept = body(actor)
-                    CheckpointFiles::sealed(magic(), actor.counts, (&kept[0]).cast[void&], kept.count)
+                    CheckpointFiles::sealed[u8](magic(), actor.counts, kept[:])
                 try CheckpointFiles::replace(bytes[:], path)
 
         # Fill an actor whose arrays have the checkpoint's sizes. A file that does not fit

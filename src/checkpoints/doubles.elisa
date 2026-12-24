@@ -20,7 +20,7 @@ module DoubleFiles:
             requires cells.len > 0
             bytes =
                 count: u64[1] = [cells.len.u64()]
-                CheckpointFiles::sealed(magic, count[:], (&cells[0]).cast[void&], 8 * cells.len)
+                CheckpointFiles::sealed[f64](magic, count[:], cells)
             try CheckpointFiles::replace(bytes[:], path)
 
         # How many doubles the checkpoint at PATH holds.

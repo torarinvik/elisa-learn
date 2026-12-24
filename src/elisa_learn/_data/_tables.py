@@ -83,6 +83,15 @@ def _labels(texts: memoryview[int], ends: array[int], lines: array[int],
     return labels
 
 
+def _delimiter(delimiter: str) -> int:
+    """The code of the character between two fields."""
+    if not isinstance(delimiter, str) or len(delimiter) != 1:
+        raise TypeError(f"the delimiter must be one character, not {delimiter!r}")
+    if not delimiter.isascii() or delimiter in '"\r\n\0':
+        raise ValueError("the delimiter must be one ASCII character, and no quote or line end")
+    return ord(delimiter)
+
+
 @overload
 def read_csv(path: FilePath, *, label_column: None, label_type: Callable[[str], object] = ..., header: bool = False,
              delimiter: str = ",") -> tuple[list[list[float]], None]: ...
@@ -105,17 +114,14 @@ def read_csv(path: FilePath, *, label_column: SupportsIndex | None = -1, label_t
     a field that does not convert, raises ValueError naming its line. The
     delimiter is one ASCII character.
     """
-    if not isinstance(delimiter, str) or len(delimiter) != 1:
-        raise TypeError(f"the delimiter must be one character, not {delimiter!r}")
-    if not delimiter.isascii() or delimiter in '"\r\n\0':
-        raise ValueError("the delimiter must be one ASCII character, and no quote or line end")
+    separator = _delimiter(delimiter)
     with open(path, "rb") as file:
         text = file.read()
     if not text.isascii():
         # Says where a file is not UTF-8, wherever that is.
         text.decode()
     column = None if label_column is None else index(label_column)
-    table, form = _Table(), _Format(ord(delimiter), bool(header), column is not None, column or 0)
+    table, form = _Table(), _Format(separator, bool(header), column is not None, column or 0)
     given = (*_library_binding.lent(text, c_ubyte, "B"), byref(form), byref(table))
     _checked(_functions()["measure"](*given), table, text, column)
     samples, lines = zeros("d", table.rows * table.features), zeros("Q", table.rows)

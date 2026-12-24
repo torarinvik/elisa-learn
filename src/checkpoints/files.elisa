@@ -32,13 +32,13 @@ module CheckpointFiles:
         def word(bytes: view[u8], start: usize) -> u64 can[Abort.Panic]:
             (value | (byte.u64() << (8 * offset).u64()) for offset, byte in bytes[start:start + 8].enumerate() with value: u64 = 0)
 
-        # The bytes of a checkpoint whose cells are the CELL_BYTES bytes at CELLS.
-        def sealed(magic: sview, counts: view[u64], cells: void&, cell_bytes: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            requires magic.len == MagicBytes and counts.len > 0 and cell_bytes > 0
-            bytes: mutable darray[u8] = [0.u8() for _ in 0..<(MagicBytes + 8 * counts.len + cell_bytes + DigestBytes)]
+        # The bytes of a checkpoint with these counts and cells, which are numbers of one kind.
+        def sealed[Cell](magic: sview, counts: view[u64], cells: view[Cell]) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires magic.len == MagicBytes and counts.len > 0 and cells.len > 0
+            bytes: mutable darray[u8] = [0.u8() for _ in 0..<(MagicBytes + 8 * counts.len + size_of(Cell) * cells.len + DigestBytes)]
             bytes[0:magic.len] <- magic
             _ = memcpy((&bytes[MagicBytes]).cast[mutable void&], (&counts[0]).cast[void&], 8 * counts.len)
-            _ = memcpy((&bytes[MagicBytes + 8 * counts.len]).cast[mutable void&], cells, cell_bytes)
+            _ = memcpy((&bytes[MagicBytes + 8 * counts.len]).cast[mutable void&], (&cells[0]).cast[void&], size_of(Cell) * cells.len)
             _ = |bytes|
                 body = bytes.count - DigestBytes
                 digest = Sha256::digest(bytes[0:body])

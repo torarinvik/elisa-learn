@@ -28,7 +28,7 @@ module RidgeCheckpoints:
 
     public:
         def encoded(learner: RidgeLearner) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            CheckpointFiles::sealed(magic(), learner.counts, (&learner.cells[0]).cast[void&], 8 * learner.cells.len)
+            CheckpointFiles::sealed[f64](magic(), learner.counts, learner.cells)
 
         # The cells a learner needs to hold this checkpoint. Checks the whole of it but the values.
         def cells(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:

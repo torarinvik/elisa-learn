@@ -31,7 +31,7 @@ module HierarchyCheckpoints:
 
         def save(hierarchy: Hierarchy, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             raise CheckpointError.Format if not Hierarchies::fits(hierarchy)
-            bytes = CheckpointFiles::sealed(magic(), hierarchy.counts, (&hierarchy.cells[0]).cast[void&], 4 * hierarchy.cells.len)
+            bytes = CheckpointFiles::sealed[f32](magic(), hierarchy.counts, hierarchy.cells)
             try CheckpointFiles::replace(bytes[:], path)
 
         # Fill arrays that have the checkpoint's lengths. A file that does not fit them changes nothing.

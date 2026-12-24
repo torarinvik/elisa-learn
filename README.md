@@ -381,6 +381,7 @@ the epoch loop that a class of your own can reuse.
 | `standardize`, `unstandardize`, `rescale` | Scale features by their spread or range, and scale back |
 | `read_csv`, `encode_labels` | Read samples and labels from a CSV file, and number text labels by class |
 | `two_moons`, `spirals` | Small labelled point sets to try a classifier on |
+| `SampleSet`, `SampleScale` | Data sets that stay in the library: read, split, scaled, laid out as frames and saved there |
 | `one_hot`, `predicted_labels`, `accuracy`, `top_k_accuracy`, `cross_entropy` | Classification targets, predictions and scores |
 | `confusion_matrix`, `class_scores` | Per-class counts, and precision, recall and F1 from them |
 | `balanced_accuracy`, `roc_auc` | Scores that a rare class weighs on as much as a common one |
