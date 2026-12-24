@@ -37,46 +37,60 @@ extend DenseNetworks:
             move owned
 
         def cloned(source: DenseNetwork) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            try shaped(source)
+            try shaped(try shared(source))
             owned: mutable OwnedNetwork = holding(source.counts, source.cells.len)
             copied(source.cells, owned.cells[:])
             move owned
 
-        # The network at INDEX of a population, as it lies there. The population counts the steps of all.
+        # The network at INDEX of a population, as it lies there. The population counts the steps of all, so one that counts each
+        # network's own is refused: `network_of` copies a network out of any.
         def nth(population: DenseNetwork, index: usize) -> DenseNetwork error[NetworkError] can[Abort.Panic]:
             raise NetworkError.Shape if index >= try networks(population)
             member(population, try cells(population.counts), index)
 
+        # The network at INDEX of a population as a network of its own, which goes on from the steps that it has taken.
+        def network_of(population: DenseNetwork, index: usize) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedNetwork = try cloned(try nth(try shared(population), index))
+            _ = |owned|
+                taken = try taken_by(population, index)
+                owned.counts[2] <- taken.steps
+                owned.counts[3] <- taken.adam_steps
+            move owned
+
         # A part of a layer of the network at INDEX, to read and to write. `NetworkPart` names them.
         def values(network: DenseNetwork, index: usize, layer: usize, number: usize) -> mutable view[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            found = try place(network.counts, layer, number)
-            own = try nth(network, index)
+            whole = try shared(network)
+            found = try place(whole.counts, layer, number)
+            own = try nth(whole, index)
             own.cells[found.first:found.first + found.count]
 
         # Let a layer of every network learn at SCALE times the rate from now on, and not at all at zero.
         def scale_learning(network: DenseNetwork, layer: usize, scale: f64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             raise NetworkError.Setting if not (scale >= 0.0 and finite(scale))
-            for index in 0..<try networks(network):
+            for index in 0..<try networks_together(network):
                 own = try values(network, index, layer, NetworkPart::LearningScale)
                 own[0] <- scale.f32()
 
         # What these networks have learned, for so many rows at a time, at rest.
         def with_batch(source: DenseNetwork, batch: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             owned: mutable OwnedNetwork =
-                counts: mutable darray[u64] = source.counts.clone()
+                counts: mutable darray[u64] = (try shared(source)).counts.clone()
                 counts[0] <- batch
-                holding(counts[:], (try networks(source)) * (try cells(counts[:])))
-            for index in 0..<try networks(source) |owned|:
-                try copy_parameters(try nth(source, index), try nth(views(&owned), index))
+                try room_like(source, counts[:])
+            _ = |owned|
+                copies: darray[DenseNetwork] = try members(try shared(views(&owned)))
+                for index, one in (try members(try shared(source))).enumerate():
+                    try copy_parameters(one, copies[index])
             move owned
 
         # The same networks with other time constants, one entry of TIMES for each layer. A layer that learns its own keeps both kinds.
         def with_times(source: DenseNetwork, times: view[LayerTimes]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            raise NetworkError.Shape if times.len != NetworkLayout::layers(source.counts)
+            whole = try shared(source)
+            raise NetworkError.Shape if times.len != NetworkLayout::layers(whole.counts)
             owned: mutable OwnedNetwork =
-                counts: darray[u64] = retimed(source.counts, times)
-                holding(counts[:], (try networks(source)) * (try cells(counts[:])))
-            for index in 0..<try networks(source) |owned|:
+                counts: darray[u64] = retimed(whole.counts, times)
+                try room_like(source, counts[:])
+            for index in 0..<try networks(whole) |owned|:
                 for layer, own in times.enumerate():
                     try carried_over(source, views(&owned), index, layer, own)
             move owned

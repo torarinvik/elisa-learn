@@ -23,6 +23,16 @@ as it was, whose cells stay where they are until it is disowned too, or else 0. 
 a device has a copy of the network, only that copy's functions change what the
 network keeps, and `disown` waits for them: status 53.
 
+`reshape` gives one layer another activation and other parts, as `extras` says, and
+the layer keeps what it has in both forms. HANDLE goes on with the network that this
+makes, and FORMER receives a number for the one before as in `remember`, or 0 where
+the layer was so already. New time constants of its own are zero, which no training
+takes, until the caller writes them. `chain` makes one new network of the layers of
+several, those of the first at the bottom, and `elisa_learn_network_layer` one of a
+single layer. The networks they are made from stay as they are, and share nothing with
+the new one. Parts of a chain have to follow one another, answer equally many rows and
+have taken the same steps, or the status is 1.
+
 `elisa_learn_networks_run` takes networks that the library owns through a chunk of
 steps, as an `ElisaLearnNetworkChunk` says. One number may stand for a population, and
 several stand for a network each, which share the batch and the widths but not their
@@ -265,6 +275,9 @@ module NetworkInterface:
 export fn elisa_learn_network_own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::own
 export fn elisa_learn_network_lend(handle: u64, found_at: mutable view[u64]) -> i32 = OwnedNetworkInterface::lend
 export fn elisa_learn_network_remember(handle: u64, moments: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::remember
+export fn elisa_learn_network_reshape(handle: u64, layer: u64, activation: u64, extras: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::reshape
+export fn elisa_learn_network_layer(handle: u64, index: u64, found: mutable view[u64]) -> i32 = OwnedNetworkInterface::layer
+export fn elisa_learn_networks_chain(parts: view[u64], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::chain
 export fn elisa_learn_networks_run(handles: view[u64], rule: ElisaLearnNetworkRule&, chunk: ElisaLearnNetworkChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f64], rates: mutable view[f32]) -> i32 = OwnedNetworkInterface::run
 export fn elisa_learn_networks_gather(handles: view[u64], counts: mutable view[u64], cells: mutable view[f32]) -> i32 = OwnedNetworkInterface::gather
 export fn elisa_learn_networks_scatter(counts: mutable view[u64], cells: mutable view[f32], handles: view[u64]) -> i32 = OwnedNetworkInterface::scatter

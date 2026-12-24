@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from ctypes import byref, c_double, c_float, c_uint64
 from functools import lru_cache
-from operator import attrgetter
+from operator import attrgetter, is_not
 from typing import TYPE_CHECKING, Any, NamedTuple
 from weakref import ref
 
@@ -15,13 +15,12 @@ from ._library_calls import _NOTHING, count, lend, quick, whole
 from ._arguments import _ZERO
 from ._descent import _MOMENTS
 from .networks._dense_network import PARTS, Chunk, DenseNetwork, DensePopulation, Rule
-from ._layers import _latest_change
+from ._layers import DenseGLE, _latest_change
 from ._live import as_view, live
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from ._layers import DenseGLE
     from ._network import MultilayerGLE
     from ._types import Floats
 
@@ -68,14 +67,16 @@ def _chunk(supervised: bool, recorded: int, vectorized: bool) -> Any:  # noqa: A
 
 
 def at_home(network: MultilayerGLE, moments: int = 0) -> OwnedNetwork:
-    """The library's memory of a network, which gets it back from another owner such as a mixture."""
-    if network._owned is None or not network._owned.holds():
+    """The library's memory of a network, which gets it back from another owner such as a mixture. Several networks of
+    the same layers have one memory."""
+    owned = network._owned
+    if owned is None or not owned.holds(network._layers):
         network._validated_state()
         network._take_in(moments=moments)
-    else:
+        owned = network._owned
+        assert owned is not None  # taking the layers in has seen to it
+    elif owned.counts[MOMENTS] < moments:
         network._start_moments(_MOMENTS[:moments])
-    owned = network._owned
-    assert owned is not None  # one of the two has seen to it
     return owned
 
 
@@ -112,6 +113,25 @@ def _extras(layer: DenseGLE) -> tuple[str, ...]:
                                         ("backward_weights", layer.backward_weights is not None),
                                         ("plasticity", len(layer.plasticity)),
                                         ("learns_time_constants", layer.time_state is not None)) if has)
+
+
+def _shape_of(layers: Sequence[DenseGLE]) -> tuple[Any, ...]:
+    """What `_layout` goes by, but for the moments."""
+    return (layers[0].batch, (layers[0].inputs, *(layer.outputs for layer in layers)),
+            tuple(layer.activation for layer in layers), tuple(map(_extras, layers)))
+
+
+def _moments_in(layers: Sequence[DenseGLE]) -> int:
+    """How many moments the layers have at the most."""
+    return max(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers)
+
+
+def belong_together(layers: Sequence[DenseGLE]) -> OwnedNetwork | None:
+    """The network that consists of these layers, or None where none of them belongs to any. Others are refused."""
+    home = layers[0]._home_network()
+    if (home is None or not home.consists_of(layers)) and any(layer._home_network() is not None for layer in layers):
+        raise ValueError("a layer belongs to one network: copy the layers of another one first, with copy.deepcopy(layer)")
+    return home
 
 
 def fill(room: memoryview[float], layers: Sequence[DenseGLE], layout: Layout) -> None:
@@ -164,25 +184,55 @@ class _Room:
 class OwnedNetwork:
     """The library's network that holds these layers, whose buffers are live views of it from then on."""
 
-    __slots__ = ("counts", "_cells", "_held", "_layers", "_owner", "_room", "_scaled", "_shape", "_shown", "_whole")
+    __slots__ = ("counts", "_cells", "_held", "_layers", "_room", "_scaled", "_shape", "_shown", "_whole", "clock",
+                 "__weakref__")
 
     counts: memoryview[int]
+    # Where a mixture that the network belongs to counts its Adam steps.
+    clock: memoryview[Any] | None
 
-    def __init__(self, owner: MultilayerGLE, layers: Sequence[DenseGLE], steps: tuple[int, int] = (0, 0), moments: int = 0) -> None:
-        kept = max(moments, *(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers))
-        self._owner, self._layers = ref(owner), tuple(layers)
-        self._shape = (layers[0].batch, (layers[0].inputs, *(layer.outputs for layer in layers)),
-                       tuple(layer.activation for layer in layers), tuple(map(_extras, layers)))
-        layout = _layout(*self._shape, kept)
+    def __init__(self, layers: Sequence[DenseGLE], steps: tuple[int, int] = (0, 0), moments: int = 0) -> None:
+        self._layers, self.clock = tuple(layers), None
+        self._take(steps, moments)
+
+    def renew(self, moments: int) -> None:
+        """Take the layers in as they are now, for everybody who has the network. The memory moves only for another layout."""
+        self._take((self.counts[STEPS], self.counts[ADAM_STEPS]), moments, self._shape)
+
+    def _take(self, steps: tuple[int, int], moments: int, former: tuple[Any, ...] | None = None) -> None:
+        """Copy what the layers have into memory of the library, with at least so many moments. A refusal leaves the layers as they are."""
+        layers = self._layers
+        if set(map(type, layers)) != {DenseGLE}:
+            raise TypeError("a network's layers are DenseGLE layers, and none of a subclass: the library would run none of its "
+                            "methods. Give a DenseGLE what differs, or train in a loop of your own around run()")
+        shape, kept = _shape_of(layers), max(moments, _moments_in(layers))
+        layout = _layout(*shape, kept)
+        if shape == former and kept == self.counts[MOMENTS]:
+            fill(self._cells, layers, layout)
+            self._show(layout)
+            return
         counts, cells = array("Q", layout.counts), array("f", bytes(4 * layout.cells))
         counts[STEPS], counts[ADAM_STEPS] = steps
         fill(memoryview(cells), layers, layout)
+        self._shape = shape
         self._own(counts, cells, layout)
 
-    def duplicate(self, owner: MultilayerGLE) -> OwnedNetwork:
-        """Memory of its own for `owner`, which goes on where this network is and whose layers are copies of this one's."""
+    def handed_to(self, other: OwnedNetwork) -> OwnedNetwork:
+        """Let another network of the same shape go on in this memory, and answer it. This one goes on where the other was."""
+        if other is not self:
+            other.remember(self.counts[MOMENTS])
+            counts, cells = array("Q", self.counts), array("f", self._cells)
+            self.counts[:], self._cells[:] = other.counts, other._cells
+            other.counts[:], other._cells[:] = memoryview(counts), memoryview(cells)
+            self._room, other._room = other._room, self._room
+            self._show(_layout(*self._shape, self.counts[MOMENTS]))
+            other._show(_layout(*other._shape, other.counts[MOMENTS]))
+        return other
+
+    def duplicate(self, layers: tuple[DenseGLE, ...]) -> OwnedNetwork:
+        """Memory of its own for these copies of the layers, which goes on where this network is."""
         other = OwnedNetwork.__new__(OwnedNetwork)
-        other._owner, other._layers, other._shape = ref(owner), owner._layers, self._shape
+        other._layers, other._shape, other.clock = layers, self._shape, None
         layout = _layout(*self._shape, self.counts[MOMENTS])
         self.scaled()
         other._own(self.counts, self._cells, layout)
@@ -237,14 +287,6 @@ class OwnedNetwork:
         batch, widths, activations, extras = self._shape
         return DensePopulation._described(count, batch, widths, activations, extras, self.counts[MOMENTS]).counting_each()
 
-    def take_back(self, owner: MultilayerGLE) -> None:
-        """Hold the layers that `owner` has now, which are of the same shape, with all that they and it have learned."""
-        layout = _layout(*self._shape, self.counts[MOMENTS])
-        fill(self._cells, owner._layers, layout)
-        self.counts[STEPS], self.counts[ADAM_STEPS] = owner._steps, owner._adam_steps
-        self._owner, self._layers = ref(owner), owner._layers
-        self._show(layout)
-
     def _own(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float], layout: Layout) -> None:
         """Let the library copy these arrays into memory of its own."""
         number = array("Q", (0,))
@@ -252,18 +294,18 @@ class OwnedNetwork:
         self._room = _Room(number[0])
         self._show(layout)
 
-    def move_to(self, owner: MultilayerGLE) -> None:
-        """Belong to another network from now on, layers and all."""
-        self._owner = ref(owner)
-        for layer in self._layers:
-            layer.__dict__["_home"] = self._owner
+    def consists_of(self, layers: Sequence[DenseGLE]) -> bool:
+        """Whether these are its layers, all of them and in their order."""
+        return len(layers) == len(self._layers) and not any(map(is_not, layers, self._layers))
 
-    def holds(self) -> bool:
-        """Whether every buffer of the layers lies here, and they are what the library was told.
+    def holds(self, layers: Sequence[DenseGLE]) -> bool:
+        """Whether these are its layers, every buffer of them lies here, and they are what the library was told.
 
         Another owner may have taken them in, or a layer have gained a part or another activation. Only layers that were
         assigned something since they were last found here are looked at.
         """
+        if layers is not self._layers:
+            return False
         change = _latest_change[0]
         if self._held != change:
             if not all(layer._revision <= self._held or (
@@ -295,6 +337,7 @@ class OwnedNetwork:
             raise RuntimeError("the library's network has another shape than its layers")
         self._shown = [{name: live(self._cells[place]) for name, place in parts} for parts in layout.parts]
         self._held = self._scaled = 0
+        home = ref(self)
         for layer, views in zip(self._layers, self._shown):
             layer._install_packed_views(views)
-            layer.__dict__["_home"] = self._owner
+            layer.__dict__["_home"] = home

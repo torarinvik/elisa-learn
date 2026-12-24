@@ -172,12 +172,10 @@ class NativeFit(LibraryFit):
     def lend(self) -> None:
         members, homes = self._members(), self._homes
         if self._seen != _latest_change[0]:
-            for member, home in zip(members, homes):
-                if member._owned is not home or not home.holds():
-                    # Code of the caller's gave the network other memory, as a checkpoint that it loads does.
-                    home.take_back(member)
-                    member._owned = home
-                home.scaled()
+            for place, member in enumerate(members):
+                # Code of the caller's may have given the network other memory, as a checkpoint that it loads does.
+                homes[place] = homes[place].handed_to(at_home(member))
+                homes[place].scaled()
             self._seen = _latest_change[0]
         if self._population:
             gather(homes, self._native)
@@ -331,13 +329,12 @@ def unkept(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Ca
     from .._workflow import _FITTED_BY
     alone = {"eta_tau", "vectorized"} if type(owner).__name__ == "GLEPopulation" else set()
     unknown, own = sorted(settings.keys() - (_SETTINGS - alone)), sorted(_FITTED_BY.intersection(vars(owner)))
-    strange = sorted(map(attrgetter("__name__"), set(map(type, layers)) - {DenseGLE}))
     if not epochs:
         reason = "there are no passes"
     elif type(owner).__name__ not in ("MultilayerGLE", "GLEPopulation"):
         reason = f"{type(owner).__name__} trains in its own way"
-    elif own or strange:
-        reason = f"{(own or strange)[0]} is not the library's own"
+    elif own:
+        reason = f"{own[0]} is not the library's own"
     elif unknown:
         reason = f"it has no setting {unknown[0]} for {type(owner).__name__}"
     elif owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
@@ -362,7 +359,7 @@ def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], e
     if population and "vectorized" in settings:
         # Only `MultilayerGLE.train` has the setting.
         return None
-    if any(member._gpu is not None for member in members) or any(type(layer) is not DenseGLE for layer in layers):
+    if any(member._gpu is not None for member in members):
         return None
     activations, extras = [layer.activation for layer in first], [_extras(layer) for layer in first]
     if any((layer.activation, _extras(layer)) != (activations[position], extras[position])
@@ -408,7 +405,7 @@ def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetw
 def network_to_read(model: MultilayerGLE) -> DenseNetwork:
     """A CPU network for a call that leaves it as it is: its own memory, or a copy where its layers lie elsewhere."""
     owned = model._owned
-    return owned.arrays() if owned is not None and owned.holds() else dense_network_of(model, moments=False)
+    return owned.arrays() if owned is not None and owned.holds(model._layers) else dense_network_of(model, moments=False)
 
 
 def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:

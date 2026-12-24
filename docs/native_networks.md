@@ -119,6 +119,16 @@ feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
 them to. Their checkpoints are files of their own: Python's
 `MultilayerGLE.load` does not read them.
 
+A program can also make a network of the layers of others. In Elisa,
+`DenseNetworks::chained` puts the layers of several networks one above another,
+`layer_of` makes a network of one layer, and `reshaped` gives a layer another
+activation or other parts and leaves it all that it has in both forms
+([`reshaping.elisa`](../src/networks/reshaping.elisa)). Each answers with a new network that goes on
+from what the others have learned, and leaves those as they are. The parts of a
+chain must have taken the same steps. For networks that the library owns, C has
+`elisa_learn_networks_chain`, `elisa_learn_network_layer` and
+`elisa_learn_network_reshape`.
+
 `elisa_learn_network_resize` copies a network into one in which a layer has more
 neurons, or only some of them. The `elisa_learn_capacity_` functions tell from the
 error of each lesson when a hidden layer needs either, as

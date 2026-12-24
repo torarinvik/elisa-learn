@@ -5,6 +5,7 @@ function that takes them.
 """
 include "../blocks/device_network.elisa"
 include "../networks/together.elisa"
+include "../networks/reshaping.elisa"
 include "./network_settings.elisa"
 
 # How networks on the processor take a chunk of steps.
@@ -46,6 +47,29 @@ module OwnedNetworkInterface:
             catch DenseNetworks::remembering(owned, moments):
                 wider: return try NetworkHandles::replace(handle, move wider)
                 error _: 0
+
+        # Keep a network that was made, and write down the number that stands for it, or say why there is none.
+        def kept(owned: OwnedNetwork, handle: mutable view[u64]) -> i32 can[Unsafe.PointerCast]:
+            catch NetworkHandles::held(move owned):
+                number:
+                    handle[0] <- number
+                    Success
+                error reason:
+                    withheld(reason)
+
+        # Let SUCCESSOR go on behind HANDLE, and write down a number for the network as it was.
+        def succeeded(handle: u64, successor: OwnedNetwork, former: mutable view[u64]) -> i32 can[Unsafe.PointerCast]:
+            catch NetworkHandles::replace(handle, move successor):
+                number:
+                    former[0] <- number
+                    Success
+                error reason:
+                    withheld(reason)
+
+        # The networks behind HANDLES with all that they have learned.
+        def current(handles: view[u64]) -> darray[DenseNetwork] error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            untold: mutable u8[1] = []
+            [DenseNetworks::views(try DeviceNetworks::up_to_date(handle, untold[0:0])) for handle in handles]
 
         def lesson_of(chunk: ElisaLearnNetworkChunk&, signals: view[f32], losses: mutable view[f64]) -> DenseNetworks::Lesson error[NetworkError]:
             return DenseNetworks::Lesson.Targets(signals, losses) if chunk.supervised != 0
@@ -153,12 +177,7 @@ module OwnedNetworkInterface:
             catch DenseNetworks::carry(given, DenseNetworks::views(&owned)):
                 _: Success
                 error reason: return refused(reason)
-            catch NetworkHandles::held(move owned):
-                number:
-                    handle[0] <- number
-                    Success
-                error reason:
-                    withheld(reason)
+            kept(move owned, handle)
 
         # FOUND_AT receives the address of the counts, how many there are, the address of the cells and how many there are.
         def lend(handle: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -183,6 +202,48 @@ module OwnedNetworkInterface:
                 number:
                     former[0] <- number
                     Success if number != 0 else Shape
+                error reason:
+                    withheld(reason)
+
+        # Give a layer of the network behind HANDLE another activation and other parts, and leave it all that it has in both. FORMER
+        # receives a number for the network as it was, or 0 where the layer is so already.
+        def reshape(handle: u64, layer: u64, activation: u64, extras: u64, former: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or former.len != 1
+            return Running if Handles::running(handle)
+            return Followed if NetworkHandles::followed(handle)
+            form = LayerForm{activation: DenseNetworks::kind_of(activation), extras: extras}
+            return Setting if form.activation.usize().u64() != activation
+            former[0] <- 0
+            network = DenseNetworks::views(NetworkHandles::network(handle))
+            catch DenseNetworks::form_of(network, layer.usize()):
+                now:
+                    return Success if now.activation == form.activation and now.extras == extras
+                    pass
+                error reason: return refused(reason)
+            catch DenseNetworks::reshaped(network, layer.usize(), form):
+                changed: succeeded(handle, move changed, former)
+                error reason: refused(reason)
+
+        # HANDLE receives a number for a new network with the layers of all PARTS, those of the first at the bottom.
+        def chain(parts: view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if parts.len == 0 or handle.len != 1 or any part in parts where part == 0
+            catch current(parts):
+                networks:
+                    catch DenseNetworks::chained(networks[:]):
+                        whole: kept(move whole, handle)
+                        error reason: refused(reason)
+                error reason:
+                    withheld(reason)
+
+        # FOUND receives a number for a new network that consists of one layer of the one behind HANDLE.
+        def layer(handle: u64, index: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or found.len != 1
+            one: u64[1] = [handle]
+            catch current(one[:]):
+                networks:
+                    catch DenseNetworks::layer_of(networks[0], index.usize()):
+                        alone: kept(move alone, found)
+                        error reason: refused(reason)
                 error reason:
                     withheld(reason)
 

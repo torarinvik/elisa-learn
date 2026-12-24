@@ -1,0 +1,126 @@
+"""
+Networks made of the layers of others: with another activation or other parts for a
+layer, with the layers of several one above another, and with one layer alone. Each
+is a new network that has learned what they have. They stay as they are, so
+a refusal costs nothing. All of them may be populations of equally many networks.
+
+A part that a layer did not have starts so that the layer goes on as well as it can:
+it learns at the full rate, and feedback of its own begins as the transposed
+weights that carried the errors before. Only time constants of its own are zero,
+which no training takes, until the caller writes them.
+"""
+include "./owned_network.elisa"
+
+# What a layer is besides its neurons and weights. `extras` is a sum of `NetworkExtra`.
+struct LayerForm:
+    activation: Activation::Kind = Activation::Kind.Linear
+    extras: u64 = 0
+
+extend DenseNetworks:
+    public:
+        def form_of(network: DenseNetwork, layer: usize) -> LayerForm error[NetworkError] can[Abort.Panic]:
+            whole = try shared(network)
+            try shaped(whole)
+            raise NetworkError.Shape if layer >= NetworkLayout::layers(whole.counts)
+            LayerForm{activation: kind_of(NetworkLayout::activation(whole.counts, layer)), extras: NetworkLayout::extras(whole.counts, layer)}
+
+        # A network that goes on where this one is, but whose LAYER has another form. What the layer has in both forms it keeps.
+        def reshaped(source: DenseNetwork, layer: usize, form: LayerForm) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedNetwork =
+                counts: mutable darray[u64] =
+                    whole = try shared(source)
+                    raise NetworkError.Shape if layer >= NetworkLayout::layers(whole.counts)
+                    whole.counts.clone()
+                counts[NetworkLayout::Fixed + counts[1].usize() + 1 + layer] <- form.activation.usize().u64()
+                counts[NetworkLayout::Fixed + 2 * counts[1].usize() + 1 + layer] <- form.extras
+                try room_like(source, counts[:])
+            try layers_carried(source, 0, views(&owned), 0)
+            move owned
+
+        # One layer of a network as a network of its own, which has taken as many steps.
+        def layer_of(source: DenseNetwork, layer: usize) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedNetwork =
+                whole = try shared(source)
+                raise NetworkError.Shape if layer >= NetworkLayout::layers(whole.counts)
+                counts: u64[NetworkLayout::Fixed + 4] = [
+                    whole.counts[0], 1, whole.counts[2], whole.counts[3], whole.counts[4],
+                    NetworkLayout::width(whole.counts, layer), NetworkLayout::width(whole.counts, layer + 1),
+                    NetworkLayout::activation(whole.counts, layer), NetworkLayout::extras(whole.counts, layer)
+                ]
+                try room_like(source, counts[:])
+            try layers_carried(source, layer, views(&owned), 0)
+            move owned
+
+        # The layers of all PARTS, those of the first at the bottom, as one network. It goes on from the steps that the parts have
+        # taken, which have to be the same: Adam's moments mean nothing without their number. It keeps as many moments as the
+        # part that keeps the most, zero where a part has none.
+        def chained(parts: view[DenseNetwork]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if parts.len == 0
+            for part in parts:
+                try shaped(try shared(part))
+            raise NetworkError.Shape if any place in 1..<parts.len where not follows(parts[place - 1], parts[place])
+            owned: mutable OwnedNetwork =
+                counts = counts_in_chain(parts)
+                try room_like(parts[0], counts[:])
+            for part in parts |owned, first: usize = 0|:
+                try layers_carried(part, 0, views(&owned), first)
+                first <- first + NetworkLayout::layers(part.counts)
+            move owned
+
+    private:
+        # Whether the first layer of UPPER reads what the last one of LOWER says, and each of its networks has taken the same steps.
+        def follows(lower: DenseNetwork, upper: DenseNetwork) -> bool can[Abort.Panic]:
+            return false if lower.counts[0] != upper.counts[0]
+            return false if NetworkLayout::width(lower.counts, NetworkLayout::layers(lower.counts)) != NetworkLayout::width(upper.counts, 0)
+            catch steps_agree(lower, upper):
+                agree: agree
+                error _: false
+
+        def steps_agree(left: DenseNetwork, right: DenseNetwork) -> bool error[NetworkError] can[Abort.Panic]:
+            _ =
+                count = try networks_together(left)
+                return false if count != try networks_together(right)
+                for index in 0..<count:
+                    return false if (try taken_by(left, index)) != (try taken_by(right, index))
+            true
+
+        def counts_in_chain(parts: view[DenseNetwork]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            first = parts[0].counts
+            fixed: u64[NetworkLayout::Fixed + 1] = [
+                first[0], (sum + part.counts[1] for part in parts with sum: u64 = 0), first[2], first[3],
+                (most.max(part.counts[4]) for part in parts with most: u64 = 0), first[NetworkLayout::Fixed]
+            ]
+            widths: darray[u64] = [NetworkLayout::width(part.counts, layer + 1) for part in parts for layer in 0..<NetworkLayout::layers(part.counts)]
+            activations: darray[u64] = [NetworkLayout::activation(part.counts, layer) for part in parts for layer in 0..<NetworkLayout::layers(part.counts)]
+            extras: darray[u64] = [NetworkLayout::extras(part.counts, layer) for part in parts for layer in 0..<NetworkLayout::layers(part.counts)]
+            fixed[:].clone().extend(widths).extend(activations).extend(extras)
+
+        # Give the layers of COPY from FIRST on what those of SOURCE from LOWEST on have, in every network, for as many layers as
+        # both have there. COPY is zero so far.
+        def layers_carried(source: DenseNetwork, lowest: usize, copy: DenseNetwork, first: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            from = NetworkLayout::places(source.counts)
+            into = NetworkLayout::places(copy.counts)
+            copies: darray[DenseNetwork] = try members(copy)
+            for index, one in (try members(source)).enumerate():
+                for place in 0..<(from.count - lowest).min(into.count - first):
+                    given: darray[view[f32]] = [part(one, from[lowest + place], number)[:] for number in 0..<NetworkPart::Count]
+                    inputs = NetworkLayout::width(source.counts, lowest + place).usize()
+                    for number in 0..<NetworkPart::Count:
+                        carried_part(given[:], number, inputs, part(copies[index], into[first + place], number))
+
+        # Copy a part of a layer, or begin it where the layer had none.
+        def carried_part(given: view[view[f32]], number: usize, inputs: usize, into: mutable view[f32]) -> void can[Abort.Panic]:
+            return if into.len == 0
+            if given[number].len != 0:
+                copied(given[number], into)
+                return
+            match number:
+                NetworkPart::Plasticity: filled(into, 1.0)
+                NetworkPart::BackwardWeights: transposed(given[NetworkPart::Weights], inputs, into)
+                NetworkPart::AlignedWeights: transposed(given[NetworkPart::Weights], inputs, into)
+                _: filled(into, 0.0)
+
+        # WEIGHTS hold a row of INPUTS for each neuron, and COPY a row of neurons for each input.
+        def transposed(weights: view[f32], inputs: usize, copy: mutable view[f32]) -> void can[Abort.Panic]:
+            outputs = weights.len / inputs
+            copy[:] <- [weights[place % outputs * inputs + place / outputs] for place in 0..<weights.len]
