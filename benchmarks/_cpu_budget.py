@@ -105,10 +105,9 @@ def instrument(source: str, module: str, entries: Collection[str], *, process_in
                    f"uint64_t learn_calls_{entry}(void) {{ return count_{entry}; }}\n")
         # These row adapters inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
-        # These wrappers allocate and publish Python storage. Only their
-        # inner expansion or block copy earns native time.
-        internal = module == "_cpu" and entry in (
-            "fresh_prediction_targets", "fresh_replay_targets", "snapshot_fp32_slabs")
+        # This wrapper allocates and publishes Python storage. Only its
+        # inner block copy earns native time.
+        internal = module == "_cpu" and entry == "snapshot_fp32_slabs"
         if internal and not worker_cpu:
             raise ValueError("Python buffer publication requires internal kernel timing")
         if host_rows or internal:

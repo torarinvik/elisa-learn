@@ -102,16 +102,13 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn('    ++calls; last_entry = "known_outcomes";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
-    def test_fresh_targets_do_not_credit_allocation_or_publication(self) -> None:
-        for entry in ("fresh_prediction_targets", "fresh_replay_targets", "snapshot_fp32_slabs"):
-            call = (f"    return PyLong_FromLongLong((long long)elisa_pymodule__cpu_{entry}(rows, result));\n"
-                    if entry == "snapshot_fp32_slabs" else
-                    f"    int32_t native_status = elisa_pymodule__cpu_{entry}(&native_result, rows);\n")
-            with self.assertRaisesRegex(ValueError, "internal kernel timing"):
-                instrument(call, "_cpu", [entry])
-            timed = instrument(call, "_cpu", [entry], process_interval=True, worker_cpu=True)
-            self.assertIn(f'    ++calls; last_entry = "{entry}";\n' + call, timed)
-            self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
+    def test_snapshots_do_not_credit_allocation_or_publication(self) -> None:
+        call = "    return PyLong_FromLongLong((long long)elisa_pymodule__cpu_snapshot_fp32_slabs(rows, result));\n"
+        with self.assertRaisesRegex(ValueError, "internal kernel timing"):
+            instrument(call, "_cpu", ["snapshot_fp32_slabs"])
+        timed = instrument(call, "_cpu", ["snapshot_fp32_slabs"], process_interval=True, worker_cpu=True)
+        self.assertIn('    ++calls; last_entry = "snapshot_fp32_slabs";\n' + call, timed)
+        self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
     def test_error_union_times_only_the_native_status_call(self) -> None:
         call = "    int32_t native_status = elisa_pymodule_example_apply(&native_result, value);\n"

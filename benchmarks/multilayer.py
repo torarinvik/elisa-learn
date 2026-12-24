@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def worker_source(source: Path, directory: str) -> Path:
-    """Time worker loops and target expansion in a private copy of the backend."""
+    """Time worker loops and buffer copies in a private copy of the backend."""
     root = Path(directory) / "src"
     for file in source.parent.rglob("*.elisa"):
         target = root / file.relative_to(source.parent)
@@ -63,23 +63,16 @@ def worker_source(source: Path, directory: str) -> Path:
             raise ValueError(f"missing or ambiguous dense worker instrumentation site {marker!r}")
         text = text.replace(marker, replacement)
     bands.write_text(text)
-    binding = root / source.name
-    text = binding.read_text()
-    marker = "        try TargetWriter.fill(output)"
-    if text.count(marker) != 1:
-        raise ValueError("missing or ambiguous fresh target expansion")
-    # Credit only the expansion. Python allocation and publication stay outside.
-    timing = "        learn_start_target()\n        defer block:\n            learn_finish_target()\n"
-    binding.write_text("extern learn_start_target() -> void\nextern learn_finish_target() -> void\n" +
-                       text.replace(marker, timing + marker))
+    # Credit only the copy. Python allocation and publication stay outside.
     buffers = root / "python_buffer.elisa"
     text = buffers.read_text()
     marker = ("        copy_example_slabs(buffer.data, destination, buffer.length.usize() / slab, "
               "slab, buffer_dimensions(buffer.strides)[0].uintptr())")
     if text.count(marker) != 1:
         raise ValueError("missing or ambiguous FP32 slab copy")
-    buffers.write_text(text.replace(marker, "        learn_start_target()\n" + marker + "\n    learn_finish_target()"))
-    return binding
+    buffers.write_text("extern learn_start_target() -> void\nextern learn_finish_target() -> void\n" +
+                       text.replace(marker, "        learn_start_target()\n" + marker + "\n    learn_finish_target()"))
+    return root / source.name
 
 
 def _sequence_label(method: str, optimizer: str, record: int | None, batch: int, widths: tuple[int, int, int],

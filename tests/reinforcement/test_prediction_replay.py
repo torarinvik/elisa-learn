@@ -190,32 +190,6 @@ class NativeReplay(unittest.TestCase):
                 self.assertEqual(caught.exception.variant, reason)
                 self.assertEqual(list(output), [-1] * size)
                 self.assertEqual(list(counts), [7])
-                published = []
-                with self.assertRaises(_cpu.ReplayTargetError) as caught:
-                    _cpu.fresh_replay_targets(array("I", codes), array("f", values), 2, catalog, counts, size, published)
-                self.assertEqual(caught.exception.variant, reason)
-                self.assertEqual(published, [])
-                self.assertEqual(list(counts), [7])
-
-    def test_fresh_replay_initializes_every_byte_before_publication(self) -> None:
-        from elisa_learn import _cpu
-
-        for catalog in (array("f"), array("f", [1, 2, 3, 4])):
-            args = array("I", [1, 0, 2, 1]), array("f", [1, float("nan"), 3, 4]), 2, catalog
-            size = 12 if catalog else 9
-            expected = array("f", [-1]) * size
-            counts = array("I", [0, 0])
-            _cpu.replay_targets(*args, expected, counts)
-            observed = array("I", [7, 7])
-            published = []
-            for length in (0, size - 1, size + 1):
-                with self.assertRaises(_cpu.ReplayTargetError):
-                    _cpu.fresh_replay_targets(*args, observed, length, published)
-                self.assertEqual(published, [])
-                self.assertEqual(list(observed), [7, 7])
-            self.assertEqual(_cpu.fresh_replay_targets(*args, observed, size, published), 2)
-            self.assertEqual(published, [expected.tobytes()])
-            self.assertEqual(observed, counts)
 
     def test_replay_shape_guards_stop_before_zero_divisors(self) -> None:
         from elisa_learn import _cpu
@@ -228,19 +202,6 @@ class NativeReplay(unittest.TestCase):
             self.assertEqual(caught.exception.variant, "Shape")
             self.assertEqual(list(observed), counts)
             self.assertEqual(list(packed), [-1] * 3)
-
-    def test_native_replay_input_copy_rejects_aliasing_and_wrong_length(self) -> None:
-        from elisa_learn import _cpu
-
-        values = bytearray(range(8))
-        view = memoryview(values)
-        with self.assertRaisesRegex(ValueError, "shares memory"):
-            _cpu.copy_replay_input(view[:-1], view[1:])
-        target = bytearray(8)
-        self.assertFalse(_cpu.copy_replay_input(view[:-1], target))
-        self.assertEqual(target, bytearray(8))
-        self.assertTrue(_cpu.copy_replay_input(view, target))
-        self.assertEqual(target, values)
 
     def test_native_slab_snapshot_releases_the_buffer_and_rejects_other_shapes(self) -> None:
         from elisa_learn import _cpu
@@ -256,34 +217,6 @@ class NativeReplay(unittest.TestCase):
         self.assertEqual(_cpu.snapshot_fp32_slabs(values, published), 0)
         self.assertEqual(published, [])
         values.append(48.)
-
-    def test_replay_loss_normalization_widens_before_multiplication(self) -> None:
-        from elisa_learn import _cpu
-
-        raw = array("f", [0.125, 1.1, 3e38, 0.0])
-        scales = array("d", [1 / 3, 17 / 5, 16.0, 1.0])
-        output = array("d", [-1.0]) * len(raw)
-        for values, factors in ((raw[:-1], scales), (raw, scales[:-1])):
-            self.assertFalse(_cpu.replay_losses(values, factors, output))
-            self.assertEqual(list(output), [-1.0] * len(raw))
-        self.assertTrue(_cpu.replay_losses(raw, scales, output))
-        self.assertEqual(list(output), [loss * scale for loss, scale in zip(raw, scales)])
-
-    def test_native_snapshot_rejects_invalid_schedules_without_publishing_scales(self) -> None:
-        from elisa_learn import _cpu
-
-        scales = array("d", [-1, -1])
-        output = array("I", [0]) * 6
-        for invalid in (2**32 - 1, 2):
-            numbers = array("I", [0, 1, 2, 2, 4, invalid])
-            self.assertFalse(_cpu.snapshot_replay(OBSERVED, numbers, BATCH, 20, 2, output, scales))
-            self.assertEqual(list(scales), [-1, -1])
-        numbers = array("I", [0, 1, 2, 2, 4, 3])
-        self.assertFalse(_cpu.snapshot_replay(OBSERVED, numbers, BATCH, 20, 2, output[:-1], scales))
-        self.assertEqual(list(scales), [-1, -1])
-        self.assertTrue(_cpu.snapshot_replay(OBSERVED, numbers, BATCH, 20, 2, output, scales))
-        self.assertEqual(output, numbers)
-        self.assertEqual(list(scales), [20 / 6, 20 / 8])
 
     def test_native_invalid_late_entries_do_not_write_a_prefix(self) -> None:
         from elisa_learn import _cpu

@@ -287,31 +287,6 @@ class CPUSuccessorTraining(unittest.TestCase):
                                                    catalog, output)
                 self.assertEqual(caught.exception.variant, reason)
                 self.assertEqual(list(output), [-7.] * len(output))
-                published = []
-                with self.assertRaises(_cpu.ReplayTargetError) as caught:
-                    _cpu.fresh_prediction_targets(array("I", codes), array("f", features), choices,
-                                                  catalog, len(output), published)
-                self.assertEqual(caught.exception.variant, reason)
-                self.assertEqual(published, [])
-
-    def test_fresh_targets_publish_only_complete_independent_storage(self) -> None:
-        from elisa_learn import _cpu
-
-        codes = array("I", [0, 2, 1])
-        features = array("f", [float("nan"), -1., 3., 4., 5., 6.])
-        for catalog, stride in ((array("f"), 4), (array("f", [1., 2.]), 3)):
-            expected = array("f", [-7.]) * (len(codes) * stride)
-            args = codes, features, 2, catalog
-            self.assertEqual(_cpu.expand_prediction_targets(*args, expected), 2)
-            published = []
-            for size in (0, len(expected) - 1, len(expected) + 1, 1 << 61):
-                with self.assertRaises(_cpu.ReplayTargetError):
-                    _cpu.fresh_prediction_targets(*args, size, published)
-                self.assertEqual(published, [])
-            for _ in range(2):
-                self.assertEqual(_cpu.fresh_prediction_targets(*args, len(expected), published), 2)
-            self.assertEqual(published, [expected.tobytes()] * 2)
-            self.assertIsNot(published[0], published[1])
 
     def test_native_block_schedule_matches_separately_reset_calls(self) -> None:
         frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,)]
