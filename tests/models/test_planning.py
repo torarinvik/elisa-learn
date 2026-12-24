@@ -7,7 +7,9 @@ from copy import deepcopy
 from math import isnan
 from pathlib import Path
 from pickle import dumps, loads
+import signal
 from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 import unittest
@@ -88,6 +90,16 @@ class PlanScoreTests(unittest.TestCase):
         others[0].predict(0)
         others[0].correct([-3.0])
         self.assertEqual(planner.belief.trust, trust)
+
+    @unittest.skipUnless(hasattr(signal, "pthread_kill"), "sends itself a signal")
+    def test_ctrl_c_ends_a_long_search_and_the_planner_goes_on(self) -> None:
+        planner = BeliefPlanner([WorldModel(1, actions=2, state=2, hidden=(4,), batch=1)])
+        timer = threading.Timer(0.2, signal.pthread_kill, (threading.main_thread().ident, signal.SIGINT))
+        timer.start()
+        with self.assertRaises(KeyboardInterrupt):
+            planner.plan(8, candidates=512, rounds=10_000_000)
+        timer.join()
+        self.assertEqual(len(planner.plan(2, candidates=8).actions), 2)
 
     def test_impossible_evidence_leaves_the_trust(self) -> None:
         self.first.correct = self.second.correct = Mock(return_value=float("-inf"))

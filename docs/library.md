@@ -477,7 +477,9 @@ round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 `elisa_learn_world_plan_with` with several. `elisa_learn_worlds_plan` and
 `elisa_learn_worlds_score` also take models of yours, and a judge of yours that says
 what a forecast is worth, as functions that they call. The first also writes the best
-plan and what each model expects to see on the way. `elisa_learn_goal_route` finds
+plan and what each model expects to see on the way. With `elisa_learn_planner_plan` the
+library keeps the trust and the random numbers of such a planner, and asks a listener of
+yours before each model of each round whether to go on. `elisa_learn_goal_route` finds
 actions that lead from one code to another, as `GoalController` does, and the
 other `elisa_learn_goal_` functions turn a way that worked into examples.
 

@@ -1,0 +1,55 @@
+"""How the library learns, in the middle of a long call, that Python no longer wants it to go on."""
+
+from __future__ import annotations
+
+from ctypes import CFUNCTYPE, Structure, byref, c_int32, c_void_p
+from itertools import repeat
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+_GO_ON, _GIVE_UP = 0, 1
+_ASKED: Final = CFUNCTYPE(c_int32, c_void_p)
+
+
+class _Listener(Structure):
+    """`ElisaLearnListener`."""
+
+    _fields_ = [("context", c_void_p), ("cancelled", _ASKED)]
+
+
+def _answers(errors: list[BaseException]) -> Generator[int, None, None]:
+    """Tell the library to go on until something raises, which is kept in `errors`.
+
+    Nothing here raises by itself. Python handles a signal such as Ctrl-C as soon as it runs again, and a generator goes on
+    within its `try`, whereas a function would lose the exception before it got that far.
+    """
+    try:
+        yield from repeat(_GO_ON)
+    except GeneratorExit:
+        return
+    except BaseException as error:  # noqa: BLE001 - raised again once the library has returned
+        errors.append(error)
+    yield from repeat(_GIVE_UP)
+
+
+class Listener:
+    """Lets the library ask between pieces of one call, so that Ctrl-C ends it. Keep it until the call has returned."""
+
+    __slots__ = ("_errors", "_listener")
+
+    def __init__(self) -> None:
+        self._errors: list[BaseException] = []
+        answers = _answers(self._errors)
+        next(answers)
+        # The library calls `send` itself, as a function of Python's would lose a signal that arrived before.
+        self._listener = _Listener(None, _ASKED(answers.send))
+
+    def lent(self) -> Any:  # noqa: ANN401 - what ctypes passes as it is
+        return byref(self._listener)
+
+    def raise_failure(self) -> None:
+        """Raise what ended the call, if anything did."""
+        if self._errors:
+            raise self._errors[0]

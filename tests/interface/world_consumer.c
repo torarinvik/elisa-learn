@@ -238,6 +238,45 @@ static int32_t value(void *context, uint64_t model, const float *means, const fl
     return 0;
 }
 
+/* Gives the call up when it has been asked as often as CONTEXT says. */
+static int32_t impatient(void *context) {
+    return --*(int *)context == 0;
+}
+
+/* A planner that starts from the same trust and random numbers finds in one call what the search finds, unless a listener ends it. */
+static void planned(const ElisaLearnWorld *worlds, const double *trust, ElisaLearnPlanJudge *judge, const uint32_t *lead, double looks,
+                    const float *expected) {
+    enum { MODELS = 2, SEEN = AHEAD * PLANS };
+    ElisaLearnPlannerRule weighs = {.gamma = 0.9, .caution = 0.1, .curiosity = 0.5};
+    ElisaLearnPlanRule search = {.steps = AHEAD, .width = ACTIONS, .candidates = PLANS, .elite = 3, .choosing = 1};
+    ElisaLearnPlanWorth worth = {.gamma = 0.9, .caution = 0.1, .curiosity = 0.5, .features = FEATURES};
+    double *random = calloc(627, sizeof *random), score = 7, scores[2][PLANS];
+    uint32_t best[AHEAD] = {0}, choices[SEEN];
+    float means[MODELS * AHEAD] = {0};
+    uint64_t planner = 0;
+    int asks = 7;
+    const ElisaLearnListener listener = {.context = &asks, .cancelled = impatient};
+    REQUIRE(random != NULL && elisa_learn_plans_seed(random, 627, 4) == 0);
+    REQUIRE(elisa_learn_planner_over(trust, MODELS, random, 627, &weighs, &planner, 1) == 0);
+    /* Three rounds with two models ask six times. */
+    REQUIRE(elisa_learn_planner_plan(planner, worlds, MODELS, &search, 3, FEATURES, judge, &listener, best, AHEAD, NOTHING, &score, 1,
+                                     means, MODELS * AHEAD) == 0 && asks == 1);
+    REQUIRE(memcmp(best, lead, sizeof best) == 0 && score == looks && memcmp(means, expected, sizeof means) == 0);
+    score = 7;
+    REQUIRE(elisa_learn_planner_plan(planner, worlds, MODELS, &search, 3, 0, judge, &listener, best, AHEAD, NOTHING, &score, 1, means,
+                                     MODELS * AHEAD) == GIVEN_UP && score == 7);
+    REQUIRE(elisa_learn_planner_plan(planner, worlds, 1, &search, 3, 0, judge, NULL, best, AHEAD, NOTHING, &score, 1, means, AHEAD) == SHAPE);
+    REQUIRE(elisa_learn_planner_plan(planner, worlds, MODELS, &search, 3, 0, judge, NULL, best, AHEAD, NOTHING, &score, 1, means, AHEAD) == SHAPE);
+    REQUIRE(elisa_learn_planner_plan(0, worlds, MODELS, &search, 3, 0, judge, NULL, best, AHEAD, NOTHING, &score, 1, means, AHEAD) == SHAPE);
+    for (int action = 0; action < SEEN; ++action) choices[action] = (uint32_t)(action % 5 % ACTIONS + 1);
+    REQUIRE(elisa_learn_worlds_score(worlds, MODELS, trust, MODELS, &search, choices, SEEN, NOTHING, &worth, judge, scores[0], PLANS) == 0);
+    REQUIRE(elisa_learn_planner_score(planner, worlds, MODELS, &search, choices, SEEN, NOTHING, 0, judge, NULL, scores[1], PLANS) == 0);
+    REQUIRE(memcmp(scores[0], scores[1], sizeof scores[0]) == 0);
+    REQUIRE(elisa_learn_planner_score(planner, worlds, MODELS, &search, choices, SEEN, NOTHING, 0, judge, NULL, scores[1], 1) == SHAPE);
+    REQUIRE(elisa_learn_planner_close(planner) == 0);
+    free(random);
+}
+
 /* The caller's own model and the caller's own aim take part in one call. */
 static void judged(World world) {
     enum { MODELS = 2, SEEN = AHEAD * PLANS };
@@ -274,6 +313,9 @@ static void judged(World world) {
     REQUIRE(memcmp(alone, expected[0], sizeof alone) == 0 && memcmp(alone, expected[0] + AHEAD, sizeof alone) == 0);
     REQUIRE(memcmp(alone, expected[1], sizeof alone) == 0);
     for (int step = 0; step < AHEAD; ++step) REQUIRE(expected[1][AHEAD + step] == 0);
+    planned(known, trust, NULL, lead, looks[0], expected[0]);
+    planned(told, trust, &judge, lead + AHEAD, looks[1], expected[1]);
+    caller.foreseen = 3;
     REQUIRE(elisa_learn_worlds_plan(known, MODELS, trust, MODELS, state, cells, random, 627, 0, &worth, NULL, lead, AHEAD, NOTHING, looks, 1,
                                     expected[0], AHEAD) == SHAPE);
     REQUIRE(elisa_learn_worlds_plan(known, MODELS, trust, MODELS, state, cells, random, 627, 0, &worth, NULL, NOTHING, NOTHING, NOTHING,

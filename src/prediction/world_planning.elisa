@@ -2,11 +2,13 @@
 Planning with one model of a world or several: rounds of plans are drawn, followed
 in every model from where it stands, and scored by what the models expect them to
 bring, each as far as it is trusted. A caller may have models of its own among them,
-and may say itself what a plan is worth by what a model expects.
+and may say itself what a plan is worth by what a model expects. `Cancellation` is
+asked before every model of every round, and ends the search with `GivenUp`.
 """
 include "../estimation/planning.elisa"
 include "./plan_search.elisa"
 include "./world_model.elisa"
+include "../control/cancellation.elisa"
 
 # One of the models to plan with.
 enum PlanningModel:
@@ -70,9 +72,10 @@ module WorldPlanning:
                     raise WorldError.GivenUp if not PlanJudgement.foresee(place, round, forecast)
 
         # Put in SCORES how good a round of plans looks to the models, which use ROOM and, for what the caller says, VALUES.
-        def scored(models: darray[PlanningModel]&, trust: view[f64], plans: PlanRule, aim: PlanAim, round: PlanRound, room: mutable view[f32], values: mutable view[f64], scores: mutable view[f64]) -> void error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+        def scored(models: darray[PlanningModel]&, trust: view[f64], plans: PlanRule, aim: PlanAim, round: PlanRound, room: mutable view[f32], values: mutable view[f64], scores: mutable view[f64]) -> void error[WorldError] can[PlanJudgement, Cancellation, Abort.Panic, Memory.Allocate]:
             vectors: darray[f32] = [value.f32() for value in round.vectors]
             forecasts: darray[Planning::Forecast] = for place, model in models.enumerate() |found: mutable darray[Planning::Forecast] = [], own: usize = room.len / models.count, rows: usize = plans.steps * plans.candidates, each: usize = values.len / models.count| -> found:
+                raise WorldError.GivenUp if Cancellation.requested()
                 forecast = parted(room[place * own:(place + 1) * own], rows, aim.scoring.width)
                 worth = values[place * each:(place + 1) * each]
                 try foreseen(model, place, plans, round, vectors[:], forecast)
@@ -117,7 +120,7 @@ module WorldPlanning:
 
         # Take ROUNDS rounds of a search that `PlanSearches::begin` or an earlier call left, by models trusted by how much
         # TRUST says. They stay where they stand.
-        def plan(models: darray[PlanningModel]&, trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: usize, aim: PlanAim) -> void error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+        def plan(models: darray[PlanningModel]&, trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: usize, aim: PlanAim) -> void error[WorldError] can[PlanJudgement, Cancellation, Abort.Panic, Memory.Allocate]:
             raise WorldError.Shape if not PlanSearches::valid(state, random)
             search = PlanSearches::rule_of(state)
             try checked_models(models, trust, search, aim.scoring.width)
@@ -132,7 +135,7 @@ module WorldPlanning:
                 raise WorldError.Nonfinite if not PlanSearches::learn(state, round, scores[:])
 
         # Put in SCORES how good the plans of ROUND look, which are as PLANS says.
-        def score(models: darray[PlanningModel]&, trust: view[f64], plans: PlanRule, round: PlanRound, aim: PlanAim, scores: mutable view[f64]) -> void error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+        def score(models: darray[PlanningModel]&, trust: view[f64], plans: PlanRule, round: PlanRound, aim: PlanAim, scores: mutable view[f64]) -> void error[WorldError] can[PlanJudgement, Cancellation, Abort.Panic, Memory.Allocate]:
             raise WorldError.Shape if not PlanSearches::holds(plans, round) or scores.len != plans.candidates
             try checked_models(models, trust, plans, aim.scoring.width)
             room: mutable darray[f32] = room_for(models.count, plans, aim.scoring.width)

@@ -58,6 +58,12 @@ extend WorldInterface:
             model = model_of(LentViews::at[u64](world.counts, world.count_length), LentViews::at[f32](world.cells, world.cell_length), LentViews::at[f64](world.memory, world.memory_length))
             PlanningModel.Standing(stand: try WorldModels::standing(model, WorldPace{dt: world.dt, tau_m: world.tau_m, tau_r: world.tau_r, threads: world.threads}))
 
+        def aim_of(worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?) -> PlanAim:
+            rewarded = PlanAim{scoring: Planning::PlanScoring{gamma: worth.gamma, caution: worth.caution, curiosity: worth.curiosity, width: worth.features.usize()}, valued: false}
+            asked: ElisaLearnPlanJudge& = get judge else return rewarded
+            PlanAim{..rewarded, valued: asked.valued != 0}
+
+    public:
         def standing_all(worlds: view[ElisaLearnWorld]) -> darray[PlanningModel] error[WorldError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for world in worlds |found: mutable darray[PlanningModel] = []| -> found:
                 found <- found.push(try standing(world))
@@ -72,23 +78,18 @@ extend WorldInterface:
                 asked: ElisaLearnPlanJudge& = get judge else return false
                 asked.value(asked.context, place.u64(), &forecast.means[0], &forecast.variances[0], &forecast.rewards[0], &forecast.ended[0], &values[0]) == 0
 
-        def aim_of(worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?) -> PlanAim:
-            rewarded = PlanAim{scoring: Planning::PlanScoring{gamma: worth.gamma, caution: worth.caution, curiosity: worth.curiosity, width: worth.features.usize()}, valued: false}
-            asked: ElisaLearnPlanJudge& = get judge else return rewarded
-            PlanAim{..rewarded, valued: asked.valued != 0}
-
-    public:
         def plan_among(worlds: view[ElisaLearnWorld], trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: u64, worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?, choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64], means: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if worth.features > Largest or not PlanSearches::shaped(state)
             catch standing_all(worlds):
                 models:
-                    can PlanJudgement with Asking(judge):
-                        catch WorldPlanning::plan(&models, trust, state, random, rounds.usize(), aim_of(worth, judge)):
-                            _:
-                                catch WorldPlanning::lead(&models, state, worth.features.usize(), PlanFound{choices: choices, vectors: vectors, score: score, means: means}):
-                                    _: Success
-                                    error reason: refused(reason)
-                            error reason: refused(reason)
+                    can Cancellation with Uncancelled():
+                        can PlanJudgement with Asking(judge):
+                            catch WorldPlanning::plan(&models, trust, state, random, rounds.usize(), aim_of(worth, judge)):
+                                _:
+                                    catch WorldPlanning::lead(&models, state, worth.features.usize(), PlanFound{choices: choices, vectors: vectors, score: score, means: means}):
+                                        _: Success
+                                        error reason: refused(reason)
+                                error reason: refused(reason)
                 error reason:
                     refused(reason)
 
@@ -96,10 +97,11 @@ extend WorldInterface:
             return Shape if worth.features > Largest or not PlanInterface::sized(plans)
             catch standing_all(worlds):
                 models:
-                    can PlanJudgement with Asking(judge):
-                        catch WorldPlanning::score(&models, trust, PlanInterface::rule_of(plans), PlanRound{choices: choices, vectors: vectors}, aim_of(worth, judge), scores):
-                            _: Success
-                            error reason: refused(reason)
+                    can Cancellation with Uncancelled():
+                        can PlanJudgement with Asking(judge):
+                            catch WorldPlanning::score(&models, trust, PlanInterface::rule_of(plans), PlanRound{choices: choices, vectors: vectors}, aim_of(worth, judge), scores):
+                                _: Success
+                                error reason: refused(reason)
                 error reason:
                     refused(reason)
 

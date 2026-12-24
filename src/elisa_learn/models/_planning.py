@@ -5,11 +5,12 @@ from __future__ import annotations
 from array import array
 from ctypes import CFUNCTYPE, Structure, addressof, byref, c_char, c_double, c_int32, c_uint32, c_uint64, c_void_p, memmove
 from itertools import chain
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex
+from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex
 
 from .._credit._buffers import flat, frames_view
 from .._handles import Handle, done
-from .._library_calls import fields, in_pieces, lend, quick, sizing, whole
+from .._library_calls import fields, lend, quick, whole
+from .._listener import Listener
 from .._random_state import random_state
 from ..estimation._estimators import MixtureEstimator
 from ..networks._resident import finished
@@ -23,8 +24,6 @@ if TYPE_CHECKING:
 
 # What the search answers where a plan's score is not a number, and where the models do not fit each other.
 _NOT_A_NUMBER, _UNFIT = 2, 1
-# How many rounds the first native call takes, as one may be long.
-_FIRST_ROUNDS: Final = 4
 
 
 class Plan(NamedTuple):
@@ -40,12 +39,6 @@ class _Rule(Structure):
 
     _fields_ = [*fields(c_uint64, "steps", "width", "candidates", "elite"),
                 *fields(c_uint32, "choosing", "reserved")]
-
-
-class _Worth(Structure):
-    """`ElisaLearnPlanWorth`."""
-
-    _fields_ = [*fields(c_double, "gamma", "caution", "curiosity"), ("features", c_uint64)]
 
 
 class _PlannerRule(Structure):
@@ -185,25 +178,17 @@ class BeliefPlanner:
         return self.belief.correct(observation)
 
     def plan(self, steps: int, *, candidates: int = 64, rounds: int = 3, keep: float = 0.15) -> Plan:
-        """The best plan of so many steps that was found."""
+        """The best plan of so many steps that was found. Ctrl-C ends the search between two rounds."""
         kind = self.models[0].actions
         if min(steps, candidates, rounds) < 1:
             raise ValueError("a plan needs at least one step, one candidate and one round")
         rule = _Rule(steps, kind.width, candidates, max(1, round(candidates * keep)), kind.discrete)
-        state = array("d", bytes(8 * sizing("plans_cells")(byref(rule))))
-        finished(quick("plans_begin")(*lend(state), byref(rule)))
         features = next(width for model in self.models if (width := getattr(model, "observation_width", None)) is not None)
         judge = _Judge(self, rule, features)
-        search, given = quick("worlds_plan"), (*judge.models, *lend(self.belief._trust), *lend(state), *lend(self._random))
         choices, vectors = array("I", bytes(4 * steps * kind.discrete)), array("d", bytes(8 * steps * kind.width * (not kind.discrete)))
         score, means = array("d", [0.0]), array("f", bytes(4 * len(self.models) * steps * features))
-        nothing, found = lend(array("d")) * 4, (*lend(choices), *lend(vectors), *lend(score), *lend(means))
-
-        def taken(done: int, turns: int) -> int:
-            judge.answered(search(*given, whole(turns), *judge.asked, *(found if done + turns == rounds else nothing)))
-            return turns
-
-        in_pieces(rounds, taken, _FIRST_ROUNDS)
+        judge.answered(quick("planner_plan")(self._planner.number, *judge.models, byref(rule), whole(rounds), whole(features),
+                                             *judge.asked, *lend(choices), *lend(vectors), *lend(score), *lend(means)))
         actions = _listed(choices, vectors, kind.width)
         # The library leaves out what a model of the caller's own expects.
         expected = [list(map(tuple, own if _own(model) else chain.from_iterable(model.imagine([actions]).observations.tolist())))
@@ -233,8 +218,8 @@ class BeliefPlanner:
             rule = _Rule(size // count, own.actions.width, count, 1, own.actions.discrete)
             done = {"choices": taken["choices"], "vectors": array("d", taken["vectors"])}
         judge = _Judge(self, rule, features, plans, told)
-        judge.answered(quick("worlds_score")(*judge.models, *lend(self.belief._trust), byref(rule), *lend(done["choices"]),
-                                             *lend(done["vectors"]), *judge.asked, *lend(totals)))
+        judge.answered(quick("planner_score")(self._planner.number, *judge.models, byref(rule), *lend(done["choices"]),
+                                              *lend(done["vectors"]), whole(features), *judge.asked, *lend(totals)))
 
 
 def _listed(choices: Sequence[int], vectors: Sequence[float], width: int) -> Any:  # noqa: ANN401 - indices or vectors
@@ -256,15 +241,16 @@ class _Judge:
         worlds = [_world(model) if _own(model) else _World() for model in planner.models]
         self._worlds = (_World * len(worlds))(*worlds)
         self.models = byref(self._worlds), whole(len(worlds))
-        self._worth = _Worth(planner.gamma, planner.caution, planner.curiosity, features)
+        self._listener = Listener()
         judged = planner._score is not None or not all(map(_own, planner.models))
         self._callbacks = _Callbacks(None, *(kind(self._careful(work)) for (_, kind), work in zip(
             _Callbacks._fields_[1:3], (self._foresee, self._value))), planner._score is not None) if judged else None  # type: ignore[misc]
-        self.asked = byref(self._worth), None if self._callbacks is None else byref(self._callbacks)
+        self.asked = None if self._callbacks is None else byref(self._callbacks), self._listener.lent()
 
     def answered(self, status: int) -> None:
         if self._error is not None:
             raise self._error
+        self._listener.raise_failure()
         if status in (_NOT_A_NUMBER, _UNFIT):
             raise ValueError("a plan's score is not a number" if status == _NOT_A_NUMBER
                              else "models must agree on forecast dimensions")

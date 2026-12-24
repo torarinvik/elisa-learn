@@ -56,8 +56,9 @@ module PlannerTests:
 
         def planned(planner: mutable WorldPlanner&, worlds: view[FollowedWorld]) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate]:
             models = try WorldPlanners::standing(worlds)
-            can PlanJudgement with Unjudged:
-                try WorldPlanners::plan(planner, &models, Search, 3)
+            can Cancellation with Uncancelled:
+                can PlanJudgement with Unjudged:
+                    try WorldPlanners::plan(planner, &models, Search, 3)
 
         def same(left: BestPlan&, right: BestPlan&) -> bool can[Abort.Panic]:
             left.score == right.score and not (any place, choice in left.choices.enumerate() where choice != right.choices[place]) and not (any place, mean in left.means.enumerate() where mean != right.means[place])
@@ -79,8 +80,29 @@ module PlannerTests:
                 false
 
         def contrary(planner: mutable WorldPlanner&, models: darray[PlanningModel]&) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate]:
-            can PlanJudgement with Contrary:
-                try WorldPlanners::plan(planner, models, Search, 4, 1)
+            can Cancellation with Uncancelled:
+                can PlanJudgement with Contrary:
+                    try WorldPlanners::plan(planner, models, Search, 4, 1)
+
+        # Whoever listens is asked before each model of each round.
+        handler static AfterAsking(times: mutable view[usize]) for Cancellation:
+            def requested() -> bool:
+                times[0] <- times[0] - 1 if times[0] > 0 else 0
+                times[0] == 0
+
+        def patient(planner: mutable WorldPlanner&, models: darray[PlanningModel]&, asked: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            times: mutable usize[1] = [asked]
+            can Cancellation with AfterAsking(times[:]):
+                can PlanJudgement with Contrary:
+                    catch WorldPlanners::plan(planner, models, Search, 4, 1):
+                        _: true
+                        error reason: reason != WorldError.GivenUp
+
+        # A search of four rounds with one model asks four times.
+        def gives_up() -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            planner: mutable WorldPlanner = try WorldPlanners::begin(1, PlannerRule{discount: 0.5}, 3)
+            models: darray[PlanningModel] = [PlanningModel.Told]
+            patient(&planner, &models, 5) and not patient(&planner, &models, 4) and not patient(&planner, &models, 1)
 
         def asks_the_caller() -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
             best =
@@ -131,6 +153,7 @@ module PlannerTests:
     public:
         def run() -> void error[Failure, NetworkError, WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try require(try asks_the_caller(), 5)
+            try require(try gives_up(), 6)
             right: mutable OwnedNetwork = try network_made(7)
             wrong: mutable OwnedNetwork = try network_made(8)
             right_memory: mutable darray[f64] = [0.0 for _ in 0..<WorldModels::memory(right.counts[:], Shape)]

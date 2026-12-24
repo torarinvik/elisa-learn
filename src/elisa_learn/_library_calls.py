@@ -104,13 +104,13 @@ def lend_indices(values: Iterable[SupportsIndex]) -> tuple[Any, Any]:
         raise ValueError("an index is out of range") from error
 
 
-def in_pieces(turns: int, taken: Callable[[int, int], int], first: int = _FIRST_PIECE) -> int:
+def in_pieces(turns: int, taken: Callable[[int, int], int]) -> int:
     """Take many turns in native calls so brief that Python can act on Ctrl-C between them, and return how many it took.
 
     `taken` gets how many turns there were before and how many to take, and answers how many it did take: fewer where
-    the environment ended the call. The first call takes `first`, few where one turn may be long.
+    the environment ended the call.
     """
-    done, piece = 0, first
+    done, piece = 0, _FIRST_PIECE
     while done < turns:
         started, asked = perf_counter(), min(piece, turns - done)
         made = taken(done, asked)

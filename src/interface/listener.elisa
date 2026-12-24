@@ -1,0 +1,16 @@
+"""Cancellation by a function of the caller's, for one who learns only when asked that a long call is no longer wanted."""
+include "std:elisacore_runtime_prelude.elisa"
+include "../control/cancellation.elisa"
+
+# Asked between pieces of work, in the thread that called.
+struct ElisaLearnListener layout(c):
+    # Handed to `cancelled` as it is.
+    context: mutable void&?
+    # Answers 0 to go on, or anything else to give the call up.
+    cancelled: fn(mutable void&?) -> i32
+
+# Goes on where nobody listens.
+handler static Listening(listener: ElisaLearnListener&?) for Cancellation:
+    def requested() -> bool:
+        asked: ElisaLearnListener& = get listener else return false
+        asked.cancelled(asked.context) != 0

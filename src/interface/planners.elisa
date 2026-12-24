@@ -10,16 +10,26 @@ and the ELISA_LEARN_PLANS_RANDOM = 627 of a search. `rule` writes how the planne
 plans, and `change` has it go by another rule.
 
 `lend` says where the trust and the random numbers are, an address and a length for each.
-They stay there until `close`, and are what `elisa_learn_worlds_plan` and
-`elisa_learn_worlds_score` take. `pass_step` tells that a step went by, after which another
+They stay there until `close`. `pass_step` tells that a step went by, after which another
 model may be the right one. `weigh` takes the logarithm of how likely each model held what
 came, trusts each by it, and writes that of them all together.
+
+`plan` finds a plan with the models where they stand, one for each that the planner trusts,
+in so many rounds of the search that `search` describes. It writes the plan's choices or
+vectors and its score, and to `means` what each model expects to see, as
+`elisa_learn_worlds_plan` does. `score` rates plans that it is given, which `plans`
+describes. `features` is how many numbers an observation has, and may be 0 unless every
+model is the caller's own. `judge` is asked as there. A `listener` is asked before every
+model of every round and, by an answer other than 0, gives the call up, which is status 5.
+The random numbers have then been drawn on, and nothing is written. Both may be missing.
 
 `save` keeps the planner in a file, and `load` opens the one a file holds. The models have
 files of their own. Status 2 says that no trust can follow from the evidence, and 40 that a
 setting is outside its range. Neither changes anything.
 """
 include "./owned_learners.elisa"
+include "./listener.elisa"
+include "./world_plans.elisa"
 include "../prediction/planner_checkpoint.elisa"
 
 # How a planner weighs plans, as `ElisaLearnPlanWorth` has it, and the chance that another model is the right one from the next step on.
@@ -51,6 +61,18 @@ module PlannerInterface:
 
         def rule_of(rule: ElisaLearnPlannerRule&) -> PlannerRule:
             PlannerRule{discount: rule.gamma, caution: rule.caution, curiosity: rule.curiosity, switching: rule.switching, valued: rule.valued != 0}
+
+        def planned(planner: mutable WorldPlanner&, worlds: view[ElisaLearnWorld], search: PlanRule, rounds: usize, features: usize, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            models = try WorldInterface::standing_all(worlds)
+            can Cancellation with Listening(listener):
+                can PlanJudgement with WorldInterface::Asking(judge):
+                    return try WorldPlanners::plan(planner, &models, search, rounds, features)
+
+        def scored(planner: WorldPlanner&, worlds: view[ElisaLearnWorld], plans: PlanRule, round: PlanRound, features: usize, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?) -> darray[f64] error[WorldError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            models = try WorldInterface::standing_all(worlds)
+            can Cancellation with Listening(listener):
+                can PlanJudgement with WorldInterface::Asking(judge):
+                    return try WorldPlanners::scores(planner, &models, plans, round, features)
 
         def address(values: view[f64]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
             (&values[0]).uintptr().u64()
@@ -109,6 +131,28 @@ module PlannerInterface:
                 error reason:
                     refused(reason)
 
+        def plan(planner: u64, worlds: view[ElisaLearnWorld], search: ElisaLearnPlanRule&, rounds: u64, features: u64, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?, choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64], means: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if planner == 0 or features > 0xffffffff or score.len != 1 or not PlanInterface::sized(search)
+            catch planned(planner_at(planner), worlds, PlanInterface::rule_of(search), rounds.usize(), features.usize(), judge, listener):
+                best:
+                    return Shape if choices.len != best.choices.count or vectors.len != best.vectors.count or means.len != best.means.count
+                    choices[:] <- best.choices[:]
+                    vectors[:] <- best.vectors[:]
+                    means[:] <- best.means[:]
+                    score[0] <- best.score
+                    Success
+                error reason:
+                    refused(reason)
+
+        def score(planner: u64, worlds: view[ElisaLearnWorld], plans: ElisaLearnPlanRule&, choices: mutable view[u32], vectors: mutable view[f64], features: u64, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?, scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if planner == 0 or features > 0xffffffff or scores.len.u64() != plans.candidates or not PlanInterface::sized(plans)
+            catch scored(planner_at(planner), worlds, PlanInterface::rule_of(plans), PlanRound{choices: choices, vectors: vectors}, features.usize(), judge, listener):
+                totals:
+                    scores[:] <- totals[:]
+                    Success
+                error reason:
+                    refused(reason)
+
         def save(planner: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if planner == 0
             catch PlannerCheckpoints::save(planner_at(planner), path):
@@ -131,6 +175,8 @@ export fn elisa_learn_planner_change(planner: u64, rule: ElisaLearnPlannerRule&)
 export fn elisa_learn_planner_lend(planner: u64, found_at: mutable view[u64]) -> i32 = PlannerInterface::lend
 export fn elisa_learn_planner_pass_step(planner: u64) -> i32 = PlannerInterface::pass_step
 export fn elisa_learn_planner_weigh(planner: u64, evidence: view[f64], together: mutable view[f64]) -> i32 = PlannerInterface::weigh
+export fn elisa_learn_planner_plan(planner: u64, worlds: view[ElisaLearnWorld], search: ElisaLearnPlanRule&, rounds: u64, features: u64, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?, choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64], means: mutable view[f32]) -> i32 = PlannerInterface::plan
+export fn elisa_learn_planner_score(planner: u64, worlds: view[ElisaLearnWorld], plans: ElisaLearnPlanRule&, choices: mutable view[u32], vectors: mutable view[f64], features: u64, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?, scores: mutable view[f64]) -> i32 = PlannerInterface::score
 export fn elisa_learn_planner_save(planner: u64, path: cstr) -> i32 = PlannerInterface::save
 export fn elisa_learn_planner_load(path: cstr, handle: mutable view[u64]) -> i32 = PlannerInterface::load
 export fn elisa_learn_planner_close(planner: u64) -> i32 = PlannerInterface::close

@@ -178,10 +178,11 @@ module WorldInterface:
                 stands:
                     return Shape if stands.count == 0
                     models: darray[PlanningModel] = [PlanningModel.Standing(stand: stand) for stand in stands]
-                    can PlanJudgement with Unjudged():
-                        catch WorldPlanning::plan(&models, trust, state, random, rounds.usize(), PlanAim{scoring: Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: curiosity, width: stands[0].shape.features}, valued: false}):
-                            _: Success
-                            error reason: refused(reason)
+                    can Cancellation with Uncancelled():
+                        can PlanJudgement with Unjudged():
+                            catch WorldPlanning::plan(&models, trust, state, random, rounds.usize(), PlanAim{scoring: Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: curiosity, width: stands[0].shape.features}, valued: false}):
+                                _: Success
+                                error reason: refused(reason)
                 error reason:
                     refused(reason)
 
