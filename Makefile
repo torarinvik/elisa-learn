@@ -83,6 +83,8 @@ test-native-estimation:
 	./build/test_sample_sets
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fit_history tests/networks/fit_history.elisa
 	./build/test_fit_history
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_successor_predictor tests/prediction/successor_predictor.elisa
+	./build/test_successor_predictor
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -360,7 +362,7 @@ OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/ob
 	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
@@ -487,6 +489,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/expert_consumer \
 	build/turn_consumer \
 	build/prediction_consumer \
+	build/successor_predictor_consumer \
 	build/device_replay_consumer \
 	build/correction_consumer \
 	build/search_consumer \
@@ -531,6 +534,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/expert_consumer
 	./build/turn_consumer
 	./build/prediction_consumer build/library_test/prediction
+	./build/successor_predictor_consumer build/library_test/successor_predictor
 	./build/device_replay_consumer $(BUILT_GPU)
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer

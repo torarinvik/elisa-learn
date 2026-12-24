@@ -419,6 +419,13 @@ finds the numbers of what followed. `elisa_learn_successor_chances` then turns a
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
 
+`elisa_learn_successor_predictor_*` hold such a predictor in the library: its network, time
+constants, optimizer and descriptors are one model that is taught, asked and saved as one, as
+[`successor_predictor_consumer.c`](../tests/interface/successor_predictor_consumer.c) does. In Elisa
+it is `SuccessorPredictors` of `src/prediction/successor_predictor.elisa`, and `SuccessorCheckpoints`
+saves the events that actions can lead to as well
+([`successor_predictor.elisa`](../tests/prediction/successor_predictor.elisa)).
+
 `elisa_learn_device_replay_keep` leaves a whole history on a GPU, and
 `elisa_learn_device_replay_train` teaches a network's copy there from batches of it that
 are picked by number. [`device_replays.elisa`](../src/interface/device_replays.elisa) is

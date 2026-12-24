@@ -1,0 +1,195 @@
+"""
+A model of what each action leads to, as a value that owns its memory: the network of
+`successor_learner.elisa` with its time constants, the way its weights follow their
+gradient, and what tells the actions apart. It is made, taught, asked and kept as one.
+"""
+include "../networks/owned_network.elisa"
+include "./successor_learner.elisa"
+include "./successor_forecast.elisa"
+
+struct SuccessorTiming:
+    dt: f64
+    # The time constants of the hidden layers.
+    membrane: f64
+    prospective: f64
+
+# A model to be made.
+struct SuccessorDesign:
+    # How many histories it follows at a time, and how many numbers it observes of each at every step.
+    batch: u64
+    inputs: u64
+    # The widths of the hidden layers, of which there is at least one.
+    hidden: view[u64]
+    actions: usize
+    # How many numbers say what an action led to.
+    features: usize
+    # A row of numbers for each action that tells it from the others, or empty where each is learned on its own.
+    descriptors: view[f32]
+    timing: SuccessorTiming
+    descent: Descent
+    # What the weights are drawn from.
+    seed: u64
+
+# Its memory goes with it, so it can be moved but not copied.
+struct SuccessorPredictor:
+    memory: owned region
+    network: mutable OwnedNetwork
+    timing: SuccessorTiming
+    descent: Descent
+    actions: usize
+    features: usize
+    # A row of coefficients for each action, a 1 and then its descriptor, or empty without descriptors.
+    catalog: darray[f32] @memory
+
+# What followed the actions that were taken.
+enum Followed:
+    # A row of features for each action, also where none was taken.
+    Features(rows: view[f32])
+    # The number of the event that came true, counted from 1, or 0 where no action was taken. Those that action A can lead to
+    # are in `allowed` from offsets[A] up to offsets[A + 1], as an `OutcomeSchema` has them.
+    Events(codes: view[u32], offsets: view[u64], allowed: view[u32])
+
+# Histories to learn from, with a row for each history at every step.
+struct SuccessorLessons:
+    observations: view[f32]
+    # The actions taken, counted from 1, and 0 where nothing is known.
+    actions: view[u32]
+    followed: Followed
+    # How far to trust each feature's errors, or empty to trust all alike.
+    precision: view[f32]
+
+module SuccessorPredictors:
+    private:
+        def finite(value: f32) -> bool:
+            value - value == 0.0
+
+        def refused(reason: NetworkError) -> SuccessorLearningError:
+            match reason:
+                NetworkError.Shape: SuccessorLearningError.Shape
+                NetworkError.Setting: SuccessorLearningError.Setting
+
+        def unread(reason: SuccessorError) -> SuccessorLearningError:
+            match reason:
+                SuccessorError.Shape: SuccessorLearningError.Shape
+                SuccessorError.Action: SuccessorLearningError.Action
+                SuccessorError.Nonfinite: SuccessorLearningError.Nonfinite
+
+        # The coefficients of each action, from so many descriptors.
+        def coefficients(descriptors: view[f32], actions: usize) -> darray[f32] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Shape if actions == 0 or descriptors.len % actions != 0
+            raise SuccessorLearningError.Nonfinite if any value in descriptors where not finite(value)
+            width = descriptors.len / actions
+            [1.0 if place % (width + 1) == 0 else descriptors[place - place / (width + 1) - 1] for place in 0..<(actions * (width + 1) if width > 0 else 0)]
+
+        def valid(timing: SuccessorTiming) -> bool:
+            all time in [timing.dt, timing.membrane, timing.prospective] where time > 0.0 and time < 1.0 / 0.0
+
+        # How many groups of features the last layer has.
+        def groups(catalog: view[f32], actions: usize) -> usize:
+            requires actions > 0
+            catalog.len / actions if catalog.len > 0 else actions
+
+        def rule(model: SuccessorPredictor&, eta: f64) -> NetworkRule:
+            plain = DenseNetworks::rule_for_rows(eta, model.descent)
+            NetworkRule{..plain, dt: model.timing.dt, tau_m: model.timing.membrane, tau_r: model.timing.prospective}
+
+        # ANYWHERE is empty: features are not events that only some actions can lead to.
+        def targets(model: SuccessorPredictor&, lessons: SuccessorLessons, anywhere: view[u64]) -> DenseLayer::IndexedTargets can[Abort.Panic]:
+            nothing = lessons.actions[0:0]
+            match lessons.followed:
+                Followed.Features(rows): DenseLayer::IndexedTargets{actions: lessons.actions, events: nothing, features: rows, catalog: model.catalog[:], precision: lessons.precision, event_offsets: anywhere, allowed_events: nothing}
+                Followed.Events(codes, offsets, allowed): DenseLayer::IndexedTargets{actions: lessons.actions, events: codes, features: lessons.precision[0:0], catalog: model.catalog[:], precision: lessons.precision, event_offsets: offsets, allowed_events: allowed}
+
+    public:
+        def made(design: SuccessorDesign) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Setting if not valid(design.timing)
+            raise SuccessorLearningError.Shape if design.features == 0
+            catalog = try coefficients(design.descriptors, design.actions)
+            counts: mutable darray[u64] = [0 for _ in 0..<NetworkLayout::count(design.hidden.len + 1)]
+            _ = |counts|
+                widths: darray[u64] = [design.inputs if place == 0 else design.hidden[place - 1] for place in 0..=design.hidden.len]
+                try SuccessorLearning::describe(counts[:], design.batch, widths[:], (groups(catalog[:], design.actions) * design.features).u64(), DenseNetworks::moments(design.descent))
+            catch DenseNetworks::cells(counts[:]):
+                size:
+                    network: mutable OwnedNetwork = DenseNetworks::holding(counts[:], size)
+                    try SuccessorLearning::begin(DenseNetworks::views(&network), design.timing.dt, design.seed)
+                    return try over(move network, design.timing, design.descent, design.features, design.actions, catalog[:])
+                error reason:
+                    raise refused(reason)
+
+        # The model whose network this is, and whose actions have these coefficients.
+        def over(network: OwnedNetwork, timing: SuccessorTiming, descent: Descent, features: usize, actions: usize, catalog: view[f32]) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Setting if not valid(timing)
+            raise SuccessorLearningError.Shape if features == 0 or actions == 0 or catalog.len % actions != 0 or network.counts.count < NetworkLayout::count(2)
+            raise SuccessorLearningError.Shape if NetworkLayout::width(network.counts[:], NetworkLayout::layers(network.counts[:])) != (groups(catalog, actions) * features).u64()
+            raise SuccessorLearningError.Nonfinite if any value in catalog where not finite(value)
+            region memory(4096)
+            own: darray[f32] @memory = catalog.clone()
+            SuccessorPredictor{memory: move memory, network: move network, timing: timing, descent: descent, actions: actions, features: features, catalog: move own}
+
+        # The network, on which every operation on networks works too.
+        def network(model: mutable SuccessorPredictor&) -> DenseNetwork can[Abort.Panic]:
+            DenseNetworks::views(&model.network)
+
+        # Let the next observations begin new histories.
+        def rest(model: mutable SuccessorPredictor&) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::rest(network(model)):
+                _: pass
+                error reason: raise refused(reason)
+
+        # Show it steps of observations, one after another, without learning.
+        def observe(model: mutable SuccessorPredictor&, observations: view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try SuccessorLearning::observe(network(model), rule(model, 0.0), observations)
+
+        """
+        The features that each of ACTIONS, counted from 0, would lead to after what the
+        history in ROW has shown last. A model without descriptors knows only the actions
+        that it was made for.
+        """
+        def expected(model: mutable SuccessorPredictor&, row: usize, actions: view[u64]) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catalog: darray[f64] = [coefficient.f64() for coefficient in model.catalog]
+            try composed(model, row, catalog[:], actions)
+
+        # The same for actions that DESCRIPTORS describe, which the model may never have seen.
+        def expected_of(model: mutable SuccessorPredictor&, row: usize, descriptors: view[f32]) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            every: darray[u64] = [action.u64() for action in 0..<(try described(model, descriptors))]
+            catalog: darray[f64] = [coefficient.f64() for coefficient in (try coefficients(descriptors, every.count))]
+            try composed(model, row, catalog[:], every[:])
+
+        """
+        Learn from what followed, one step of the weights for each block of PLAN, whose
+        features and actions are the model's own. Answers the mean squared error of the
+        features before each step. A refused call changes nothing.
+        """
+        def learn(model: mutable SuccessorPredictor&, eta: f64, plan: SuccessorPlan, lessons: SuccessorLessons) -> f64 error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            nowhere: u64[1] = [0]
+            try SuccessorLearning::learn(network(model), rule(model, eta), SuccessorPlan{..plan, features: model.features, actions: model.actions}, lessons.observations, targets(model, lessons, nowhere[0:0]))
+
+    private:
+        # How many actions these numbers describe.
+        def described(model: SuccessorPredictor&, descriptors: view[f32]) -> usize error[SuccessorLearningError] can[Abort.Panic]:
+            width = model.catalog.count / model.actions
+            raise SuccessorLearningError.Shape if width < 2 or descriptors.len == 0 or descriptors.len % (width - 1) != 0
+            descriptors.len / (width - 1)
+
+        def composed(model: mutable SuccessorPredictor&, row: usize, catalog: view[f64], actions: view[u64]) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Shape if row.u64() >= model.network.counts[0]
+            effects: mutable darray[f64] = [0.0 for _ in 0..<actions.len * model.features]
+            rates = try answered(model, row)
+            if catalog.len == 0:
+                raise SuccessorLearningError.Action if any action in actions where action >= model.actions.u64()
+                effects[:] <- [rates[actions[place / model.features].usize() * model.features + place % model.features] for place in 0..<effects.count]
+            else:
+                catch SuccessorForecasts::compose(rates[:], catalog, model.features, actions, effects[:]):
+                    _: pass
+                    error reason: raise unread(reason)
+            effects
+
+        # What the last layer answers to one history.
+        def answered(model: mutable SuccessorPredictor&, row: usize) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::place(model.network.counts[:], NetworkLayout::layers(model.network.counts[:]) - 1, NetworkPart::Rates):
+                place:
+                    width = place.count / model.network.counts[0].usize()
+                    [rate.f64() for rate in model.network.cells[place.first + row * width:place.first + (row + 1) * width]]
+                error reason:
+                    raise refused(reason)

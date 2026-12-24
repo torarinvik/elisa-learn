@@ -76,14 +76,6 @@ module SuccessorInterface:
         const Action: i32 = 24
         const Empty: i32 = 25
 
-        def refused(reason: SuccessorLearningError) -> i32:
-            match reason:
-                SuccessorLearningError.Shape: Shape
-                SuccessorLearningError.Setting: Setting
-                SuccessorLearningError.Nonfinite: Nonfinite
-                SuccessorLearningError.Action: Action
-                SuccessorLearningError.Empty: Empty
-
         def unread(reason: SuccessorError) -> i32:
             match reason:
                 SuccessorError.Shape: Shape
@@ -94,6 +86,17 @@ module SuccessorInterface:
             NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: 0.0, momentum: rule.momentum, nesterov: false, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
 
     public:
+        def refused(reason: SuccessorLearningError) -> i32:
+            match reason:
+                SuccessorLearningError.Shape: Shape
+                SuccessorLearningError.Setting: Setting
+                SuccessorLearningError.Nonfinite: Nonfinite
+                SuccessorLearningError.Action: Action
+                SuccessorLearningError.Empty: Empty
+
+        def plan_of(plan: ElisaLearnSuccessorPlan&) -> SuccessorPlan:
+            SuccessorPlan{features: plan.features.usize(), actions: plan.actions.usize(), block: plan.block.usize(), checkpoint: plan.checkpoint.usize(), start: plan.start != 0, reset: plan.reset != 0, forward: plan.forward != 0, passes: plan.passes.usize()}
+
         def describe(counts: mutable view[u64], batch: u64, widths: view[u64], outputs: u64, moments: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch SuccessorLearning::describe(counts, batch, widths, outputs, moments):
                 _: Success
@@ -111,8 +114,7 @@ module SuccessorInterface:
 
         def learn(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if loss.len != 1
-            divided = SuccessorPlan{features: plan.features.usize(), actions: plan.actions.usize(), block: plan.block.usize(), checkpoint: plan.checkpoint.usize(), start: plan.start != 0, reset: plan.reset != 0, forward: plan.forward != 0, passes: plan.passes.usize()}
-            catch SuccessorLearning::learn(DenseNetwork{counts: counts, cells: cells}, ruled(rule), divided, observations, DenseLayer::IndexedTargets{actions: actions, events: events, features: features, catalog: catalog, precision: precision, event_offsets: offsets, allowed_events: allowed}):
+            catch SuccessorLearning::learn(DenseNetwork{counts: counts, cells: cells}, ruled(rule), plan_of(plan), observations, DenseLayer::IndexedTargets{actions: actions, events: events, features: features, catalog: catalog, precision: precision, event_offsets: offsets, allowed_events: allowed}):
                 result:
                     loss[0] <- result
                     Success
