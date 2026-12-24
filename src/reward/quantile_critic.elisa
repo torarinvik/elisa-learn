@@ -143,11 +143,12 @@ module QuantileCritics:
         # What each action is worth in each row by the outcomes that count.
         def value(network: TaughtNetwork, aims: QuantileAims, observations: view[f32], values: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
             return false if not fits(network, aims) or values.len == 0 or values.len != rows(network, observations) * aims.actions
-            found =
-                rates: mutable darray[f32] = room(network, observations)
-                worth(network, aims, observations, rates[:])
-            return false if found.count != values.len
-            values[0:found.len] <- found
+            _ = |values|
+                found =
+                    rates: mutable darray[f32] = room(network, observations)
+                    worth(network, aims, observations, rates[:])
+                return false if found.count != values.len
+                values[0:found.len] <- found
             true
 
         # The best action for each row, or any at all with the probability EXPLORE.

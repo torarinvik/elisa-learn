@@ -109,8 +109,7 @@ module RolloutLearners:
         def closed_up(network: TaughtNetwork, rates: mutable view[f32], room: usize, frames: usize) -> void can[Abort.Panic]:
             return if room == frames
             for layer in network.layers |below: usize = 0, rates|:
-                moving = frames * layer.rates.len
-                rates[frames * below:frames * below + moving] <- rates[room * below:room * below + moving]
+                rates[frames * below:frames * (below + layer.rates.len)] <- rates[room * below:room * below + frames * layer.rates.len]
                 below <- below + layer.rates.len
 
         # Run the whole rollout again.
