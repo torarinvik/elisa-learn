@@ -148,6 +148,24 @@ refresh it. The search itself is native, and
 [programs without Python](library.md#predictions-from-c) can run it with
 hypotheses of their own.
 
+In Elisa, `OutcomePlans::plan` of
+[`contingent_planner.elisa`](../src/prediction/contingent_planner.elisa) plans over
+`SuccessorPredictor` values, and over corrected ones. A handler of `OutcomeJudgement` says what
+is possible, how an action may turn out and what each network sees then:
+
+```elisa
+catalog: mutable darray[f64] = SuccessorPredictors::catalog(&first)
+models: SuccessorModel[2] = [OutcomePlans::hypothesis(&first, catalog[:]), OutcomePlans::hypothesis(&second, catalog[:])]
+can OutcomeJudgement with Inspecting():
+    plan = try OutcomePlans::plan(models[:], rule, visible[:], prior[:])
+    if OutcomePlans::after(&plan, plan.end.decision.usize(), seen[:], false) is branch:
+        go_on(plan.tree.branches[branch].decision)
+```
+
+There every observation has as many numbers as the first, also a terminal one, where Python takes
+tuples of any length. [`contingent_planner.elisa`](../tests/prediction/contingent_planner.elisa) is a
+complete program.
+
 When the likelihoods should come from logged transitions, train an
 [outcome successor](outcome_successors.md) and pass its distribution to
 the contingent planner.

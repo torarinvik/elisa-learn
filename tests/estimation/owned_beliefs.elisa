@@ -1,0 +1,224 @@
+"""
+Beliefs that own their memory: a track that outgrows its first room, a belief about
+situations, a cloud of guesses and the trust in two estimators. Each is kept in a file midway
+and goes on from it as if it had never stopped. It writes its file into `build`.
+"""
+include "../../src/estimation/filters/owned_beliefs.elisa"
+
+error Failure:
+    Case(number: i32)
+
+# A place that drifts by a random step and is read with noise.
+handler static Wandering(reading: f64) for GuessModel:
+    def moved(guess: mutable view[f64], random: KeptRandom::KeptState) -> void:
+        guess[0] <- guess[0] + guess[1]
+        guess[1] <- guess[1] + 0.05 * KeptRandom::normal(random)
+
+    def expected(guess: view[f64]) -> f64:
+        -2.0 * (reading - guess[0]) * (reading - guess[0])
+
+handler static Nowhere() for GuessModel:
+    def moved(guess: mutable view[f64], random: KeptRandom::KeptState) -> void:
+        guess[0] <- 0.0 / 0.0
+
+    def expected(guess: view[f64]) -> f64:
+        -1.0 / 0.0
+
+# Two estimators that never move, sure that the state is their own number.
+handler static Fixed(own: view[f64], reading: f64) for Candidates:
+    def moved(place: usize) -> void:
+        pass
+
+    def expected(place: usize) -> f64:
+        -0.5 * (reading - own[place]) * (reading - own[place])
+
+handler static Believing(own: view[f64]) for CandidateBeliefs:
+    def believed(place: usize, mean: mutable view[f64], variance: mutable view[f64]) -> void:
+        mean[0] <- own[place]
+        variance[0] <- 1.0
+
+module OwnedBeliefTests:
+    private:
+        const Path: cstr = "build/owned_belief"
+        const Steps: usize = 40
+        const Start: f64[2] = [0.0, 0.0]
+        const Spread: f64[4] = [4.0, 0.0, 0.0, 4.0]
+        const Transition: f64[4] = [1.0, 1.0, 0.0, 1.0]
+        const Noise: f64[4] = [0.01, 0.0, 0.0, 0.04]
+        const Seen: f64[2] = [1.0, 0.0]
+        const Doubt: f64[1] = [0.25]
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def same(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
+            left.len == right.len and all place, value in left.enumerate() where value == right[place]
+
+        # Something that speeds up and slows down again.
+        def reading(step: usize) -> f64:
+            (step * 7 % 11).f64() / 4.0 + step.f64() / 8.0
+
+        def motion() -> TrackMove:
+            TrackMove{transition: Transition[:], noise: Noise[:], elapsed: 1.0}
+
+        def begun() -> Owned[StateTrack] error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            mean: mutable f64[2] = [0.0, 0.0]
+            covariance: mutable f64[4] = [4.0, 0.0, 0.0, 4.0]
+            try OwnedBeliefs::track(Kalman::Gaussian{mean: mean[:], covariance: covariance[:]})
+
+        def tracked(track: mutable Owned[StateTrack]&, first: usize, steps: usize) -> f64 error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            for step in first..<first + steps |track, score: f64 = 0.0| -> score:
+                try OwnedBeliefs::predict(track, motion(), Start[0:0], Start[0:0])
+                now: f64[1] = [reading(step)]
+                score <- score + try StateTracks::correct(OwnedValues::lent[StateTrack](track), Seen[:], Doubt[:], now[:], Start[0:0])
+
+        def smoothed(track: mutable Owned[StateTrack]&) -> darray[f64] error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            means: mutable darray[f64] = [0.0 for _ in 0..<2 * (Steps + 1)]
+            covariances: mutable darray[f64] = [0.0 for _ in 0..<4 * (Steps + 1)]
+            try StateTracks::smooth(OwnedValues::lent[StateTrack](track), means[:], covariances[:])
+            [(means[place] if place < means.count else covariances[place - means.count]) for place in 0..<means.count + covariances.count]
+
+        def near(one: f64, other: f64) -> bool:
+            one - other < 0.000001 and other - one < 0.000001
+
+        # What one track that is kept midway scores in all, and what it says looking back.
+        def resumed() -> (score: f64, rows: darray[f64]) error[Failure, TrackError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            before, after, rows =
+                first: mutable Owned[StateTrack] = try begun()
+                early = try tracked(&first, 0, 25)
+                try OwnedValues::save[StateTrack](&first, Path)
+                late = try tracked(&first, 25, Steps - 25)
+                (early, late, try smoothed(&first))
+            _ =
+                second: mutable Owned[StateTrack] = try OwnedValues::load[StateTrack](Path)
+                try require((try tracked(&second, 25, Steps - 25)) == after, 1)
+                try require(same(rows[:], (try smoothed(&second))[:]), 2)
+            (score: before + after, rows: rows)
+
+        def filtered(track: mutable Owned[StateTrack]&) -> f64 error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            readings: darray[f64] = [reading(step) for step in 0..<Steps]
+            scores: mutable darray[f64] = [0.0 for _ in 0..<Steps]
+            try OwnedBeliefs::filter(track, motion(), Start[0:0], Seen[:], Doubt[:], Start[0:0], readings[:], scores[:])
+            (sum + score for score in scores with sum: f64 = 0.0)
+
+        # The whole sequence in one call says the same.
+        def tracks() -> void error[Failure, TrackError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            stepped = try resumed()
+            again =
+                whole: mutable Owned[StateTrack] = try begun()
+                try require(near(try filtered(&whole), stepped.score), 3)
+                try smoothed(&whole)
+            try require(all place, value in stepped.rows.enumerate() where near(value, again[place]), 4)
+
+        def situated(belief: SituationBelief, first: usize, steps: usize) -> f64 error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            transitions: f64[4] = [0.9, 0.1, 0.2, 0.8]
+            chances: f64[4] = [0.75, 0.25, 0.3, 0.7]
+            outcomes: u64[1] = [2]
+            model = Situations::Model{transitions: transitions[:], chances: chances[:], outcomes: outcomes[:]}
+            for step in first..<first + steps |score: f64 = 0.0| -> score:
+                try Situations::advance(belief, model, 0, 0, 1)
+                score <- score + try Situations::observe(belief, model, step * 3 % 5 % 2)
+
+        def situations() -> void error[Failure, SituationError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            prior: f64[2] = [0.25, 0.75]
+            first: mutable Owned[SituationBelief] = try OwnedBeliefs::situation(prior[:])
+            _ = try situated(OwnedValues::lent[SituationBelief](&first), 0, 7)
+            try OwnedValues::save[SituationBelief](&first, Path)
+            second: mutable Owned[SituationBelief] = try OwnedValues::load[SituationBelief](Path)
+            score = try situated(OwnedValues::lent[SituationBelief](&first), 7, 7)
+            try require((try situated(OwnedValues::lent[SituationBelief](&second), 7, 7)) == score and same(first.doubles[:], second.doubles[:]), 10)
+
+        def wandered(cloud: GuessCloud, first: usize, steps: usize) -> f64 error[GuessError] can[Abort.Panic, Memory.Allocate]:
+            for step in first..<first + steps |score: f64 = 0.0| -> score:
+                can GuessModel with Wandering(step.f64() / 4.0):
+                    try GuessClouds::predict(cloud)
+                    score <- score + try GuessClouds::correct(cloud)
+
+        def lost(cloud: GuessCloud, moves: bool) -> bool can[Abort.Panic, Memory.Allocate]:
+            can GuessModel with Nowhere():
+                if moves:
+                    catch GuessClouds::predict(cloud):
+                        _: return false
+                        error reason: return reason == GuessError.Impossible
+                catch GuessClouds::correct(cloud):
+                    _: return false
+                    error reason: return reason == GuessError.Impossible
+
+        # What goes nowhere, or was allowed by none, leaves the guesses and their weights.
+        def unmoved(cloud: GuessCloud) -> bool can[Abort.Panic, Memory.Allocate]:
+            guesses: darray[f64] = GuessClouds::guesses(cloud).clone()
+            weights: darray[f64] = GuessClouds::weights(cloud).clone()
+            lost(cloud, true) and lost(cloud, false) and same(guesses[:], GuessClouds::guesses(cloud)) and same(weights[:], GuessClouds::weights(cloud))
+
+        def clouds() -> void error[Failure, GuessError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[GuessCloud] =
+                guesses: darray[f64] = [(0.0 if place % 2 == 0 else place.f64() / 1000.0) for place in 0..<1000]
+                try OwnedBeliefs::cloud(guesses[:], 500, 0.625, 9)
+            _ = try wandered(OwnedValues::lent[GuessCloud](&first), 0, 15)
+            try OwnedValues::save[GuessCloud](&first, Path)
+            _ = |first|
+                second: mutable Owned[GuessCloud] = try OwnedValues::load[GuessCloud](Path)
+                score = try wandered(OwnedValues::lent[GuessCloud](&first), 15, 15)
+                try require((try wandered(OwnedValues::lent[GuessCloud](&second), 15, 15)) == score and same(first.doubles[:], second.doubles[:]), 20)
+            _ = |first|
+                mean: mutable f64[2] = []
+                variance: mutable f64[2] = []
+                try GuessClouds::belief(OwnedValues::lent[GuessCloud](&first), mean[:], variance[:])
+                try require(mean[0] > 6.75 and mean[0] < 7.75 and mean[1] > 0.0 and mean[1] < 0.5 and variance[0] > 0.0 and variance[0] < 0.5, 21)
+            try require(unmoved(OwnedValues::lent[GuessCloud](&first)), 22)
+
+        def weighed(trust: EstimatorTrust, own: view[f64], reading: f64) -> f64 error[TrustError] can[Abort.Panic, Memory.Allocate]:
+            can Candidates with Fixed(own, reading):
+                try Trust::predict(trust.shares, 0.125)
+                return try Trust::correct(trust.shares)
+
+        def estimators() -> void error[Failure, TrustError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            own: f64[2] = [1.0, 3.0]
+            first: mutable Owned[EstimatorTrust] = try OwnedBeliefs::trust(2)
+            _ = |first|
+                mean: mutable f64[1] = []
+                variance: mutable f64[1] = []
+                can CandidateBeliefs with Believing(own[:]):
+                    try Trust::belief(first.doubles[:], mean[:], variance[:])
+                # Each is sure to within one, and they are two apart.
+                try require(mean[0] == 2.0 and variance[0] == 2.0, 30)
+            _ = try weighed(OwnedValues::lent[EstimatorTrust](&first), own[:], 2.5)
+            try OwnedValues::save[EstimatorTrust](&first, Path)
+            second: mutable Owned[EstimatorTrust] = try OwnedValues::load[EstimatorTrust](Path)
+            score = try weighed(OwnedValues::lent[EstimatorTrust](&first), own[:], 3.0)
+            try require((try weighed(OwnedValues::lent[EstimatorTrust](&second), own[:], 3.0)) == score and same(first.doubles[:], second.doubles[:]) and first.doubles[1] > 0.7, 31)
+
+        # The file is one of trust.
+        def refused() -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            other =
+                catch OwnedValues::load[GuessCloud](Path):
+                    _: false
+                    error reason: reason == CheckpointError.Format
+            ragged =
+                catch OwnedBeliefs::cloud(Spread[0:3], 2, 0.5, 1):
+                    _: false
+                    error reason: reason == GuessError.Shape
+            unfair =
+                catch OwnedBeliefs::situation(Spread[:]):
+                    _: false
+                    error reason: reason == SituationError.Shape
+            try require(other and ragged and unfair, 40)
+
+        def every() -> void error[Failure, TrackError, SituationError, GuessError, TrustError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try tracks()
+            try situations()
+            try clouds()
+            try estimators()
+            try refused()
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                _: 0
+                error reason:
+                    match reason:
+                        Failure.Case(number): number
+                        _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedBeliefTests::run()

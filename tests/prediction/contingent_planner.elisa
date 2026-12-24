@@ -1,0 +1,173 @@
+"""
+Plans over predictors of which one holds: an inspection that pays for itself, what is met only
+once, what a plan leaves alone, forecasts as the predictors themselves make them, and refusals.
+"""
+include "../../src/dense.elisa"
+include "../../src/prediction/contingent_planner.elisa"
+
+error Failure:
+    Case(number: i32)
+
+const Inspect: u64 = 2
+
+# Two worlds, in each of which the action of its number pays. Inspecting shows which one it is four times in five.
+handler static Inspecting(asked: mutable usize&, chance: f64) for OutcomeJudgement:
+    def possible(observation: view[f64], actions: mutable view[u64]) -> i64:
+        actions[0] <- 0
+        actions[1] <- 1
+        actions[2] <- Inspect
+        3 if observation[0] < 0.0 else 2
+
+    def outcomes(hypothesis: usize, action: u64, features: view[f64], found: mutable view[VisibleOutcome], observations: mutable view[f64]) -> i64:
+        asked <- asked + 1
+        if action != Inspect:
+            found[0] <- VisibleOutcome{probability: 1.0, reward: 1.0 if action == hypothesis.u64() else 0.0, terminal: true}
+            return 1
+        found[0] <- VisibleOutcome{probability: 1.0 - chance if hypothesis == 1 else chance, reward: -0.05, terminal: false}
+        found[1] <- VisibleOutcome{probability: chance if hypothesis == 1 else 1.0 - chance, reward: -0.05, terminal: false}
+        observations[1] <- 1.0
+        2
+
+    def look(hypothesis: usize, observation: view[f64], inputs: mutable view[f64]) -> i64:
+        inputs[0] <- observation[0]
+        1
+
+# After an inspection that tells nothing, an action pays what the predictor foresees of it.
+handler static Foreseeing(refusing: bool) for OutcomeJudgement:
+    def possible(observation: view[f64], actions: mutable view[u64]) -> i64:
+        actions[0] <- Inspect if observation[0] < 0.0 else 0
+        1
+
+    def outcomes(hypothesis: usize, action: u64, features: view[f64], found: mutable view[VisibleOutcome], observations: mutable view[f64]) -> i64:
+        found[0] <- VisibleOutcome{probability: 1.0, reward: 0.0 if action == Inspect else features[0], terminal: action != Inspect}
+        observations[0] <- 0.5
+        1
+
+    def look(hypothesis: usize, observation: view[f64], inputs: mutable view[f64]) -> i64:
+        return -1 if refusing
+        inputs[0] <- observation[0] + hypothesis.f64()
+        1
+
+module ContingentPlanTests:
+    private:
+        const Begin: f64[1] = [-1.0]
+        const Evenly: f64[2] = [5.0, 5.0]
+        const Hidden: u64[1] = [4]
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def near(left: f64, right: f64) -> bool:
+            left - right < 0.000001 and right - left < 0.000001
+
+        # A predictor that has seen NOTED.
+        def made(seed: u64, noted: f32) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try SuccessorPredictors::made(SuccessorDesign{batch: 1, inputs: 1, hidden: Hidden[:], actions: 3, features: 2, descriptors: ([0.0.f32()])[0:0], timing: SuccessorTiming{dt: 0.125, membrane: 0.625, prospective: 0.25}, descent: Descent.Plain, seed: seed})
+            shown: f32[1] = [noted]
+            try SuccessorPredictors::observe(&model, shown[:])
+            move model
+
+        def rule(horizon: usize, budget: usize) -> ContingentRule:
+            ContingentRule{actions: 3, outcomes: 2, horizon: horizon, budget: budget, discount: 0.9}
+
+        def inspected(models: view[SuccessorModel], asked: mutable usize&, rule: ContingentRule) -> OutcomePlan error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can OutcomeJudgement with Inspecting(asked, 0.8):
+                return try OutcomePlans::plan(models, rule, Begin[:], Evenly[:])
+
+        # The branch of the plan's first decision for this reading, or 99.
+        def branch_for(plan: OutcomePlan&, reading: f64) -> usize can[Abort.Panic]:
+            return found if OutcomePlans::after(plan, plan.end.decision.usize(), [reading][:], false) is found
+            99
+
+        def inspects(models: view[SuccessorModel]) -> void error[Failure, SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            before: darray[f32] = models[0].network.cells.clone()
+            _ =
+                asked: mutable usize = 0
+                plan = try inspected(models, &asked, rule(2, 32))
+                try foretells(&plan)
+                # Everything was asked once: 6 forecasts at the start, and 2 for each world after each of 2 readings.
+                try require(asked == plan.forecasts and plan.forecasts == 14 and plan.imagined == 4, 5)
+            try require(not any place, cell in models[0].network.cells.enumerate() where cell != before[place], 6)
+
+        # Whether the plan inspects, and then does what the reading speaks for.
+        def foretells(plan: OutcomePlan&) -> void error[Failure] can[Abort.Panic]:
+            _ =
+                root = plan.tree.decisions[plan.end.decision.usize()]
+                try require(plan.end.depth == 2 and root.action == Inspect and near(root.expected, -0.05 + 0.9 * 0.8), 1)
+            for reading in 0..<2:
+                branch = branch_for(plan, reading.f64())
+                try require(branch != 99 and near(plan.tree.branches[branch].probability, 0.5) and near(plan.tree.posteriors[branch * 2 + reading], 0.8), 2)
+                try require(plan.tree.decisions[plan.tree.branches[branch].decision.usize()].action == reading.u64(), 3)
+            try require(branch_for(plan, 2.0) == 99, 4)
+
+        # A predictor that has only seen 0 foresees the same after another 0, and is not asked again.
+        def repeats() -> void error[Failure, SuccessorLearningError, SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            idle: mutable SuccessorPredictor = try made(13, 0.0)
+            other: mutable SuccessorPredictor = try made(14, 1.0)
+            catalogs: mutable darray[f64] = SuccessorPredictors::catalog(&idle)
+            models: SuccessorModel[2] = [OutcomePlans::hypothesis(&idle, catalogs[:]), OutcomePlans::hypothesis(&other, catalogs[:])]
+            asked: mutable usize = 0
+            forecasts = (try inspected(models[:], &asked, rule(2, 32))).forecasts
+            try require(forecasts == 12 and asked == 12, 7)
+
+        def budgets(models: view[SuccessorModel]) -> void error[Failure, SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            asked: mutable usize = 0
+            _ = |asked|
+                short = try inspected(models, &asked, rule(3, 7))
+                try require(short.end.depth == 1 and short.end.evaluations == 6, 10)
+            try require((try inspected(models, &asked, rule(3, 5))).end.decision == OutcomePlans::Nothing, 11)
+
+        # What a branch is worth is what the predictors themselves foresee once they have seen it.
+        def foresees(models: view[SuccessorModel], expected: f64) -> void error[Failure, SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can OutcomeJudgement with Foreseeing(false):
+                plan = try OutcomePlans::plan(models, rule(2, 10), Begin[:], Evenly[:])
+                try require(near(plan.tree.decisions[plan.end.decision.usize()].expected, 0.9 * expected) and expected != 0.0, 20)
+
+        def refused(models: view[SuccessorModel], observation: view[f64], prior: view[f64], chance: f64, wanted: SuccessorSearchError) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            asked: mutable usize = 0
+            can OutcomeJudgement with Inspecting(&asked, chance):
+                catch OutcomePlans::plan(models, rule(2, 32), observation, prior):
+                    _: return false
+                    error reason: return reason == wanted
+
+        def refuses(models: view[SuccessorModel]) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try require(refused(models, Begin[:], Evenly[0:1], 0.8, SuccessorSearchError.Shape), 30)
+            try require(refused(models, Begin[0:0], Evenly[:], 0.8, SuccessorSearchError.Shape), 31)
+            try require(refused(models, [0.0 / 0.0][:], Evenly[:], 0.8, SuccessorSearchError.Nonfinite), 32)
+            try require(refused(models, Begin[:], [0.0, 0.0][:], 0.8, SuccessorSearchError.Setting), 33)
+            try require(refused(models, Begin[:], Evenly[:], 1.5, SuccessorSearchError.Nonfinite), 34)
+            can OutcomeJudgement with Foreseeing(true):
+                catch OutcomePlans::plan(models, rule(2, 10), Begin[:], Evenly[:]):
+                    _: raise Failure.Case(35)
+                    error reason: try require(reason == SuccessorSearchError.GivenUp, 36)
+
+        # The mean of what two predictors foresee of the first action where they see 0.5 and 1.5 next.
+        def replayed() -> f64 error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for place in 0..<2 |total: f64 = 0.0| -> total / 2.0:
+                model: mutable SuccessorPredictor = try made(13 + place.u64(), 1.0 if place == 1 else 0.25)
+                shown: f32[1] = [0.5 + place.f32()]
+                try SuccessorPredictors::observe(&model, shown[:])
+                total <- total + (try SuccessorPredictors::expected(&model, 0, [0.u64()][:]))[0]
+
+        def every() -> void error[Failure, SuccessorLearningError, SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try repeats()
+            first: mutable SuccessorPredictor = try made(13, 0.25)
+            second: mutable SuccessorPredictor = try made(14, 1.0)
+            catalogs: mutable darray[f64] = SuccessorPredictors::catalog(&first)
+            models: SuccessorModel[2] = [OutcomePlans::hypothesis(&first, catalogs[:]), OutcomePlans::hypothesis(&second, catalogs[:])]
+            try inspects(models[:])
+            try budgets(models[:])
+            try foresees(models[:], try replayed())
+            try refuses(models[:])
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch every():
+                _: 0
+                error reason:
+                    match reason:
+                        Failure.Case(number): number
+                        _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    ContingentPlanTests::run()

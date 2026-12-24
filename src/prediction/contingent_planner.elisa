@@ -1,0 +1,314 @@
+"""
+Planning with several successor predictors of which one holds, by what will be seen. An
+action may turn out in several visible ways, and the plan goes on in a way of its own after
+each. `contingent_search.elisa` weighs the hypotheses. This file is what they are to it: one
+predictor for each, which has seen all that was seen so far and only imagines what comes next.
+
+What can be done, how an action may turn out where a predictor foresees some features, and
+what its network sees then are the caller's, who performs `OutcomeJudgement`. The same
+question is asked once, and the predictors stay as they are.
+"""
+include "./contingent_search.elisa"
+include "./successor_predictor.elisa"
+include "./successor_search.elisa"
+
+@intrinsic("elisa.f64_from_bits")
+extern belief_value(bits: u64) -> f64
+
+# One visible way for an action to turn out.
+struct VisibleOutcome:
+    probability: f64
+    reward: f64
+    # Whether nothing comes after it.
+    terminal: bool
+
+# Performed by a search. Each answers less than zero to give the search up. What is seen has as many numbers as at the start.
+effect OutcomeJudgement:
+    # Fill in what can be done where OBSERVATION is seen, and answer how many there are.
+    def possible(observation: view[f64], actions: mutable view[u64]) -> i64
+    # Fill in how ACTION may turn out if HYPOTHESIS holds and foresees FEATURES, with what is seen then in a row for each, and answer how many ways there are.
+    def outcomes(hypothesis: usize, action: u64, features: view[f64], found: mutable view[VisibleOutcome], observations: mutable view[f64]) -> i64
+    # Fill in what the network of HYPOTHESIS gets where OBSERVATION is seen.
+    def look(hypothesis: usize, observation: view[f64], inputs: mutable view[f64]) -> i64
+
+struct OutcomePlan:
+    # Its decisions and branches name what is seen by the row of `observations`.
+    tree: ContingentTree
+    # Where the plan begins, how many steps it looks ahead and how many forecasts it weighed.
+    end: ContingentEnd
+    # How many numbers are seen at a time, and all that the search met.
+    width: usize
+    observations: darray[f64]
+    # How many forecasts and steps the predictors were asked for.
+    forecasts: usize
+    imagined: usize
+
+module OutcomePlans:
+    private:
+        # What the search has met. Everything has one number, however often it is met.
+        struct Imagined:
+            width: usize
+            # How many ways an action may turn out at most.
+            ways: usize
+            # What was seen, by its numbers.
+            seen: mutable KeyTable
+            observations: mutable darray[f64]
+            # Where a hypothesis can be: the hypothesis, what its last layers say and its membranes.
+            states: mutable KeyTable
+            # What the last layers say: the hypothesis, and their rates.
+            activities: mutable KeyTable
+            activity_of: mutable darray[u64]
+            # Where a state gets to by what its network sees.
+            transitions: mutable KeyTable
+            reached: mutable darray[u64]
+            # By activity and action, `ways` places for each.
+            forecasts: mutable KeyTable
+            outcomes: mutable darray[ForeseenOutcome]
+            counts: mutable darray[i64]
+            # Why the search was given up, where the caller did not ask for it.
+            failure: mutable SuccessorSearchError
+
+        # Where one hypothesis stands: its membranes, and the rates of its last two layers.
+        struct Stand:
+            membranes: darray[f32]
+            hidden: darray[f32]
+            rates: darray[f32]
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def bits(value: f64) -> u64:
+            belief_bits(value + 0.0)
+
+        def larger(left: usize, right: usize) -> usize:
+            left if left > right else right
+
+        def neurons(model: SuccessorModel) -> usize can[Abort.Panic, Memory.Allocate]:
+            Imagination::neurons(DenseNetworks::lent_layers(model.network))
+
+        # The rates that a forecast reads.
+        def read_by(model: SuccessorModel) -> usize can[Abort.Panic]:
+            SuccessorSearches::hidden_width(model) + SuccessorSearches::outputs(model)
+
+        def nothing_met(models: view[SuccessorModel], width: usize, ways: usize) -> Imagined can[Abort.Panic, Memory.Allocate]:
+            read = (larger(most, read_by(model)) for model in models with most: usize = 0)
+            membranes = (larger(most, neurons(model)) for model in models with most: usize = 0)
+            inputs = (larger(most, SuccessorSearches::inputs(model)) for model in models with most: usize = 0)
+            Imagined{
+                width: width,
+                ways: ways,
+                seen: KeyTables::empty(width),
+                observations: [],
+                states: KeyTables::empty(1 + read + membranes),
+                activities: KeyTables::empty(1 + read),
+                activity_of: [],
+                transitions: KeyTables::empty(1 + inputs),
+                reached: [],
+                forecasts: KeyTables::empty(2),
+                outcomes: [],
+                counts: [],
+                failure: SuccessorSearchError.GivenUp
+            }
+
+        def seen_as(met: mutable Imagined&, observation: view[f64]) -> u64 error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorSearchError.Nonfinite if any value in observation where not finite(value)
+            key: darray[u64] = [bits(value) for value in observation]
+            return found.u64() if KeyTables::find(&met.seen, key[:]) is found
+            met.observations <- met.observations.extend(observation)
+            KeyTables::add(&met.seen, key[:]).u64()
+
+        def observation(met: Imagined&, number: u64) -> view[f64] can[Abort.Panic]:
+            met.observations[number.usize() * met.width:(number.usize() + 1) * met.width]
+
+        # A hypothesis and numbers of its own, filled up with zeros to WIDTH.
+        def keyed(hypothesis: usize, width: usize, first: view[f32], second: view[f32], third: view[f32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            key: mutable darray[u64] = [0 for _ in 0..<width]
+            key[0] <- hypothesis.u64()
+            for part in [first, second, third] |key, place: usize = 1|:
+                key[place:place + part.len] <- [bits(value.f64()) for value in part]
+                place <- place + part.len
+            key
+
+        # The number of a key, which is new or not.
+        def numbered(table: mutable KeyTable&, key: view[u64]) -> usize can[Abort.Panic, Memory.Allocate]:
+            return found if KeyTables::find(table, key) is found
+            KeyTables::add(table, key)
+
+        # The number of a state.
+        def state_as(met: mutable Imagined&, hypothesis: usize, membranes: view[f32], hidden: view[f32], rates: view[f32]) -> u64 can[Abort.Panic, Memory.Allocate]:
+            key = keyed(hypothesis, met.states.width, hidden, rates, membranes)
+            return found.u64() if KeyTables::find(&met.states, key[:]) is found
+            met.activity_of <- |met|
+                said = keyed(hypothesis, met.activities.width, hidden, rates, rates[0:0])
+                met.activity_of.push(numbered(&met.activities, said[:]).u64())
+            KeyTables::add(&met.states, key[:]).u64()
+
+        # SIZE numbers of a state from place FIRST on.
+        def recalled(table: KeyTable&, number: u64, first: usize, size: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [belief_value(part).f32() for part in table.keys[number.usize() * table.width + 1 + first:number.usize() * table.width + 1 + first + size]]
+
+        def standing(model: SuccessorModel, met: Imagined&, state: u64) -> Stand can[Abort.Panic, Memory.Allocate]:
+            hidden = SuccessorSearches::hidden_width(model)
+            Stand{membranes: recalled(&met.states, state, read_by(model), neurons(model)), hidden: recalled(&met.states, state, 0, hidden), rates: recalled(&met.states, state, hidden, SuccessorSearches::outputs(model))}
+
+        # The number of the state that a predictor is in now.
+        def started(met: mutable Imagined&, model: SuccessorModel, hypothesis: usize) -> u64 error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            membranes: mutable darray[f32] = [0.0 for _ in 0..<neurons(model)]
+            catch SuccessorLearning::state(model.network, membranes[:]):
+                _: pass
+                error reason: raise SuccessorSearches::imagining(reason)
+            layers = DenseNetworks::lent_layers(model.network)
+            state_as(met, hypothesis, membranes[:], layers[layers.count - 2].rates if layers.count > 1 else membranes[0:0], layers[layers.count - 1].rates)
+
+        # Ask the caller how an action may turn out by what a hypothesis foresees, and keep the answer.
+        def judged(met: mutable Imagined&, hypothesis: usize, action: u64, features: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, OutcomeJudgement]:
+            answer = |met|
+                rows: mutable darray[f64] = [0.0 for _ in 0..<met.ways * met.width]
+                found: mutable darray[VisibleOutcome] = [VisibleOutcome{probability: 0.0, reward: 0.0, terminal: false} for _ in 0..<met.ways]
+                answer = OutcomeJudgement.outcomes(hypothesis, action, features, found[:], rows[:])
+                raise SuccessorSearchError.GivenUp if answer < 0
+                raise SuccessorSearchError.Shape if answer == 0 or answer > met.ways.i64()
+                try kept(met, found[:], answer.usize(), rows[:])
+            met.counts <- met.counts.push(answer)
+
+        # Keep the first COUNT of the ways and room for the others, and answer COUNT.
+        def kept(met: mutable Imagined&, found: view[VisibleOutcome], count: usize, rows: view[f64]) -> i64 error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            for place, outcome in found.enumerate() |met| -> count.i64():
+                number = try seen_as(met, rows[place * met.width:(place + 1) * met.width]) if place < count else 0
+                met.outcomes <- met.outcomes.push(ForeseenOutcome{observation: number, probability: outcome.probability, reward: outcome.reward, terminal: 1 if outcome.terminal else 0})
+
+        def foreseen(models: view[SuccessorModel], met: mutable Imagined&, hypothesis: usize, state: u64, action: u64, found: mutable view[ForeseenOutcome]) -> i64 error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, OutcomeJudgement]:
+            place = |met|
+                key: u64[2] = [met.activity_of[state.usize()], action]
+                if KeyTables::find(&met.forecasts, key[:]) is null:
+                    features =
+                        stand = standing(models[hypothesis], met, state)
+                        one: u64[1] = [action]
+                        try SuccessorSearches::forecast(models[hypothesis], stand.hidden[:], stand.rates[:], one[:])
+                    try judged(met, hypothesis, action, features[:])
+                numbered(&met.forecasts, key[:])
+            found[:] <- met.outcomes[place * met.ways:(place + 1) * met.ways]
+            met.counts[place]
+
+        # Where a state gets to by what its network sees, if that is known.
+        def transition(met: Imagined&, state: u64, inputs: view[f64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            [state if place == 0 else (bits(inputs[place - 1]) if place <= inputs.len else 0) for place in 0..<met.transitions.width]
+
+        # Imagine a step of one state by each of some rows of INPUTS that it has not seen yet, all together.
+        def imagined(model: SuccessorModel, met: mutable Imagined&, hypothesis: usize, state: u64, inputs: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rows = inputs.len / SuccessorSearches::inputs(model)
+            size = neurons(model)
+            next: mutable darray[f32] = [0.0 for _ in 0..<rows * size]
+            hidden: mutable darray[f32] = [0.0 for _ in 0..<rows * SuccessorSearches::hidden_width(model)]
+            rates: mutable darray[f32] = [0.0 for _ in 0..<rows * SuccessorSearches::outputs(model)]
+            _ = |next, hidden, rates|
+                states: darray[f32] =
+                    before = standing(model, met, state)
+                    [before.membranes[place % size] for place in 0..<next.count]
+                narrow: darray[f32] = [value.f32() for value in inputs]
+                catch SuccessorLearning::imagine(model.network, model.rule, states[:], narrow[:], next[:], hidden[:], rates[:]):
+                    _: pass
+                    error reason: raise SuccessorSearches::imagining(reason)
+            for row in 0..<rows |met|:
+                own = state_as(met, hypothesis, next[row * size:(row + 1) * size], hidden[row * hidden.count / rows:(row + 1) * hidden.count / rows], rates[row * rates.count / rows:(row + 1) * rates.count / rows])
+                met.reached <- met.reached.push(own)
+
+        # Note the rows of INPUTS that a state has not seen yet, each once, and answer them.
+        def unmet(met: mutable Imagined&, state: u64, width: usize, inputs: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            requires width > 0
+            for row in 0..<inputs.len / width |met, missing: mutable darray[f64] = []| -> missing:
+                own = inputs[row * width:(row + 1) * width]
+                key = transition(met, state, own)
+                if KeyTables::find(&met.transitions, key[:]) is null:
+                    _ = KeyTables::add(&met.transitions, key[:])
+                    missing <- missing.extend(own)
+
+        def moved(models: view[SuccessorModel], met: mutable Imagined&, hypothesis: usize, state: u64, seen: view[u64], states: mutable view[u64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, OutcomeJudgement, Unsafe.PointerCast]:
+            width = SuccessorSearches::inputs(models[hypothesis])
+            inputs: mutable darray[f64] = [0.0 for _ in 0..<seen.len * width]
+            for place, number in seen.enumerate() |inputs|:
+                raise SuccessorSearchError.GivenUp if OutcomeJudgement.look(hypothesis, observation(met, number), inputs[place * width:(place + 1) * width]) < 0
+            raise SuccessorSearchError.Nonfinite if any value in inputs where not finite(value)
+            _ = |met|
+                missing = unmet(met, state, width, inputs[:])
+                if missing.count > 0:
+                    try imagined(models[hypothesis], met, hypothesis, state, missing[:])
+            for place in 0..<seen.len |met, states|:
+                key = transition(met, state, inputs[place * width:(place + 1) * width])
+                states[place] <- met.reached[numbered(&met.transitions, key[:])]
+
+        # Keep why something was refused, and give the search up.
+        def given_up(met: mutable Imagined&, reason: SuccessorSearchError) -> i64:
+            met.failure <- reason
+            -1
+
+        # Answers the search by what the predictors imagine.
+        handler static Imagining(models: view[SuccessorModel], met: mutable Imagined&) for Foresight:
+            def menu(seen: u64, actions: mutable view[u64]) -> i64 can[OutcomeJudgement]:
+                OutcomeJudgement.possible(observation(met, seen), actions)
+
+            def outcomes(hypothesis: usize, state: u64, action: u64, found: mutable view[ForeseenOutcome]) -> i64 can[OutcomeJudgement]:
+                catch foreseen(models, met, hypothesis, state, action, found):
+                    count: count
+                    error reason: given_up(met, reason)
+
+            def advance(hypothesis: usize, state: u64, observations: view[u64], states: mutable view[u64]) -> i64 can[OutcomeJudgement]:
+                catch moved(models, met, hypothesis, state, observations, states):
+                    _: states.len.i64()
+                    error reason: given_up(met, reason)
+
+        def refused(met: Imagined&, reason: ContingentError) -> SuccessorSearchError:
+            match reason:
+                ContingentError.Shape: SuccessorSearchError.Shape
+                ContingentError.Setting: SuccessorSearchError.Setting
+                ContingentError.Nonfinite: SuccessorSearchError.Nonfinite
+                ContingentError.GivenUp: met.failure
+                ContingentError.Exhausted: SuccessorSearchError.Setting
+
+        # Fill the tree with the plan from where the hypotheses are.
+        def searched(models: view[SuccessorModel], met: mutable Imagined&, tree: mutable ContingentTree&, rule: ContingentRule, first: u64, states: view[u64], prior: view[f64]) -> ContingentEnd error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, OutcomeJudgement, Unsafe.PointerCast]:
+            can Foresight with Imagining(models, met):
+                catch ContingentSearches::plan(tree, rule, first, states, prior):
+                    end: return end
+                    error reason: raise refused(met, reason)
+
+        def checked(models: view[SuccessorModel], rule: ContingentRule, observation: view[f64], prior: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorSearchError.Shape if models.len == 0 or prior.len != models.len or observation.len == 0
+            for model in models:
+                raise SuccessorSearchError.Shape if model.actions != rule.actions
+                try SuccessorSearches::sound(model)
+
+    public:
+        const Nothing: u64 = 0xffffffffffffffff
+
+        # A predictor that follows one history, as a hypothesis. CATALOG is its own, from `SuccessorPredictors::catalog`. What was learned about its errors can be put into `correction` of the answer.
+        def hypothesis(model: mutable SuccessorPredictor&, catalog: mutable view[f64]) -> SuccessorModel can[Abort.Panic]:
+            SuccessorModel{network: SuccessorPredictors::network(model), rule: SuccessorPredictors::rule(model, 0.0), features: model.features, actions: model.actions, catalog: catalog, correction: Correction{counts: model.network.counts[0:0], values: catalog[0:0]}}
+
+        """
+        The deepest plan that the budget of RULE allows, from where the predictors are and
+        OBSERVATION is seen. PRIOR says how likely each hypothesis is, up to a factor. The
+        end's decision is `Nothing` where there is no plan.
+        """
+        def plan(models: view[SuccessorModel], rule: ContingentRule, observation: view[f64], prior: view[f64]) -> OutcomePlan error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, OutcomeJudgement, Unsafe.PointerCast]:
+            try checked(models, rule, observation, prior)
+            met: mutable Imagined = nothing_met(models, observation.len, rule.outcomes)
+            tree: mutable ContingentTree = ContingentSearches::empty_tree()
+            end = |met, tree|
+                first = try seen_as(&met, observation)
+                states: mutable darray[u64] = [0 for _ in models]
+                for place, model in models.enumerate() |met, states|:
+                    states[place] <- try started(&met, model, place)
+                try searched(models, &met, &tree, rule, first, states[:], prior)
+            OutcomePlan{tree: tree, end: end, width: observation.len, observations: met.observations, forecasts: met.counts.count, imagined: met.reached.count}
+
+        # What a branch of the plan goes on from.
+        def seen(plan: OutcomePlan&, branch: usize) -> view[f64] can[Abort.Panic]:
+            plan.observations[plan.tree.branches[branch].observation.usize() * plan.width:(plan.tree.branches[branch].observation.usize() + 1) * plan.width]
+
+        # The branch of DECISION for what was seen after it, or nothing where the plan did not foresee that.
+        def after(plan: OutcomePlan&, decision: usize, observation: view[f64], terminal: bool) -> usize? can[Abort.Panic]:
+            for branch in plan.tree.decisions[decision].first..<plan.tree.decisions[decision].first + plan.tree.decisions[decision].count:
+                own = seen(plan, branch)
+                return branch if plan.tree.branches[branch].terminal == terminal and own.len == observation.len and all place, value in own.enumerate() where value == observation[place]
+            null

@@ -113,14 +113,6 @@ module SuccessorSearches:
                 SearchError.Nonfinite: SuccessorSearchError.Nonfinite
                 SearchError.Full: SuccessorSearchError.Setting
 
-        def imagining(reason: SuccessorLearningError) -> SuccessorSearchError:
-            match reason:
-                SuccessorLearningError.Shape: SuccessorSearchError.Shape
-                SuccessorLearningError.Setting: SuccessorSearchError.Setting
-                SuccessorLearningError.Nonfinite: SuccessorSearchError.Nonfinite
-                SuccessorLearningError.Action: SuccessorSearchError.Action
-                SuccessorLearningError.Empty: SuccessorSearchError.Shape
-
         def reading(reason: SuccessorError) -> SuccessorSearchError:
             match reason:
                 SuccessorError.Shape: SuccessorSearchError.Shape
@@ -133,17 +125,6 @@ module SuccessorSearches:
                 CorrectionError.Action: SuccessorSearchError.Action
                 CorrectionError.Setting: SuccessorSearchError.Setting
                 _: SuccessorSearchError.Shape
-
-        def outputs(model: SuccessorModel) -> usize can[Abort.Panic]:
-            NetworkLayout::width(model.network.counts, NetworkLayout::layers(model.network.counts)).usize()
-
-        def inputs(model: SuccessorModel) -> usize can[Abort.Panic]:
-            NetworkLayout::width(model.network.counts, 0).usize()
-
-        # The last hidden layer's width, or nothing for a network without one.
-        def hidden_width(model: SuccessorModel) -> usize can[Abort.Panic]:
-            layers = NetworkLayout::layers(model.network.counts)
-            NetworkLayout::width(model.network.counts, layers - 1).usize() if layers > 1 else 0
 
         # What decides which branches to follow, before it has seen any.
         def deciding(aim: SuccessorAim) -> GrowingSearch error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
@@ -185,26 +166,6 @@ module SuccessorSearches:
             raise SuccessorSearchError.Action if answer > model.actions.i64()
             raise SuccessorSearchError.Action if any place in 0..<answer.usize() where actions[place] >= model.actions.u64() or (any other in 0..<place where actions[other] == actions[place])
             [action for action in actions[0:smaller(answer.u64(), remaining).usize()]]
-
-        # What each of some actions is expected to lead to, by what the network says at a place of the frontier.
-        def forecast(model: SuccessorModel, hidden: view[f32], rates: view[f32], actions: view[u64]) -> darray[f64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
-            effects: mutable darray[f64] = [0.0 for _ in 0..<actions.len * model.features]
-            if model.correction.counts.len != 0:
-                doubts: mutable darray[f64] = []
-                catch Corrections::predict_menu(model.correction, hidden, rates, actions, effects[:], doubts[:]):
-                    _: pass
-                    error reason: raise correcting(reason)
-            else:
-                if model.catalog.len != 0:
-                    wide: darray[f64] = [rate.f64() for rate in rates]
-                    catch SuccessorForecasts::compose(wide[:], model.catalog, model.features, actions, effects[:]):
-                        _: pass
-                        error reason: raise reading(reason)
-                else:
-                    for place in 0..<effects.count |effects|:
-                        effects[place] <- rates[actions[place / model.features].usize() * model.features + place % model.features].f64()
-            raise SuccessorSearchError.Nonfinite if not finite(effects[:])
-            effects
 
         def noted(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&, trail: u64, path: view[u64], features: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement]:
             requires path.len > 0
@@ -307,14 +268,8 @@ module SuccessorSearches:
 
         def fits(model: SuccessorModel, aim: SuccessorAim, observation: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
             raise SuccessorSearchError.Setting if aim.width == 0 or aim.horizon == 0 or aim.budget == 0 or (aim.queueing and not aim.meeting)
-            raise SuccessorSearchError.Shape if model.features == 0 or model.actions == 0 or model.actions.u64() > Largest or observation.len == 0
-            catch DenseNetworks::checked(model.network, model.rule):
-                _: pass
-                error reason: raise unfit(reason)
-            raise SuccessorSearchError.Shape if model.network.counts[0] != 1
-            if model.correction.counts.len == 0:
-                raise SuccessorSearchError.Shape if model.catalog.len % model.actions != 0
-                raise SuccessorSearchError.Shape if outputs(model) != model.features * (model.actions if model.catalog.len == 0 else model.catalog.len / model.actions)
+            raise SuccessorSearchError.Shape if observation.len == 0
+            try sound(model)
 
         # Go on for as long as there are branches to follow, and answer how many steps that imagined.
         def pursued(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&) -> u64 error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement, Unsafe.PointerCast]:
@@ -330,6 +285,56 @@ module SuccessorSearches:
             search.decider.counts[SearchCount::Followed]
 
     public:
+        # Whether the parts of a model belong together, whose network follows one history.
+        def sound(model: SuccessorModel) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorSearchError.Shape if model.features == 0 or model.actions == 0 or model.actions.u64() > Largest
+            catch DenseNetworks::checked(model.network, model.rule):
+                _: pass
+                error reason: raise unfit(reason)
+            raise SuccessorSearchError.Shape if model.network.counts[0] != 1
+            if model.correction.counts.len == 0:
+                raise SuccessorSearchError.Shape if model.catalog.len % model.actions != 0
+                raise SuccessorSearchError.Shape if outputs(model) != model.features * (model.actions if model.catalog.len == 0 else model.catalog.len / model.actions)
+
+        def imagining(reason: SuccessorLearningError) -> SuccessorSearchError:
+            match reason:
+                SuccessorLearningError.Shape: SuccessorSearchError.Shape
+                SuccessorLearningError.Setting: SuccessorSearchError.Setting
+                SuccessorLearningError.Nonfinite: SuccessorSearchError.Nonfinite
+                SuccessorLearningError.Action: SuccessorSearchError.Action
+                SuccessorLearningError.Empty: SuccessorSearchError.Shape
+
+        def outputs(model: SuccessorModel) -> usize can[Abort.Panic]:
+            NetworkLayout::width(model.network.counts, NetworkLayout::layers(model.network.counts)).usize()
+
+        def inputs(model: SuccessorModel) -> usize can[Abort.Panic]:
+            NetworkLayout::width(model.network.counts, 0).usize()
+
+        # The last hidden layer's width, or nothing for a network without one.
+        def hidden_width(model: SuccessorModel) -> usize can[Abort.Panic]:
+            layers = NetworkLayout::layers(model.network.counts)
+            NetworkLayout::width(model.network.counts, layers - 1).usize() if layers > 1 else 0
+
+        # What each of some actions is expected to lead to, by what the network says at a place of the frontier.
+        def forecast(model: SuccessorModel, hidden: view[f32], rates: view[f32], actions: view[u64]) -> darray[f64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            effects: mutable darray[f64] = [0.0 for _ in 0..<actions.len * model.features]
+            if model.correction.counts.len != 0:
+                doubts: mutable darray[f64] = []
+                catch Corrections::predict_menu(model.correction, hidden, rates, actions, effects[:], doubts[:]):
+                    _: pass
+                    error reason: raise correcting(reason)
+            else:
+                if model.catalog.len != 0:
+                    wide: darray[f64] = [rate.f64() for rate in rates]
+                    catch SuccessorForecasts::compose(wide[:], model.catalog, model.features, actions, effects[:]):
+                        _: pass
+                        error reason: raise reading(reason)
+                else:
+                    for place in 0..<effects.count |effects|:
+                        effects[place] <- rates[actions[place / model.features].usize() * model.features + place % model.features].f64()
+            raise SuccessorSearchError.Nonfinite if not finite(effects[:])
+            effects
+
         # Look for the best path from where the network is, which sees OBSERVATION now.
         def plan(model: SuccessorModel, aim: SuccessorAim, observation: view[f64]) -> SuccessorPathFound error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement, Unsafe.PointerCast]:
             try fits(model, aim, observation)

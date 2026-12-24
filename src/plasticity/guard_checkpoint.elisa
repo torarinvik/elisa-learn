@@ -12,6 +12,8 @@ module GuardCheckpoints:
         def magic() -> sview:
             "ELGUARD1"
 
+    public:
+        # The next guard in a file of several things.
         def taken(left: mutable WordsLeft&) -> GuardedSteps error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             rule = try WordFiles::numbers(left, 2)
             importance = try WordFiles::singles(left)
@@ -22,13 +24,15 @@ module GuardCheckpoints:
                 guard: return move guard
                 error _: raise CheckpointError.Format
 
-    public:
+        # WORDS and then the guard, for `taken`.
+        def with_guard(words: mutable darray[u64], guard: GuardedSteps&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            held: mutable darray[u64] =
+                rule: f64[2] = [guard.strength, guard.limit]
+                WordFiles::with_singles(WordFiles::with_numbers(words, rule[:]), guard.importance[:])
+            WordFiles::with_singles(WordFiles::with_singles(WordFiles::with_singles(held, guard.anchors[0:guard.anchors.count if guard.holds else 0]), guard.start[:]), guard.path[:])
+
         def save(guard: GuardedSteps&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            words: darray[u64] =
-                held: mutable darray[u64] =
-                    rule: f64[2] = [guard.strength, guard.limit]
-                    WordFiles::with_singles(WordFiles::with_numbers([], rule[:]), guard.importance[:])
-                WordFiles::with_singles(WordFiles::with_singles(WordFiles::with_singles(held, guard.anchors[0:guard.anchors.count if guard.holds else 0]), guard.start[:]), guard.path[:])
+            words = with_guard([], guard)
             try WordFiles::save(words[:], magic(), path)
 
         def load(path: cstr) -> GuardedSteps error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

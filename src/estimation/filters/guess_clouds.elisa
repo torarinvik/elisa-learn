@@ -1,0 +1,131 @@
+"""
+A belief of any shape about a state that cannot be seen, held as many guesses of it with a
+weight each. The caller says how a guess moves on and how likely it makes what was seen; the
+cloud weighs the guesses, draws them anew from the likelier ones once too few still count,
+and holds the random numbers for both. It borrows its cells.
+"""
+include "../linear.elisa"
+include "../beliefs.elisa"
+include "../pooling.elisa"
+include "../../exploration/random_numbers.elisa"
+
+# What a caller of `GuessClouds` answers for one guess at a time.
+effect GuessModel:
+    # Move a guess on, with draws from RANDOM, which are the same again after a cloud is loaded.
+    def moved(guess: mutable view[f64], random: KeptRandom::KeptState) -> void
+    # The log likelihood of what was seen if the state is GUESS.
+    def expected(guess: view[f64]) -> f64
+
+error GuessError:
+    # The cells hold no such cloud, or the arrays do not fit it.
+    Shape
+    # The share is outside [0, 1].
+    Setting
+    # No guess allows what was seen, or one moved where no number is.
+    Impossible
+
+# Where a cloud's settings are. The generator, the weights and the guesses follow them.
+const module GuessCell:
+    # Draw anew once the weights are worth less than this share of the guesses.
+    Renew: usize = 0
+    Guesses: usize = 1
+    Random: usize = 2
+
+struct GuessCloud:
+    cells: mutable view[f64]
+
+module GuessClouds:
+    private:
+        const First: usize = GuessCell::Random + KeptRandom::Cells
+        const Most: usize = 0xffffffff
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def random(cloud: GuessCloud) -> KeptRandom::KeptState can[Abort.Panic]:
+            KeptRandom::lent(cloud.cells[GuessCell::Random:First])
+
+        def checked(cloud: GuessCloud) -> void error[GuessError] can[Abort.Panic]:
+            raise GuessError.Shape if not usable(cloud)
+
+    public:
+        # How many cells a cloud of so many guesses of WIDTH numbers has, or 0 where there can be none.
+        def length(guesses: usize, width: usize) -> usize:
+            return 0 if guesses == 0 or width == 0 or guesses > Most or width > Most
+            First + guesses * (width + 1)
+
+        def count(cloud: GuessCloud) -> usize can[Abort.Panic]:
+            cloud.cells[GuessCell::Guesses].usize()
+
+        def weights(cloud: GuessCloud) -> mutable view[f64] can[Abort.Panic]:
+            cloud.cells[First:First + count(cloud)]
+
+        # The guesses, one after another.
+        def guesses(cloud: GuessCloud) -> mutable view[f64] can[Abort.Panic]:
+            cloud.cells[First + count(cloud):cloud.cells.len]
+
+        # How many numbers a guess has.
+        def width(cloud: GuessCloud) -> usize can[Abort.Panic]:
+            guesses(cloud).len / count(cloud)
+
+        # Whether the cells hold a cloud that can go on.
+        def usable(cloud: GuessCloud) -> bool can[Abort.Panic]:
+            return false if cloud.cells.len <= First
+            share, number = (cloud.cells[GuessCell::Renew], cloud.cells[GuessCell::Guesses])
+            return false if not (share >= 0.0 and share <= 1.0) or not (number >= 1.0 and number < (cloud.cells.len - First).f64()) or number.usize().f64() != number
+            guesses(cloud).len % count(cloud) == 0 and KeptRandom::valid(random(cloud)) and Beliefs::weighs(weights(cloud)) and all value in guesses(cloud) where finite(value)
+
+        # Start from GUESSES, one after another, which all count the same. SEED picks the draws.
+        def begin(cloud: GuessCloud, guesses: view[f64], number: usize, renew: f64, seed: u64) -> void error[GuessError] can[Abort.Panic]:
+            raise GuessError.Setting if not (renew >= 0.0 and renew <= 1.0)
+            raise GuessError.Shape if number == 0 or guesses.len % number != 0 or cloud.cells.len == 0 or cloud.cells.len != length(number, guesses.len / number)
+            raise GuessError.Impossible if any value in guesses where not finite(value)
+            cloud.cells[GuessCell::Renew] <- renew
+            cloud.cells[GuessCell::Guesses] <- number.f64()
+            KeptRandom::begin(random(cloud), seed)
+            weights(cloud)[:] <- [1.0 / number.f64() for _ in 0..<number]
+            GuessClouds::guesses(cloud)[:] <- guesses
+
+        # Move every guess on. Where one is moved to what is no number, every guess stays as it was, though the draws are used.
+        def predict(cloud: GuessCloud) -> void error[GuessError] can[GuessModel, Abort.Panic, Memory.Allocate]:
+            try checked(cloud)
+            moved: mutable darray[f64] = guesses(cloud).clone()
+            for place in 0..<count(cloud) |moved, size: usize = width(cloud)|:
+                GuessModel.moved(moved[place * size:(place + 1) * size], random(cloud))
+            raise GuessError.Impossible if any value in moved where not finite(value)
+            guesses(cloud)[:] <- moved[:]
+
+        # Take in what was seen, and answer its log likelihood. What no guess allows changes no guess and no weight.
+        def correct(cloud: GuessCloud) -> f64 error[GuessError] can[GuessModel, Abort.Panic, Memory.Allocate]:
+            try checked(cloud)
+            score = weighed(cloud)
+            raise GuessError.Impossible if not finite(score)
+            score
+
+        # The mean of the state and how far it may be from that, a number each for every number of a guess.
+        def belief(cloud: GuessCloud, mean: mutable view[f64], variance: mutable view[f64]) -> void error[GuessError] can[Abort.Panic]:
+            try checked(cloud)
+            raise GuessError.Shape if not Pooling::pool(guesses(cloud), guesses(cloud)[0:0], weights(cloud), mean, variance)
+
+    private:
+        # What each guess that still counts makes of what was seen.
+        def evidence_of(cloud: GuessCloud) -> darray[f64] can[GuessModel, Abort.Panic, Memory.Allocate]:
+            size = width(cloud)
+            [(GuessModel.expected(guesses(cloud)[place * size:(place + 1) * size]) if weight > 0.0 else 0.0) for place, weight in weights(cloud).enumerate()]
+
+        # Weigh the guesses, and put the likelier ones into the places of the others once too few still count.
+        def weighed(cloud: GuessCloud) -> f64 can[GuessModel, Abort.Panic, Memory.Allocate]:
+            chosen: mutable darray[u32] = [0 for _ in weights(cloud)]
+            found = |chosen|
+                evidence: mutable darray[f64] = evidence_of(cloud)
+                Beliefs::weigh_guesses(weights(cloud), evidence[:], cloud.cells[GuessCell::Renew], KeptRandom::fraction(random(cloud)), chosen[:])
+            drawn(cloud, found, chosen[:])
+
+        # Put into every place the guess that was CHOSEN for it where they are to be drawn anew, and answer the score.
+        def drawn(cloud: GuessCloud, found: Beliefs::Weighed, chosen: view[u32]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            requires chosen.len == count(cloud)
+            if found.renewed:
+                size = width(cloud)
+                before: darray[f64] = guesses(cloud).clone()
+                guesses(cloud)[:] <- [before[chosen[place / size].usize() * size + place % size] for place in 0..<before.count]
+            found.score

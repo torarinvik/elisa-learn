@@ -237,3 +237,19 @@ controls.step()                                      # in place of trainer.step(
 To try settings out first, use `trial = controls.trial()`, which learns on
 a copy of the network. `controls.adopt(trial)` then takes over what it
 learned, if it went well.
+
+In Elisa they are `LearningControls` of
+[`learning_controls.elisa`](../src/plasticity/learning_controls.elisa), which hold the guard that
+takes the steps. `known` lists the controls and `state` has each one's value and bounds:
+
+```elisa
+controls: mutable LearningControls = try ControlledLearning::over(move guard, true, 0.01)
+wanted: ControlSetting[2] = [ControlSetting{control: LearningControl.LearningRate, value: 0.003}, ControlSetting{control: LearningControl.LayerRate(1), value: 0.5}]
+try ControlledLearning::set(&controls, &trainer, network, wanted[:])      # all of them or none
+moved = try ControlledLearning::step(&controls, &trainer, network)
+try ControlsCheckpoints::save(&controls, "controls")                      # with the record of changes
+```
+
+`trial` copies the trainer and its network too, and `step_by` performs the effect `StepTaking` for a
+trainer that takes steps of its own.
+[`learning_controls.elisa`](../tests/plasticity/learning_controls.elisa) is a complete program.

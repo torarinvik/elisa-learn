@@ -42,6 +42,8 @@ test-native-estimation:
 	./build/test_watching
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_estimates tests/estimation/owned_estimates.elisa
 	./build/test_owned_estimates
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_beliefs tests/estimation/owned_beliefs.elisa
+	./build/test_owned_beliefs
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_keeping tests/estimation/keeping.elisa
 	./build/test_keeping
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
@@ -92,6 +94,8 @@ test-native-estimation:
 	./build/test_successor_predictor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_corrections tests/prediction/owned_corrections.elisa
 	./build/test_owned_corrections
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_contingent_planner tests/prediction/contingent_planner.elisa
+	./build/test_contingent_planner
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -187,6 +191,8 @@ test-native-rows:
 	./build/test_signal_checkpoint
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_guarded_steps tests/plasticity/guarded_steps.elisa
 	./build/test_guarded_steps
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_learning_controls tests/plasticity/learning_controls.elisa
+	./build/test_learning_controls
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_neuron_learning tests/plasticity/neuron_learning.elisa
 	./build/test_neuron_learning
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_adaptive_capacity tests/plasticity/adaptive_capacity.elisa
