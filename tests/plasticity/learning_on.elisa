@@ -106,6 +106,7 @@ module LearningOnTests:
             progress: mutable ContextualProgress = try followed()
             return false if (try after(&regulator, &progress, 1, 0.05, 49)) != 1.0 or not near(try after(&regulator, &progress, 1, 0.05, 1), 1.0 + 0.2 * (0.05 - 1.0))
             return false if not near(try after(&regulator, &progress, 1, 0.05, 250), 0.05) or not near(try after(&regulator, &progress, 2, 2.0, 300), 0.3)
+            return false if PlasticityRegulators::verdict(&regulator, &progress, 1) != 1 or PlasticityRegulators::verdict(&regulator, &progress, 2) != 2 or PlasticityRegulators::verdict(&regulator, &progress, 4) != 0
             (try after(&regulator, &progress, 3, 2.0, 10)) == 1.0 and near(PlasticityRegulators::share(&regulator, &progress, 1), 0.05) and PlasticityRegulators::share(&regulator, &progress, 4) == 1.0
 
         # A full step pays where something changed and none pays where nothing did. Scores arrive a turn late.

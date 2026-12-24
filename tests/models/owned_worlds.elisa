@@ -72,6 +72,74 @@ module OwnedWorldTests:
             second: mutable Owned[FollowedWorld] = try OwnedWorlds::load_parts(Network, Memory, adam())
             same(&first, &second)
 
+        def believes(world: FollowedWorld, means: view[f64], variances: view[f64]) -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            mean: mutable f64[2] = []
+            variance: mutable f64[2] = []
+            try WorldModels::belief(world.model, mean[:], variance[:])
+            mean[0] == means[0] and mean[1] == means[1] and variance[0] == variances[0] and variance[1] == variances[1]
+
+        # What was seen last is believed, until the model starts anew.
+        def unknown(world: FollowedWorld) -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            means: mutable f64[2] = []
+            before: mutable f64[2] = []
+            _ = |means, before|
+                variances: mutable f64[2] = []
+                _ = try WorldModels::correct(world.model, [0.5.f32(), 0.25][:])
+                try WorldModels::belief(world.model, before[:], variances[:])
+                try WorldModels::reset(world.model)
+                try WorldModels::belief(world.model, means[:], variances[:])
+            before[0] == 0.5 and before[1] == 0.25 and means[0] != 0.5 and means[1] != 0.25
+
+        # A recorded stretch in one call is what its steps are one by one.
+        def follows_a_stretch() -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            first: mutable Owned[FollowedWorld] = try world_made(adam(), false)
+            second: mutable Owned[FollowedWorld] = try world_made(adam(), false)
+            try taught(OwnedValues::lent[FollowedWorld](&first), 0)
+            try taught(OwnedValues::lent[FollowedWorld](&second), 0)
+            means: mutable f64[2 * Steps] = []
+            variances: mutable f64[2 * Steps] = []
+            likelihoods: mutable f64[Steps] = []
+            _ = |first, second, means, variances, likelihoods|
+                choices: u32[Steps] = [2, 1, 4]
+                nothing: darray[f32] = []
+                lengths: f64[Steps] = [1.0, 2.0, 0.5]
+                seen: f32[2 * Steps] = [0.5, 0.25, 0.0 / 0.0, 1.0, 0.75, 0.5]
+                _ = |means, variances, likelihoods|
+                    whole = OwnedValues::lent[FollowedWorld](&first)
+                    try WorldModels::follow(whole.model, whole.rule, WorldLesson{observations: seen[:], actions: WorldActions{choices: choices[:], vectors: nothing[:]}, lengths: lengths[:], rewards: nothing[:], ended: nothing[:]}, means[:], variances[:], likelihoods[:])
+                single = OwnedValues::lent[FollowedWorld](&second)
+                for step in 0..<Steps:
+                    try WorldModels::predict(single.model, single.rule, WorldActions{choices: choices[step:step + 1], vectors: nothing[:]}, lengths[step])
+                    return false if not (try believes(single, means[2 * step:2 * step + 2], variances[2 * step:2 * step + 2]))
+                    return false if (try WorldModels::correct(single.model, seen[2 * step:2 * step + 2])) != likelihoods[step]
+            same(&first, &second) and (try imagines(OwnedValues::lent[FollowedWorld](&first))) and (try changes(OwnedValues::lent[FollowedWorld](&first))) and try unknown(OwnedValues::lent[FollowedWorld](&second))
+
+        # Two plans that begin alike are expected to begin alike, and then not. The model stays where it is, also in a row of models.
+        def imagines(world: FollowedWorld) -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            before = world.model.memory.clone()
+            means: mutable f32[8] = []
+            _ = |means|
+                likely: mutable f32[16] = []
+                choices: u32[4] = [2, 2, 1, 4]
+                nothing: darray[f32] = []
+                try WorldModels::imagine(world.model, world.rule, 2, WorldActions{choices: choices[:], vectors: nothing[:]}, WorldForecast{means: means[:], variances: likely[0:8], rewards: likely[8:12], ended: likely[12:16]})
+                return false if (any variance in likely[0:8] where not (variance >= 0.0625)) or any end in likely[12:16] where not (end >= 0.0 and end <= 1.0)
+            stands = try WorldModels::standing_in_turn(world.model, 1, world.rule)
+            stands.count == 1 and means[0] == means[2] and means[1] == means[3] and means[4] != means[6] and all place, number in before.enumerate() where f64_to_bits(number) == f64_to_bits(world.model.memory[place])
+
+        # A larger floor makes every belief less sure from then on, and no floor is refused.
+        def changes(world: FollowedWorld) -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            refused =
+                catch WorldModels::change(world.model, 0.0, 0.25):
+                    _: false
+                    error reason: reason == WorldError.Setting
+            variances: mutable f64[2] = []
+            _ = |variances|
+                means: mutable f64[2] = []
+                try WorldModels::change(world.model, 4.0, 0.5)
+                try WorldModels::belief(world.model, means[:], variances[:])
+            refused and variances[0] >= 4.0 and variances[1] >= 4.0
+
         # A number of its own in every place that no shape decides, so that no two can change places unnoticed.
         def numbered(model: WorldModel) -> void can[Abort.Panic]:
             model.network.counts[2] <- 101
@@ -141,6 +209,7 @@ module OwnedWorldTests:
             return 1 if not (try goes_on())
             return 2 if not (try reads_two_files())
             return 3 if not (try keeps_every_rule())
+            return 6 if not (try follows_a_stretch())
             0 if refuses_files() and refuses_settings(adam()) else 4
 
     public:

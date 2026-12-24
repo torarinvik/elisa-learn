@@ -3,6 +3,7 @@ Teaching a mixture of experts from many examples in one call, batch after batch,
 any of the aims that `practice.elisa` judges rows by, or by letting the experts
 compete for them.
 """
+include "../../control/cancellation.elisa"
 include "./growth.elisa"
 include "../../credit/practice.elisa"
 

@@ -95,6 +95,50 @@ module NeuronLearningTests:
                 other <- try block(move other, &trainer, network, number.u32())
             trainer.decays.count == 2 and trainer.decays[0] == 0.0 and trainer.decays[1] >= 0.5 and not any place, product in reach.products.enumerate() where product != other.products[place] or reach.squares[place] != other.squares[place]
 
+        # Whoever knows only how many neurons there are and has the gradients from elsewhere gets the same shares.
+        def by_hand() -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made(3, NetworkExtra::Plasticity)
+            twin: mutable OwnedNetwork = try made(3, NetworkExtra::Plasticity)
+            _ = |own, twin|
+                network, copy = (DenseNetworks::views(&own), DenseNetworks::views(&twin))
+                pace: mutable NeuronPace = try NeuronPaces::begin(network, Rule)
+                other: mutable NeuronPace = try NeuronPaces::for_neurons(2, 8, Rule)
+                trainer: mutable SignalTrainer = try trained(network, Decays[0:0])
+                plain: mutable SignalTrainer = try trained(copy, Decays[0:0])
+                for number in 0..<30 |pace, other, trainer, plain|:
+                    _ = |trainer, plain|
+                        signals = drawn(2 * Rows, number.u32() * 7919 + 5)
+                        inputs = drawn(3 * Rows, 3)
+                        try taught(&trainer, network, inputs[:], signals[:])
+                        try taught(&plain, copy, inputs[:], signals[:])
+                    try NeuronPaces::step(&pace, &trainer, network, Eta)
+                    try NeuronPaces::weigh(&other, copy, plain.gradients[:])
+                    try SignalTrainers::step(&plain, copy, Eta)
+            all place, cell in own.cells.enumerate() where cell == twin.cells[place]
+
+        # The same for traces: the decays that are chosen for a block are those that a trainer would get.
+        def reaches_by_hand() -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate]:
+            chosen, given =
+                own: mutable OwnedNetwork = try made(1, 0)
+                network = DenseNetworks::views(&own)
+                trainer: mutable SignalTrainer = try trained(network, Decays[1:2])
+                _ = |trainer|
+                    cues = drawn(Rows * Steps, 11)
+                    try taught(&trainer, network, cues[:], asked_for(cues[:])[:])
+                (try chosen_for(&trainer), try given_to(&trainer, network))
+            chosen.count == 2 and chosen[0] == given[0] and chosen[1] == given[1]
+
+        def chosen_for(trainer: SignalTrainer&) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            reach: mutable TraceReach = try TraceReaches::for_neurons(2, Decays[:], 0.95)
+            raise SignalError.Shape if TraceReaches::neurons(&reach) != 2
+            try TraceReaches::choose(&reach, [2.u64()][:], trainer.rows, trainer.rates[:], trainer.asked[:])
+
+        def given_to(trainer: mutable SignalTrainer&, network: DenseNetwork) -> f32[2] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |trainer|
+                reach: mutable TraceReach = try TraceReaches::begin(network, Decays[:], 0.95)
+                try TraceReaches::update(&reach, trainer, network)
+            [trainer.decays[0], trainer.decays[1]]
+
         def pace_refused(network: DenseNetwork, rule: NeuronRule, wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
             catch NeuronPaces::begin(network, rule):
                 _: false
@@ -140,6 +184,8 @@ module NeuronLearningTests:
             match number:
                 1: try follows_agreement()
                 2: try finds_reach()
+                3: try by_hand()
+                4: try reaches_by_hand()
                 _: try refuses()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -150,7 +196,7 @@ module NeuronLearningTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<4:
+            for number in 1..<6:
                 return number if not passes(number)
             0
 

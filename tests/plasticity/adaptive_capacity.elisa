@@ -82,6 +82,20 @@ module CapacityTests:
                 rates = drawn(8 * width(&network).usize(), number.u32())
                 seen <- seen.push(width(&network)) if try LayerCapacities::observe(&capacity, &network, rates[:], [1.0.f32()][:])
 
+        # The layer above would miss a neuron that it reads most and that is not always the same. One that never changes adds only to a bias.
+        def is_missed() -> bool error[NetworkError, CapacityError] can[Abort.Panic, Memory.Allocate]:
+            missed =
+                network: mutable OwnedNetwork = try made(1, 3)
+                capacity: mutable LayerCapacity = try LayerCapacities::begin(DenseNetworks::views(&network), 0, rule(0.0, 3, 0.0, 500.0), 1)
+                for number in 0..<40 |network, capacity|:
+                    swing: f32 = 1.0 if number % 2 == 0 else -1.0
+                    _ = try LayerCapacities::judge(&capacity, DenseNetworks::views(&network), [swing, 0.5 * swing, 0.75][:], [1.0.f32()][:])
+                _ =
+                    above = DenseNetworks::lent_layers(DenseNetworks::views(&network))[1].weights
+                    above[:] <- [2.0 for _ in above]
+                try LayerCapacities::worth(&capacity, DenseNetworks::views(&network))
+            missed.count == 3 and missed[0] > 1.5 and missed[0] > 1.9 * missed[1] and missed[1] > 0.5 and missed[2] < 0.01
+
         # A layer's rates lie after those of the layers below it, for all rows.
         def reads_its_layer() -> bool error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
             network: mutable OwnedNetwork = try made(Rows, 4)
@@ -134,6 +148,7 @@ module CapacityTests:
                 2: try shrinks()
                 3: try undoes()
                 4: try reads_its_layer()
+                5: try is_missed()
                 _: try refuses()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -144,7 +159,7 @@ module CapacityTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<6:
+            for number in 1..<7:
                 return number if not passes(number)
             0
 

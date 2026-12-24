@@ -43,4 +43,18 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                 invalid = Outcomes::mixture(rates[:2], targets[:], 1, 0x5555555555555556.usize(), 0.1, 1.0, signals[:2])
                 return 9 if invalid == invalid
         return 10 if signals[0] != 3.0 or signals[1] != 4.0 or signals[2] != 5.0
-    0
+    0 if guessed() else 11
+
+# Spreads of nought stand for the smallest variance plus log 2, and the guess that is more probable comes first, with its own mean and variance.
+def guessed() -> bool can[Memory.Allocate, Abort.Panic]:
+    variance: mutable f32[2] = []
+    _ =
+        spreads: f32[2] = [0.0, 30.0]
+        return false if not Outcomes::variances(spreads[:], 0.25, variance[:]) or Outcomes::variances(spreads[:1], 0.25, variance[:])
+    shares: mutable f32[2] = []
+    means: mutable f32[2] = []
+    spread: mutable f32[2] = []
+    _ =
+        row: f32[6] = [0.0, 1.0, 7.0, 8.0, 30.0, 0.0]
+        return false if not Outcomes::guesses(row[:], 0.25, shares[:], means[:], spread[:])
+    means[0] == 8.0 and means[1] == 7.0 and shares[0] > 0.73 and shares[0] < 0.74 and spread[0] == variance[0] and spread[1] == variance[1]

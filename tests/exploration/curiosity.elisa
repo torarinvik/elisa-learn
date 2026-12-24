@@ -69,6 +69,31 @@ module CuriosityTests:
                 _: false
                 error reason: reason == CuriosityError.Shape and ContextualCuriosities::visits(curiosity, 5) == 40
 
+        # Whoever counts novelty for nothing from now on gets nothing for it, and weights that are no numbers change nothing.
+        def weighs_anew() -> bool error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            curiosity: mutable ContextualCuriosity = try curious(1.0)
+            progress: mutable ContextualProgress = try followed()
+            return false if ContextualCuriosities::reward(&curiosity, &progress, 1, wrong(Unseen)) != 0.25
+            novel = weights(1.0)
+            try ContextualCuriosities::weigh(&curiosity, Progress::Contributions{..novel, novelty: 0.0})
+            refused =
+                catch ContextualCuriosities::weigh(&curiosity, weights(Unseen)):
+                    _: false
+                    error reason: reason == CuriosityError.Setting
+            refused and ContextualCuriosities::reward(&curiosity, &progress, 1, wrong(Unseen)) == 0.0
+
+        # A record tells the error now and its noise, and what they call for: to learn on while they fall, to keep what is known
+        # where they are low, and to doubt where they stay high. A context that was never seen calls for learning.
+        def tells() -> bool error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            progress: mutable ContextualProgress = try followed()
+            _ = |progress|
+                falling: f32[60] = [2.0 - 0.025 * step.f32() for step in 0..<60]
+                level: f32[60] = [0.5 for _ in 0..<60]
+                ContextProgress::observe(&progress, 1, falling[:])
+                ContextProgress::observe(&progress, 2, level[:])
+            now = get ContextProgress::error_now(&progress, 2) else return false
+            near(now, 0.5) and ContextProgress::error_now(&progress, 3) == null and ContextProgress::noise(&progress, 2) == 0.0 and ContextProgress::noise(&progress, 3) == 0.0 and ContextProgress::verdict(&progress, 1, 0.75, 10) == 0 and ContextProgress::verdict(&progress, 2, 0.75, 10) == 1 and ContextProgress::verdict(&progress, 2, 0.25, 10) == 2 and ContextProgress::verdict(&progress, 2, 0.25, 100) == 0 and ContextProgress::verdict(&progress, 3, 0.75, 1) == 0
+
         # Knows better than any record: errors fall by so much wherever they were seen, and by nothing in a context that is forgotten.
         handler static Knowing(fallen: f64, forgotten: u64) for CourseJudgement:
             def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?:
@@ -89,6 +114,21 @@ module CuriosityTests:
                 _ = try ContextualCuriosities::reward_by(&curiosity, &progress, 0, wrong(1.0))
                 return curiosity.latest.learning == 0.5 and curiosity.latest.transfer == 1.0
 
+        # Steps in one call are judged as single ones are.
+        def runs_by_what_is_known() -> bool error[CuriosityError, ProgressError, JudgementError] can[Abort.Panic, Memory.Allocate]:
+            errors: f64[5] = [1.0, 0.5, 0.75, 0.25, 0.5]
+            rewards: mutable f64[5] = []
+            _ =
+                curiosity: mutable ContextualCuriosity = try curious(1.0)
+                progress: mutable ContextualProgress = try followed()
+                can CourseJudgement with Knowing(0.5, 3):
+                    try ContextualCuriosities::run_by(&curiosity, &progress, 2, Progress::Observations{errors: errors[:], successes: errors[0:0], before: errors[0:0], after: errors[0:0], blind: errors[0:0]}, rewards[:])
+            single: mutable ContextualCuriosity = try curious(1.0)
+            record: mutable ContextualProgress = try followed()
+            for step, earned in rewards.enumerate() |single, record| -> true:
+                can CourseJudgement with Knowing(0.5, 3):
+                    return false if (try ContextualCuriosities::reward_by(&single, &record, 2, wrong(errors[step]))) != earned
+
         def gives_up() -> bool error[CuriosityError, ProgressError, JudgementError] can[Abort.Panic, Memory.Allocate]:
             curiosity: mutable ContextualCuriosity = try curious(1.0)
             progress: mutable ContextualProgress = try followed()
@@ -99,6 +139,21 @@ module CuriosityTests:
 
         def judgements_hold() -> bool can[Abort.Panic, Memory.Allocate]:
             catch goes_by_what_is_known():
+                good: good and runs_hold_by_judgement()
+                error _: false
+
+        def runs_hold_by_judgement() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch runs_by_what_is_known():
+                good: good
+                error _: false
+
+        def weights_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch weighs_anew():
+                good: good
+                error _: false
+
+        def records_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch tells():
                 good: good
                 error _: false
 
@@ -123,15 +178,21 @@ module CuriosityTests:
                 good: good
                 error _: false
 
-        # The second critic's episodes earn most, so in the end it teaches most of them.
+        # The second critic's episodes earn most, so in the end it teaches most of them, and is the best by the record.
         def horizons() -> bool error[HorizonError] can[Abort.Panic, Memory.Allocate]:
-            for episode in 0..<300 |choice: HorizonChoice = try HorizonChoices::begin(3, 0.5, 4), mix: mutable f64[3] = [], best: usize = 0| -> best >= 80:
+            for episode in 0..<300 |choice: HorizonChoice = try HorizonChoices::begin(3, 0.5, 4), mix: mutable f64[3] = [], best: usize = 0| -> best >= 80 and (try stands_out(&choice)):
                 critic = try HorizonChoices::start(&choice, mix[:])
                 return false if (sum + weight for weight in mix with sum: f64 = 0.0) != 1.0 or mix[critic.usize()] != 1.0
                 try HorizonChoices::reward(&choice, 1.0, 2.0)
                 try HorizonChoices::reward(&choice, 4.0 if critic == 1 else 0.0, 1.0)
                 return false if (try HorizonChoices::finish(&choice)) != (2.0 if critic == 1 else 1.0)
                 best <- best + 1 if critic == 1 and episode >= 200
+
+        def stands_out(choice: mutable HorizonChoice&) -> bool error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            episodes: mutable f64[3] = []
+            returns: mutable f64[3] = []
+            try HorizonChoices::results(choice, episodes[:], returns[:])
+            (try HorizonChoices::best(choice)) == 1 and episodes[1] > 4.0 * (episodes[0] + episodes[2]) and fabs(returns[1] - 2.0) < 1e-9 and fabs(returns[0] - 1.0) < 1e-9
 
         def ends_early(choice: mutable HorizonChoice&) -> bool can[Abort.Panic, Memory.Allocate]:
             catch HorizonChoices::finish(choice):
@@ -205,7 +266,7 @@ module CuriosityTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for place, good in outcomes[:].enumerate() |outcomes: bool[9] = [judgements_hold(), giving_up_holds(), contexts_hold(), sources_hold(), runs_hold(), refuses_settings(), horizons_hold(), turns_hold(), kept_choices_hold()]| -> 0:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[11] = [judgements_hold(), giving_up_holds(), contexts_hold(), sources_hold(), runs_hold(), refuses_settings(), horizons_hold(), turns_hold(), kept_choices_hold(), weights_hold(), records_hold()]| -> 0:
                 return place.i32() + 1 if not good
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

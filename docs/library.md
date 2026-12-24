@@ -401,6 +401,8 @@ that holds its own memory, and `OwnedMixtures` of
 with its networks, however many experts it has by then.
 [`specialising.elisa`](../tests/experts/specialising.elisa) goes from two experts to as many as
 the task needs.
+`ExpertMixtures::with_rows` gives a mixture room for answers to more rows, and
+[`single_steps.elisa`](../tests/experts/single_steps.elisa) teaches one a step at a time.
 
 An expert may be a mixture itself. The functions that begin with
 `elisa_learn_mixtures_` take a list of them, the whole first, and
@@ -494,6 +496,8 @@ constants, optimizer and descriptors are one model that is taught, asked and sav
 it is `SuccessorPredictors` of `src/prediction/successor_predictor.elisa`, and `SuccessorCheckpoints`
 saves the events that actions can lead to as well
 ([`successor_predictor.elisa`](../tests/prediction/successor_predictor.elisa)).
+[`successor_paths.elisa`](../tests/prediction/successor_paths.elisa) teaches one from eight histories
+and then looks ahead from a single one: `DenseNetworks::with_batch` gives the search the network that it needs.
 `SuccessorPredictor.save` and `load` in Python use the same files. `over` makes a predictor from a network
 of your own, and `describe` says what one was made with.
 

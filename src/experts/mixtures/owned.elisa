@@ -103,6 +103,24 @@ extend ExpertMixtures:
                 try begin(lent, plan.kept, plan.rule, unpriced[0:0])
             move owned
 
+        # A mixture that goes on where this one is, also with the gradients that wait for a step, but has room for answers to so many
+        # rows. The latest answer cannot be learned from in either.
+        def with_rows(owned: mutable OwnedMixture&, rows: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            source = views(owned)
+            roomier: mutable OwnedMixture =
+                shape = try member(source)
+                raise MixtureError.Shape if rows < shape.rows.u64()
+                lengths = try sizes(source.router.counts, source.experts.counts, rows, shape.kept.u64())
+                holding(DenseNetworks::holding(source.router.counts, source.router.cells.len), DenseNetworks::holding(source.experts.counts, source.experts.cells.len), lengths)
+            _ = |roomier|
+                lent = views(&roomier)
+                lent.router.cells[:] <- source.router.cells
+                lent.experts.cells[:] <- source.experts.cells
+                try widen(source, lent)
+                lent.state[:] <- source.state
+                _ = try answer_by(lent, rows)
+            move roomier
+
         # Whether a mixture is whole and no gradient waits for a step, so that its networks and its state are all there is to it.
         def settled_down(mixture: ExpertMixture) -> bool can[Abort.Panic]:
             catch member(mixture):

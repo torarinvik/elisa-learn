@@ -120,10 +120,38 @@ def groups() -> bool can[Memory.Allocate, Abort.Panic]:
         (first, second, Representations::random_decorrelation(RATES[:], Width, 0, Draw{seed: 5, turn: 0}, 1.0, scratch[:]))
     whole == loss and first == second and first >= 0.0
 
+def alone(turn: u32, loss: f64, signals: view[f32]) -> bool can[Memory.Allocate, Abort.Panic]:
+    own: mutable f32[12] = []
+    Representations::random_decorrelation(RATES[:], Width, 2, Draw{seed: 5, turn: turn}, 1.0, own[:]) == loss and same(own[:], signals)
+
+# Two blocks at once are what each is alone, with a turn of its own.
+def blocks() -> bool can[Memory.Allocate, Abort.Panic]:
+    signals: mutable f32[24] = []
+    losses: mutable f64[2] = []
+    _ =
+        twice: f32[24] = [RATES[place % 12] for place in 0..<24]
+        return false if not Representations::decorrelate_blocks(twice[:], Width, 2, Draw{seed: 5, turn: 0}, 1.0, signals[:], losses[:])
+    all turn in 0..<2 where alone(turn.u32(), losses[turn], signals[turn * 12:(turn + 1) * 12])
+
+# Of three neurons one says what the first does and one is silent.
+def measured() -> bool can[Memory.Allocate, Abort.Panic]:
+    rates: f32[12] = [1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 2.0, 2.0, 0.0, -2.0, -2.0, 0.0]
+    found: mutable f64[3] = []
+    Representations::measure(rates[:], Width, 0.001, found[:]) and not Representations::measure(rates[0:3], Width, 0.001, found[:]) and fabs(found[0] - 1.0) < 0.000001 and fabs(found[1] - 1.0 / 3.0) < 0.000001
+
+# The more the running values reach, the slower a wish may be followed.
+def follows_slowly() -> bool can[Abort.Panic]:
+    mean: mutable f32[2] = []
+    variance: mutable f32[2] = [0.5, 2.0]
+    local = LocalObjectives::LocalState{mean: mean[:], variance: variance[:], lateral: variance[0:0], group: 0}
+    LocalObjectives::stable_rate(local, 0.5) == 2.0 and LocalObjectives::stable_rate(local, 0.0) == 1.0 / 0.0
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     return 1 if not together()
     return 2 if not beside()
     return 3 if not refuses()
     return 4 if not draws_evenly()
     return 5 if not groups()
-    0
+    return 6 if not blocks()
+    return 7 if not measured()
+    0 if follows_slowly() else 8

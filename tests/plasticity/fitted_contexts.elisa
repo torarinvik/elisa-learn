@@ -47,8 +47,34 @@ module FittedContextTests:
         def learns(network: DenseNetwork) -> bool error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             fitted: mutable FittedContexts = try begun(network)
             losses = try lesson(&fitted, network)
+            return false if not (try foretells(&fitted, network))
             unseen = fitted.gates[Inputs:2 * Inputs]
             losses[Batches - 1] < 0.01 * losses[0] and not any gate in unseen where gate != 1.0
+
+        # Rows that it has not seen, each in its context.
+        def foretells(fitted: mutable FittedContexts&, network: DenseNetwork) -> bool error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rows: f32[4 * Inputs] = [0.5, 0.25, 0.5, 0.25, -0.5, 0.75, -0.5, 0.75]
+            answers: mutable f32[4] = []
+            try ContextFitting::predict(fitted, network, situations(4)[:], rows[:], 1, answers[:])
+            all row, wish in wanted(rows[:]).enumerate() where fabs((wish - answers[row]).f64()) < 0.1
+
+        # Whoever keeps the gates in room of their own learns and foretells the same.
+        def by_hand(network: DenseNetwork) -> bool error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            fitted: mutable FittedContexts = try begun(network)
+            gates: mutable darray[f32] = [1.0 for _ in 0..<ContextAdapters::cells(network.counts, Contexts)]
+            chosen: u64[1] = [0]
+            _ = |fitted, gates|
+                expected = try lesson(&fitted, network)
+                losses: mutable darray[f64] = [0.0 for _ in 0..<Batches]
+                rows = shown(Rows * Batches)
+                try ContextAdapters::fit(network, gates[:], chosen[:], situations(Rows * Batches)[:], rows[:], wanted(rows[:])[:], practice(), losses[:])
+                return false if any place, loss in losses.enumerate() where loss != expected[place]
+            rows = shown(Rows)
+            answers: mutable f32[Rows] = []
+            again: mutable f32[Rows] = []
+            try ContextAdapters::predict(network, gates[:], chosen[:], situations(Rows)[:], rows[:], 1, answers[:])
+            try ContextFitting::predict(&fitted, network, situations(Rows)[:], rows[:], 1, again[:])
+            (all place, gate in gates.enumerate() where gate == fitted.gates[place]) and all place, answer in answers[:].enumerate() where answer == again[place]
 
         def goes_on(network: DenseNetwork) -> bool error[AdapterError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             fitted: mutable FittedContexts = try begun(network)
@@ -104,6 +130,7 @@ module FittedContextTests:
                 2: try goes_on(network)
                 3: try moves(network)
                 4: try refuses(network)
+                5: try by_hand(network)
                 _: tables_fit(1, 1) and not (tables_fit(1, 2) or tables_fit(2, 1) or tables_fit(0, 1))
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -114,7 +141,7 @@ module FittedContextTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<6:
+            for number in 1..<7:
                 return number if not passes(number)
             0
 
