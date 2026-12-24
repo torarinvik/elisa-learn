@@ -568,7 +568,8 @@ teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
 `src/exploration/settings_tuner.elisa` finds which of several named settings works best.
 Each decision has a ticket, by which its result is reported whenever it is known, and
 `src/exploration/tuner_checkpoint.elisa` keeps the tuner with the decisions that wait, as
-[`tuner.elisa`](../tests/exploration/tuner.elisa) shows.
+[`tuner.elisa`](../tests/exploration/tuner.elisa) shows. A chooser of your own answers
+through the effect `SettingChoice`, for a tuner that `SettingsTuners::asking` begins.
 To go on learning without losing what is known, include
 `src/plasticity/contextual_plasticity.elisa`, which says how large a share of a
 step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which

@@ -24,16 +24,20 @@ module TunerCheckpoints:
             options: darray[u32] = [option.u32() for option in (try listed(left, 0xffffffff))]
             contexts = try WordFiles::counted(left)
             cells = try WordFiles::counted(left)
-            catch SettingsTuners::restored(Texts{bytes: names[:], ends: ends}, cells[:], WaitingDecisions{decided: decided, tickets: tickets, options: options[:], contexts: contexts[:]}):
+            features = 0 if cells.count > 0 else try WordFiles::one(left)
+            catch SettingsTuners::restored(Texts{bytes: names[:], ends: ends}, cells[:], features.usize(), WaitingDecisions{decided: decided, tickets: tickets, options: options[:], contexts: contexts[:]}):
                 tuner: return move tuner
                 error _: raise CheckpointError.Format
 
         def words_of(tuner: SettingsTuner&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            waiting =
-                named = WordFiles::with_words(WordFiles::with_letters([tuner.decided], tuner.names[:]), tuner.name_ends[:])
-                options: darray[u64] = [option.u64() for option in tuner.options]
-                WordFiles::with_words(WordFiles::with_words(named, tuner.tickets[:]), options[:])
-            WordFiles::with_counted(WordFiles::with_counted(waiting, tuner.contexts[:]), tuner.cells[:])
+            words =
+                waiting =
+                    named = WordFiles::with_words(WordFiles::with_letters([tuner.decided], tuner.names[:]), tuner.name_ends[:])
+                    options: darray[u64] = [option.u64() for option in tuner.options]
+                    WordFiles::with_words(WordFiles::with_words(named, tuner.tickets[:]), options[:])
+                WordFiles::with_counted(WordFiles::with_counted(waiting, tuner.contexts[:]), tuner.cells[:])
+            # A bandit knows how many numbers a context has.
+            words if SettingsTuners::has_bandit(tuner) else words.push(tuner.features.u64())
 
     public:
         def save(tuner: SettingsTuner&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

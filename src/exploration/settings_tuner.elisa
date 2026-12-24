@@ -16,6 +16,8 @@ error TunerError:
     Shape
     # The decision was reported on already, or never made.
     Turn
+    # Whoever handles `SettingChoice` did not answer, or chose no option there is.
+    GivenUp
     # The score or the cost is not finite, or no option has a finite one.
     Nonfinite
 
@@ -24,10 +26,17 @@ struct TunerDecision:
     option: u32
     ticket: u64
 
+# Performed for a tuner whose options someone else chooses among, such as the caller.
+effect SettingChoice:
+    # Which of so many options to use now, among ALLOWED or among all where that is empty, or nothing to give up.
+    def choose(options: usize, context: view[f64], allowed: view[u32]) -> u32?
+    # Learn how well an option did in the context it was chosen in, and answer whether that went well.
+    def learn(option: u32, score: f64, cost: f64, context: view[f64]) -> bool
+
 # Its memory goes with it, so it can be moved but not copied.
 struct SettingsTuner:
     memory: owned region
-    # The bandit with an option for each name.
+    # The bandit with an option for each name, or nothing where only `SettingChoice` chooses.
     cells: mutable darray[f64] @memory
     # The options' names one after the other, and where each ends.
     names: darray[u8] @memory
@@ -36,6 +45,8 @@ struct SettingsTuner:
     tickets: mutable darray[u64] @memory
     options: mutable darray[u32] @memory
     contexts: mutable darray[f64] @memory
+    # How many numbers a context has.
+    features: usize
     # How many decisions were ever made.
     decided: mutable u64
 
@@ -83,19 +94,38 @@ module SettingsTuners:
                 return place if held == 0
             tuner.tickets <- tuner.tickets.push(0)
             tuner.options <- tuner.options.push(0)
-            for _ in 0..<BanditLayout::features(bandit(tuner)) |tuner|:
+            for _ in 0..<tuner.features |tuner|:
                 tuner.contexts <- tuner.contexts.push(0.0)
             tuner.tickets.count - 1
 
         def context_at(tuner: mutable SettingsTuner&, place: usize) -> mutable view[f64] can[Abort.Panic]:
-            features = BanditLayout::features(bandit(tuner))
-            tuner.contexts[place * features:(place + 1) * features]
+            tuner.contexts[place * tuner.features:(place + 1) * tuner.features]
 
         # Let the newest decision wait at this place.
         def kept_at(tuner: mutable SettingsTuner&, place: usize, option: u32, context: view[f64]) -> void can[Abort.Panic]:
             tuner.tickets[place] <- tuner.decided
             tuner.options[place] <- option
             context_at(tuner, place)[:] <- context
+
+        # Give a new decision its ticket, and let it wait.
+        def noted(tuner: mutable SettingsTuner&, option: u32, context: view[f64]) -> TunerDecision can[Abort.Panic, Memory.Allocate]:
+            tuner.decided <- tuner.decided + 1
+            kept_at(tuner, free_place(tuner), option, context)
+            TunerDecision{option: option, ticket: tuner.decided}
+
+        # Where the decision waits that this report is on.
+        def reported(tuner: SettingsTuner&, ticket: u64, score: f64, cost: f64) -> usize error[TunerError] can[Abort.Panic]:
+            raise TunerError.Nonfinite if not finite(score) or not finite(cost)
+            try waiting_at(tuner, ticket)
+
+        # How many numbers a context has for the bandit in these cells, which must be one that chooses among so many options.
+        def features_of(cells: mutable view[f64], options: usize) -> usize error[TunerError] can[Abort.Panic]:
+            learner = BanditLearner{cells: cells}
+            catch BanditLearners::checked(learner):
+                _: pass
+                error reason: raise refused(reason)
+            raise TunerError.Setting if not BanditLearners::usable(learner) or cells[BanditCell::Kind].usize() == BanditKind::None or BanditLayout::arms(learner) != options
+            BanditLayout::features(learner)
 
         # Whether these decisions can be a tuner's with so many options and features.
         def sound(waiting: WaitingDecisions, options: usize, features: usize) -> bool can[Abort.Panic]:
@@ -104,6 +134,12 @@ module SettingsTuners:
             for place, ticket in waiting.tickets.enumerate():
                 return false if ticket != 0 and (any other in waiting.tickets[:place] where other == ticket)
             true
+
+        def fresh(names: Texts, cells: view[f64], features: usize) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            nothing: f64[1] = [0.0]
+            none: u64[1] = [0]
+            nobody: u32[1] = [0]
+            try restored(names, cells, features, WaitingDecisions{decided: 0, tickets: none[0:0], options: nobody[0:0], contexts: nothing[0:0]})
 
     public:
         # Choose among options with these names by a bandit that RULE describes, whose draws SEED picks.
@@ -116,48 +152,60 @@ module SettingsTuners:
 
         # Choose by a copy of a bandit of one's own, which has these cells and an option for each name.
         def over(names: Texts, cells: view[f64]) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
-            nothing: f64[1] = [0.0]
-            none: u64[1] = [0]
-            nobody: u32[1] = [0]
-            try restored(names, cells, WaitingDecisions{decided: 0, tickets: none[0:0], options: nobody[0:0], contexts: nothing[0:0]})
+            raise TunerError.Setting if cells.len == 0
+            try fresh(names, cells, 0)
 
-        # The same with decisions that wait for their report already.
-        def restored(names: Texts, cells: view[f64], waiting: WaitingDecisions) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+        # Choose only as whoever handles `SettingChoice` says, by contexts of so many numbers.
+        def asking(names: Texts, features: usize) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            raise TunerError.Setting if names.ends.len == 0 or names.ends.len > 0xffffffff
+            nothing: f64[1] = [0.0]
+            try fresh(names, nothing[0:0], features)
+
+        # A tuner with decisions that wait for their report already. FEATURES counts only where there are no CELLS, as a bandit has its own.
+        def restored(names: Texts, cells: view[f64], features: usize, waiting: WaitingDecisions) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
             raise TunerError.Name if not Labels::whole(names) or not distinct(names)
             region memory(4096)
             own: mutable darray[f64] @memory = cells.clone()
-            _ =
-                learner = BanditLearner{cells: own[:]}
-                catch BanditLearners::checked(learner):
-                    _: pass
-                    error reason: raise refused(reason)
-                raise TunerError.Setting if not BanditLearners::usable(learner) or own[BanditCell::Kind].usize() == BanditKind::None or BanditLayout::arms(learner) != names.ends.len
-                raise TunerError.Shape if not sound(waiting, names.ends.len, BanditLayout::features(learner))
+            width = try features_of(own[:], names.ends.len) if cells.len > 0 else features
+            raise TunerError.Shape if not sound(waiting, names.ends.len, width)
             bytes: darray[u8] @memory = names.bytes.clone()
             ends: darray[u64] @memory = names.ends.clone()
             tickets: mutable darray[u64] @memory = waiting.tickets.clone()
             options: mutable darray[u32] @memory = waiting.options.clone()
             contexts: mutable darray[f64] @memory = waiting.contexts.clone()
-            SettingsTuner{memory: move memory, cells: move own, names: move bytes, name_ends: move ends, tickets: move tickets, options: move options, contexts: move contexts, decided: waiting.decided}
+            SettingsTuner{memory: move memory, cells: move own, names: move bytes, name_ends: move ends, tickets: move tickets, options: move options, contexts: move contexts, features: width, decided: waiting.decided}
 
         # Which option to use now, among ALLOWED or among all where that is empty. Only a linear bandit takes a CONTEXT.
         def decide(tuner: mutable SettingsTuner&, context: view[f64], allowed: view[u32]) -> TunerDecision error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            raise TunerError.Setting if not has_bandit(tuner)
             option: u32 =
                 catch BanditLearners::choose(bandit(tuner), context, allowed):
                     arm: arm
                     error reason: raise refused(reason)
-            tuner.decided <- tuner.decided + 1
-            kept_at(tuner, free_place(tuner), option, context)
-            TunerDecision{option: option, ticket: tuner.decided}
+            noted(tuner, option, context)
+
+        # The same by whoever handles `SettingChoice`, whether the tuner has a bandit or not.
+        def decide_with(tuner: mutable SettingsTuner&, context: view[f64], allowed: view[u32]) -> TunerDecision error[TunerError] can[SettingChoice, Abort.Panic, Memory.Allocate]:
+            raise TunerError.Shape if context.len != tuner.features or (any option in allowed where option.usize() >= options(tuner))
+            option = get SettingChoice.choose(options(tuner), context, allowed) else raise TunerError.GivenUp
+            raise TunerError.GivenUp if option.usize() >= options(tuner) or (allowed.len > 0 and not (any other in allowed where other == option))
+            noted(tuner, option, context)
 
         # Say how well a decision did and what it cost, once. A refused report changes nothing.
         def report(tuner: mutable SettingsTuner&, ticket: u64, score: f64, cost: f64) -> void error[TunerError] can[Abort.Panic, Memory.Allocate]:
-            raise TunerError.Nonfinite if not finite(score) or not finite(cost)
-            place = try waiting_at(tuner, ticket)
+            raise TunerError.Setting if not has_bandit(tuner)
+            place = try reported(tuner, ticket, score, cost)
             catch BanditLearners::learn(bandit(tuner), tuner.options[place].u64(), score, cost, context_at(tuner, place)):
                 _: pass
                 error reason: raise refused(reason)
             tuner.tickets[place] <- 0
+
+        # The same to whoever handles `SettingChoice`. The decision counts as reported on even where that gives up, since it may have learned already.
+        def report_with(tuner: mutable SettingsTuner&, ticket: u64, score: f64, cost: f64) -> void error[TunerError] can[SettingChoice, Abort.Panic, Memory.Allocate]:
+            place = try reported(tuner, ticket, score, cost)
+            tuner.tickets[place] <- 0
+            context: darray[f64] = context_at(tuner, place).clone()
+            raise TunerError.GivenUp if not SettingChoice.learn(tuner.options[place], score, cost, context[:])
 
         # Give up a decision whose result will never be known.
         def forget(tuner: mutable SettingsTuner&, ticket: u64) -> void error[TunerError] can[Abort.Panic]:
@@ -178,15 +226,22 @@ module SettingsTuners:
         def option(tuner: SettingsTuner&, name: view[u8]) -> usize? can[Abort.Panic]:
             Labels::place(names_of(tuner), name)
 
+        # Whether the tuner has a bandit of its own, which the next three ask.
+        def has_bandit(tuner: SettingsTuner&) -> bool:
+            tuner.cells.count > 0
+
         # How often an option was reported on, where older results count less if the bandit forgets, and its average score.
         def count(tuner: mutable SettingsTuner&, option: usize) -> f64 can[Abort.Panic]:
+            requires tuner.cells.count > 0
             BanditLearners::count(bandit(tuner), option)
 
         def mean(tuner: mutable SettingsTuner&, option: usize) -> f64 can[Abort.Panic]:
+            requires tuner.cells.count > 0
             BanditLearners::mean(bandit(tuner), option)
 
         # The option that has done best on average.
         def best(tuner: mutable SettingsTuner&) -> u32 error[TunerError] can[Abort.Panic]:
+            raise TunerError.Setting if not has_bandit(tuner)
             catch BanditLearners::best(bandit(tuner)):
                 option: option
                 error reason: raise refused(reason)

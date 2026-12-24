@@ -20,7 +20,7 @@ that wait, and `load` opens the one a file holds.
 
 Status 34 says that a decision was reported on already or never made, 35 that two options
 have the same name or the names are not whole, and 40 that a setting is outside its range or
-the bandit has another number of options.
+the bandit has another number of options, or that the tuner of a file has no bandit at all.
 """
 include "./owned_learners.elisa"
 include "./bandits.elisa"
@@ -37,6 +37,7 @@ module TunerInterface:
         const Success: i32 = 0
         const Shape: i32 = 1
         const Infinite: i32 = 2
+        const GivenUp: i32 = 5
         const Turn: i32 = 34
         const Name: i32 = 35
         const Setting: i32 = 40
@@ -48,6 +49,7 @@ module TunerInterface:
                 TunerError.Shape: Shape
                 TunerError.Turn: Turn
                 TunerError.Nonfinite: Infinite
+                TunerError.GivenUp: GivenUp
 
         def tuner_at(tuner: u64) -> mutable SettingsTuner& can[Unsafe.PointerCast]:
             Handles::at[SettingsTuner](tuner)
@@ -102,6 +104,7 @@ module TunerInterface:
 
         def results(tuner: u64, counts: mutable view[f64], means: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if tuner == 0 or counts.len.u64() != options(tuner) or means.len != counts.len
+            return Setting if not SettingsTuners::has_bandit(tuner_at(tuner))
             for option in 0..<counts.len |counts, means|:
                 counts[option] <- SettingsTuners::count(tuner_at(tuner), option)
                 means[option] <- SettingsTuners::mean(tuner_at(tuner), option)
