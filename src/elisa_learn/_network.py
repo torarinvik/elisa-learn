@@ -11,8 +11,7 @@ from weakref import ref
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
-from ._descent import (_check_moments, _descent, _restore_moments, _start_entry_moments,
-                       _wanted_moments)
+from ._descent import (_check_moments, _descent, _restore_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
@@ -27,6 +26,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self, Unpack
 
+    from ._gpu_training._gpu import GPUTraining
     from ._types import (AdamCount, AlignmentChoice, AlignmentRule, Checkpoint, DescentChoice, DescentRule, Device,
                          DeviceMetrics, Floats, Integration, LayerModel, LayerRecord, NetworkFrames, Optimizer,
                          RunResult, RunSettings, StateBuffers, TrainingSettings)
@@ -74,44 +74,48 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         # How many of them stepped by Adam, which sets Adam's bias corrections.
         self._adam_steps = 0
         self._block_learner = BlockLearner(self)
-        states = self._validated_state()
+        self._validated_state()
         if any(layer.activation == "softmax" for layer in self._layers[:-1]):
             raise ValueError("softmax is an activation for the last layer")
         if device == "cpu":
             self._take_in(own=True)
         else:
-            from ._gpu_training._gpu import GPUTraining, device_state
-            self._gpu = GPUTraining(device, self._layers,
-                                    [device_state(layer, state) for layer, state in zip(self._layers, states)],
-                                    [_ACTIVATIONS.index(layer.activation) for layer in self._layers])
+            from ._gpu_training._gpu import GPUTraining
+            self._gpu = GPUTraining(device, [self._layers])
             # Only these private templates remain on the host: shapes and what never changes.
             self._layers = _templates(self._layers)
 
     @property
+    def _home(self) -> OwnedNetwork | GPUTraining | None:
+        """What keeps the library's count of the network's steps, or None where only Python has it."""
+        return self._owned if self._gpu is None else self._gpu
+
+    @property
     def _steps(self) -> int:
-        owned = self._owned
-        return self.__dict__["_steps"] if owned is None else owned.counts[STEPS]
+        home = self._home
+        return self.__dict__["_steps"] if home is None else home.counts[STEPS]
 
     @_steps.setter
     def _steps(self, value: int) -> None:
-        if self._owned is None:
+        home = self._home
+        if home is None:
             self.__dict__["_steps"] = value
         else:
-            self._owned.counts[STEPS] = value
+            home.counts[STEPS] = value
 
     @property
     def _adam_steps(self) -> int:
-        clock, owned = self._adam_clock, self._owned
+        clock, home = self._adam_clock, self._home
         if clock is not None:
             return int(clock[0])
-        return self.__dict__["_adam_steps"] if owned is None else owned.counts[ADAM_STEPS]
+        return self.__dict__["_adam_steps"] if home is None else home.counts[ADAM_STEPS]
 
     @_adam_steps.setter
     def _adam_steps(self, value: int) -> None:
         if self._adam_clock is not None:
             self._adam_clock[0] = value
-        elif self._owned is not None:
-            self._owned.counts[ADAM_STEPS] = value
+        elif self._home is not None:
+            self._home.counts[ADAM_STEPS] = value
         else:
             self.__dict__["_adam_steps"] = value
 
@@ -398,8 +402,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         moments = _wanted_moments(momentum, adam)
         if self._gpu is not None:
             self._start_moments(moments)
-            loss = self._gpu.run(frames, incoming, trajectory, recorded_index, batch, steps,
-                                 supervised, integration, noise, (momentum, nesterov, adam), eta_tau)
+            loss = self._gpu.run(frames, incoming, trajectory, recorded_index, supervised, integration, weight_decay,
+                                 noise, (momentum, nesterov, adam), eta_tau)
         else:
             _cpu = _cpu_backend()
             workers = _thread_count(threads)
@@ -422,8 +426,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                 valid = _cpu.advance_sequence(*arguments, workers)
             if not valid:
                 raise ValueError("state and sequence buffers must match layer dimensions")
-        self._steps += steps
-        self._adam_steps += steps if adam["stepping"] else 0
+            self._steps += steps
+            self._adam_steps += steps if adam["stepping"] else 0
         self._block_learner.continues = False
         if record_layer is None:
             return loss  # type: ignore[return-value]  # one network has one loss
@@ -493,13 +497,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             else:
                 self._take_in(moments=wanted)
             return
-        if all(self._gpu.keeps(name) for name in names):
-            return
-        checkpoint = self._checkpoint(_borrowed)
-        for entry in checkpoint["layers"]:
-            _start_entry_moments(entry, names)
-        restored = type(self).from_state_dict(checkpoint, device=self._device)
-        self._layers, self._gpu = restored._layers, restored._gpu
+        self._gpu.remember(len(names))
 
     def state_dict(self) -> Checkpoint:
         """Return detached Python data containing parameters and all dynamic state."""

@@ -3,22 +3,19 @@
 from __future__ import annotations
 
 from array import array
-from contextlib import nullcontext
 import importlib.util
 from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, damp, held_afterwards
 from elisa_learn import DeviceExamples, MultilayerGLE
-from elisa_learn._gpu_training import _examples, _sequences
-from elisa_learn._gpu_training._curvature import Curvature
+from elisa_learn._gpu_training import _examples
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from elisa_learn._gpu_training._examples import _Gathered
     from elisa_learn._types import Dynamics
 
 EXAMPLES, SEQUENCES, BATCH, WIDTHS = 7, 5, 3, (2, 7, 5, 3)
@@ -52,17 +49,21 @@ def network() -> MultilayerGLE:
     return MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
 
 
-def trained(steps: int, kept: bool, one_call: bool, **options: object) -> tuple[list[float], list[float]]:
+def trained(steps: int, kept: bool, damping_after: float | None = None, **options: Any) -> tuple[list[float], list[float]]:
     """The losses of one call over every sequence and the parameters after it: from kept examples where `kept`,
-    else from the same sequences gathered beforehand; on the device's one call where `one_call` and the host allows
-    it, else a call per sequence."""
-    model = network()
+    else from the same sequences gathered beforehand. With `damping_after`, the network gets that damping afterwards
+    and takes the sequences again."""
+    model, options = network(), {**INTEGRATION, **options}
     inputs, targets = examples_of(steps, WIDTHS[0], .7), examples_of(steps, WIDTHS[-1], -.4)
-    with nullcontext() if one_call else mock.patch.object(_sequences, "_in_one_call", return_value=False):
-        losses = (model.train_examples(model.keep_examples(inputs, targets), BATCHES, **{**INTEGRATION, **options})
-                  if kept else
-                  model.train_sequences(gathered(inputs, BATCHES), gathered(targets, BATCHES),
-                                        **{**INTEGRATION, **options}))
+
+    def call() -> tuple[float, ...]:
+        if kept:
+            return model.train_examples(model.keep_examples(inputs, targets), BATCHES, **options)
+        return model.train_sequences(gathered(inputs, BATCHES), gathered(targets, BATCHES), **options)
+    losses = call()
+    if damping_after is not None:
+        damp(model._gpu, 0, damping_after)
+        losses = call()
     return list(losses), parameters(model)
 
 
@@ -83,54 +84,6 @@ class HostExamples(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shape"):
             _examples._examples_of([[[1]], [[2], [3]]], 1, "inputs")
 
-
-    def test_gathered_frames_and_targets_match_reference_including_repeated_indices(self) -> None:
-        steps = 5
-        inputs = examples_of(steps, WIDTHS[0], .7)
-        targets = examples_of(steps, WIDTHS[-1], -.4)
-        host = (_examples._examples_of(inputs, WIDTHS[0], "inputs")[0],
-                _examples._examples_of(targets, WIDTHS[-1], "targets")[0])
-        examples = DeviceExamples(host, None, "cpu", (EXAMPLES, steps, WIDTHS[0], WIDTHS[-1]))
-        batches = [[6, 0, 6], [0, 3, 1], [4, 4, 4]]
-        numbers = _examples._numbers(batches, EXAMPLES, BATCH)
-        for first in (0, 1):
-            source = _examples._Gathered(examples, numbers, BATCH).rest(first)
-            (frames, wanted), device = source.given()
-            self.assertIsNone(device)
-            for values, actual in ((inputs, frames), (targets, wanted)):
-                expected = array("f", (item for sequence in gathered(values, batches[first:])
-                                       for step in sequence for row in step for item in row))
-                self.assertEqual(actual.tobytes(), expected.tobytes())
-
-    def test_only_successful_synchronous_calls_share_scratch_storage(self) -> None:
-        examples = DeviceExamples((array("f", [1, 2]), array("f", [3, 4])), None, "cpu", (2, 1, 1, 1))
-
-        def request(*indices: int) -> _Gathered:
-            return _examples._Gathered(examples, array("I", indices), 1)
-
-        with request(1) as outer:
-            first = outer.packed()
-            with self.assertRaisesRegex(RuntimeError, "already active"):
-                with outer:
-                    self.fail("a single request cannot own two active calls")
-            with request(0) as inner:
-                nested = inner.packed()
-                self.assertIsNot(nested.frames, first.frames)
-                self.assertIsNot(nested.wanted, first.wanted)
-                self.assertEqual((first.frames[0], first.wanted[0]), (2, 4))
-        with self.assertRaisesRegex(RuntimeError, "interrupted"):
-            with request(0) as next_call:
-                second = next_call.packed()
-                self.assertIs(second.frames, first.frames)
-                self.assertIs(second.wanted, first.wanted)
-                self.assertEqual((second.frames[0], second.wanted[0]), (1, 3))
-                raise RuntimeError("interrupted")
-        with request(0) as retry:
-            again = retry.packed()
-            self.assertIsNot(again.frames, first.frames)
-            self.assertIsNot(again.wanted, first.wanted)
-        with request(0, 1) as larger:
-            self.assertEqual(list(larger.packed().frames), [1, 2])
 
     def test_invalid_example_numbers_and_shapes_leave_all_rows_untouched(self) -> None:
         from elisa_learn import _cpu
@@ -154,10 +107,8 @@ class HostExamples(unittest.TestCase):
 class KeptExamples(unittest.TestCase):
     def check_rule(self, **options: Any) -> None:
         for steps in STEP_COUNTS:
-            for one_call in (True, False):
-                with self.subTest(steps=steps, one_call=one_call, **options):
-                    self.assertEqual(trained(steps, True, one_call, **options),
-                                     trained(steps, False, one_call, **options))
+            with self.subTest(steps=steps, **options):
+                self.assertEqual(trained(steps, True, **options), trained(steps, False, **options))
 
     def test_plain_descent_trains_on_the_sequences_the_batches_name(self) -> None:
         self.check_rule(eta=SCHEDULE)
@@ -170,19 +121,13 @@ class KeptExamples(unittest.TestCase):
 
     def test_a_call_resumed_after_a_refused_inversion_gathers_the_rest(self) -> None:
         # A negative damping leaves no damped factor positive definite, so the device refuses every inversion.
-        made = Curvature.__init__
-
-        def indefinite(curvature: Curvature, *arguments: Any, **keywords: Any) -> None:
-            made(curvature, *arguments, **keywords)
-            curvature.damping = -1.0
-        with mock.patch.object(Curvature, "__init__", indefinite):
-            self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2)
+        self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2, damping_after=-1.0)
 
     @unittest.skipUnless(HAS_NUMPY, "the arrays are NumPy's")
     def test_arrays_of_examples_and_of_numbers_are_taken(self) -> None:
         import numpy
         steps = STEP_COUNTS[1]
-        listed = trained(steps, True, True, eta=.02)
+        listed = trained(steps, True, eta=.02)
         model = network()
         inputs = numpy.asarray(examples_of(steps, WIDTHS[0], .7), dtype=numpy.float32)
         targets = numpy.asarray(examples_of(steps, WIDTHS[-1], -.4), dtype=numpy.float32)
@@ -199,14 +144,15 @@ class KeptExamples(unittest.TestCase):
         kept = network().keep_examples(examples_of(steps, WIDTHS[0], .7), examples_of(steps, WIDTHS[-1], -.4))
         model = network()
         losses = model.train_examples(kept, BATCHES, eta=.02, **INTEGRATION)
-        self.assertEqual((list(losses), parameters(model)), trained(steps, True, True, eta=.02))
+        self.assertEqual((list(losses), parameters(model)), trained(steps, True, eta=.02))
 
-    def test_adams_first_call_trains_once_the_state_from_before_its_moments_is_gone(self) -> None:
+    def test_adams_first_call_lets_go_of_the_state_from_before_its_moments(self) -> None:
         model = network()
         examples = model.keep_examples(examples_of(30, WIDTHS[0], .7), examples_of(30, WIDTHS[-1], -.4))
-        held = old_state_held(model, _sequences, "_device_call", lambda: model.train_examples(
+        model.train_examples(examples, BATCHES, eta=.01, **INTEGRATION)
+        held, fresh = held_afterwards(model, lambda one: one.train_examples(
             examples, BATCHES, eta=.01, optimizer="adam", **INTEGRATION))
-        self.assertEqual(held, [False])
+        self.assertEqual(held, fresh)
 
     def test_numbers_outside_the_examples_are_refused(self) -> None:
         model = network()
@@ -224,25 +170,13 @@ class KeptExamples(unittest.TestCase):
         kept = model.keep_examples(examples_of(30, WIDTHS[0], .7), examples_of(30, WIDTHS[-1], -.4))
         self.assertEqual(kept._kept is not None, model._gpu.trains_sequences)
 
-    def test_the_device_gathers_the_sequences_itself(self) -> None:
-        """With every sequence in one call, the device gathers them from the kept examples, so the host gathers
-        none; a first-order rule and Gauss-Newton steps whose curvature the device keeps alike."""
-        steps, rules = STEP_COUNTS[1], [dict(eta=SCHEDULE), dict(eta=.01, optimizer="adam", weight_decay=.1)]
-        rules += [dict(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2)] if HAS_NUMPY else []
-        options: dict[str, Any]
-        for options in rules:
-            with self.subTest(**options):
-                with mock.patch.object(_examples._Gathered, "packed", side_effect=AssertionError("gathered on the host")):
-                    on_device = trained(steps, True, True, **options)
-                self.assertEqual(on_device, trained(steps, False, True, **options))
-
-    def test_the_device_refuses_a_number_past_the_kept_examples(self) -> None:
+    def test_a_number_past_the_kept_examples_is_refused(self) -> None:
         model = network()
         kept = model.keep_examples(examples_of(30, WIDTHS[0], .7), examples_of(30, WIDTHS[-1], -.4))
 
         def forged(batches: list[list[int]], examples: int, batch: int) -> array[int]:
             return array("I", [EXAMPLES]) * (SEQUENCES * BATCH)
-        with mock.patch.object(_examples, "_numbers", forged), self.assertRaisesRegex(RuntimeError, "kept example"):
+        with mock.patch.object(_examples, "_numbers", forged), self.assertRaises(ValueError):
             model.train_examples(kept, BATCHES, eta=.01, **INTEGRATION)
 
     def test_mismatched_examples_are_refused(self) -> None:

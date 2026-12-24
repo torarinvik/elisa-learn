@@ -10,14 +10,14 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, SupportsIndex, overload
 
-from ._layers import (_ACTIVATIONS, _MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
+from ._layers import (_MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
                       _sequence_buffer, _templates)
 from ._network import MultilayerGLE, _adam_count
 from ._arguments import (_alignment, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _population_thread_count, _weight_keep)
 from ._gpu_training._blocks import BlockLearner, train_population_blocks
 from ._device_chunk import DeviceChunk, _owned
-from ._descent import _descent, _start_entry_moments, _wanted_moments
+from ._descent import _descent, _wanted_moments
 from ._devices import _check_device
 from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
@@ -27,6 +27,7 @@ from .networks import _native_fit
 from .networks._dense_network import WIDE_SEED
 from ._workflow import _FITTED_BY, _chunk, _fitting_threads, _repeat
 from ._live import as_view
+from ._owned import ADAM_STEPS, STEPS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
     from ._history import FitHistory
     from ._layers import DenseGLE
     from ._types import (Activation, AdamRule, AlignmentChoice, AlignmentRule, BeforeStep, BlockOptimizer, Boundary,
-                         Checkpoint, DescentChoice, DescentRule, Device, FilePath, Floats, Integration, MatrixPrecision,
+                         Checkpoint, DescentChoice, DescentRule, Device, Dynamics, FilePath, Floats, Integration, MatrixPrecision,
                          NetworkOptions, ObservedPlan, Optimizer, PopulationFit, PopulationFrames, PopulationMetrics,
                          PopulationSequences, PopulationStep, Schedule, TapePrecision, Timing)
     from .networks._dense_network import Fitted
@@ -71,8 +72,7 @@ class GLEPopulation(PopulationFitting):
             raise ValueError("networks must share one shape: batch size and every layer's width")
         self._device = device
         self._count = len(members)
-        self._steps = members[0]._steps
-        self._adam_steps = members[0]._adam_steps
+        steps, adam_steps = members[0]._steps, members[0]._adam_steps
         self._shape = shapes[0]
         # The networks of a population on the CPU, and the trainer that holds those of one on a GPU.
         self._members: tuple[MultilayerGLE, ...] = ()
@@ -80,21 +80,44 @@ class GLEPopulation(PopulationFitting):
         self._layers: tuple[DenseGLE, ...] = ()
         self._block_learner = BlockLearner(self)
         if device != "cpu":
-            from ._gpu_training._gpu import GPUTraining, device_state
+            from ._gpu_training._gpu import GPUTraining
             kinds = [[_kind(layer) for layer in member.layers] for member in members]
             if any(kind != kinds[0] for kind in kinds):
                 raise ValueError("networks on a GPU must use the same kind of layers: activation, "
                                  "learning-rate scale, own time constants and backward weights")
-            states = [device_state(layer, state) for member in members
-                      for layer, state in zip(member.layers, member._validated_state())]
-            self._gpu = GPUTraining(device, members[0].layers, states,
-                                    [_ACTIVATIONS.index(layer.activation) for layer in members[0].layers],
-                                    networks=self._count)
+            for member in members:
+                member._validated_state()
+            self._gpu = GPUTraining(device, [member.layers for member in members], steps, adam_steps)
             # What a checkpoint needs beyond the device state, for every network's layers. Copies,
             # so the caller's networks neither change nor keep their buffers alive through this one.
             self._layers = _templates(layer for member in members for layer in member.layers)
         else:
             self._members = members
+            self._steps, self._adam_steps = steps, adam_steps
+
+    @property
+    def _steps(self) -> int:
+        """How many steps every network has taken, as the library counts those of networks on a GPU."""
+        return self.__dict__["_steps"] if self._gpu is None else self._gpu.counts[STEPS]
+
+    @_steps.setter
+    def _steps(self, value: int) -> None:
+        if self._gpu is None:
+            self.__dict__["_steps"] = value
+        else:
+            self._gpu.counts[STEPS] = value
+
+    @property
+    def _adam_steps(self) -> int:
+        """How many of them stepped by Adam."""
+        return self.__dict__["_adam_steps"] if self._gpu is None else self._gpu.counts[ADAM_STEPS]
+
+    @_adam_steps.setter
+    def _adam_steps(self, value: int) -> None:
+        if self._gpu is None:
+            self.__dict__["_adam_steps"] = value
+        else:
+            self._gpu.counts[ADAM_STEPS] = value
 
     @classmethod
     def from_widths(cls, count: SupportsIndex, batch: SupportsIndex, widths: Iterable[SupportsIndex], *, seed: int = 0,
@@ -176,10 +199,8 @@ class GLEPopulation(PopulationFitting):
             raise ValueError("inputs and targets must contain the same number of frames")
         if steps == 0:
             raise ValueError("targets must contain at least one frame")
-        losses = self._gpu.run(frames, wanted, array("f"), len(self._shape), batch, steps, True,
-                               integration, noise, (momentum, nesterov, adam))
-        self._steps += steps
-        self._adam_steps += steps if adam["stepping"] else 0
+        losses = self._gpu.run(frames, wanted, array("f"), len(self._shape), True, integration, weight_decay, noise,
+                               (momentum, nesterov, adam))
         return losses if self._count > 1 else (losses,)  # type: ignore[return-value]  # one number for a single network
 
     def _settled(self, dt: float, tau_m: float, tau_r: float, eta: float, eta_backward: float, weight_decay: float,
@@ -291,13 +312,7 @@ class GLEPopulation(PopulationFitting):
             for member in self._members:
                 member._start_moments(names)
             return
-        if all(self._gpu.keeps(name) for name in names):
-            return
-        checkpoints = self._checkpoints(_borrowed)
-        for entry in (entry for checkpoint in checkpoints for entry in checkpoint["layers"]):
-            _start_entry_moments(entry, names)
-        restored = type(self).from_state_dicts(checkpoints, device=self._device)
-        self._gpu, self._layers = restored._gpu, restored._layers
+        self._gpu.remember(len(names))
 
     def _train_on_cpu(self, inputs: PopulationFrames | DeviceChunk, targets: PopulationFrames | DeviceChunk,
                       rule: tuple[Unpack[Integration], float, bool, AdamRule], alignment: AlignmentRule,
@@ -428,16 +443,18 @@ class GLEPopulation(PopulationFitting):
     def _joined(self, lessons: tuple[PopulationFrames, PopulationFrames],
                 sequences: Sequence[Sequence[Floats]]) -> tuple[Floats, Floats]:
         """Inputs and targets as two flat buffers, copied only where they are not one buffer each already."""
-        joined: list[Floats] = []
-        for values, chunks, width, name in zip(lessons, sequences, (self._shape[0][1], self._shape[-1][2]),
-                                               ("inputs", "targets")):
-            flat = self._packed_view(values, width, name)
-            if flat is None:
-                flat = array("f")
-                for chunk in chunks:
-                    flat.frombytes(memoryview(chunk).cast("B"))
-            joined.append(flat)
-        return joined[0], joined[1]
+        return (self._in_one(lessons[0], sequences[0], self._shape[0][1], "inputs"),
+                self._in_one(lessons[1], sequences[1], self._shape[-1][2], "targets"))
+
+    def _in_one(self, values: PopulationFrames, chunks: Sequence[Floats], width: int, name: str) -> Floats:
+        """`values`, whose networks' sequences are `chunks`, as one flat buffer."""
+        view = self._packed_view(values, width, name)
+        if view is not None:
+            return view
+        flat = array("f")
+        for chunk in chunks:
+            flat.frombytes(memoryview(chunk).cast("B"))
+        return flat
 
     def _chunks(self, values: PopulationFrames | DeviceChunk, width: int, name: str) -> list[Floats]:
         """One packed FP32 sequence per network."""
@@ -485,14 +502,18 @@ class GLEPopulation(PopulationFitting):
                  repeat: SupportsIndex = 1) -> tuple[float, ...]:
         """Each network's mean squared error on its own targets with learning off.
 
-        This is the loss `train` would report with eta=0. It runs on a copy,
-        which starts from rest with from_rest=True, so this population's
+        This is the loss `train` would report with eta=0, from where the
+        networks are or, with from_rest=True, from rest. This population's
         weights and traces stay as they are. Each frame lasts `repeat` steps.
         """
         repeat = _repeat(repeat)
-        if repeat > 1:
-            batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
+        batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
+        kept = isinstance(inputs, DeviceChunk) or isinstance(targets, DeviceChunk)
+        if repeat > 1 or self._gpu is not None and not kept:
             sources, wanted, given = self._sequences(inputs, targets)
+            if self._gpu is not None and given:
+                lessons = self._joined((inputs, targets), (sources, wanted))
+                return tuple(self._gpu.judged(*lessons, not from_rest, repeat, **self._time(dt, tau_m, tau_r)))
             inputs = [_chunk(source, 0, given * repeat, batch, width, repeat) for source in sources]
             targets = [_chunk(target, 0, given * repeat, batch, outputs, repeat) for target in wanted]
         trial = self.copy()
@@ -519,32 +540,19 @@ class GLEPopulation(PopulationFitting):
         if self._gpu is None:
             return [member.predict(_chunk(source, 0, given, batch, width), dt=dt, tau_m=tau_m, tau_r=tau_r, from_rest=from_rest,
                                    threads=threads, repeat=repeat) for member, source in zip(self._members, sources)]
-        sequences = [_chunk(source, 0, given * repeat, batch, width, repeat) for source in sources]
-        trial = self.copy()
-        if from_rest:
-            trial.reset_state()
-        return trial._predict_on_gpu(sequences, given * repeat, dt, tau_m, tau_r)
+        if not given:
+            raise ValueError("inputs must contain at least one frame")
+        frames = self._in_one(inputs, sources, width, "inputs")
+        rates = self._gpu.answers(frames, not from_rest, repeat, **self._time(dt, tau_m, tau_r))
+        shape, size = rates.shape[1:], len(rates.cast("B")) // self._count
+        return [rates.cast("B")[network * size:(network + 1) * size].cast("f", shape) for network in range(self._count)]
 
-    def _predict_on_gpu(self, sequences: Sequence[Floats], steps: int, dt: float, tau_m: float,
-                        tau_r: float) -> list[memoryview[float]]:
-        """Every network's output rates from one forward run without learning, which changes this population."""
-        assert self._gpu is not None  # predict() has the networks on the CPU run by themselves
-        batch, outputs = self._shape[0][0], self._shape[-1][2]
-        _, *integration = _step_parameters(1, dt, tau_m, tau_r, 0.0)
+    def _time(self, dt: float, tau_m: float, tau_r: float) -> Dynamics:
+        """The step and the time constants, checked."""
+        _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
         for layer in self._layers:
-            _check_time_constants(layer, integration[0])
-        frames = array("f")
-        for sequence in sequences:
-            frames.frombytes(memoryview(sequence).cast("B"))
-        size = steps * batch * outputs
-        silence, trajectory = array("f", [0]) * (self._count * size), array("f", [0]) * (self._count * size)
-        parameters = (*integration, 0.0, _weight_keep(integration[3], 0.0))
-        self._gpu.run(frames, silence, trajectory, len(self._shape) - 1, batch, steps, False, parameters,
-                      _alignment(0.0, 0.0, None, 0, self._steps))
-        self._steps += steps
-        captured = memoryview(trajectory).toreadonly()
-        return [captured[network * size:(network + 1) * size].cast("B").cast("f", (steps, batch, outputs))
-                for network in range(self._count)]
+            _check_time_constants(layer, dt)
+        return {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
 
     def load_state_dicts(self, checkpoints: Iterable[Checkpoint]) -> None:
         """Take checkpoints of networks shaped like these, one per network, staying on this device.
@@ -556,8 +564,8 @@ class GLEPopulation(PopulationFitting):
         if (restored._count, restored._shape, restored._activations()) != (self._count, self._shape,
                                                                             self._activations()):
             raise ValueError("the checkpoints differ from this population in count, layer sizes or activations")
-        self._steps, self._members, self._gpu = restored._steps, restored._members, restored._gpu
-        self._adam_steps = restored._adam_steps
+        self._members, self._gpu = restored._members, restored._gpu
+        self._steps, self._adam_steps = restored._steps, restored._adam_steps
         if restored._gpu is not None:
             self._layers = restored._layers
 

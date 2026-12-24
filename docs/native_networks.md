@@ -188,7 +188,7 @@ backward weights.
 
 `elisa_learn_blocks_follow` takes curvature steps on a backend's own trainer, which
 its caller made and keeps, so that the networks and their curvature stay on the
-device between calls. Python's `train_blocks` uses it. Metal computes in single
+device between calls. Metal computes in single
 precision, so where a `damping_floor` is below 0.001 the caller lends the curvature
 in double precision and the processor keeps and inverts it, while the device runs
 and credits the blocks. `elisa_learn_sequences_follow` does the same for separate
@@ -253,6 +253,7 @@ with the copy. What else a copy can do is spread over these files:
 | [`device_replay.elisa`](../src/prediction/device_replay.elisa) | learns to predict what actions lead to, from a history kept on the device |
 | [`copy_rollouts.elisa`](../src/reward/copy_rollouts.elisa) | acts in an environment and learns from the rewards |
 | [`device_checkpoint.elisa`](../src/blocks/device_checkpoint.elisa) | saves the network with all that it needs to go on |
+| [`lent_copy.elisa`](../src/blocks/lent_copy.elisa) | lends its trainer to a library with work of its own, whose blocks and the copy's may follow one another |
 
 [`GpuTraining`](../src/blocks/gpu_training.elisa) is the network and its copy as one
 value, for a program that has no other use for their numbers:
@@ -278,7 +279,8 @@ history that is kept there. Their contract is spread over
 [`device_networks.elisa`](../src/interface/device_networks.elisa),
 [`device_trials.elisa`](../src/interface/device_trials.elisa) for answers without learning,
 [`device_signals.elisa`](../src/interface/device_signals.elisa) for practice,
-[`device_rollouts.elisa`](../src/interface/device_rollouts.elisa) and
-[`device_replays.elisa`](../src/interface/device_replays.elisa), and
+[`device_rollouts.elisa`](../src/interface/device_rollouts.elisa),
+[`device_replays.elisa`](../src/interface/device_replays.elisa) and
+[`lent_copies.elisa`](../src/interface/lent_copies.elisa) for lending the trainer, and
 [`device_network_consumer.c`](../tests/interface/device_network_consumer.c) is a complete
-program.
+program. Python's networks and populations on a GPU are such copies.

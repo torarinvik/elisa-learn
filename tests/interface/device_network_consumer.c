@@ -1,5 +1,6 @@
 /* Runs and trains the library's networks through their copy on a GPU. The backend's name, its folder and a file to write are the arguments.
  * The processor and the block learner that visits a device for each call say what is right. */
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,7 +159,9 @@ static void is_tried(size_t count, uint32_t onward, uint64_t copies) {
 
 static uint64_t kept(const float *values, size_t count) {
     uint64_t frames = 0;
+    uint64_t address = 0;
     REQUIRE(elisa_learn_device_frames_keep(device, values, count, &frames, 1, message, sizeof message) == 0 && frames != 0);
+    REQUIRE(elisa_learn_device_frames_address(frames, &address, 1) == 0 && address != 0);
     return frames;
 }
 
@@ -411,6 +414,37 @@ static void practises(void) {
     REQUIRE(elisa_learn_network_disown(other) == 0);
 }
 
+/* What is done to the state of a trainer that was lent is what the network has learned. */
+static void is_lent(size_t count) {
+    enum { WORDS = 64 * LAYERS };
+    const uint64_t network = owned(count), copy = copied(network);
+    const size_t words = (size_t)elisa_learn_device_network_lent_words(copy);
+    uint32_t layers[WORDS], ranges[2 * LAYERS * NETWORKS];
+    ElisaLearnLentTrainer trainer = {0};
+    ElisaLearnOutsideWork work = {.steps = 5, .adam_steps = 2};
+    float loss[NETWORKS];
+    REQUIRE(words > 0 && words <= WORDS);
+    REQUIRE(elisa_learn_device_network_lend(copy, 1, &trainer, layers, words - 1, ranges, 2 * LAYERS * count, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_lend(copy, 1, &trainer, layers, words, ranges, 2 * LAYERS * count, message, sizeof message) == 0);
+    REQUIRE(trainer.library != 0 && trainer.trainer != 0 && trainer.state == lent(network).size && layers[0] == INPUTS && layers[1] == HIDDEN);
+    float *state = malloc(lent(network).size * sizeof *state);
+    /* The library that holds the functions by the backend's names is the borrower's to ask. */
+    int32_t (*write)(uint64_t, const float *, size_t, uint32_t, uint8_t *, size_t);
+    void *entry = dlsym((void *)(uintptr_t)trainer.library, "elisa_gpu_write");
+    REQUIRE(state != NULL && entry != NULL);
+    memcpy(&write, &entry, sizeof write);
+    memcpy(state, lent(network).cells, lent(network).size * sizeof *state);
+    state[0] = 42;
+    REQUIRE(write(trainer.trainer, state, lent(network).size, 0, message, sizeof message) == 1);
+    REQUIRE(elisa_learn_device_network_return(copy, &work) == 0);
+    REQUIRE(lent(network).cells[0] == 42 && lent(network).counts[2] == 5 && lent(network).counts[3] == 2);
+    free(state);
+    work.failed = 1;
+    REQUIRE(elisa_learn_device_network_return(copy, &work) == 0);
+    REQUIRE(ran(copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, count, loss, NULL, 0) == DEVICE);
+    close_both(copy, network);
+}
+
 /* Cells that the program changes reach the copy with `send`, and a network has one copy at a time. */
 static void is_written_to(void) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -424,6 +458,36 @@ static void is_written_to(void) {
     REQUIRE(ran(copy, &still, (ElisaLearnDeviceChunk){.supervised = 1}, 1, &loss, NULL, 0) == 0);
     REQUIRE(lent(network).cells[0] == 42);
     close_both(copy, network);
+}
+
+/* A borrower's blocks can follow the copy's: what the copy counts can be taken out, changed and put back. */
+static void hands_over(uint32_t curvature, double floor) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    ElisaLearnBlockPlan plan = planned(curvature, floor), later = planned(curvature, floor);
+    uint64_t progress[PROGRESS];
+    double damping = 0, loss, expected;
+    REQUIRE(elisa_learn_device_network_settle(copy, &plan, message, sizeof message) == 0);
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0 && taught(plain, &later, 0.05, &expected, &nobody) == 0 && loss == expected);
+    REQUIRE(elisa_learn_device_network_progress(copy, progress, PROGRESS - 1, &damping, 1) == SHAPE);
+    REQUIRE(elisa_learn_device_network_progress(copy, progress, PROGRESS, &damping, 1) == 0 && progress[4] == 1);
+    REQUIRE(elisa_learn_device_network_go_on(copy, progress, PROGRESS, &damping, 1) == 0);
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0 && taught(plain, &later, 0.05, &expected, &nobody) == 0 && loss == expected);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) == 0);
+    if (curvature != 0) {
+        /* The first plan settled these. */
+        later.damping_floor = 2 * floor;
+        later.invert_every = 7;
+        REQUIRE(elisa_learn_device_network_settle(copy, &later, message, sizeof message) == 0);
+        REQUIRE(later.damping_floor == floor && later.invert_every == 1);
+        progress[0] = 40;
+        damping = 0.5;
+        REQUIRE(elisa_learn_device_network_go_on(copy, progress, PROGRESS, &damping, 1) == 0);
+        REQUIRE(elisa_learn_device_network_dampings(copy, &loss, 1) == 0 && loss == 0.5);
+    }
+    progress[6] ^= 1;
+    REQUIRE(elisa_learn_device_network_go_on(copy, progress, PROGRESS, &damping, 1) == SETTING);
+    close_both(copy, network);
+    close_both(plain, other);
 }
 
 int main(int count, char **values) {
@@ -462,6 +526,11 @@ int main(int count, char **values) {
     fits();
     practises();
     is_written_to();
+    is_lent(1);
+    is_lent(NETWORKS);
+    hands_over(0, 0);
+    hands_over(1, 0.01);
+    hands_over(1, 0.0001);
     elisa_learn_device_close(device);
     return 0;
 }

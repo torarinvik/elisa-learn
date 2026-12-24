@@ -29,7 +29,7 @@ from ..networks._dense_network import (
     _reals,
     described_counts,
 )
-from ._live_blocks import watched
+from ._block_calls import watched
 
 if TYPE_CHECKING:
     from collections.abc import Callable

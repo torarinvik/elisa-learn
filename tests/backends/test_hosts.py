@@ -10,6 +10,7 @@ import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, HOST, NOT_BUILT
 from elisa_learn import MultilayerGLE
+from elisa_learn._descent import _QUIET_ADAM
 from elisa_learn._gpu_training import _native
 
 if TYPE_CHECKING:
@@ -89,19 +90,18 @@ class HostCopies(unittest.TestCase):
         self.assertIsNotNone(kept.address)
         self.assertEqual(len(kept), 3)
 
-    @unittest.skipUnless(BLOCK_DEVICE == "metal", "only the Metal host knows how many values a kept copy holds")
     def test_a_kept_copy_shorter_than_its_chunk_is_refused(self) -> None:
-        """Frames a value short, and signals a value short. A refused chunk leaves its trainer failed, so each
-        takes a trainer of its own."""
+        """Frames a value short, and signals a value short. The device never sees such a chunk, so its networks go on."""
         batch, steps, inputs, outputs = 2, 4, 3, 2
+        gpu = MultilayerGLE.from_widths(batch, (inputs, 4, outputs), seed=0, device=BLOCK_DEVICE)._gpu
         alignment = dict(deviation=0.0, rate=0.0, decay=0.0, seed=0, first_step=0)
         for frames_short, signals_short in ((1, 0), (0, 1)):
             with self.subTest(frames_short=frames_short, signals_short=signals_short):
-                gpu = MultilayerGLE.from_widths(batch, (inputs, 4, outputs), seed=0, device=BLOCK_DEVICE)._gpu
                 frames = gpu.keep_frames(array("f", [0.]) * (steps * batch * inputs - frames_short))
                 signals = gpu.keep_frames(array("f", [0.]) * (steps * batch * outputs - signals_short))
-                with self.assertRaisesRegex(RuntimeError, "kept copy holds fewer values"):
-                    gpu.run(frames, signals, array("f"), 2, batch, steps, True, (.1, .4, .3, .01, 0., 1.), alignment)
+                with self.assertRaises(ValueError):
+                    gpu.run(frames, signals, array("f"), 2, True, (.1, .4, .3, .01, 0.), 0., alignment, (0., False, _QUIET_ADAM))
+        self.assertEqual(len(gpu.raw_state()), gpu._count)
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)

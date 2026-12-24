@@ -5,8 +5,8 @@ step. `keep_examples` copies a set of examples to the device once. Each
 `train_examples` call then names, sequence by sequence, the examples that
 make up each sequence's batch, and the device gathers their frames and
 targets itself, so a call sends the device only those numbers. Where the
-device takes no part in a call, the host gathers the same sequences from
-its own copy.
+device takes no part in a call, the library gathers the same sequences from
+the host's copy.
 """
 
 from __future__ import annotations
@@ -17,15 +17,15 @@ from itertools import chain
 from typing import TYPE_CHECKING, Literal, Union, overload
 
 from .._layers import _cpu_backend
+from ._block_calls import Picked
 from ._blocks import _check_learns_blocks
-from ._sequences import Packed, train_source
+from ._sequences import train_source
 from .._live import as_view
 
 if TYPE_CHECKING:
     from ctypes import Array
-    from types import TracebackType
 
-    from typing_extensions import Self, Unpack
+    from typing_extensions import Unpack
 
     from .._types import Batches, Codes, Device, Examples, Floats, Losses, SequenceSettings, Trained
     from ._gpu import DeviceFrames
@@ -44,19 +44,17 @@ class DeviceExamples:
     """Examples kept for `train_examples()`: each one sample's frames and targets at every step.
 
     `MultilayerGLE.keep_examples()` makes them. On CUDA, ROCm and Metal they
-    are copied to the device once; the host keeps a copy as well, which it
-    gathers sequences from where the device takes no part in a call. `shape` is
+    are copied to the device once; the host keeps a copy as well, which the
+    library gathers sequences from where the device takes no part in a call. `shape` is
     (examples, steps, inputs, outputs) and `device` the device of the
     network that kept them. Any network of the same widths on that device
-    trains on them. When gathering on the host, the examples retain one
-    reusable pair of frame and target buffers for the last batch shape.
+    trains on them.
     """
     shape: tuple[int, int, int, int]
 
     def __init__(self, host: tuple[Floats, Floats], kept: tuple[DeviceFrames, DeviceFrames] | None, device: Device,
                  shape: tuple[int, int, int, int]) -> None:
         self._host, self._kept, self.device, self.shape = host, kept, device, shape
-        self._scratch: dict[str, tuple[Floats | None, Floats | None]] = {}
 
     def __len__(self) -> int:
         return self.shape[0]
@@ -72,27 +70,11 @@ class _Gathered:
         self._storage = storage
         self.examples, self.numbers, self.batch = examples, numbers, batch
         self.count = len(numbers) // batch
-        self._buffers: tuple[Floats | None, Floats | None] | None = None
-
-    def __enter__(self) -> Self:
-        # Remove the pair for this synchronous training call. A nested or
-        # concurrent call on the same examples must obtain independent storage.
-        if self._buffers is not None:
-            raise RuntimeError("this gather is already active")
-        self._buffers = self.examples._scratch.pop("host", (None, None))
-        return self
-
-    def __exit__(self, error: type[BaseException] | None, value: BaseException | None,
-                 traceback: TracebackType | None) -> None:
-        buffers, self._buffers = self._buffers, None
-        if error is None and buffers is not None and buffers[0] is not None:
-            self.examples._scratch["host"] = buffers
 
     def given(self) -> Given:
         """No host frames or targets, and the kept examples with the numbers of each sequence's: the device
-        gathers the sequences. Without examples on the device the host gathers them."""
-        if self.examples._kept is None:
-            return self.packed().given()
+        gathers the sequences."""
+        assert self.examples._kept is not None  # a replay's always are
         frames, targets = self.examples._kept
         indices = (c_uint * len(self.numbers)).from_buffer(self.numbers)
         # The buffer export pins the allocation. Keep its replay lease too, so
@@ -101,22 +83,13 @@ class _Gathered:
             indices._storage = self._storage  # type: ignore[attr-defined]  # a ctypes array takes attributes
         return (None, None), (frames.address, targets.address, len(self.examples), indices)
 
-    def rest(self, first: int) -> _Gathered:
-        """The sequences from sequence `first` on."""
-        if first == 0:
-            return self
-        return _Gathered(self.examples, self.numbers[first * self.batch:], self.batch, self._storage)
+    def lessons(self) -> tuple[Floats, Floats]:
+        """The frames and the targets of the examples, which the library gathers where the device does not."""
+        return self.examples._host
 
-    def packed(self) -> Packed:
-        """The sequences gathered on the host and packed as a call copies them to the device."""
-        steps, inputs, outputs = self.examples.shape[1:]
-        frames, targets = self.examples._host
-        previous, wanted = self._buffers or (None, None)
-        packed = _host_gathered(frames, self.numbers, (steps, self.batch, inputs), previous)
-        labels = _host_gathered(targets, self.numbers, (steps, self.batch, outputs), wanted)
-        if self._buffers is not None:
-            self._buffers = packed, labels
-        return Packed(packed, labels, 1, self.count)
+    def picked(self) -> Picked:
+        """Which examples make up the sequences."""
+        return Picked(self.examples._kept, self.numbers)  # type: ignore[arg-type]  # numbers that `_numbers` packed
 
 
 def keep_examples(model: Trained, inputs: Examples, targets: Examples) -> DeviceExamples:
@@ -149,8 +122,7 @@ def train_examples(model: Trained, examples: DeviceExamples, batches: Batches,
         raise ValueError(f"examples have {examples.shape[2]} inputs and {examples.shape[3]} outputs, the network "
                          f"{first.inputs} and {last.outputs}")
     numbers = _numbers(batches, len(examples), first.batch)
-    with _Gathered(examples, numbers, first.batch) as source:
-        return train_source(model, source, examples.shape[1], **options)
+    return train_source(model, _Gathered(examples, numbers, first.batch), examples.shape[1], **options)
 
 
 def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot: bool = False,
@@ -284,16 +256,3 @@ def _numbers(batches: Batches, examples: int | None, batch: int, *,
 
 def _outside(examples: int | None) -> str:
     return "batches must name examples from 0" + ("" if examples is None else f" to {examples - 1}")
-
-
-def _host_gathered(values: Floats, numbers: Codes, shape: tuple[int, int, int],
-                   gathered: Floats | None = None) -> Floats:
-    """The sequences `numbers` names, gathered on the host from examples laid out example by example and step by
-    step, as a call lays out sequences: sequence by sequence, step by step, and sample by sample in a step."""
-    steps, batch, width = shape
-    size = len(numbers) * steps * width
-    if gathered is None or len(gathered) != size:
-        gathered = array("f", [0]) * size
-    if not _cpu_backend().gather_examples(values, numbers, steps, batch, width, gathered):
-        raise ValueError("example numbers and source storage must match the requested batch shape")
-    return gathered

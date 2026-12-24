@@ -2,13 +2,10 @@
 
 Each sequence is one block of block learning with the zero boundary, from
 a fresh state, and one update; a population's networks each take their own
-sequences in the same launches. Where the backend has the entry for it, the
-device takes every sequence in one call: it zeroes the neurons' dynamics
-before each, scales each sequence's learning rate by its share, counts
-Adam's steps, and runs the Gauss-Newton moves between a block's phases, so
-the host's share of the work does not grow with the sequences. Elsewhere
-each sequence is a call of its own, which ends the same way. The sequences
-come from the host, or the device gathers them from examples it keeps.
+sequences in the same launches. The library hands the device every sequence
+at once, or one after another where the device cannot take them so, which
+ends the same way. The sequences come from the host, or the device gathers
+them from examples it keeps.
 """
 
 from __future__ import annotations
@@ -16,15 +13,11 @@ from __future__ import annotations
 from array import array
 from ctypes import Structure, addressof, byref, c_float, c_uint, c_void_p, create_string_buffer
 from numbers import Real
-from typing import TYPE_CHECKING, Any, SupportsIndex, Union
-from weakref import ref
+from typing import TYPE_CHECKING, Any, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
-from ._blocks import (_CURVATURES, _STEP, _bounds, _check_learns_blocks, _credit_phases,
-                      _curvature_block, _inversion_interval, _layer_shapes, _plan, _probe_interval, _settings,
-                      _tape_precision)
-from ._curvature import DevicePreconditioner
-from .._descent import _QUIET_ADAM, _descent, _wanted_moments
+from ._block_calls import Lessons, taught
+from ._blocks import _block_plan, _check_learns_blocks, _details, _rule, _settings, _tape_precision
 from .._layers import _sequence_buffer
 from ._native import _View, _view
 from .._live import as_view
@@ -32,13 +25,14 @@ from .._live import as_view
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from .._types import (BlockOptimizer, CurvatureSettings, DescentRule, Floats, Losses, MatrixPrecision,
-                          NetworkSequences, PlanSettings, PopulationSequences, TapePrecision, Trained)
-    from ._examples import _Gathered, Given
-    from ._gpu import BlockPlan, GPUTraining
+    from .._types import (BlockOptimizer, DescentRule, Floats, Losses, MatrixPrecision, NetworkSequences,
+                          PopulationSequences, TapePrecision, Trained)
+    from ._examples import _Gathered
+    from ._gpu import GPUTraining
+    from ._trainer import BlockPlan
 
     # The sequences, their batch, the steps of all of them together, and the time that they take.
-    Chunk = tuple[Union["Packed", _Gathered], int, int, "_Time"]
+    Chunk = tuple[_Gathered, int, int, "_Time"]
 
 
 class _Time(Structure):
@@ -65,18 +59,12 @@ class Packed:
     def __init__(self, frames: Floats, wanted: Floats, networks: int, count: int) -> None:
         self.frames, self.wanted, self.networks, self.count = frames, wanted, networks, count
 
-    def given(self) -> Given:
-        """The host's frames and targets, and no kept examples."""
-        return (self.frames, self.wanted), None
+    def lessons(self) -> tuple[Floats, Floats]:
+        """The frames and the targets of every sequence."""
+        return self.frames, self.wanted
 
-    def rest(self, first: int) -> Packed:
-        """The sequences from sequence `first` on."""
-        return Packed(_from(self.frames, first, self.count, self.networks),
-                      _from(self.wanted, first, self.count, self.networks), self.networks, self.count - first)
-
-    def packed(self) -> Packed:
-        """The sequences packed on the host: these."""
-        return self
+    def picked(self) -> None:
+        """These sequences are whole, and gathered from no examples."""
 
 
 class _Schedule(Structure):
@@ -129,45 +117,18 @@ def train_source(model: Trained, source: Packed | _Gathered, steps: int, *, dt: 
                  matrix_precision: MatrixPrecision, tape_precision: TapePrecision, curvature_block: int,
                  invert_every: int) -> tuple[Losses, ...]:
     """Trains on the sequences `source` holds, of `steps` steps each, as `train_sequences` does."""
-    # Nothing here holds the GPU state: starting moments builds it anew, and the old one's device memory goes first.
-    first, sequences = model._layers[0], source.count
-    base, shares = _rates(eta, sequences)
-    options: dict[str, Any] = dict(dt=dt, tau_m=tau_m, tau_r=tau_r, whiten=whiten, whiten_cut=whiten_cut, whiten_band=whiten_band,
-                   weight_decay=weight_decay, optimizer=optimizer, momentum=momentum, nesterov=nesterov, betas=betas,
-                   epsilon=epsilon, damping=damping, curvature_decay=curvature_decay, probe_seed=probe_seed,
-                   probe_every=probe_every, damping_floor=damping_floor, step_bound=step_bound,
-                   matrix_precision=matrix_precision, tape_precision=tape_precision, curvature_block=curvature_block,
-                   invert_every=invert_every)
-    at_once = _in_one_call(model, optimizer, options)
-    if not at_once and optimizer not in _CURVATURES:
-        return _one_by_one(model, source.packed(), (first.batch, steps), base, shares, options)
-    _check_learns_blocks(model._gpu)
-    _, *integration = _step_parameters(1, dt, tau_m, tau_r, base)
-    time = _Time(*integration[:4], _weight_keep(integration[3], weight_decay))
-    settings = _settings(steps, "zero", 1.0, whiten, whiten_cut, whiten_band, integration[0], matrix_precision,
-                         rates=_tape_precision(tape_precision, matrix_precision, steps, _check_learns_blocks(model._gpu)))
-    if not at_once:
-        packed, rates = source.packed(), _each_rate(base, shares)
-        losses = model._block_learner.follow_sequences(packed.frames, packed.wanted, first.batch, steps * sequences,
-                                                       integration, settings, _newton_settings(model, options), rates)
-        if losses is None:
-            return _one_by_one(model, packed, (first.batch, steps), base, shares, options)
-        model._steps += steps * sequences
-        return tuple(_per_sequence(losses, packed.networks))
-    chunk = (source, first.batch, steps * sequences, time)
-    if optimizer in _CURVATURES:
-        losses = _newton(model, chunk, settings, shares, options)
-    else:
-        descent = _descent(optimizer, momentum, nesterov, betas, epsilon, model._adam_steps)
-        model._start_moments(_wanted_moments(descent[0], descent[2]))
-        plan = _plan(settings, _credit_phases(settings) | _STEP, False)
-        gpu = _check_learns_blocks(model._gpu)
-        found, _ = _device_call(gpu, chunk, plan, (shares, _Schedule(), array("f", [0.0]) * gpu.networks), descent)
-        losses = _per_sequence(found, gpu.networks)
-        model._adam_steps += sequences if descent[2]["stepping"] else 0
-    model._steps += steps * sequences
-    model._block_learner.continues = True
-    return tuple(losses)
+    gpu, sequences = _check_learns_blocks(model._gpu), source.count
+    rates = _rates(eta, sequences)
+    _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
+    _weight_keep(max(rates), weight_decay)
+    settings = _settings(steps, "zero", 1.0, whiten, whiten_cut, whiten_band, dt, matrix_precision,
+                         rates=_tape_precision(tape_precision, matrix_precision, steps, gpu))
+    plan = _block_plan(settings, optimizer, damping, curvature_decay, False, probe_seed, probe_every, damping_floor, step_bound,
+                       curvature_block, invert_every, sequence=steps)
+    rule = _rule((dt, tau_m, tau_r, 0.0), weight_decay, model, optimizer, momentum, nesterov, betas, epsilon)
+    lessons = Lessons(*source.lessons(), steps * sequences, rates, True, source.picked())
+    losses = taught(gpu, rule, plan, _details(settings), lessons)
+    return tuple(_per_sequence(losses, gpu.networks))
 
 
 def _networks_sequences(values: PopulationSequences, networks: int, batch: int, width: int,
@@ -250,125 +211,19 @@ def _sequence_of(values: NetworkSequences, batch: int, width: int, name: str, *,
     return joined, count, steps
 
 
-def _rates(eta: float | Iterable[float], sequences: int) -> tuple[float, array[float]]:
-    """The call's learning rate and each sequence's share of it: `eta` with a share of one each, or, for one rate
-    per sequence, a rate of one with those as shares."""
-    if isinstance(eta, Real):
-        return eta, array("f", [1.0]) * sequences  # type: ignore[return-value]  # a real number, such as a float
-    each: Iterable[float] = eta  # type: ignore[assignment]  # as it is no number
-    shares = array("f", (_finite_fp32(rate, "eta") for rate in each))
-    if len(shares) != sequences:
-        raise ValueError(f"eta expects one learning rate per sequence, {sequences}, received {len(shares)}")
-    return 1.0, shares
-
-
-def _each_rate(base: float, shares: array[float]) -> array[float]:
-    """Every sequence's own learning rate."""
-    return array("d", (_step_parameters(1, 1.0, 1.0, 1.0, base * share)[4] for share in shares))
-
-
-def _in_one_call(model: Trained, optimizer: str, options: dict[str, Any]) -> bool:
-    """Whether the device takes every sequence in one call: its backend has the entry, and curvature steps keep
-    their matrices on the device."""
-    if not _check_learns_blocks(model._gpu).trains_sequences:
-        return False
-    if optimizer not in _CURVATURES:
-        return True
-    return isinstance(model._block_learner.preconditioner(_newton_settings(model, options)), DevicePreconditioner)
-
-
-def _newton_settings(model: Trained, options: dict[str, Any]) -> CurvatureSettings:
-    """What the learner's curvature steps are made from, as `train_blocks` gives it."""
-    return {"curvature": options["optimizer"], "damping": options["damping"], "weight_decay": options["weight_decay"],
-            "curvature_decay": options["curvature_decay"], "trust": False,
-            "seed": options["probe_seed"], "probe_every": _probe_interval(options["probe_every"]),
-            "shapes": _layer_shapes(model), "curvature_block": _curvature_block(options["curvature_block"]),
-            "invert_every": _inversion_interval(options["invert_every"]),
-            **_bounds(options["damping_floor"], options["step_bound"])}
-
-
-def _one_by_one(model: Trained, packed: Packed, shape: tuple[int, int], base: float, shares: array[float],
-                options: dict[str, Any]) -> tuple[Losses, ...]:
-    """Every sequence a call of its own, from a fresh state: the path of backends without the entry, and of
-    Gauss-Newton steps whose products the host takes."""
-    batch, steps = shape
-    widths, networks = (model._layers[0].inputs, model._layers[-1].outputs), packed.networks
-    losses = []
-    for sequence, share in enumerate(shares):
-        model.reset_state()
-        frames, wanted = (_sequence_at(values, sequence, len(shares), networks, (steps, batch, width))
-                          for values, width in zip((packed.frames, packed.wanted), widths))
-        losses.append(model.train_blocks(frames, wanted, block=steps, boundary="zero", forgetting=1.0, trust=False,
-                                         **{**options, "eta": base * share}))
-    return tuple(losses)
-
-
-def _sequence_at(values: Floats, sequence: int, sequences: int, networks: int,
-                 shape: tuple[int, int, int]) -> memoryview[float]:
-    """Sequence `sequence` of `sequences` of every network's values, of shape (steps, batch, width) for one
-    network, else copied out as (networks, steps, batch, width)."""
-    view = as_view(values).cast("B").cast("f")
-    each = len(view) // (networks * sequences)
-    if networks == 1:
-        return view[sequence * each:(sequence + 1) * each].cast("B").cast("f", shape)
-    parts = array("f")
-    for network in range(networks):
-        first = (network * sequences + sequence) * each
-        parts.frombytes(view[first:first + each].cast("B"))
-    return memoryview(parts).cast("B").cast("f", (networks, *shape))
-
-
-def _newton(model: Trained, chunk: Chunk, settings: PlanSettings, shares: array[float],
-            options: dict[str, Any]) -> Sequence[Losses]:
-    """The sequences with curvature steps, on the device. Where an inversion is refused even when the device
-    takes it anew with the diagonals raised, the host inverts that network's factors and the device goes on from
-    the step it stopped before."""
-    gpu, learner = _check_learns_blocks(model._gpu), model._block_learner
-    preconditioner = learner.preconditioner(_newton_settings(model, options))
-    source, batch, steps, time = chunk
-    length, sequences = settings["length"], steps // settings["length"]
-    plan = _plan(settings, _credit_phases(settings), False)
-    losses: list[float] = []
-    first = resumes = 0
-    while first < sequences:
-        # The learner counts a block once its credit is taken, and a resumed block's was taken by the call before.
-        credited, probes_before = learner.newton_counts
-        schedule = _Schedule(probe_every=_probe_interval(options["probe_every"]), blocks_before=credited - resumes,
-                             probes_before=probes_before, seed=options["probe_seed"] % 2**32,
-                             decay=options["curvature_decay"], bound=options["step_bound"] or 0.0,
-                             stale=int(preconditioner.stale), resumes=resumes,
-                             block=preconditioner.curvatures[0].block,
-                             invert_every=preconditioner.curvatures[0].invert_every,
-                             curvature=_CURVATURES[options["optimizer"]])
-        dampings = array("f", (each.damping for each in preconditioner.curvatures))
-        rest = (source.rest(first), batch, (sequences - first) * length, time)
-        found, outcome = _device_call(gpu, rest, plan, (shares[first:], schedule, dampings), (0.0, False, _QUIET_ADAM))
-        taped = outcome.blocks + outcome.refused
-        losses += found[resumes * gpu.networks:taped * gpu.networks]
-        learner.counted(taped - resumes, outcome.probes)
-        preconditioner.drawn(outcome.probes, not outcome.refused)
-        if outcome.refused:
-            preconditioner.invert(gpu)  # type: ignore[attr-defined]  # the device takes its products, as _in_one_call found
-        first, resumes = first + outcome.blocks, outcome.refused
-    return _per_sequence(losses, gpu.networks)
+def _rates(eta: float | Iterable[float], sequences: int) -> array[float]:
+    """Each sequence's learning rate: `eta` for all of them, or one of its own for each."""
+    given: Iterable[float] = [eta] * sequences if isinstance(eta, Real) else eta  # type: ignore[assignment,list-item]
+    rates = array("d", (_finite_fp32(rate, "eta") for rate in given))
+    if len(rates) != sequences:
+        raise ValueError(f"eta expects one learning rate per sequence, {sequences}, received {len(rates)}")
+    return rates
 
 
 def _per_sequence(losses: Sequence[float], networks: int) -> Sequence[Losses]:
     """Losses laid out sequence by sequence, network by network within one: as they are for one network, else a
     tuple of each network's loss for each sequence."""
     return losses if networks == 1 else [tuple(losses[at:at + networks]) for at in range(0, len(losses), networks)]
-
-
-def _from(values: Floats, first: int, sequences: int, networks: int) -> Floats:
-    """Every network's values from sequence `first` of `sequences` on: a view for one network, else a copy."""
-    view = as_view(values).cast("B").cast("f")
-    each = len(view) // networks
-    if networks == 1:
-        return view[first * each // sequences:]
-    parts = array("f")
-    for network in range(networks):
-        parts.frombytes(view[network * each + first * each // sequences:(network + 1) * each].cast("B"))
-    return parts
 
 
 def _device_call(gpu: GPUTraining, chunk: Chunk, plan: BlockPlan, newton: tuple[array[float], _Schedule, array[float]],
@@ -382,7 +237,8 @@ def _device_call(gpu: GPUTraining, chunk: Chunk, plan: BlockPlan, newton: tuple[
     source, batch, steps, time = chunk
     shares, schedule, dampings = newton
     count = steps // plan.length * gpu.networks
-    if lent and lent["gpu"]() is gpu and len(lent["losses"]) == count:
+    # What a trainer's networks keep lies elsewhere once they keep more, and its ranges are others then.
+    if lent and lent["dynamic"] is gpu._dynamic and len(lent["losses"]) == count:
         given, losses, found, error = lent["given"], lent["losses"], lent["found"], lent["error"]
     else:
         (frames, wanted), kept = source.given()
@@ -393,7 +249,7 @@ def _device_call(gpu: GPUTraining, chunk: Chunk, plan: BlockPlan, newton: tuple[
         losses = (c_float * count)()
         found, error = _Found(_View(addressof(losses), count)), create_string_buffer(1024)
         if lent is not None:
-            lent.update(gpu=ref(gpu), given=given, losses=losses, found=found, error=error,
+            lent.update(dynamic=gpu._dynamic, given=given, losses=losses, found=found, error=error,
                         owners=(views, kept, shares, dampings))
     with gpu._lock:
         gpu._check_state()

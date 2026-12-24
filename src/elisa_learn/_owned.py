@@ -93,6 +93,24 @@ def _extras(layer: DenseGLE) -> tuple[str, ...]:
                                         ("learns_time_constants", layer.time_state is not None)) if has)
 
 
+def fill(room: memoryview[float], layers: Sequence[DenseGLE], layout: Layout) -> None:
+    """Copy what the layers have into cells of this layout."""
+    for position, (layer, parts, scale) in enumerate(zip(layers, layout.parts, layout.scales)):
+        room[scale] = layer.eta_scale
+        given = dict(zip(_NAMES, _BUFFERS(layer)))
+        for name, place in parts:
+            # A layer without moments starts them at zero, also where another one had some.
+            room[place] = _fitting(given[name] if len(given[name]) else _ZERO * (place.stop - place.start), place, position, name)
+
+
+def _fitting(values: Any, place: slice, position: int, name: str) -> memoryview[float]:  # noqa: ANN401 - any buffer
+    view, wanted = as_view(values), place.stop - place.start
+    if view.format != "f" or len(view) != wanted:
+        raise ValueError(f"layers[{position}].{name} expects {wanted} FP32 values, received {len(view)} "
+                         f"of format {view.format!r}")
+    return view
+
+
 class _Room:
     """Memory of the library by its number, freed when neither the network nor a view of it is left."""
 
@@ -103,6 +121,13 @@ class _Room:
 
     def __del__(self) -> None:
         self._free(whole(self.number))
+
+    def view(self, place: int, length: int, kind: type[Any], letter: str) -> memoryview[Any]:
+        """The numbers of `kind` that lie at an address in this memory."""
+        lent = (kind * length).from_address(place)
+        # A view keeps its exporter, which keeps the room: the memory stays for as long as anybody can reach it.
+        lent.room = self
+        return memoryview(lent).cast("B").cast(letter)  # type: ignore[call-overload]  # one of the letters of a view
 
 
 class OwnedNetwork:
@@ -120,18 +145,8 @@ class OwnedNetwork:
         layout = _layout(*self._shape, kept)
         counts, cells = array("Q", layout.counts), array("f", bytes(4 * layout.cells))
         counts[STEPS], counts[ADAM_STEPS] = steps
-        self._fill(memoryview(cells), layers, layout)
+        fill(memoryview(cells), layers, layout)
         self._own(counts, cells, layout)
-
-    def _fill(self, room: memoryview[float], layers: Sequence[DenseGLE], layout: Layout) -> None:
-        """Copy what the layers have into cells of this layout."""
-        for position, (layer, parts, scale) in enumerate(zip(layers, layout.parts, layout.scales)):
-            room[scale] = layer.eta_scale
-            given = dict(zip(_NAMES, _BUFFERS(layer)))
-            for name, place in parts:
-                # A layer without moments starts them at zero, also where another one had some.
-                room[place] = self._fitting(given[name] if len(given[name]) else _ZERO * (place.stop - place.start), place,
-                                            position, name)
 
     def duplicate(self, owner: MultilayerGLE) -> OwnedNetwork:
         """Memory of its own for `owner`, which goes on where this network is and whose layers are copies of this one's."""
@@ -169,7 +184,7 @@ class OwnedNetwork:
     def take_back(self, owner: MultilayerGLE) -> None:
         """Hold the layers that `owner` has now, which are of the same shape, with all that they and it have learned."""
         layout = _layout(*self._shape, self.counts[MOMENTS])
-        self._fill(self._cells, owner._layers, layout)
+        fill(self._cells, owner._layers, layout)
         self.counts[STEPS], self.counts[ADAM_STEPS] = owner._steps, owner._adam_steps
         self._owner, self._layers = ref(owner), owner._layers
         self._show(layout)
@@ -212,19 +227,11 @@ class OwnedNetwork:
         self._room = _Room(number)
         self._show(_layout(*self._shape, moments))
 
-    @staticmethod
-    def _fitting(values: Any, place: slice, position: int, name: str) -> memoryview[float]:  # noqa: ANN401 - any buffer
-        view, wanted = as_view(values), place.stop - place.start
-        if view.format != "f" or len(view) != wanted:
-            raise ValueError(f"layers[{position}].{name} expects {wanted} FP32 values, received {len(view)} "
-                             f"of format {view.format!r}")
-        return view
-
     def _show(self, layout: Layout) -> None:
         """Lend the network's memory to its layers."""
         found = array("Q", bytes(32))
         _done(_calls()[1](whole(self._room.number), *lend(found)))
-        self.counts, self._cells = self._view(found[0], found[1], c_uint64, "Q"), self._view(found[2], found[3], c_float, "f")
+        self.counts, self._cells = self._room.view(found[0], found[1], c_uint64, "Q"), self._room.view(found[2], found[3], c_float, "f")
         # A view beyond the memory would be a fault that no test of numbers shows.
         if self.counts[:STEPS].tobytes() + self.counts[MOMENTS:].tobytes() != (
                 layout.counts[:8 * STEPS] + layout.counts[8 * MOMENTS:]) or len(self._cells) != layout.cells:
@@ -234,9 +241,3 @@ class OwnedNetwork:
         for layer, views in zip(self._layers, self._shown):
             layer._install_packed_views(views)
             layer.__dict__["_home"] = self._owner
-
-    def _view(self, place: int, length: int, kind: type[Any], letter: str) -> memoryview[Any]:
-        lent = (kind * length).from_address(place)
-        # A view keeps its exporter, which keeps the room: the memory stays for as long as anybody can reach it.
-        lent.room = self._room
-        return memoryview(lent).cast("B").cast(letter)  # type: ignore[call-overload]  # one of the letters of a view

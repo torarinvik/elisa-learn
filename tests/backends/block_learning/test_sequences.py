@@ -1,19 +1,18 @@
-"""Training on many independent sequences in one call: the same, to rounding, as a call per sequence."""
+"""Training on many independent sequences in one call: the same, to rounding, as a block per sequence from rest."""
 
 from __future__ import annotations
 
 from array import array
-from contextlib import nullcontext
 import importlib.util
 from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, damp, held_afterwards
 from elisa_learn import GLEPopulation, MultilayerGLE
 from elisa_learn._gpu_training import _sequences
-from elisa_learn._gpu_training._curvature import Curvature
+from elisa_learn.networks import _block_learner
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -39,27 +38,44 @@ def parameters(checkpoint: Checkpoint) -> list[float]:
     return [value for layer in checkpoint["layers"] for name in ("weights", "bias") for value in layer[name]]
 
 
-def trained(steps: int, one_call: bool, **options: object) -> tuple[tuple[float, ...], list[float]]:
-    """The losses of one call over every sequence, and the parameters after it: the device's one call where
-    `one_call` and the host allows it, else a call per sequence."""
-    model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
-    inputs, targets = sequences_of(steps, WIDTHS[0], .7), sequences_of(steps, WIDTHS[-1], -.4)
-    with nullcontext() if one_call else mock.patch.object(_sequences, "_in_one_call", return_value=False):
+def taught(model: Any, inputs: Sequence[Any], targets: Sequence[Any], one_call: bool, options: dict[str, Any]) -> tuple[Any, ...]:
+    """The losses of every sequence, which `inputs` and `targets` hold in order: from one call of `train_sequences`, or from
+    a block each that starts from rest."""
+    options = {**INTEGRATION, **options}
+    if one_call:
+        # A population takes its networks' sequences network by network.
+        given = (inputs, targets) if isinstance(model, MultilayerGLE) else (list(zip(*inputs)), list(zip(*targets)))
+        return tuple(model.train_sequences(*given, **options))
+    alone, rates, losses = isinstance(model, MultilayerGLE), options.pop("eta"), []
+    for sequence, (frames, wanted) in enumerate(zip(inputs, targets)):
         model.reset_state()
-        losses = model.train_sequences(inputs, targets, **{**INTEGRATION, **options})
+        losses.append(model.train_blocks(frames, wanted, block=len(frames if alone else frames[0]), boundary="zero",
+                                         eta=rates[sequence] if isinstance(rates, list) else rates, **options))
+    return tuple(losses)
+
+
+def trained(steps: int, one_call: bool, damping_after: float | None = None,
+            **options: Any) -> tuple[tuple[float, ...], list[float]]:
+    """The losses over every sequence, taken as `taught` says, and the parameters after them. With `damping_after`, the
+    network gets that damping afterwards and takes the sequences again."""
+    model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
+    lessons = sequences_of(steps, WIDTHS[0], .7), sequences_of(steps, WIDTHS[-1], -.4)
+    losses = taught(model, *lessons, one_call, options)
+    if damping_after is not None:
+        damp(model._gpu, 0, damping_after)
+        losses = taught(model, *lessons, one_call, options)
     return losses, parameters(model.state_dict())
 
 
-def population_trained(steps: int, one_call: bool,
-                       **options: object) -> tuple[tuple[tuple[float, ...], ...], list[list[float]]]:
-    """The losses of one call of a population over every network's own sequences, and each network's parameters
-    after it, as `trained` takes them."""
+def population_trained(steps: int, one_call: bool, **options: Any) -> tuple[tuple[tuple[float, ...], ...], list[list[float]]]:
+    """The losses of a population over every network's own sequences, and each network's parameters after them, as
+    `trained` takes them."""
     members = [MultilayerGLE.from_widths(BATCH, WIDTHS, seed=seed) for seed in range(NETWORKS)]
     population = GLEPopulation(members, device=BLOCK_DEVICE)
-    inputs = [sequences_of(steps, WIDTHS[0], .7 + network) for network in range(NETWORKS)]
-    targets = [sequences_of(steps, WIDTHS[-1], -.4 - network) for network in range(NETWORKS)]
-    with nullcontext() if one_call else mock.patch.object(_sequences, "_in_one_call", return_value=False):
-        losses = population.train_sequences(inputs, targets, **{**INTEGRATION, **options})
+    inputs, targets = ([list(each) for each in zip(*(sequences_of(steps, width, phase + sign * network)
+                                                     for network in range(NETWORKS)))]
+                       for width, phase, sign in ((WIDTHS[0], .7, 1), (WIDTHS[-1], -.4, -1)))
+    losses = taught(population, inputs, targets, one_call, options)
     return losses, [parameters(checkpoint) for checkpoint in population.state_dicts()]
 
 
@@ -158,42 +174,17 @@ class Sequences(unittest.TestCase):
             self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="empirical_fisher", damping=.1,
                             probe_every=probe_every, invert_every=invert_every)
 
-    def test_the_device_refuses_a_curvature_it_does_not_know(self) -> None:
+    def test_a_curvature_that_nobody_knows_is_refused(self) -> None:
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         inputs, targets = sequences_of(30, WIDTHS[0], .7), sequences_of(30, WIDTHS[-1], -.4)
-        with mock.patch.dict(_sequences._CURVATURES, empirical_fisher=7), \
-                self.assertRaisesRegex(RuntimeError, "known curvature"):
+        with mock.patch.dict(_block_learner._CURVATURES, empirical_fisher=7), self.assertRaises(ValueError):
             model.train_sequences(inputs, targets, eta=1.0, optimizer="empirical_fisher", **INTEGRATION)
-
-    def test_the_device_takes_every_sequence_in_one_call(self) -> None:
-        """Every backend with block kernels takes a first-order rule's sequences, and Gauss-Newton steps whose
-        curvature it keeps, in one call of its own, so none falls back to a call per sequence."""
-        rules = [dict(eta=.01, optimizer="adam"), dict(eta=SCHEDULE, matrix_precision="half")]
-        rules += [dict(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2),
-                  dict(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=1, invert_every=2),
-                  dict(eta=[1.0, .8, .6, .4, .2], optimizer="empirical_fisher", probe_every=1)] \
-            if HAS_NUMPY else []
-        options: dict[str, Any]
-        for options in rules:
-            with self.subTest(**options), \
-                    mock.patch.object(_sequences, "_one_by_one", side_effect=AssertionError("a call per sequence")), \
-                    mock.patch.object(_sequences, "_device_call", wraps=_sequences._device_call) as calls:
-                losses, _ = trained(STEP_COUNTS[1], True, **options)
-                self.assertEqual((calls.call_count, len(losses)), (1, SEQUENCES))
 
     def test_the_host_inverts_what_the_device_refuses_and_the_device_goes_on(self) -> None:
         # A negative damping leaves no damped factor positive definite, so the device refuses every inversion.
-        made = Curvature.__init__
-
-        def indefinite(curvature: Curvature, *arguments: Any, **keywords: Any) -> None:
-            made(curvature, *arguments, **keywords)
-            curvature.damping = -1.0
         for invert_every in (1, 2):
-            with mock.patch.object(Curvature, "__init__", indefinite), \
-                    mock.patch.object(_sequences, "_device_call", wraps=_sequences._device_call) as calls:
-                self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=1,
-                                invert_every=invert_every)
-            self.assertGreater(calls.call_count, len(STEP_COUNTS))
+            self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=1, damping_after=-1.0,
+                            invert_every=invert_every)
 
     @unittest.skipUnless(HAS_NUMPY, "the arrays are NumPy's")
     def test_a_block_of_sequences_is_read_where_it_lies(self) -> None:
@@ -226,21 +217,21 @@ class Sequences(unittest.TestCase):
                 for one, other in zip(weights, fallback_weights):
                     self.assert_close(one, other, 5, "parameters of a call per sequence")
 
-    def test_adams_first_call_trains_once_the_state_from_before_its_moments_is_gone(self) -> None:
+    def test_adams_first_call_lets_go_of_the_state_from_before_its_moments(self) -> None:
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         inputs, targets = sequences_of(30, WIDTHS[0], .7), sequences_of(30, WIDTHS[-1], -.4)
-        held = old_state_held(model, _sequences, "_device_call", lambda: model.train_sequences(
+        model.train_sequences(inputs, targets, eta=.01, **INTEGRATION)
+        held, fresh = held_afterwards(model, lambda one: one.train_sequences(
             inputs, targets, eta=.01, optimizer="adam", **INTEGRATION))
-        self.assertEqual(held, [False])
+        self.assertEqual(held, fresh)
 
-    def test_the_device_refuses_a_buffer_that_does_not_fit_the_call(self) -> None:
+    def test_rates_that_do_not_fit_the_sequences_are_refused(self) -> None:
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         inputs, targets = sequences_of(30, WIDTHS[0], .7), sequences_of(30, WIDTHS[-1], -.4)
 
-        def short(eta: float, sequences: int) -> tuple[float, array[float]]:
-            return eta, array("f", [1.0]) * (sequences - 1)
-        with mock.patch.object(_sequences, "_rates", short), \
-                self.assertRaisesRegex(RuntimeError, "share of the learning rate"):
+        def short(eta: float, sequences: int) -> array[float]:
+            return array("d", [eta]) * (sequences - 1)
+        with mock.patch.object(_sequences, "_rates", short), self.assertRaises(ValueError):
             model.train_sequences(inputs, targets, eta=.01, **INTEGRATION)
 
     def test_mismatched_sequences_are_refused(self) -> None:

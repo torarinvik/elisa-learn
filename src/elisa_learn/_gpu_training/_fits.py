@@ -6,8 +6,9 @@ import os
 from array import array
 from contextlib import contextmanager
 from ctypes import addressof
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
+from .._owned import MOMENTS
 from ..networks._dense_network import (
     DenseNetwork,
     DensePopulation,
@@ -18,23 +19,16 @@ from ..networks._native_fit import LibraryFit, settled
 from ._gpu import _FORWARD_BLOCK
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping
 
     from typing_extensions import Unpack
 
-    from .._layers import DenseGLE
     from .._network import MultilayerGLE
     from .._population import GLEPopulation
     from .._types import FitRule, Timing
     from ..networks._dense_network import Fitted
     from ..networks._observed_fit import Observation, Question
     from ._gpu import GPUTraining
-
-# What the library calls the parts of a layer's device state, in their order. The others are a step's own.
-_SLOTS: Final = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback", "tau_m", "tau_r", "time_state",
-                 "time_moments", "backward_weights", "error_slope", None, None, None, "aligned_weights", None, None,
-                 "velocity", "second_moment")
-_MOMENTS: Final = ("velocity", "second_moment")
 
 
 class DeviceFit(LibraryFit):
@@ -61,7 +55,8 @@ class DeviceFit(LibraryFit):
         return gpu
 
     def _described(self) -> tuple[Any, ...]:
-        return self._held()._counts, [layer.activation for layer in self._owner._layers]
+        held = self._held()
+        return held.shape, held.counts[MOMENTS]
 
     def kept_structure(self) -> bool:
         return self._structure == self._described()
@@ -144,45 +139,17 @@ def device_fit(owner: MultilayerGLE | GLEPopulation, epochs: int, schedule: Call
     if found is None:
         return None
     rates, rule, moments = found
-    # Plain descent writes its steps to the velocities a layer has from before.
-    velocities = [counts[_SLOTS.index("velocity")] is not None for counts in gpu._counts]
-    # The moments that a network has none of yet come with another trainer, and the old one's device memory goes first.
-    del gpu
-    if not moments and any(velocities):
-        if not all(velocities):
-            return None
-        moments = _MOMENTS[:1]
     owner._start_moments(moments)
-    gpu = owner._gpu
-    assert gpu is not None
-    native = _described(DensePopulation if population else DenseNetwork, gpu, owner._layers, moments)
+    native = _described(DensePopulation if population else DenseNetwork, gpu)
     return DeviceFit(owner, native, _runs(gpu, native), rates, rule)
 
 
-def _described(kind: type[DenseNetwork | DensePopulation], gpu: GPUTraining, layers: Sequence[DenseGLE],
-               moments: tuple[str, ...]) -> DenseNetwork | DensePopulation:
+def _described(kind: type[DenseNetwork | DensePopulation], gpu: GPUTraining) -> DenseNetwork | DensePopulation:
     """Networks of the library's with all parts that those on the device learn with."""
-    layers = layers[:len(gpu._counts) // gpu.networks]
-    kept = [{name for name, count in zip(_SLOTS, counts) if name and count is not None} for counts in gpu._counts[:len(layers)]]
-    extras = [{name for name in ("tau_m", "tau_r", "backward_weights") if name in names}
-              | ({"learns_time_constants"} if "time_state" in names else set()) for names in kept]
-    return kind._described(gpu.networks, layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)],
-                           [layer.activation for layer in layers], extras, len(moments))
+    return kind._described(gpu.networks, *gpu.shape, gpu.counts[MOMENTS])
 
 
 def _runs(gpu: GPUTraining, native: DenseNetwork | DensePopulation) -> array[int]:
-    """Which cells of `native` lie where in the device's state. Parts that follow one another in both make one run."""
-    runs, place, stride = array("I"), 0, len(native._cells) // gpu.networks
-    depth = len(gpu._counts) // gpu.networks
-    for number, counts in enumerate(gpu._counts):
-        for name, count in zip(_SLOTS, counts):
-            if name and count:
-                first, room = native._place(number % depth, name)
-                first += number // depth * stride
-                if room == count:
-                    if runs and runs[-3] + runs[-1] == first and runs[-2] + runs[-1] == place:
-                        runs[-1] += count
-                    else:
-                        runs.extend((first, place, count))
-            place += count or 0
-    return runs
+    """Which cells of `native` lie where in the device's state, which has every network's cells and then some room."""
+    size, stride = len(native._cells) // gpu.networks, gpu._count // gpu.networks
+    return array("I", [number for network in range(gpu.networks) for number in (network * size, network * stride, size)])

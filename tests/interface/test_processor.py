@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from elisa_learn import MultilayerGLE
 from elisa_learn._arguments import _weight_keep
-from elisa_learn._gpu_training._gpu import BlockPlan
+from elisa_learn._gpu_training._trainer import BlockPlan
 from elisa_learn._gpu_training._processor import ProcessorTraining
 from elisa_learn.networks import BlockLearner, DenseNetwork
 

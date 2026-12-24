@@ -1,0 +1,84 @@
+"""
+The trainer of a network's copy, lent to a library with work of its own for it, such
+as one that shares a batch among machines. The borrower drives the backend's
+functions itself between `lent_out` and `worked`, and nobody else uses the copy
+meanwhile. One that runs blocks finds in `DeviceNetworks::progress` how far the copy's
+have come, `settled_for` begins a curvature for them, and `went_on` says where they
+ended, so that blocks of the copy and of the borrower may follow one another.
+"""
+include "./device_learning.elisa"
+
+# Where the backend and its trainer are.
+struct LentTrainer:
+    # What `dlopen` answered for the backend.
+    library: uintptr
+    trainer: uintptr
+    # How many numbers the state of all networks has.
+    state: usize
+
+# What a borrower did with the networks.
+struct OutsideWork:
+    # The steps in time, and those that Adam took.
+    steps: u64
+    adam_steps: u64
+    # Whether the device failed, after which the copy answers nothing more.
+    failed: bool
+
+extend DeviceNetworks:
+    private:
+        def library_of(device: GpuDevice&) -> uintptr can[Unsafe.PointerCast]:
+            match device.functions:
+                BackendFunctions.Library(library): library.handle.cast[uintptr]
+                BackendFunctions.Named(_): 0
+
+    public:
+        # Lend the trainer. BLOCKS says whether the borrower runs blocks, whose kernels some backends load apart.
+        def lent_out(held: mutable DeviceNetwork&, blocks: bool, message: mutable view[u8]) -> LentTrainer error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            if blocks:
+                try blocks_ready(held, message)
+            library = library_of(device_of(held))
+            raise BlockError.Setting if library == 0
+            network = network_of(held)
+            LentTrainer{library: library, trainer: held.trainer, state: network.cells.len + (try count_of(network)) * DeviceLayouts::room(network.counts)}
+
+        # How the first network's layers lie in the state. The others follow in the same way.
+        def layers_there(held: DeviceNetwork&) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            DeviceLayouts::of(network_of(held))
+
+        # What a trajectory keeps between steps in the state: pairs of a first number and a count, for every layer of every network.
+        def ranges_there(held: DeviceNetwork&) -> darray[u32] error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            network = network_of(held)
+            DeviceLayouts::trajectory(network, try count_of(network))
+
+        # Get ready for blocks that a borrower takes by RULE, and answer the rule that they follow: where the copy has a curvature,
+        # what the first step of that settled takes the place of RULE's.
+        def settled_for(held: mutable DeviceNetwork&, rule: BlockRule, message: mutable view[u8]) -> BlockRule error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable_blocks(held, message)
+            raise BlockError.Setting if not BlockRules::valid(rule) or held.learning.waiting.count > 0
+            if BlockRules::divides(rule.curvature) and not curved(held):
+                try curve(held, rule.curvature)
+            # What saves the copy asks the device for what blocks by this rule have left there.
+            held.learning.latest <- LatestBlocks.Taken(DenseNetworks::rule_for_rows(0.0, Descent.Plain), rule)
+            held.learning.calibrated <- held.learning.calibrated or BlockRules::calibrated(rule)
+            going_on(held, rule)
+
+        # Take over how far a borrower's blocks came: PROGRESS as `progress` has it, and each network's damping.
+        def went_on(held: mutable DeviceNetwork&, progress: view[u64], dampings: view[f64]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            _ =
+                count = try count_of(network_of(held))
+                raise BlockError.Shape if progress.len != held.learning.progress.count or dampings.len != count
+            raise BlockError.Setting if progress[BlockProgress::Curved] != held.learning.progress[BlockProgress::Curved] or progress[BlockProgress::Block] != held.learning.progress[BlockProgress::Block] or not (all damping in dampings where damping - damping == 0.0)
+            held.learning.progress[:] <- progress
+            for index, damping in dampings.enumerate() |held|:
+                BlockLearners::member(learner_of(held), index)[BlockLearners::Damping] <- damping
+
+        # Take the trainer back, with what became of the networks.
+        def worked(held: mutable DeviceNetwork&, work: OutsideWork) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            _ =
+                network = network_of(held)
+                network.counts[2] <- network.counts[2] + work.steps
+                network.counts[3] <- network.counts[3] + work.adam_steps
+            if work.failed:
+                held.report <- DeviceReport{..held.report, failed: true}
+            NetworkHandles::mark(held.network, true)
