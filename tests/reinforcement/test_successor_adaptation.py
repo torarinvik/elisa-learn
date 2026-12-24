@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from base64 import b85decode
 from collections.abc import Iterable
 from hashlib import sha256
 import json
@@ -13,6 +14,7 @@ from struct import Struct
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
+from zlib import decompress
 
 from elisa_learn import _cpu
 from elisa_learn import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
@@ -24,6 +26,13 @@ if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
 
 TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
+# A checkpoint that the library wrote before the heads of a correction had low parts, compressed. The test that reads it
+# says what the correction had learned.
+OLDER_CHECKPOINT = (
+    "c-nLIarO@iay4XTfB+^2RDdpyPK)5s$B085JNRH<Ewax2VO5Jgj1MFp1dDG4(GA7(kM74MzGzRhUDaZHhb`w`r7~Y-ad`4(8e4g^=m8UfNcp"
+    "?GAMABKwZ-2i^z7H4_sV0M<p+CttCn3NoZ1fRpFaQiBpQ6+OVNg9X5SXtmsZrCvW_{q-{oUTg{0)B{pW9eu&eF8Y0p3+Ak{s&ySHl}yszi*;"
+    "lSCnr7yw`IHfYRh%_&;ue;`QWnIC!{Y<HW(XUr++0W<FCva}{J(At?&@epv!TY7h4Hi6`-+BD|IqjWXzB)%!_dm}Om)QPrx*Y)H%Y$$"
+)
 
 
 def dot(left: Sequence[float], right: Sequence[float]) -> float:
@@ -384,6 +393,28 @@ class SuccessorAdaptation(unittest.TestCase):
                 nought = tuple((group, (*upper, *bytes(len(upper))), (*targets, *bytes(len(targets))))
                                for group, upper, targets in halves)
                 self.assertEqual(each.state_dict()["factors"], nought)
+
+    def test_a_file_from_before_low_parts_goes_on(self) -> None:
+        predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, **TIMING)
+        predictor.observe([(.25, -.5)])
+        adapter, older = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(2))
+        snapshot = adapter.capture()
+        for step in range(20):
+            adapter.update(snapshot, step % 2, (1. / (step + 1), -.3 * step))
+        contents = decompress(b85decode(OLDER_CHECKPOINT))
+        self.assertEqual(contents[:8], b"ELCORRE1")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "correction"
+            path.write_bytes(contents)
+            older.load(path)
+            for _ in range(2):
+                for one, other in zip(older.predict(snapshot), adapter.predict(snapshot)):
+                    for found, expected in zip(one.features, other.features):
+                        self.assertAlmostEqual(found, expected, places=12)
+                for each in (older, adapter):
+                    each.update(snapshot, 2, (.5, .25))
+            older.save(path)
+            self.assertEqual(path.read_bytes()[:8], b"ELCORRE2")
 
     @staticmethod
     def without_low_parts(whole: bytes) -> bytes:

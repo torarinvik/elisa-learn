@@ -393,7 +393,7 @@ what becomes of what that takes away:
 | | `Rounding.Dropped`, the default | `Rounding.Kept` |
 | --- | --- | --- |
 | What it does | Lets it go. | Keeps it beside each number and adds it again with the next row. |
-| For | Ordinary data. | Data whose features nearly repeat each other. |
+| For | Ordinary data. | Features that nearly repeat each other, or a very small penalty. |
 | Largest error of a weight, features alike to 1 part in 100 | 5e-13 | 4e-14 |
 | Largest error of a weight, features alike to 1 part in 1,000,000 | 5e-7 | 3e-8 |
 | Time for a row, 1 row a call | 1 | 0.6 to 1.7 |
@@ -410,13 +410,13 @@ A learner cannot change its kind, and only learners of one kind can be merged.
 Within a kind, how rows are divided into calls does not change a bit. The
 corrections of a successor predictor always keep what rounding takes.
 
-To see whether the data ask for it, divide the largest number on the diagonal of
-the factor by the smallest. A learner that drops what rounding takes was off by
-about 1e-15 times that ratio, against the largest weight, on made-up data of
-many kinds. So a ratio below 1,000 leaves 12 digits, and at 1,000,000 the ninth
-is doubtful. The ratio can miss features that repeat each other only when many
-of them are taken together. The sure way is to teach both kinds the same rows
-and to compare the weights.
+Choose `Kept` where features nearly repeat each other and the penalty is too
+small to tell them apart, or where a very small penalty is all that holds the
+weights in place. In the second row of errors above, features came in pairs
+that differed by one part in 1,000,000, with a penalty of 1e-6. Stay with the
+default where features are about independent, or alike to one part in 100 as in
+the first row of errors. If you cannot tell, teach both kinds the same rows and
+compare the weights.
 
 ### What is proved about merging
 
