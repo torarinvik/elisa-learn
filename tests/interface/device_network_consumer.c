@@ -685,6 +685,39 @@ static void hands_over(uint32_t curvature, double floor) {
     close_both(plain, other);
 }
 
+/* What blocks leave on the device can be read and replaced: the calibrated boundary, where it lies, and the curvature. */
+static void shows_what_blocks_leave(void) {
+    enum { NEURONS = HIDDEN + OUTPUTS, KEPT = 3 * NEURONS };
+    enum { FACTORS = HIDDEN * HIDDEN + (INPUTS + 1) * (INPUTS + 1) + OUTPUTS * OUTPUTS + (HIDDEN + 1) * (HIDDEN + 1) };
+    const uint64_t network = owned(1), copy = copied(network);
+    ElisaLearnBlockPlan plan = planned(2, 0.01);
+    float kept[KEPT], again[KEPT];
+    double loss, factors[FACTORS], traces = 0;
+    uint64_t place[3] = {0};
+    REQUIRE(elisa_learn_device_network_factors(copy, 0, factors, FACTORS, message, sizeof message) == SETTING);
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0);
+    REQUIRE(elisa_learn_device_network_boundary(copy, 0, kept, KEPT - 1, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_boundary(copy, 1, kept, KEPT, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_boundary(copy, 0, kept, KEPT, message, sizeof message) == 0);
+    /* The sums of squares follow the sums of products. */
+    REQUIRE(kept[NEURONS] > 0);
+    for (size_t index = 0; index < KEPT; index++) kept[index] += 1;
+    REQUIRE(elisa_learn_device_network_replace_boundary(copy, 0, kept, KEPT, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_boundary(copy, 0, again, KEPT, message, sizeof message) == 0 && memcmp(kept, again, sizeof kept) == 0);
+    REQUIRE(elisa_learn_device_network_block_memory(copy, place, 2, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_block_memory(copy, place, 3, message, sizeof message) == 0);
+    REQUIRE(place[0] != 0 && place[1] >= PARAMETERS + KEPT && place[2] != 0);
+    REQUIRE(elisa_learn_device_network_factors(copy, 0, factors, FACTORS - 1, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_factors(copy, 0, factors, FACTORS, message, sizeof message) == 0);
+    /* The first factor belongs to the hidden neurons: it is symmetric, and its diagonal holds means of squares. */
+    for (size_t row = 0; row < HIDDEN; row++) {
+        traces += factors[row * HIDDEN + row];
+        for (size_t column = 0; column < row; column++) REQUIRE(factors[row * HIDDEN + column] == factors[column * HIDDEN + row]);
+    }
+    REQUIRE(traces > 0);
+    close_both(copy, network);
+}
+
 int main(int count, char **values) {
     if (count < 4) return 0;
     for (size_t step = 0; step < NETWORKS * STEPS; step++)
@@ -734,6 +767,7 @@ int main(int count, char **values) {
     hands_over(0, 0);
     hands_over(1, 0.01);
     hands_over(1, 0.0001);
+    shows_what_blocks_leave();
     elisa_learn_device_close(device);
     return 0;
 }

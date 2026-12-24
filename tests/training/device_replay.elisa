@@ -199,12 +199,29 @@ def teaches_the_same(device: uintptr, lesson: Lesson, most: usize, message: muta
     losses_right = all index in 0..<Batches where wanted.losses[index] > 0.0 and fabs(found.losses[index] - wanted.losses[index]) < Near
     let_go(wanted.network) and let_go(found.network) and right and losses_right
 
+# Whether a history says what is wrong with batches of so many examples.
+def refuses(replay: DeviceReplay&, batches: view[u32], batch: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch DeviceReplays::checked(replay, batches, batch):
+        _: false
+        error _: true
+
+# A history knows its size on the device, and refuses batches before anything learns from them.
+def knows_its_examples(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    replay: mutable DeviceReplay = try kept(device, Lesson{composed: false, adam: false, telling: Telling.Dense}, message)
+    defer block:
+        DeviceReplays::released(&replay)
+    numbers = picks()
+    beyond: u32[Batch] = [Examples.u32() for _ in 0..<Batch]
+    sized = DeviceReplays::bytes(&replay) >= (4 * Examples * Steps * (Inputs + Features)).u64()
+    sized and not refuses(&replay, numbers[:], Batch) and refuses(&replay, numbers[:], 0) and refuses(&replay, numbers[1:], Batch) and refuses(&replay, beyond[:], Batch)
+
 # The number of the first test that fails, or zero.
 def failing(device: uintptr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
     return 1 if not try teaches_the_same(device, Lesson{composed: false, adam: false, telling: Telling.Dense}, 0, message)
     return 2 if not try teaches_the_same(device, Lesson{composed: false, adam: true, telling: Telling.Events}, 3, message)
     return 3 if not try teaches_the_same(device, Lesson{composed: true, adam: false, telling: Telling.Listed}, 0, message)
     return 4 if not try teaches_the_same(device, Lesson{composed: true, adam: true, telling: Telling.Dense}, 1, message)
+    return 5 if not try knows_its_examples(device, message)
     0
 
 def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
