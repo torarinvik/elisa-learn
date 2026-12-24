@@ -43,6 +43,9 @@ module Handles:
             gone: Value = move room.value
             destroy gone
 
+        def vacated[Value](room: mutable HandleRoom[Value]&) -> Value:
+            move room.value
+
         def use_of(handle: u64) -> mutable HandleUse& can[Unsafe.PointerCast]:
             handle.uintptr().cast[mutable HandleUse&]
 
@@ -63,6 +66,13 @@ module Handles:
             requires handle != 0
             empty[Value](room_at[Value](handle))
             free(handle.uintptr().cast[heap void&])
+
+        # Give up the number, and answer the value.
+        def taken[Value](handle: u64) -> Value can[Unsafe.PointerCast, Memory.Release]:
+            requires handle != 0
+            value: Value = vacated[Value](room_at[Value](handle))
+            free(handle.uintptr().cast[heap void&])
+            move value
 
         # Whether a call on the value has not come back, so that nothing else may change or free it.
         def running(handle: u64) -> bool can[Unsafe.PointerCast]:

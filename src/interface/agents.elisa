@@ -15,7 +15,8 @@ for both networks where the caller runs them, which rewards then do not teach. `
 takes the network of every environment, the first one's first.
 
 Status 11 also says that a network has a time constant shorter than a step of the actor's,
-and 21 that a network's copy on a GPU could not be read.
+and 21 that a network's copy on a GPU could not be read. While `practise` runs, what its
+environment asks to change of the actor and its networks is refused with status 56.
 """
 include "../reward/numbered_agents.elisa"
 include "../reward/actor_calls.elisa"
@@ -28,6 +29,10 @@ module NumberedAgentInterface:
         const Setting: i32 = 11
         const Device: i32 = 21
         const Diverged: i32 = 31
+        const Running: i32 = 56
+
+        def withheld(reason: NetworkHandleError) -> i32:
+            Running if reason == NetworkHandleError.Running else Device
 
         def named(agent: u64, first: u64, own: u64) -> bool:
             agent != 0 and first != 0 and own != 0
@@ -43,7 +48,7 @@ module NumberedAgentInterface:
             return Shape if not named(agent, own, own)
             catch NumberedAgents::acting(agent, own, own, 1):
                 here: Success if NumberedAgents::runs(here) and Actors::fits(here.actor, here.network) else Setting
-                error _: Device
+                error reason: withheld(reason)
 
         def observe(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if not named(agent, first, own)
@@ -53,8 +58,8 @@ module NumberedAgentInterface:
                     catch Actors::observe(here.actor, here.network, environment.usize(), observations):
                         _: counted(here, observations, Success)
                         error reason: counted(here, observations, ActorCalls::refused(reason))
-                error _:
-                    Device
+                error reason:
+                    withheld(reason)
 
         def choose(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32], menu: view[u32], features: view[f64], action: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if action.len != 1 or not named(agent, first, own)
@@ -67,8 +72,8 @@ module NumberedAgentInterface:
                             counted(here, observations, Success)
                         error reason:
                             counted(here, observations, ActorCalls::refused(reason))
-                error _:
-                    Device
+                error reason:
+                    withheld(reason)
 
         def reward(agent: u64, first: u64, own: u64, environment: u64, threads: u32, rewards: view[f64], elapsed: f64, ending: u32, observations: view[f32], delta: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if delta.len != 1 or not named(agent, first, own)
@@ -83,11 +88,12 @@ module NumberedAgentInterface:
                             counted(here, seen, Success)
                         error reason:
                             counted(here, seen, ActorCalls::refused(reason))
-                error _:
-                    Device
+                error reason:
+                    withheld(reason)
 
         def teach(agent: u64, first: u64, own: u64, environment: u64, errors: view[f64], elapsed: f64, ended: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             if agent != 0 and first == 0 and own == 0:
+                return Running if Handles::running(agent)
                 return catch Actors::learn_from(NumberedAgents::actor(agent), ActorNetwork{layers: [], models: [], threads: 1}, environment.usize(), errors, elapsed, ended != 0):
                     _: Success
                     error reason: ActorCalls::refused(reason)
@@ -97,7 +103,7 @@ module NumberedAgentInterface:
                     catch Actors::learn_from(here.actor, here.network, environment.usize(), errors, elapsed, ended != 0):
                         _: Success
                         error reason: ActorCalls::refused(reason)
-                error _: Device
+                error reason: withheld(reason)
 
         def fade(agent: u64, first: u64, own: u64, environment: u64, share: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if not named(agent, first, own)
@@ -106,13 +112,16 @@ module NumberedAgentInterface:
                     catch Actors::keep_activity(here.actor, here.network, environment.usize(), share):
                         _: Success
                         error reason: ActorCalls::refused(reason)
-                error _: Device
+                error reason: withheld(reason)
 
         def practise(agent: u64, networks: view[u64], threads: u32, environment: ElisaLearnEnvironment&, gained: mutable view[f64], turns: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if agent == 0 or networks.len == 0 or any number in networks where number == 0
             catch NumberedAgents::everywhere(agent, networks, threads.usize()):
                 here:
                     return Setting if any acting in here where not NumberedAgents::runs(acting)
+                    NumberedAgents::entered(agent, networks, "elisa_learn_agent_practise")
+                    defer block:
+                        NumberedAgents::left(agent, networks)
                     can Cancellation with Flagged(cancelled):
                         shown: mutable darray[u64] = [0 for _ in here]
                         actor = here[0].actor
@@ -121,8 +130,8 @@ module NumberedAgentInterface:
                         for place, acting in here.enumerate():
                             acting.own.counts[2] <- acting.own.counts[2] + shown[place]
                         return status
-                error _:
-                    Device
+                error reason:
+                    withheld(reason)
 
 export fn elisa_learn_agent_fits(agent: u64, own: u64) -> i32 = NumberedAgentInterface::fits
 export fn elisa_learn_agent_observe(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32]) -> i32 = NumberedAgentInterface::observe

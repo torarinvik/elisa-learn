@@ -18,6 +18,7 @@ struct Acting:
 module NumberedAgents:
     private:
         def network(number: u64) -> DenseNetwork error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise NetworkHandleError.Running if Handles::running(number)
             untold: mutable u8[1] = []
             DenseNetworks::views(try DeviceNetworks::up_to_date(number, untold[0:0]))
 
@@ -26,9 +27,10 @@ module NumberedAgents:
             requires number != 0
             OwnedActors::lent(Handles::at[OwnedActor](number))
 
-        # Neither network may be 0.
+        # Neither network may be 0, and no call on any of the three may be running.
         def acting(agent: u64, first: u64, own: u64, threads: usize) -> Acting error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             requires agent != 0 and first != 0 and own != 0
+            raise NetworkHandleError.Running if Handles::running(agent)
             lent = actor(agent)
             here = try network(own)
             Acting{actor: lent, own: here, network: ActorNetworks::shared(here if own == first else (try network(first)), here, lent, threads)}
@@ -38,6 +40,19 @@ module NumberedAgents:
             requires agent != 0 and numbers.len > 0 and not any number in numbers where number == 0
             for number in numbers |all: mutable darray[Acting] = []| -> all:
                 all <- all.push(try acting(agent, numbers[0], number, threads))
+
+        # A call begins that goes by this name and runs functions of its caller's, and goes on until `left`.
+        def entered(agent: u64, numbers: view[u64], call: cstr) -> void can[Unsafe.PointerCast]:
+            requires agent != 0 and not any number in numbers where number == 0
+            Handles::entered(agent, call)
+            for number in numbers:
+                Handles::entered(number, call)
+
+        def left(agent: u64, numbers: view[u64]) -> void can[Unsafe.PointerCast]:
+            requires agent != 0 and not any number in numbers where number == 0
+            _ = Handles::left(agent)
+            for number in numbers:
+                _ = Handles::left(number)
 
         # Whether the network can run by the time constants that the actor goes by.
         def runs(acting: Acting) -> bool can[Abort.Panic, Memory.Allocate]:

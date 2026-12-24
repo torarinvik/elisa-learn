@@ -31,8 +31,8 @@ Functions of yours that a call runs may ask the library for anything, except to
 change or give back the learner that the call works with. That is refused with
 status 56 and changes nothing, and `elisa_learn_running_call` says which call is in
 the way: its name, or nothing where none is running, for the number of anything that
-the library owns except a network, a device and what it keeps there. Reading the
-learner stays allowed.
+the library owns except a device and the frames it keeps. Reading the learner stays
+allowed.
 
 Threads. Calls on different learners may run at the same time on any threads.
 Calls on one learner may do so only if none of them changes it. Any thread may
@@ -128,7 +128,7 @@ module LearnInterface:
                 51: "gradients still wait for a step: take it first"
                 52: "there is no memory for another network or learner"
                 53: "a device still has a copy of the network: release the copy first"
-                56: "a call on the same learner or copy has not come back, such as the one whose function is asking"
+                56: "a call on the same learner, network or copy has not come back, such as the one whose function is asking"
                 _: "unknown status"
 
         def running_call(handle: u64) -> cstr can[Unsafe.PointerCast]:

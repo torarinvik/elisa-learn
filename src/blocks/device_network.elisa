@@ -169,20 +169,26 @@ module DeviceNetworks:
                 held.number <- copy
             copy
 
-        # Refuse what would replace the trainer while a call on the copy has not come back: a function of that call's caller may be
-        # asking. MESSAGE receives what the call is called.
-        def idle(held: DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast]:
-            if Handles::running(held.number):
+        # Refuse a call on what NUMBER stands for while another has not come back. MESSAGE receives what that one is called.
+        def undisturbed(number: u64, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast]:
+            if Handles::running(number):
                 _ = |message|
-                    call = Handles::call(held.number)
+                    call = Handles::call(number)
                     GpuLibrary::say(message, call[0:call.len])
                 raise BlockError.Running
+
+        # Refuse what would replace the trainer while a call on the copy or on its network has not come back: a function of that
+        # call's caller may be asking.
+        def idle(held: DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast]:
+            try undisturbed(held.number, message)
+            try undisturbed(held.network, message)
             try usable(held, message)
 
         # Refuse what uses the trainer while a call is in the middle of a block there. Between the passes of a fit the trainer is free.
         def between_blocks(held: DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast]:
             if NetworkHandles::learning(held.network):
                 try idle(held, message)
+            try undisturbed(held.network, message)
             try usable(held, message)
 
         # Write the network's cells to the trainer.
@@ -439,6 +445,7 @@ module DeviceNetworks:
         # Copy the network behind the number NETWORK to a device that `GpuLibrary::open` opened. MESSAGE receives why not.
         def lent(network: u64, device: uintptr, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             raise BlockError.Shape if network == 0 or device == 0
+            try undisturbed(network, message)
             if NetworkHandles::followed(network):
                 GpuLibrary::say(message, "the network has a copy on a device already")
                 raise BlockError.Setting

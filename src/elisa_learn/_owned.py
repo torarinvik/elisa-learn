@@ -9,6 +9,7 @@ from operator import attrgetter
 from typing import TYPE_CHECKING, Any, NamedTuple
 from weakref import ref
 
+from ._handles import RUNNING, done
 from ._library_binding import explained
 from ._library_calls import _NOTHING, count, lend, quick, whole
 from ._arguments import _ZERO
@@ -186,6 +187,8 @@ class OwnedNetwork:
         loss = c_double()
         refused = _run()(*self._room.lent, byref(rule), _chunk(supervised, recorded, vectorized), *lend(frames), *lend(heard),
                          *((byref(loss), _ONE) if supervised else _NOTHING), *(lend(rates) if recorded else _NOTHING))
+        if refused == RUNNING:
+            done(refused, self._room.number)
         return not refused, loss.value
 
     def lent(self) -> tuple[Any, ...]:

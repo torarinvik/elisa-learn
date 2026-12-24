@@ -65,7 +65,7 @@ extend DeviceNetworks:
 
         # Take over how far a borrower's blocks came: PROGRESS as `progress` has it, and each network's damping.
         def went_on(held: mutable DeviceNetwork&, progress: view[u64], dampings: view[f64]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
-            raise BlockError.Running if NetworkHandles::learning(held.network)
+            raise BlockError.Running if NetworkHandles::learning(held.network) or Handles::running(held.network)
             _ =
                 count = try count_of(network_of(held))
                 raise BlockError.Shape if progress.len != held.learning.progress.count or dampings.len != count

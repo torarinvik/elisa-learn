@@ -24,6 +24,7 @@ module OwnedNetworkInterface:
         const Device: i32 = 21
         const Memory: i32 = 52
         const Followed: i32 = 53
+        const Running: i32 = 56
 
         def refused(reason: NetworkError) -> i32:
             match reason:
@@ -35,6 +36,7 @@ module OwnedNetworkInterface:
                 NetworkHandleError.Memory: Memory
                 NetworkHandleError.Copy: Device
                 NetworkHandleError.Followed: Followed
+                NetworkHandleError.Running: Running
 
         def address_of[Number](numbers: view[Number]) -> u64 can[Unsafe.PointerCast]:
             (&numbers[0]).uintptr().u64()
@@ -86,6 +88,7 @@ module OwnedNetworkInterface:
                 error reason: withheld(reason)
 
         def scattered(member: DenseNetwork, handle: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Running if Handles::running(handle)
             return Followed if NetworkHandles::followed(handle)
             carried(member, DenseNetworks::views(NetworkHandles::network(handle)))
 
@@ -93,6 +96,7 @@ module OwnedNetworkInterface:
         # Take the networks behind HANDLES through a chunk of steps. A refused chunk changes nothing.
         def run(handles: view[u64], rule: ElisaLearnNetworkRule&, chunk: ElisaLearnNetworkChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f64], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handles.len == 0 or any handle in handles where handle == 0
+            return Running if any handle in handles where Handles::running(handle)
             return Followed if any handle in handles where NetworkHandles::followed(handle)
             catch asked(handles, rule, chunk, inputs, signals, losses, rates):
                 _: Success

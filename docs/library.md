@@ -86,6 +86,7 @@ the call around it works with, as far as this table goes.
 | practice on a device's copy (`elisa_learn_device_network_rollout_practise`) | read the network | the same |
 | a fit on a device's copy (`elisa_learn_device_network_fit`) | also run, train and rest the copy, and change the network | have the copy remember moments |
 | `elisa_learn_curious_reward_by`, `elisa_learn_regulator_observe_by`, `_lesson_by` and `_judge_by`, `elisa_learn_share_chooser_choose_by`, `elisa_learn_progress_judge_by` | read the learner and the record of progress | teach, weigh or close either of them |
+| `elisa_learn_agent_practise` | read and save the actor, read its networks | let the actor see, choose, learn or fade, or close it; run, change, extend or free one of its networks, or copy it to a device |
 | `elisa_learn_planner_plan`, `elisa_learn_planner_score` | read the planner's rule and trust | plan with it, change, weigh or close it |
 
 What is refused changes nothing. `elisa_learn_running_call` names the call that is in the
@@ -94,6 +95,7 @@ closes the copy once the outermost call is over. In a fit, what the copy itself 
 between two passes counts after `elisa_learn_device_network_bring_back`.
 
 A call that takes arrays knows no number to guard. While `elisa_learn_network_fit_observed`,
+`elisa_learn_rollout_practise`, `elisa_learn_rollout_practise_by_traces`,
 `elisa_learn_successor_plan_heard` or `elisa_learn_outcome_plan` works on the cells that
 `elisa_learn_network_lend` answered, do not call `elisa_learn_network_remember` or
 `elisa_learn_network_disown` for that network: they move or free those cells. What

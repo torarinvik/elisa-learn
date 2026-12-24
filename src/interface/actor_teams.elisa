@@ -32,6 +32,7 @@ module ActorTeamInterface:
         const Shape: i32 = 1
         const Setting: i32 = 11
         const Device: i32 = 21
+        const Running: i32 = 56
         # How many numbers stand for a member.
         const Numbers: usize = 3
 
@@ -45,6 +46,9 @@ module ActorTeamInterface:
         def members_of(numbers: view[u64], threads: u32) -> darray[TeamMember] error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             for place in 0..<numbers.len / Numbers |all: mutable darray[TeamMember] = []| -> all:
                 all <- all.push(try member(numbers[place * Numbers:(place + 1) * Numbers], threads))
+
+        def withheld(reason: NetworkHandleError) -> i32:
+            Running if reason == NetworkHandleError.Running else Device
 
         def whole(numbers: view[u64]) -> bool:
             numbers.len > 0 and numbers.len % Numbers == 0 and not any number in numbers where number == 0
@@ -74,14 +78,14 @@ module ActorTeamInterface:
             return Shape if chosen.len != 2 or not whole(members)
             catch members_of(members, threads):
                 lent: chosen_by(cells, environment, lent[:], TeamScene{seen: observations, called: called, amounts: cells[0:0], charged: called[0:0]}, menu, chosen)
-                error _: Device
+                error reason: withheld(reason)
 
         def reward(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], rewards: view[f64], charged: view[u32], elapsed: f64, ending: u32, found: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if found.len != 1 or not whole(members)
             came = get ActorEnding.from_value(ending) else return Setting
             catch members_of(members, threads):
                 lent: rewarded_by(cells, environment, lent[:], TeamScene{seen: observations, called: charged[0:0], amounts: rewards, charged: charged, elapsed: elapsed, ending: came}, found)
-                error _: Device
+                error reason: withheld(reason)
 
 export fn elisa_learn_actor_teams_choose(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], called: view[u32], menu: view[u32], chosen: mutable view[u32]) -> i32 = ActorTeamInterface::choose
 export fn elisa_learn_actor_teams_reward(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], rewards: view[f64], charged: view[u32], elapsed: f64, ending: u32, error: mutable view[f64]) -> i32 = ActorTeamInterface::reward

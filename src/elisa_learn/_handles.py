@@ -26,10 +26,16 @@ _KINDS: Final = {"Q": c_uint64, "I": c_uint32, "B": c_ubyte, "f": c_float, "d": 
 def done(status: int, learner: int = 0) -> None:
     """Raise what a status of the library says, if it is not success. A `learner` that is busy also says with what."""
     if status == RUNNING and learner:
-        raise RuntimeError(f"{library().elisa_learn_running_call(learner).decode()} is still running on this learner")
+        raise still_running(learner) or RuntimeError("a call is still running on this learner")
     if status:
         kind = {_STORAGE: OSError, _NO_MEMORY: MemoryError}.get(status, ValueError)
         raise kind(explained(status))
+
+
+def still_running(learner: int) -> RuntimeError | None:
+    """What to raise while a call on the learner has not come back, or None where there is none."""
+    name = library().elisa_learn_running_call(learner).decode()
+    return RuntimeError(f"{name} is still running on this learner") if name else None
 
 
 class Handle:
