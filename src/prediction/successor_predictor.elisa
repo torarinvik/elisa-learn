@@ -58,6 +58,11 @@ struct SuccessorLessons:
     # How far to trust each feature's errors, or empty to trust all alike.
     precision: view[f32]
 
+# What the last two layers made of what one history has shown last.
+struct SuccessorActivity:
+    hidden: view[f32]
+    rates: view[f32]
+
 module SuccessorPredictors:
     private:
         def finite(value: f32) -> bool:
@@ -156,6 +161,12 @@ module SuccessorPredictors:
         def observe(model: mutable SuccessorPredictor&, observations: view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try SuccessorLearning::observe(network(model), rule(model, 0.0), observations)
 
+        # What a correction of this model learns from, for the history in ROW. It changes with the next observation.
+        def activity(model: mutable SuccessorPredictor&, row: usize) -> SuccessorActivity error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Shape if row.u64() >= model.network.counts[0]
+            last = NetworkLayout::layers(model.network.counts[:]) - 1
+            SuccessorActivity{hidden: try rates_of(model, last - 1, row), rates: try rates_of(model, last, row)}
+
         """
         The features that each of ACTIONS, counted from 0, would lead to after what the
         history in ROW has shown last. A model without descriptors knows only the actions
@@ -188,9 +199,8 @@ module SuccessorPredictors:
             descriptors.len / (width - 1)
 
         def composed(model: mutable SuccessorPredictor&, row: usize, catalog: view[f64], actions: view[u64]) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
-            raise SuccessorLearningError.Shape if row.u64() >= model.network.counts[0]
             effects: mutable darray[f64] = [0.0 for _ in 0..<actions.len * model.features]
-            rates = try answered(model, row)
+            rates: darray[f64] = [rate.f64() for rate in (try activity(model, row)).rates]
             if catalog.len == 0:
                 raise SuccessorLearningError.Action if any action in actions where action >= model.actions.u64()
                 effects[:] <- [rates[actions[place / model.features].usize() * model.features + place % model.features] for place in 0..<effects.count]
@@ -200,11 +210,11 @@ module SuccessorPredictors:
                     error reason: raise unread(reason)
             effects
 
-        # What the last layer answers to one history.
-        def answered(model: mutable SuccessorPredictor&, row: usize) -> darray[f64] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::place(model.network.counts[:], NetworkLayout::layers(model.network.counts[:]) - 1, NetworkPart::Rates):
+        # What a layer answers to one history.
+        def rates_of(model: mutable SuccessorPredictor&, layer: usize, row: usize) -> view[f32] error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::place(model.network.counts[:], layer, NetworkPart::Rates):
                 place:
                     width = place.count / model.network.counts[0].usize()
-                    [rate.f64() for rate in model.network.cells[place.first + row * width:place.first + (row + 1) * width]]
+                    model.network.cells[place.first + row * width:place.first + (row + 1) * width]
                 error reason:
                     raise refused(reason)

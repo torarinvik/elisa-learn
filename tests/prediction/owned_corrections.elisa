@@ -1,0 +1,139 @@
+"""
+Corrections that own their memory: they learn what a predictor that knows nothing gets wrong,
+make room for every action that begins to learn, are kept in a file and go on from it as if
+they had never stopped. It writes its file into `build`.
+"""
+include "../../src/dense.elisa"
+include "../../src/prediction/owned_corrections.elisa"
+
+module OwnedCorrectionTests:
+    private:
+        const Path: cstr = "build/owned_correction"
+        const Hidden: u64[1] = [8]
+        # The hidden rates that a correction reads, in an order of their own.
+        const Read: u64[5] = [6, 0, 3, 7, 2]
+        const Rule: CorrectionRule = CorrectionRule{precision: 0.001, noise: 0.01}
+        const Actions: usize = 3
+        const Features: usize = 2
+        const Every: u64[Actions] = [0, 1, 2]
+        const Effects: f32[Actions] = [-0.5, 0.0, 0.5]
+
+        def predictor(descriptors: view[f32]) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            try SuccessorPredictors::made(SuccessorDesign{batch: 1, inputs: 1, hidden: Hidden[:], actions: Actions, features: Features, descriptors: descriptors, timing: SuccessorTiming{dt: 0.1, membrane: 0.1, prospective: 0.1}, descent: Descent.Plain, seed: 3})
+
+        # What is seen at a step, between -1 and 1.
+        def seen(step: usize) -> f32:
+            (step * 5 % 17).f32() / 8.0 - 1.0
+
+        # What an action leads to: what is seen and the action's effect, and the opposite of what is seen.
+        def followed(step: usize, action: usize) -> f64[Features]:
+            [(seen(step) + Effects[action]).f64(), -seen(step).f64()]
+
+        def shown(model: mutable SuccessorPredictor&, step: usize) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            now: f32[1] = [seen(step)]
+            try SuccessorPredictors::observe(model, now[:])
+
+        # Teach steps in which the actions take turns, and answer how many heads have learned.
+        def taught(correction: mutable Owned[Correction]&, model: mutable SuccessorPredictor&, first: usize, steps: usize) -> u64 error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            try SuccessorPredictors::rest(model)
+            for step in first..<first + steps |correction, model|:
+                try shown(model, step)
+                actual = followed(step, step % Actions)
+                try OwnedCorrections::learn(correction, try SuccessorPredictors::activity(model, 0), (step % Actions).u64(), actual[:])
+            correction.counts[CorrectionCount::Heads]
+
+        # Whether every action's features are foreseen to a tenth.
+        def foresees(correction: mutable Owned[Correction]&, model: mutable SuccessorPredictor&, step: usize) -> bool error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            try SuccessorPredictors::rest(model)
+            try shown(model, step)
+            activity = try SuccessorPredictors::activity(model, 0)
+            means: mutable f64[Actions * Features] = []
+            variances: mutable f64[Actions] = []
+            try Corrections::predict(OwnedValues::lent[Correction](correction), activity.hidden, activity.rates, Every[:], means[:], variances[:])
+            all place, mean in means[:].enumerate() where close(mean, followed(step, place / Features)[place % Features])
+
+        def close(one: f64, other: f64) -> bool:
+            one - other < 0.1 and other - one < 0.1
+
+        def same(one: Owned[Correction]&, other: Owned[Correction]&) -> bool can[Abort.Panic]:
+            return false if one.counts.count != other.counts.count or one.doubles.count != other.doubles.count
+            (all place, number in one.counts.enumerate() where number == other.counts[place]) and all place, value in one.doubles.enumerate() where value == other.doubles[place]
+
+        # Room is made for each action, or for all of them at once where descriptors tell them apart.
+        def goes_on(descriptors: view[f32], heads: u64) -> bool error[CorrectionError, SuccessorLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try predictor(descriptors)
+            first: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, Read[:], Rule)
+            return false if first.counts[CorrectionCount::Room] != 1 or (try foresees(&first, &model, 3))
+            return false if (try taught(&first, &model, 0, 50)) != heads
+            try OwnedValues::save[Correction](&first, Path)
+            second: mutable Owned[Correction] = try OwnedValues::load[Correction](Path)
+            return false if not same(&first, &second)
+            return false if (try taught(&first, &model, 50, 50)) != (try taught(&second, &model, 50, 50))
+            return false if not (try foresees(&first, &model, 3))
+            _ = try foresees(&second, &model, 3)
+            same(&first, &second)
+
+        # A recorded stretch teaches what its steps teach in turn.
+        def follows() -> bool error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try predictor(Effects[0:0])
+            one: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, Read[:], Rule)
+            other: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, Read[:], Rule)
+            hidden: mutable darray[f32] = []
+            rates: mutable darray[f32] = []
+            features: mutable darray[f64] = []
+            actions: darray[u64] = [(step % Actions).u64() for step in 0..<20]
+            for step, action in actions.enumerate() |one, model, hidden, rates, features|:
+                try shown(&model, step)
+                activity = try SuccessorPredictors::activity(&model, 0)
+                hidden <- hidden.extend(activity.hidden)
+                rates <- rates.extend(activity.rates)
+                actual = followed(step, action.usize())
+                features <- features.extend(actual[:])
+                try OwnedCorrections::learn(&one, activity, action, actual[:])
+            taken: mutable u64[1] = []
+            try OwnedCorrections::follow(&other, CorrectionStretch{hidden: RecordedRows{singles: hidden[:], doubles: features[0:0]}, rates: RecordedRows{singles: rates[:], doubles: features[0:0]}, actions: actions[:], features: RecordedRows{singles: hidden[0:0], doubles: features[:]}}, taken[:])
+            taken[0] == 20 and (try foretold_alike(&one, &other))
+
+        # What the heads hold, without the room they work in and the order of the heads.
+        def foretold_alike(one: mutable Owned[Correction]&, other: mutable Owned[Correction]&) -> bool error[CorrectionError] can[Abort.Panic]:
+            return false if one.counts[CorrectionCount::Heads] != other.counts[CorrectionCount::Heads]
+            left, right = (OwnedValues::lent[Correction](one), OwnedValues::lent[Correction](other))
+            all index in 0..<one.counts[CorrectionCount::Heads].usize() where all place, value in CorrectionLayout::head(left, index).upper.enumerate() where value == CorrectionLayout::head(right, index).upper[place]
+
+        def refuses() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            model: mutable SuccessorPredictor = try predictor(Effects[0:0])
+            twice: u64[2] = [1, 1]
+            doubled =
+                catch OwnedCorrections::made_for(&model, twice[:], Rule):
+                    _: false
+                    error reason:
+                        match reason:
+                            CorrectionError.Setting: true
+                            _: false
+            certain =
+                catch OwnedCorrections::made_for(&model, Read[:], CorrectionRule{precision: 0.0, noise: 0.01}):
+                    _: false
+                    error reason:
+                        match reason:
+                            CorrectionError.Setting: true
+                            _: false
+            nobody =
+                catch SuccessorPredictors::activity(&model, 1):
+                    _: false
+                    error reason: reason == SuccessorLearningError.Shape
+            doubled and certain and nobody
+
+        def every() -> i32 error[CorrectionError, SuccessorLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try goes_on(Effects[0:0], 3))
+            return 2 if not (try goes_on(Effects[:], 1))
+            return 3 if not (try follows())
+            0 if (try refuses()) else 4
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 5
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedCorrectionTests::run()

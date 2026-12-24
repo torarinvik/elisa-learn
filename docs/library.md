@@ -470,7 +470,24 @@ and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
 a file that `elisa_learn_correction_load` reads. `elisa_learn_correction_follow`
 learns from a whole stretch of steps, once `_grown` and `_grow` have made room for
-its actions. With one correction for each
+its actions.
+
+In Elisa, `OwnedCorrections::made_for` of
+[`owned_corrections.elisa`](../src/prediction/owned_corrections.elisa) makes a correction for a
+predictor, which holds its own memory and makes room by itself when another action begins to learn:
+
+```elisa
+owned: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, selected[:], CorrectionRule{precision: 1.0, noise: 0.01})
+activity = try SuccessorPredictors::activity(&model, 0)      # after the predictor has observed
+try Corrections::predict(OwnedValues::lent[Correction](&owned), activity.hidden, activity.rates, actions[:], means[:], variances[:])
+try OwnedCorrections::learn(&owned, activity, action, features[:])
+try OwnedValues::save[Correction](&owned, "correction")
+```
+
+[`owned_corrections.elisa`](../tests/prediction/owned_corrections.elisa) is a complete program.
+The files are those of C and Python.
+
+With one correction for each
 context an agent may be in, `elisa_learn_context_observe` works out which holds,
 and `elisa_learn_context_spread` which action would tell.
 `elisa_learn_context_follow` and `elisa_learn_context_probe` ask the corrections

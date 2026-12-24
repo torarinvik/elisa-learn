@@ -90,6 +90,8 @@ test-native-estimation:
 	./build/test_fit_history
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_successor_predictor tests/prediction/successor_predictor.elisa
 	./build/test_successor_predictor
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_corrections tests/prediction/owned_corrections.elisa
+	./build/test_owned_corrections
 
 .PHONY: test-native-matrices
 test-native-matrices:
