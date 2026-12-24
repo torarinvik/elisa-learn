@@ -157,7 +157,7 @@ def there(device: uintptr, network: u64, lesson: Lesson, most: usize, losses: mu
         catch DeviceReplays::trained(DeviceNetworks::lying_at(copy), pace(lesson.adam), BlockRules::fastest(), &replay, numbers[:], most, losses, message):
             _: pass
             error _: raise Mishap.Refused
-    catch NetworkHandles::current(network):
+    catch DeviceNetworks::up_to_date(network, message):
         _: pass
         error _: raise Mishap.Refused
 

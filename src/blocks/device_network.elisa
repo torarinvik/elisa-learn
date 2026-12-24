@@ -151,12 +151,12 @@ module DeviceNetworks:
             for index in 0..<count:
                 Matrices::copy_row(state[index * stride:index * stride + size], network.cells[index * size:(index + 1) * size])
 
-        # What `NetworkHandles` calls where somebody wants to read the cells.
-        def bring_back(copy: u64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            nothing: mutable u8[1] = []
-            catch brought_back(held_at(copy), nothing[0:0]):
-                _: true
-                error _: false
+        # Every copy is on a device. MESSAGE receives why one could not give back what it learned.
+        handler static OnDevices(message: mutable view[u8]) for NetworkCopies:
+            def bring_back(copy: u64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+                catch brought_back(held_at(copy), message):
+                    _: true
+                    error _: false
 
         # Keep a copy in memory of its own, and answer the number that stands for it.
         def kept_at(room: u64, made: DeviceNetwork) -> u64 can[Unsafe.PointerCast]:
@@ -411,7 +411,7 @@ module DeviceNetworks:
                 trainer = try first_trainer(lent, device, message)
                 learning: DeviceLearning = beginning(try count_of(lent))
                 kept_at(take_room(1, size_of(DeviceNetwork)).u64(), DeviceNetwork{network: network, device: device, trainer: trainer, learns_blocks: (device.cast[GpuDevice&] can Unsafe.PointerCast).compiled != 0, longest: 0.0, learning: move learning, report: quiet()})
-            catch NetworkHandles::follow(network, NetworkCopy{copy: copy, bring_back: bring_back}):
+            catch NetworkHandles::follow(network, copy):
                 _: copy
                 error _:
                     emptied(copy)
@@ -460,10 +460,16 @@ module DeviceNetworks:
                 wider: return try succeeded(held, move wider, message)
                 error _: raise BlockError.Setting
 
+        # The network behind the number NETWORK with all that it has learned, here or on a device. MESSAGE receives why its copy
+        # could not give that back.
+        def up_to_date(network: u64, message: mutable view[u8]) -> mutable OwnedNetwork& error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can NetworkCopies with OnDevices(message):
+                try NetworkHandles::current(network)
+
         # Bring back what the copy has learned, if the cells lack it.
         def current(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try usable(held, message)
-            catch NetworkHandles::current(held.network):
+            catch up_to_date(held.network, message):
                 _: pass
                 error _: raise BlockError.Device
 

@@ -25,7 +25,7 @@ why. What was done before in the call stays.
 include "../experts/actor_teams.elisa"
 include "../reward/actor_calls.elisa"
 include "../reward/owned_actor.elisa"
-include "../networks/network_handles.elisa"
+include "../blocks/device_network.elisa"
 include "../handles/handles.elisa"
 
 module ActorTeamInterface:
@@ -41,7 +41,8 @@ module ActorTeamInterface:
             Team{cells: cells}
 
         def network(number: u64) -> DenseNetwork error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            DenseNetworks::views(try NetworkHandles::current(number))
+            untold: mutable u8[1] = []
+            DenseNetworks::views(try DeviceNetworks::up_to_date(number, untold[0:0]))
 
         def member(numbers: view[u64], threads: u32) -> TeamMember error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             actor = OwnedActors::lent(Handles::at[OwnedActor](numbers[0]))

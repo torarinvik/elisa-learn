@@ -185,7 +185,7 @@ module ObservedFits:
         # PLACE has no trainer: the copy is on its own.
         def fit_copy(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0 or place.device != 0 or place.trainer != 0
-            catch NetworkHandles::current(DeviceNetworks::lying_at(copy).network):
+            catch DeviceNetworks::up_to_date(DeviceNetworks::lying_at(copy).network, message):
                 owned: fit_at(DenseNetworks::views(owned), rule, plan, observer, rates, inputs, targets, held_inputs, held_targets, scored_inputs, labels, answers, losses, validation, scores, seconds, passes, best_counts, best_cells, place, FitSite.Copied(copy), message, cancelled)
                 error _: Refused
 

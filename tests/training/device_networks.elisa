@@ -57,8 +57,9 @@ def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
 
 # Whether the network, once its copy has given back what it learned, is where the processor took EXPECTED. Lets go of both.
 def ends_as(copy: u64, network: u64, expected: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    untold: mutable u8[1] = []
     alike =
-        catch NetworkHandles::current(network):
+        catch DeviceNetworks::up_to_date(network, untold[0:0]):
             owned: near(owned.cells[:], expected.cells) and owned.counts[2] == expected.counts[2] and owned.counts[3] == expected.counts[3]
             error _: false
     DeviceNetworks::released(copy)
@@ -96,7 +97,7 @@ def learns_from_examples(device: uintptr, message: mutable view[u8]) -> bool err
         let_go(there.inputs)
         let_go(there.targets)
         near_losses(taken, try picked(plain, ExampleLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:], place: ExamplePlace.Nowhere, batches: batches[:]}, message))
-    catch NetworkHandles::current(other):
+    catch DeviceNetworks::up_to_date(other, message):
         expected: alike and ends_as(copy, lent, DenseNetworks::views(expected)) and ends_as(plain, other, DenseNetworks::views(expected))
         error _: false
 
@@ -169,7 +170,7 @@ def takes_numbers_back(device: uintptr, message: mutable view[u8]) -> bool error
     try stepped(plain, 0.1, 0.0, message)
     try stepped(copy, 0.05, 1.0, message)
     try stepped(plain, 0.05, 0.0, message)
-    catch NetworkHandles::current(other):
+    catch DeviceNetworks::up_to_date(other, message):
         expected: ends_as(copy, lent, DenseNetworks::views(expected)) and ends_as(plain, other, DenseNetworks::views(expected))
         error _: false
 

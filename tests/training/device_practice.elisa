@@ -81,7 +81,8 @@ def copy_of(network: u64, device: uintptr, message: mutable view[u8]) -> u64 err
 
 # Bring the network up to date and let its copy go.
 def returned(network: u64, copy: u64) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    catch NetworkHandles::current(network):
+    untold: mutable u8[1] = []
+    catch DeviceNetworks::up_to_date(network, untold[0:0]):
         _: DeviceNetworks::released(copy)
         error _: raise Mishap.Refused
 
