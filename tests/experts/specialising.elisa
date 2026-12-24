@@ -1,0 +1,135 @@
+"""
+A mixture that finds out how many experts it needs: two linear networks compete for rows of
+which each quarter follows a line of its own, until there are enough of them to be right.
+Nothing outside says when to split one or take one out. A contest that is given up again and
+again, with the mixture and the record in files between, ends as one that was not. It writes
+its files into `build`.
+"""
+include "../../src/dense.elisa"
+include "../../src/experts/mixtures/owned_checkpoint.elisa"
+include "../../src/experts/mixtures/specialising.elisa"
+include "../../src/experts/mixtures/tree.elisa"
+include "../../src/experts/owned_teams.elisa"
+
+# Gives up when it is asked for the LAST time.
+handler static AfterAsking(times: mutable view[usize], last: usize) for Cancellation:
+    def requested() -> bool:
+        times[0] <- times[0] + 1
+        times[0] == last
+
+module SpecialisingTests:
+    private:
+        const TeamPath: cstr = "build/specialising_team"
+        const RecordPath: cstr = "build/specialising_record"
+        const Rows: usize = 16
+        const Examples: usize = 256
+        const Rounds: usize = 160
+        const Rule: SpecialistRule = SpecialistRule{good: 0.002, gain: 0.05, idle: 0.005, most: 6.0, settle: 100.0, least: 1.0}
+        const Growth: SpecialistGrowth = SpecialistGrowth{candidates: 0, nudge: 0.3, seed: 3}
+
+        def adam() -> Descent:
+            Descent.Adam(0.9, 0.999, 0.00000001)
+
+        def team() -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            router: LayerPlan[2] = [LayerPlan{outputs: 12, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 2}]
+            line: LayerPlan[1] = [LayerPlan{outputs: 1}]
+            experts: ExpertPlan[2] = [ExpertPlan.Network(line[:]), ExpertPlan.Network(line[:])]
+            plan = MixturePlan{rows: Rows.u64(), inputs: 2, outputs: 1, kept: 2, descent: adam(), rule: MixtureRule{price: 0.0, entropy: 0.0, seed: 7}, seed: 5}
+            try ExpertMixtures::made(&plan, router[:], experts[:])
+
+        # Both numbers of an example, between -1 and 1.
+        def inputs() -> darray[f32] can[Memory.Allocate]:
+            [((place * 7919 + place / 2 * 104729) % 2001).f32() / 1000.0 - 1.0 for place in 0..<2 * Examples]
+
+        def wanted(across: f32, up: f32) -> f32:
+            (2.0 * up if up > 0.0 else 1.0 - up) if across > 0.0 else (up - 1.0 if up > 0.0 else -2.0 * up)
+
+        # What came of the contest: how many experts there are, the loss of its last round, and the squares of the router's numbers in all.
+        struct Outcome:
+            experts: usize
+            loss: f64
+            router: f64
+
+        # Let the contest run to its end. With INTERRUPTIONS it is given up at every so many batches and goes on from files.
+        def contested(interruptions: usize) -> Outcome error[MixtureError, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedMixture = try team()
+            losses: mutable darray[f64] = [0.0 for _ in 0..<Rounds]
+            _ = |owned, losses|
+                record: mutable Owned[SpecialistRecord] = try OwnedTeams::record(2, Rule)
+                order: mutable darray[u32] = [0 for _ in 0..<Examples]
+                next: mutable u64[2] = []
+                shown = inputs()
+                targets: darray[f32] = [wanted(shown[2 * example], shown[2 * example + 1]) for example in 0..<Examples]
+                contest = MixtureContest{shuffled: true, seed: 11, order: order[:], next: next[:], losses: losses[:]}
+                while not over |over: bool = false, owned, record|:
+                    over <- try gone_on(&owned, record.doubles[:], contest, MixtureLessons{inputs: shown[:], targets: targets[:]}, interruptions)
+                    if not over:
+                        try OwnedMixtures::save(&owned, TeamPath)
+                        try OwnedValues::save[SpecialistRecord](&record, RecordPath)
+                        owned <- try OwnedMixtures::load(TeamPath)
+                        record <- try OwnedValues::load[SpecialistRecord](RecordPath)
+            Outcome{experts: (try ExpertMixtures::member(ExpertMixtures::views(&owned))).experts, loss: losses[Rounds - 1], router: (total + cell.f64() * cell.f64() for cell in owned.router.cells with total: f64 = 0.0)}
+
+        # Answers whether the contest is over.
+        def gone_on(owned: mutable OwnedMixture&, record: mutable view[f64], contest: MixtureContest, lessons: MixtureLessons, interruptions: usize) -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            times: mutable usize[1] = []
+            can Cancellation with AfterAsking(times[:], interruptions):
+                catch ExpertMixtures::specialise(owned, DenseNetworks::rule_for_rows(0.01, adam()), record, Growth, contest, lessons):
+                    _: return true
+                    error reason:
+                        raise reason if reason != MixtureError.Cancelled
+                        return false
+
+        # As many must compete for a row as the growth says, or the mixture would change by itself at the first advice.
+        def refuses() -> bool error[MixtureError, TeamError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            owned: mutable OwnedMixture = try team()
+            record: mutable Owned[SpecialistRecord] = try OwnedTeams::record(2, Rule)
+            nothing: mutable f64[1] = []
+            order: mutable u32[1] = []
+            next: mutable u64[2] = []
+            shown = inputs()
+            can Cancellation with Uncancelled:
+                catch ExpertMixtures::specialise(&owned, DenseNetworks::rule_for_rows(0.01, adam()), record.doubles[:], SpecialistGrowth{..Growth, candidates: 1}, MixtureContest{shuffled: false, seed: 0, order: order[:], next: next[:], losses: nothing[:]}, MixtureLessons{inputs: shown[0:2], targets: shown[0:1]}):
+                    _: return false
+                    error reason: return reason == MixtureError.Setting
+
+        # Taking out the first of two experts leaves what the second would have answered alone.
+        def takes_out() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture = try team()
+            left: u32[1] = [1]
+            alone: mutable OwnedMixture = try ExpertMixtures::regrouped(&owned, 1, left[:], 0.0, 0)
+            half = owned.experts.cells.count / 2
+            alone.experts.cells.count == half and all place, value in alone.experts.cells.enumerate() where value == owned.experts.cells[half + place]
+
+        # A step away from its gradients there is more to a mixture than its file would say.
+        def waits() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedMixture = try team()
+            _ = |owned|
+                answers: mutable f32[Rows] = []
+                below: mutable darray[f32] = []
+                lent = ExpertMixtures::views(&owned)
+                _ =
+                    shown = inputs()
+                    try ExpertMixtures::answer_all([lent][:], 1, shown[0:2 * Rows], false, answers[:])
+                try ExpertMixtures::credit([lent][:], 1, Rows.f64(), answers[:], below[:])
+            catch OwnedMixtures::save(&owned, TeamPath):
+                _: false
+                error reason: reason == CheckpointError.Format
+
+        def every() -> i32 error[MixtureError, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                whole = try contested(0)
+                return 1 if whole.experts < 4 or whole.loss > 0.02
+                parted = try contested(1000)
+                return 2 if parted.experts != whole.experts or parted.loss != whole.loss or parted.router != whole.router
+            return 3 if not (try takes_out()) or not (try waits())
+            0 if (try refuses()) else 4
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 5
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    SpecialisingTests::run()

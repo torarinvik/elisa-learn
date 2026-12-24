@@ -10,12 +10,12 @@ module MixtureCheckpoints:
         def magic() -> sview:
             "ELMIXTU1"
 
+    public:
         # Whole numbers where the state counts, and finite ones everywhere.
         def sound(state: view[f64]) -> bool:
             return false if state.len < MixtureCell::Fixed or (any value in state where value - value != 0.0)
             all index in 0..<MixtureCell::Baseline where state[index] >= 0.0 and state[index] <= 9007199254740992.0 and state[index] == state[index].u64().f64()
 
-    public:
         def save(mixture: ExpertMixture, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch ExpertMixtures::member(mixture):
                 _:

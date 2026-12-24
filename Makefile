@@ -120,6 +120,8 @@ test-native-experts:
 	./build/test_fused_experts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_expert_mixtures tests/experts/mixtures.elisa
 	./build/test_expert_mixtures
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_specialising tests/experts/specialising.elisa
+	./build/test_specialising
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_teams tests/experts/teams.elisa
 	./build/test_teams
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_teams tests/experts/owned_teams.elisa

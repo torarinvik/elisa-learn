@@ -394,6 +394,14 @@ described for that many experts. `elisa_learn_mixture_contend` goes through many
 examples and returns whenever there is a change to make. `CompetingMixture` does all from Python, with
 the same results as [`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities).
 
+In Elisa, `ExpertMixtures::specialise` of
+[`specialising.elisa`](../src/experts/mixtures/specialising.elisa) does all of it with a mixture
+that holds its own memory, and `OwnedMixtures` of
+[`owned_checkpoint.elisa`](../src/experts/mixtures/owned_checkpoint.elisa) keeps one in a file
+with its networks, however many experts it has by then.
+[`specialising.elisa`](../tests/experts/specialising.elisa) goes from two experts to as many as
+the task needs.
+
 An expert may be a mixture itself. The functions that begin with
 `elisa_learn_mixtures_` take a list of them, the whole first, and
 `elisa_learn_mixtures_nest` writes what stands for an inner one among the experts.
