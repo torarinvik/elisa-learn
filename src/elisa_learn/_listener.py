@@ -9,13 +9,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
 _GO_ON, _GIVE_UP = 0, 1
-_ASKED: Final = CFUNCTYPE(c_int32, c_void_p)
+ASKED: Final = CFUNCTYPE(c_int32, c_void_p)
 
 
 class NativeListener(Structure):
     """`ElisaLearnListener`."""
 
-    _fields_ = [("context", c_void_p), ("cancelled", _ASKED)]
+    _fields_ = [("context", c_void_p), ("cancelled", ASKED)]
 
 
 # What a function that declares its parameters takes for a listener.
@@ -50,7 +50,7 @@ class Listener:
         answers = _answers(self._errors)
         next(answers)
         # The library calls `send` itself, as a function of Python's would lose a signal that arrived before.
-        self.native = NativeListener(None, _ASKED(answers.send))
+        self.native = NativeListener(None, ASKED(answers.send))
 
     def lent(self) -> Any:  # noqa: ANN401 - what ctypes passes as it is
         return byref(self.native)

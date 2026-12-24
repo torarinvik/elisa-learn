@@ -27,6 +27,10 @@ Give it errors made before learning from the things they were made on.
 Otherwise memorising looks like understanding. `verdict(key, low=0.1)`
 sums up what the errors call for: `"learn"`, `"preserve"` or `"doubt"`.
 
+If you know better how errors go, override `progress()`, `error()`, `noise()`
+or `count()` in a class of your own. The verdict, `IntrinsicReward`,
+`PlasticityRegulator` and `LearnedPlasticity` go by what they answer.
+
 ## Reward curiosity
 
 `IntrinsicReward` turns progress, novelty and the like into a reward. Keep

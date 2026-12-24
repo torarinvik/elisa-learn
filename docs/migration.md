@@ -106,8 +106,8 @@ over one that you have overridden, it says so with a `TypeError`.
 
 | Before | Now |
 | --- | --- |
-| `PlasticityRegulator`, `LearnedPlasticity` and `IntrinsicReward` asked a `progress` with methods of its own | Refused, also when `progress` is assigned later. Give them a `LearningProgress` as it is, and do your own work before `observe()`. |
-| `LearningProgress.verdict()` went by an overridden `progress()`, `error()` or `count()`, and `PlasticityRegulator` by an overridden `verdict()` | Refused. Override `verdict()` of the record, or work out the share yourself. |
+| `PlasticityRegulator`, `LearnedPlasticity` and `IntrinsicReward` asked a `progress` with methods of its own | They still ask `progress()`, `error()`, `noise()` and `count()`, which cannot take in errors meanwhile. A `progress` with an `observe()` or `verdict()` of its own is refused: do your own work before `observe()`. |
+| `PlasticityRegulator` went by an overridden `verdict()` of its own | Refused. Override `progress()`, `error()` or `count()` of its record, or work out the share yourself. |
 | A bandit overrode `_score()` | Refused when the class is made. Override `choose()`. `best()` refuses an overridden `mean()`: override it too. |
 | `HorizonChooser(bandit=...)` asked a bandit with a `choose()` or `learn()` of its own | Refused, as it copies what the bandit knows. Use a `Tuner`, which asks your bandit, and `set_critic_mix()`. |
 | `HorizonChooser.tuner` and `LearnedPlasticity.tuner` | Gone, and they cannot be set. Use a `Tuner` for a bandit of your own. |

@@ -90,22 +90,31 @@ module IntrinsicRewards:
         def fits(prediction: Progress::Tracker, failures: Progress::Tracker, context: view[f64]) -> bool:
             prediction.track.len == Progress::SIZE and failures.track.len == Progress::SIZE and context.len == ContextCell::Count
 
-        # Take in one step in a context, and answer what each source gives for it.
-        def once(prediction: Progress::Tracker, failures: Progress::Tracker, context: mutable view[f64], step: Discovery, weights: Progress::Contributions) -> Progress::Contributions? can[Abort.Panic]:
-            return null if not fits(prediction, failures, context)
+        # Take in one step in a context.
+        def take_in(prediction: Progress::Tracker, failures: Progress::Tracker, context: mutable view[f64], step: Discovery) -> bool can[Abort.Panic]:
+            return false if not fits(prediction, failures, context)
             context[ContextCell::Visits] <- context[ContextCell::Visits] + 1.0
             follow(prediction.track, step.error_seen, prediction.quick, prediction.slow)
             follow(failures.track, 1.0 - step.success, failures.quick, failures.slow)
             if seen(step.error_seen) and seen(step.blind_error):
                 controlled(context, step.blind_error - step.error_seen)
+            true
+
+        # What each source gives for a step that was taken in, where the errors of predictions have fallen by LEARNED of late.
+        def earned(learned: f64, failures: Progress::Tracker, context: view[f64], step: Discovery, weights: Progress::Contributions) -> Progress::Contributions can[Abort.Panic]:
             Progress::Contributions{
-                learning: weights.learning * Progress::made(prediction.track, prediction.quick, prediction.slow, prediction.confidence),
+                learning: weights.learning * learned,
                 competence: weights.competence * Progress::made(failures.track, failures.quick, failures.slow, failures.confidence),
                 information: weights.information * (step.before - step.after if seen(step.before) and seen(step.after) else 0.0),
                 novelty: weights.novelty * (1.0 / sqrt(context[ContextCell::Visits])),
                 controllability: weights.controllability * controllability(context),
                 transfer: weights.transfer * step.transfer
             }
+
+        # Take in one step in a context, and answer what each source gives for it.
+        def once(prediction: Progress::Tracker, failures: Progress::Tracker, context: mutable view[f64], step: Discovery, weights: Progress::Contributions) -> Progress::Contributions? can[Abort.Panic]:
+            return null if not take_in(prediction, failures, context, step)
+            earned(Progress::made(prediction.track, prediction.quick, prediction.slow, prediction.confidence), failures, context, step, weights)
 
         # Start with nothing seen. WEIGHTS holds one number for each source.
         def begin(cells: mutable view[f64], quick: f64, slow: f64, confidence: f64, weights: view[f64]) -> bool can[Abort.Panic]:

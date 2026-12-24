@@ -7,7 +7,7 @@
 #include "elisa_learn.h"
 #include "elisa_learn_exploration.h"
 
-enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, FORMAT = 7, TURN = 33, REPORTED = 34, NAME = 35, SETTING = 40 };
+enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, GIVEN_UP = 5, FORMAT = 7, TURN = 33, REPORTED = 34, NAME = 35, SETTING = 40 };
 enum { REMEMBERS = 0, OPTIMISTIC = 1, SAMPLED = 2, LINEAR = 3, KINDS = 4 };
 enum { CURIOSITY = 35, LATEST = 23, TOTALS = 29 };
 
@@ -128,6 +128,53 @@ static void curiosity(void) {
     REQUIRE(rewards[0] == 0.5 + 1 + 0.25 && fabs(rewards[1] - (-0.5 + sqrt(0.5) + 0.25)) < 1e-12);
     REQUIRE(cells[LATEST + 2] == -0.5 && cells[TOTALS + 2] == 0 && cells[TOTALS + 5] == 0.5);
     REQUIRE(elisa_learn_curiosity_reward(cells, CURIOSITY, before, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, rewards, 2) == SHAPE);
+}
+
+/* Knows that errors fall by 2 in context 7 and have come to stay elsewhere, and counts how often it is asked. */
+static int32_t knowing(void *asked, uint64_t context, ElisaLearnErrorCourse *course) {
+    ++*(int *)asked;
+    *course = (ElisaLearnErrorCourse){.progress = context == 7 ? 2 : 0, .error_now = 0.05, .noise = 0.05, .count = 1000};
+    return 0;
+}
+
+static int32_t speechless(void *asked, uint64_t context, ElisaLearnErrorCourse *course) {
+    (void)asked, (void)context, (void)course;
+    return 1;
+}
+
+static int32_t impatient(void *context) {
+    return --*(int *)context == 0;
+}
+
+/* What learns from a record goes by what a judge says of it, unless the judge or a listener gives up. */
+static void judged(void) {
+    int asked = 0, waits = 1;
+    const ElisaLearnCourseJudge judge = {.context = &asked, .judged = knowing}, silent = {.context = NULL, .judged = speechless};
+    const ElisaLearnCourseJudge heard = {.context = &waits, .judged = knowing, .cancelled = impatient, .heard = 1};
+    const double weights[6] = {1, 0, 0, 0, 0, 1}, failures[3] = {0.1, 0.01, 2.5}, offered[2] = {0, 1}, error = 1;
+    const float errors[3] = {9, 9, 9};
+    uint64_t progress = 0, curious = 0, regulator = 0, chooser = 0;
+    double reward = 0, shares[3], chosen[5];
+    uint32_t verdict = 9, option;
+    REQUIRE(elisa_learn_progress_open(0.1, 0.01, 2.5, &progress, 1) == 0 && elisa_learn_curious_open(weights, 6, failures, 3, &curious, 1) == 0);
+    REQUIRE(elisa_learn_regulator_open(0.1, 0, 0.3, 1, 50, &regulator, 1) == 0 && elisa_learn_share_chooser_open(offered, 2, 1, 5, &chooser, 1) == 0);
+#define REWARDED(context, judge) elisa_learn_curious_reward_by(curious, progress, context, &error, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, \
+        judge, &reward, 1)
+    REQUIRE(REWARDED(7, &judge) == 0 && reward == 2 && asked == 1);
+    REQUIRE(REWARDED(8, &judge) == 0 && reward == 2 && asked == 3);
+    REQUIRE(REWARDED(8, &silent) == GIVEN_UP && REWARDED(8, &heard) == GIVEN_UP && waits == 0 && asked == 3);
+    REQUIRE(REWARDED(8, NULL) == 0 && reward == 0);
+    REQUIRE(elisa_learn_regulator_observe_by(regulator, progress, 9, errors, 3, &judge, shares, 3) == 0 && shares[0] == 0 && shares[2] == 0);
+    REQUIRE(elisa_learn_regulator_lesson_by(regulator, progress, 7, errors, 3, &judge, shares, 1) == 0 && shares[0] == 1);
+    REQUIRE(elisa_learn_regulator_lesson_by(regulator, progress, 9, errors, 3, &silent, shares, 1) == GIVEN_UP);
+    REQUIRE(elisa_learn_regulator_share(regulator, progress, 9) == 0);
+    REQUIRE(elisa_learn_regulator_judge_by(regulator, progress, 9, &judge, &verdict, 1) == 0 && verdict == 1);
+    REQUIRE(elisa_learn_progress_judge_by(progress, 7, 0.1, 50, &judge, &verdict, 1) == 0 && verdict == 0);
+    REQUIRE(elisa_learn_share_chooser_choose_by(chooser, progress, 7, 0, &judge, &option, 1, chosen, 5) == 0);
+    REQUIRE(chosen[2] == 0.5 && chosen[3] == 20);
+    REQUIRE(elisa_learn_share_chooser_choose_by(chooser, progress, 7, 0, &silent, &option, 1, chosen, 5) == GIVEN_UP);
+    REQUIRE(elisa_learn_share_chooser_close(chooser) == 0 && elisa_learn_regulator_close(regulator) == 0);
+    REQUIRE(elisa_learn_curious_close(curious) == 0 && elisa_learn_progress_close(progress) == 0);
 }
 
 /* Learners that the library owns: one record of errors serves curiosity, a regulator and a chooser. */
@@ -283,6 +330,7 @@ int main(int count, char **values) {
     tables();
     curiosity();
     contextual(values[1]);
+    judged();
     horizons(values[1]);
     rehearsed(values[1]);
     tuners(values[1]);

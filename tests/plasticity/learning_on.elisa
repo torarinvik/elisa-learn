@@ -121,6 +121,28 @@ module LearningOnTests:
                 try PlasticityChoices::report(&chooser, calm, -calm.share)
                 right <- right + 1 if turn >= 200 and calm.share == 0.0 and stirred.share == 1.0
 
+        # Knows better than any record: whatever errors there were, there were enough of them, and they have come to stay at LEFT.
+        handler static Knowing(left: f64) for CourseJudgement:
+            def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?:
+                ErrorCourse{progress: 0.0, error_now: left, noise: left, count: 1000}
+
+        def goes_by_what_is_known(left: f64, wanted: f64) -> bool error[PlasticityError, ProgressError, JudgementError] can[Abort.Panic, Memory.Allocate]:
+            regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(rule())
+            chooser: mutable PlasticityChooser = try PlasticityChoices::begin([0.0, 1.0][:], 1.0, 7)
+            progress: mutable ContextualProgress = try followed()
+            can CourseJudgement with Knowing(left):
+                return false if not near(try PlasticityRegulators::lesson_by(&regulator, &progress, 1, [9.0.f32()][:]), 1.0 + 0.2 * (wanted - 1.0))
+                shares: mutable f64[2] = []
+                try PlasticityRegulators::observe_by(&regulator, &progress, 1, [9.0.f32(), 9.0][:], shares[:])
+                return false if not near(shares[1], wanted + 0.8 * 0.8 * 0.8 * (1.0 - wanted)) or ContextProgress::errors(&progress, 1) != 3
+                return false if (try PlasticityRegulators::verdict_by(&regulator, &progress, 1)) != (1 if left <= 0.1 else 2)
+                return (try PlasticityChoices::choose_by(&chooser, &progress, 1, false)).situation[1] == 0.5
+
+        def judgements_hold(left: f64, wanted: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch goes_by_what_is_known(left, wanted):
+                good: good
+                error _: false
+
         def refuses_rule(rule: RegulatorRule) -> bool can[Abort.Panic, Memory.Allocate]:
             catch PlasticityRegulators::begin(rule):
                 _: false
@@ -177,7 +199,7 @@ module LearningOnTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate]:
-            for place, good in outcomes[:].enumerate() |outcomes: bool[9] = [store_holds(), draws_hold(), store_refuses(), contexts_hold(), shares_hold(), lessons_hold(), choices_hold(), rule_refusals(), choice_refusals()]| -> 0:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[11] = [judgements_hold(0.05, 0.05), judgements_hold(4.0, 0.3), store_holds(), draws_hold(), store_refuses(), contexts_hold(), shares_hold(), lessons_hold(), choices_hold(), rule_refusals(), choice_refusals()]| -> 0:
                 return place.i32() + 1 if not good
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate]:

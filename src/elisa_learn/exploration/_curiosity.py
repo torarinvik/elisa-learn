@@ -140,5 +140,5 @@ class IntrinsicReward(Closed):
         """Let the library reward steps. The last stream receives the rewards."""
         progress = self.progress
         lent = [part for stream in streams for part in lend(stream)]
-        if quick("curious_reward")(self._handle.number, progress._handle.number, progress._context(context), *lent):
+        if progress.told("curious_reward", self._handle.number, progress._handle.number, progress._context(context), *lent[:-2], out=tuple(lent[-2:])):
             raise ValueError("provide one value per step in each intrinsic reward stream, and errors beside blind errors")
