@@ -105,6 +105,31 @@ module SuccessorTests:
             second = weights_of(&model.network)
             all place, weight in weights_of(&alone.network).enumerate() where gathers(first[place] - before[place], second[place] - weight)
 
+        # A model over a copy of MODEL's network that goes on by another descent, and has forgotten the averages where it is EMPTIED.
+        def going_on(model: SuccessorPredictor&, descent: Descent, emptied: bool) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            network: mutable OwnedNetwork = copied(model)
+            for place in NetworkLayout::places(model.network.counts[:]) |network|:
+                averages = network.cells[place.starts[NetworkPart::Velocity]:place.starts[NetworkPart::Count]]
+                averages[:] <- [0.0 if emptied else average for average in averages]
+            network.counts[3] <- 0 if emptied
+            try SuccessorPredictors::over(move network, Timing, descent, 1, 3, Effects[0:0])
+
+        # Whether OWN, which goes on from FORMER by DESCENT, learns as if nothing had been averaged before.
+        def forgets(former: SuccessorPredictor&, own: mutable SuccessorPredictor&, descent: Descent) -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            other: mutable SuccessorPredictor = try going_on(former, descent, true)
+            _ = try taught(own, 3)
+            _ = try taught(&other, 3)
+            own.network.counts[3] == other.network.counts[3] and not any place, cell in own.network.cells.enumerate() where cell != other.network.cells[place]
+
+        # Averages belong to the kind of descent that made them.
+        def starts_afresh() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first: mutable SuccessorPredictor = try made_by(Descent.Adam(0.9, 0.999, 1e-8))
+            _ = try taught(&first, 5)
+            second: mutable SuccessorPredictor = try going_on(&first, Descent.Momentum(0.9, false), false)
+            return false if not (try forgets(&first, &second, Descent.Momentum(0.9, false))) or second.network.counts[3] != 0
+            third: mutable SuccessorPredictor = try going_on(&second, Descent.Adam(0.9, 0.999, 1e-8), false)
+            (try forgets(&second, &third, Descent.Adam(0.9, 0.999, 1e-8))) and third.network.counts[3] != 0
+
         def refuses() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             model: mutable SuccessorPredictor = try made(3, 1, Effects[0:0])
             unknown: u64[1] = [3]
@@ -172,6 +197,7 @@ module SuccessorTests:
                 4: try refuses()
                 5: try continues()
                 6: try gathers_momentum()
+                7: try starts_afresh()
                 _: try tells_events()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -182,7 +208,7 @@ module SuccessorTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<8:
+            for number in 1..<9:
                 return number if not passes(number)
             0
 

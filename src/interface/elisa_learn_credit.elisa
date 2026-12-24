@@ -161,9 +161,9 @@ module CreditInterface:
             requires together > 0
             (rows + together - 1) / together
 
-        def counted(counts: mutable view[u64], steps: u64, adam: bool) -> void can[Abort.Panic]:
-            counts[2] <- counts[2] + steps
-            counts[3] <- counts[3] + steps if adam
+        def counted(network: DenseNetwork, rule: NetworkRule, steps: u64) -> void can[Abort.Panic]:
+            network.counts[3] <- DenseNetworks::adam_steps_after(network, rule, steps)
+            network.counts[2] <- network.counts[2] + steps
 
         # Whether the listener gives the call up. Nobody does where nobody listens.
         def given_up(listener: ElisaLearnPracticeListener&?) -> bool:
@@ -284,7 +284,7 @@ module CreditInterface:
                         rows = DenseLayer::Practice{rows: shared(counts, inputs, practice).usize(), count: (practice.count if practice.count > 0 else counts[0]).usize(), shuffled: practice.shuffled != 0, seed: practice.seed.usize(), threads: practice.threads.usize() if practice.threads > 0 else 1}
                         practised(TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}, inputs, targets, aim, rows, DenseNetworks::lent_pace(network(counts, cells), rule_of(rule)), losses, Ending{patience: practice.patience.usize(), margin: practice.margin, listener: listener}, completed)
                     # The rounds before one whose loss was no number have taught the network too.
-                    counted(counts, completed[0] * steps_of(examples(counts, inputs), shared(counts, inputs, practice)), rule.adam != 0) if completed[0] > 0
+                    counted(network(counts, cells), rule_of(rule), completed[0] * steps_of(examples(counts, inputs), shared(counts, inputs, practice))) if completed[0] > 0
                     Shape if not learned else Cancelled if given_up(listener) else Success
                 error reason:
                     refused(reason)

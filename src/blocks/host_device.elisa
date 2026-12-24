@@ -158,6 +158,9 @@ module HostBlocks:
             room: mutable HostRoom = HostBlocks::room(learner, rule, fit.networks)
             work = over(&room, learner, network_rule, rule, lessons, fit.networks)
             begin(work)
+            catch DenseNetworks::begin_averages(learner.network, network_rule):
+                _: pass
+                error _: raise BlockError.Shape
             # What the boundary kept is given back however the training ends.
             defer block:
                 finish(work)

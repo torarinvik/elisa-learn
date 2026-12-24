@@ -336,6 +336,7 @@ extend DenseLayer:
         def step_prediction(layers: darray[LayerBuffers], gradients: mutable view[f32], rule: Rule, batch: Dimension, loss: f64) -> f64:
             _ = |gradients|
                 carried: bool = rule.adam.stepping or rule.momentum != 0.0
+                begin_averages(layers, rule.adam) if carried
                 count: Dimension = 1 if carried and not rule.adam.stepping else batch
                 if count != batch:
                     gradients[:] <- [gradient / batch.f32() for gradient in gradients]

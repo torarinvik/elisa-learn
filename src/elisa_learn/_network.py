@@ -11,7 +11,7 @@ from weakref import ref
 from ._callers import Uncopied
 from ._arguments import (_ZERO, _alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32,
                          _step_parameters, _thread_count, _weight_keep)
-from ._descent import (_check_moments, _descent, _restore_moments, _wanted_moments)
+from ._descent import (_adam_steps_after, _check_moments, _descent, _restore_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
@@ -244,7 +244,9 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         a velocity: each step multiplies it by momentum and adds the
         gradient, and the parameter moves along the velocity instead of the
         gradient. The velocities start at zero, stay with the network from
-        call to call, and are kept in checkpoints. Backward and aligned
+        call to call, and are kept in checkpoints. Where the network has
+        trained by Adam since, they start at zero again, as Adam's averages
+        do after momentum. Backward and aligned
         weights learn without momentum. nesterov=True looks one step ahead:
         the parameter moves along the new velocity times momentum plus the
         gradient.
@@ -478,7 +480,8 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         if not valid:
             raise ValueError("state and sequence buffers must match layer dimensions")
         self._steps += steps
-        self._adam_steps += steps if descent[2]["stepping"] else 0
+        if descent[2]["stepping"] or integration[3]:
+            self._adam_steps = _adam_steps_after(self._layers[0], self._adam_steps, steps, descent[2])
         return loss
 
     def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401 - what the attribute takes

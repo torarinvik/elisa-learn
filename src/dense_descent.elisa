@@ -12,6 +12,19 @@ a row of weights take their roots together.
 """
 
 extend DenseLayer:
+    public:
+        """
+        Empty the layers' averages if they are not those of the kind of descent
+        that `adam` runs next. What has the network descend calls this after its last
+        check and before its first step, and counts no Adam step any more once
+        another descent has written velocities.
+        """
+        def begin_averages(layers: darray[LayerBuffers], adam: AdamRule) -> void:
+            return if adam.stepping != (adam.first_step == 0)
+            for layer in layers:
+                Matrices::fill(layer.velocity, 0.0)
+                Matrices::fill(layer.second_moment, 0.0)
+
     private:
         # Where a layer keeps what carries its steps from one to the next. Each is empty where the layer keeps none.
         struct Moments:

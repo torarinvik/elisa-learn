@@ -2,7 +2,9 @@
 
 Plain descent keeps nothing. Momentum keeps a velocity for each forward
 weight and bias. Adam keeps the velocities as each parameter's first moment
-and a second moment beside them.
+and a second moment beside them. The averages belong to the descent that made
+them: Adam's where the network counts Adam steps, and else momentum's. Where
+another one goes on, the library empties them first.
 """
 
 from __future__ import annotations
@@ -46,7 +48,8 @@ def _descent(optimizer: str, momentum: float, nesterov: bool, betas: Iterable[fl
             raise ValueError("betas and epsilon belong to optimizer='adam'")
         if nesterov and momentum == 0.0:
             raise ValueError("nesterov looks ahead along a velocity, so it needs a momentum")
-        return momentum, nesterov, _QUIET_ADAM
+        # The steps say whose averages the network has.
+        return momentum, nesterov, {**_QUIET_ADAM, "first_step": min(adam_steps, _ADAM_STEP_LIMIT)} if adam_steps else _QUIET_ADAM
     if optimizer != "adam":
         raise ValueError(f"unknown optimizer {optimizer!r}; choose sgd or adam")
     if momentum != 0.0 or nesterov:
@@ -61,6 +64,11 @@ def _descent(optimizer: str, momentum: float, nesterov: bool, betas: Iterable[fl
             raise ValueError("epsilon must be positive")
     return first_decay, False, {"stepping": True, "second_decay": second_decay, "epsilon": epsilon,
                                 "first_step": min(adam_steps, _ADAM_STEP_LIMIT)}
+
+
+def _adam_steps_after(layer: DenseGLE, taken: int, steps: int, adam: AdamRule) -> int:
+    """How many Adam steps a network's averages hold after `steps` more by this rule, for a network that `layer` belongs to."""
+    return taken + steps if adam["stepping"] else 0 if len(layer.velocity) else taken
 
 
 def _betas(betas: Iterable[float]) -> tuple[float, ...]:

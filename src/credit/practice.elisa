@@ -143,7 +143,10 @@ extend DenseLayer:
                     return batch + 1 if not BatchControl.proceed(batch + 1, losses[batch])
             losses.len
 
+        # The settings after so many steps more. A descent that is not Adam's has emptied Adam's averages by then.
         def later_step(adam: AdamRule, steps: u32) -> AdamRule:
+            return adam if steps == 0
+            return AdamRule{..adam, first_step: 0} if not adam.stepping
             AdamRule{..adam, first_step: MOST_ADAM_STEPS if steps >= MOST_ADAM_STEPS or adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
 
     private:

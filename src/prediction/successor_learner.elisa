@@ -60,10 +60,11 @@ module SuccessorLearning:
                     raise refused(reason)
             try single(network)
 
-        def counted(network: DenseNetwork, steps: usize, plan: SuccessorPlan, adam: bool) -> void can[Abort.Panic]:
+        # Plain descent leaves the moments here as they are, and with them the count of Adam's steps.
+        def counted(network: DenseNetwork, steps: usize, plan: SuccessorPlan, rule: NetworkRule) -> void can[Abort.Panic]:
             requires steps > 0 and plan.block > 0
             network.counts[2] <- network.counts[2] + (steps * plan.passes).u64()
-            network.counts[3] <- network.counts[3] + ((1 + (steps - 1) / plan.block) * plan.passes).u64() if adam
+            network.counts[3] <- DenseNetworks::adam_steps_after(network, rule, ((1 + (steps - 1) / plan.block) * plan.passes).u64()) if rule.adam or rule.momentum.f32() != 0.0
 
         # What can be told of the settings without the network.
         def settled(rule: NetworkRule, plan: SuccessorPlan, targets: DenseLayer::IndexedTargets) -> void error[SuccessorLearningError]:
@@ -160,5 +161,5 @@ module SuccessorLearning:
                 lent = DenseNetworks::lent(network)
                 DenseLayer::train_indexed_prediction(lent.layers, lent.models, observations, targets, divided(network, plan), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.momentum.f32(), DenseNetworks::lent_adam(network, rule))
             raise failure(loss) if loss < 0.0
-            counted(network, targets.actions.len / network.counts[0].usize(), plan, rule.adam)
+            counted(network, targets.actions.len / network.counts[0].usize(), plan, rule)
             loss

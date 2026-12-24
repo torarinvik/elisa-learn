@@ -60,7 +60,9 @@ extend Routing:
         # Only the router clock travels in TeamUpdate. Expert clocks live in ExpertWork.
         def resume_update(update: TeamUpdate, kept: usize, completed_updates: usize) -> TeamUpdate:
             requires kept > 0
-            return update if kept == 1 or not update.adam.stepping
+            return update if kept == 1 or completed_updates == 0
+            # Any descent but Adam's has begun with velocities of its own by then.
+            return TeamUpdate{..update, adam: DenseLayer::AdamRule{..update.adam, first_step: 0}} if not update.adam.stepping
             first_step = DenseLayer::bias_step(update.adam.first_step, completed_updates)
             TeamUpdate{..update, adam: DenseLayer::AdamRule{..update.adam, first_step: first_step}}
 
@@ -208,10 +210,10 @@ extend Routing:
                             return RouteStatus.Rejected if not DenseLayer::step_block(router_layers, router.gradients, router.normalization, rule.eta, rule.weight_keep, rule.momentum, rule.nesterov, rule.adam)
                         return RouteStatus.Rejected if not DenseLayer::step_scheduled_team(layers, team, experts.gradients, experts.steps, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, pace.adam, experts.pending)
                     completed <- completed + 1
-                    if update.adam.stepping:
+                    _ =
                         steps: mutable view[u32] = experts.steps
                         for member in experts.active[0:active]:
-                            steps[member.usize()] <- steps[member.usize()] + 1
+                            steps[member.usize()] <- steps[member.usize()] + 1 if update.adam.stepping else 0
             RouteStatus.Complete
 
         @inline(always)

@@ -240,7 +240,10 @@ class AdamTests(unittest.TestCase):
         self.assertTrue(all("second_moment" not in layer for layer in checkpoint["layers"]))
         network.train(inputs[:3], targets[:3], **ADAM, **LEARNING)
         network.train(inputs[3:], targets[3:], **LEARNING)
-        self.assertEqual(network.state_dict()["adam_steps"], 3)
+        # Plain descent writes velocities of its own, so nothing is left of Adam's.
+        after = network.state_dict()
+        self.assertNotIn("adam_steps", after)
+        self.assertFalse(any(any(layer["second_moment"]) for layer in after["layers"]))
 
     def test_a_frozen_layer_keeps_its_weights_and_moments(self) -> None:
         network, _ = build(83)

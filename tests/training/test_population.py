@@ -117,9 +117,6 @@ class PopulationTests(unittest.TestCase):
                     learned(before).fit(*lessons, epochs=2, **settings)
                     self.assertEqual(list(resumed.fit(*lessons, epochs=4, **settings)), list(losses))
                     self.assertEqual(resumed.state_dicts(), whole.state_dicts())
-                    if how is adam and momentum in before:
-                        # Adam divides velocities from before by squares that are still zero, and nothing learns on from there.
-                        continue
                     # What they learn with later starts at the same place too.
                     onward = [population.fit(*lessons, epochs=2, **OPTIONS, **momentum) for population in (whole, resumed)]
                     self.assertEqual(list(onward[1]), list(onward[0]))

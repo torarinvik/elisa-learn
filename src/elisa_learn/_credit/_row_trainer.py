@@ -7,6 +7,7 @@ from ctypes import byref
 from operator import index
 from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
+from .._descent import _adam_steps_after
 from .._layers import _cpu_backend
 from .._history import _min_delta, _patience
 from .._library_calls import lend
@@ -156,7 +157,7 @@ class RowTrainer(SignalTrainer):
                        self._batch, self._threads, steps, *args)
         network._steps += steps
         network._block_learner.continues = False
-        network._adam_steps += steps * pace[-1]["stepping"]
+        network._adam_steps = _adam_steps_after(network._layers[0], network._adam_steps, steps, pace[-1])
         return result
 
     def _taken(self, signals: Floats) -> Floats:
