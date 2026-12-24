@@ -346,7 +346,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) $(wildcard src/evaluation/*.elisa) src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/interface/fit_histories.elisa src/interface/owned_learners.elisa src/handles/handles.elisa src/checkpoints/words.elisa src/interface/learner_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
+	src/interface/flag.elisa src/interface/devices.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/interface/fit_histories.elisa src/interface/owned_learners.elisa src/handles/handles.elisa src/checkpoints/words.elisa src/interface/learner_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons neuron_layers) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
@@ -355,7 +355,7 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/critic_sets.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
+	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/heard_environment.elisa src/interface/actors.elisa src/interface/critic_sets.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa src/objectives/signals.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
 	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa src/samples/labels.elisa $(NETWORK_SOURCES)
 CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches guards growths gatings importances signal_statuses owned_learners) src/handles/handles.elisa \
@@ -380,8 +380,8 @@ OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/ob
 	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search contexts context_filters worlds plans world_plans planners goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
-	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
+	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search listener contexts context_filters worlds plans world_plans planners goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/estimation/%.elisa,beliefs distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_credit.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
