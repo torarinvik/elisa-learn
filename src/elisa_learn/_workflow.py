@@ -267,10 +267,9 @@ class NetworkWorkflow:
                 threads: SupportsIndex | None = None, repeat: SupportsIndex = 1) -> memoryview[float]:
         """The output layer's rates for `inputs`, of shape (steps, batch, outputs).
 
-        The network runs forward on a copy with no error signals and no
-        learning, so this network's weights and traces stay as they are.
-        With from_rest=True the copy starts from rest instead of from this
-        network's current traces. Each input frame lasts `repeat` steps.
+        The network runs forward with no error signals and no learning, from
+        its current traces or, with from_rest=True, from rest. Its weights
+        and traces stay as they are. Each input frame lasts `repeat` steps.
         """
         batch, input_width, output_width = _edges(self)
         packed, steps = _frames(inputs, batch, input_width, "inputs")
@@ -279,6 +278,10 @@ class NetworkWorkflow:
         if native is not None:
             rates = native.answers(packed, not from_rest, repeat, **self._trial(dt, tau_m, tau_r, threads))
             return rates.cast("B").cast("f", (steps * repeat, batch, output_width)).toreadonly()
+        if steps and self._on_a_gpu():
+            time = self._time(dt, tau_m, tau_r)
+            rates = self._gpu.answers(packed, not from_rest, repeat, **time)  # type: ignore[union-attr]  # it has one
+            return rates.cast("B").cast("f", (steps * repeat, batch, output_width))
         steps *= repeat
         trial = self.copy()
         if from_rest:
@@ -293,8 +296,8 @@ class NetworkWorkflow:
         """Mean squared error on targets with learning off, leaving this network unchanged.
 
         As in training, the errors reach the hidden layers, so this is the
-        loss `train` would report with eta=0. It runs on a copy, which
-        starts from rest with from_rest=True. Each frame of inputs and
+        loss `train` would report with eta=0, from the current traces or,
+        with from_rest=True, from rest. Each frame of inputs and
         targets lasts `repeat` steps.
         """
         repeat = _repeat(repeat)
@@ -306,6 +309,10 @@ class NetworkWorkflow:
         native = self._arrays() if steps else None
         if native is not None:
             return native.judged(packed_inputs, packed_targets, not from_rest, repeat, **self._trial(dt, tau_m, tau_r, threads))
+        if steps and self._on_a_gpu():
+            time = self._time(dt, tau_m, tau_r)
+            return self._gpu.judged(  # type: ignore[union-attr]  # it has one
+                packed_inputs, packed_targets, not from_rest, repeat, **time)[0]
         if repeat > 1:
             inputs = _chunk(packed_inputs, 0, steps * repeat, batch, input_width, repeat)
             targets = _chunk(packed_targets, 0, steps * repeat, batch, output_width, repeat)
@@ -323,10 +330,19 @@ class NetworkWorkflow:
 
     def _trial(self, dt: float, tau_m: float, tau_r: float, threads: SupportsIndex | None) -> LibraryRule:
         """How the library runs the network where it does not learn."""
+        return {**self._time(dt, tau_m, tau_r), "threads": _thread_count(threads)}
+
+    def _on_a_gpu(self) -> bool:
+        """Whether the network is on a GPU and no method of the caller's runs it."""
+        from . import MultilayerGLE
+        return self._gpu is not None and type(self) is MultilayerGLE and _RUN_BY.isdisjoint(vars(self))
+
+    def _time(self, dt: float, tau_m: float, tau_r: float) -> Dynamics:
+        """The step and the time constants, checked."""
         _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
         for layer in self._layers:
             _check_time_constants(layer, dt)
-        return {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "threads": _thread_count(threads)}
+        return {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
 
     def fit(self, inputs: NetworkFrames, targets: NetworkFrames, *, epochs: SupportsIndex, dt: float, tau_m: float,
             tau_r: float, eta: float, chunk_steps: SupportsIndex | None = None, schedule: Schedule | None = None,

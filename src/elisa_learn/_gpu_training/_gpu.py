@@ -17,7 +17,7 @@ from .._library_calls import choice, lend, quick, whole
 from .._live import as_view
 from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
-from ..networks._dense_network import NetworkError, Rule
+from ..networks._dense_network import NetworkError, Rule, Trial
 from ._curvature import Curvature, factor_values
 from ._native import _block_kernels, _check_number, _library
 from ._trainer import _ETA_SCALE_FIELD, Trainer, _float_bits
@@ -26,7 +26,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from .._layers import DenseGLE
-    from .._types import AlignmentRule, DescentRule, Device, Floats, LayerParts, Losses
+    from typing_extensions import Unpack
+
+    from .._types import AlignmentRule, DescentRule, Device, Dynamics, Floats, LayerParts, Losses
     from ..networks._block_learner import BlockPlan
 
 _INVALID, _SETTING, _NO_MEMORY = 1, 11, 52
@@ -382,6 +384,23 @@ class GPUTraining(Trainer):
         if not supervised:
             return None
         return tuple(losses) if self._networks > 1 else losses[0]
+
+    def answers(self, frames: Floats, onward: bool, repeat: int, **time: Unpack[Dynamics]) -> memoryview[float]:
+        """The last layer's rates at every step, network by network, with frames that last `repeat` steps, from rest or `onward`
+        from here. Nothing changes."""
+        batch, widths, *_ = self.shape
+        rates = array("f", bytes(4 * (len(frames) // widths[0] * repeat * widths[-1])))
+        self._asked("answer", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
+                    *lend(as_view(frames)), *lend(rates))
+        return memoryview(rates).cast("B").cast("f", (self._networks, len(rates) // (self._networks * batch * widths[-1]), batch,
+                                                      widths[-1])).toreadonly()
+
+    def judged(self, frames: Floats, targets: Floats, onward: bool, repeat: int, **time: Unpack[Dynamics]) -> array[float]:
+        """Each network's mean squared error, as `answers` runs the networks. Nothing changes."""
+        losses = array("d", bytes(8 * self._networks))
+        self._asked("judge", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
+                    *lend(as_view(frames)), *lend(as_view(targets)), *lend(losses))
+        return losses
 
     def answer_in_blocks(self, frames: Floats, steps: int, layer: int, length: int, integration: Sequence[float],
                          passes: PassPlan) -> array[float]:
