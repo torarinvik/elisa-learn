@@ -22,9 +22,9 @@ COPIES: dict[str, Callable[[Any], Any]] = {
 }
 
 
-def team() -> ExpertNetwork:
+def team(**options: Any) -> ExpertNetwork:  # noqa: ANN401 - options of a mixture's networks
     experts = [MultilayerGLE.from_widths(2, (3, 4, 2), seed=seed) for seed in (1, 2)]
-    return ExpertNetwork(experts, MultilayerGLE.from_widths(ROWS, (3, 2), seed=3), keep=2)
+    return ExpertNetwork(experts, MultilayerGLE.from_widths(ROWS, (3, 2), seed=3), keep=2, **options)
 
 
 def learn(experts: ExpertNetwork) -> None:
@@ -113,6 +113,33 @@ class LiveWeightsTests(unittest.TestCase):
                 learn(experts)
                 self.assertNotEqual(list(experts.rows(rows)), answers)
 
+    def test_an_expert_may_learn_by_itself_between_two_lessons(self) -> None:
+        def alone(network: MultilayerGLE) -> None:
+            network.train([array("f", [0.5, -0.25, 1.0] * 2)] * 3, [array("f", [1.0, -1.0] * 2)] * 3, dt=1.0, tau_m=1.0, tau_r=1.0,
+                          eta=0.01, optimizer="adam")
+
+        experts = team(optimizer="adam")
+        learn(experts)
+        fresh = ExpertNetwork([MultilayerGLE.from_state_dict(expert.network.state_dict()) for expert in experts.experts],
+                              MultilayerGLE.from_state_dict(experts.router.network.state_dict()), keep=2, optimizer="adam")
+        for _ in range(2):
+            for mixture in (experts, fresh):
+                alone(mixture.experts[0].network)
+                learn(mixture)
+            self.assertEqual(experts.experts[0].network._adam_steps, fresh.experts[0].network._adam_steps)
+        for mine, other in zip((experts.router, *experts.experts), (fresh.router, *fresh.experts)):
+            self.assertEqual(mine.network.state_dict(), other.network.state_dict())
+        self.assertEqual(experts.experts[0].network._adam_steps, 1 + 2 * 4)
+
+    def test_what_a_program_writes_after_an_expert_has_learned_alone_counts(self) -> None:
+        experts = team()
+        network = experts.experts[0].network
+        network.train([array("f", [0.5, -0.25, 1.0] * 2)], [array("f", [1.0, -1.0] * 2)], dt=1.0, tau_m=1.0, tau_r=1.0, eta=0.1)
+        rows = array("f", [0.5, -0.25, 1.0] * ROWS)
+        network.layers[0].weights[:] = array("f", bytes(4 * 12))
+        silent = list(experts.rows(rows))
+        fresh = ExpertNetwork([expert.network.copy() for expert in experts.experts], experts.router.network.copy(), keep=2)
+        self.assertEqual(silent, list(fresh.rows(rows)))
 
 
 if __name__ == "__main__":

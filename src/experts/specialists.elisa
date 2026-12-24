@@ -7,6 +7,7 @@ there may be.
 """
 include "../estimation/progress.elisa"
 include "./rivalry.elisa"
+include "std:elisacore_rng.elisa"
 
 const module SpecialistCell:
     # An error that is good enough, and how many experts there may be: none to change nothing.
@@ -61,6 +62,11 @@ module Specialists:
     private:
         # How far the error must rise before another expert is worth a try again.
         const Rise: f64 = 1.5
+
+        # Another number for each, which shows nothing of how near two of them were.
+        def mixed(value: u64) -> u64:
+            numbers: mutable SplitMix64 = splitmix64_new(value)
+            splitmix64_next(&numbers)
 
         def room(state: view[f64]) -> usize:
             (state.len - SpecialistCell::Fixed) / 2 if state.len > SpecialistCell::Fixed else 0
@@ -153,6 +159,11 @@ module Specialists:
             for expert in 0..<experts |shares: mutable view[f64] = shares(state, experts), errors: mutable view[f64] = errors(state, experts)| -> true:
                 shares[expert] <- 1.0 / experts.f64()
                 errors[expert] <- 0.0
+
+        # What a copy made now is drawn from, another after every lesson. Mixing the seed first keeps the copies of
+        # neighbouring seeds apart, where a plain sum would give seed 0 after one lesson what seed 1 has before it.
+        def draw(state: view[f64], seed: u64) -> u64 can[Abort.Panic]:
+            mixed(mixed(seed) + state[SpecialistCell::Lessons].u64())
 
         # Take in a lesson from ROWS rows of OUTPUTS numbers, of which every expert took what TAKINGS says, and answer
         # what it calls for. After anything but nothing, `restart` comes next, once the team has changed. Null where

@@ -34,12 +34,12 @@
 1 11 src/elisa_learn/_library_files.py
 2 8 src/elisa_learn/_listener.py
 10 24 src/elisa_learn/_metrics.py
-19 130 src/elisa_learn/_network.py
+14 107 src/elisa_learn/_network.py
 21 53 src/elisa_learn/_owned.py
 5 53 src/elisa_learn/_planning/__init__.py
 12 77 src/elisa_learn/_planning/_contingent.py
 2 12 src/elisa_learn/_planning/_paths.py
-44 184 src/elisa_learn/_population.py
+44 183 src/elisa_learn/_population.py
 2 8 src/elisa_learn/_population_fit.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py
 1 25 src/elisa_learn/_prediction/_indexed_training.py

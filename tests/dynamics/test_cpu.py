@@ -3,7 +3,7 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING, Any, NoReturn
 import unittest
-from elisa_learn import DenseGLE, MultilayerGLE, TwoLayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE, RowTrainer, TwoLayerGLE
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -61,76 +61,49 @@ class DenseTrajectory(unittest.TestCase):
                 source[:] = bytes(len(source))
             self.assertEqual(packed.tolist(), [[[2, 3]], [[4, 5]]])
 
-    def test_replacement_releases_previous_cpu_buffers_before_rebinding(self) -> None:
+    def test_replacement_releases_the_previous_buffers(self) -> None:
         from weakref import ref
 
-        for bound in (False, True):
-            for restore in (False, True):
-                with self.subTest(bound=bound, restore=restore):
-                    network = MultilayerGLE.from_widths(2, (3, 4, 2))
-                    network._start_moments(("velocity", "second_moment"))
-                    if bound:
-                        network._cpu_bindings(1.0)
-                    previous = [ref(getattr(network.layers[0], field))
-                                for field in ("weights", "velocity", "second_moment")]
-                    if restore:
-                        network.load_state_dict(network.state_dict())
-                    else:
-                        network._take_over(MultilayerGLE.from_widths(2, (3, 5, 2)))
-                    self.assertTrue(all(owner() is None for owner in previous))
-                    records, _ = network._cpu_bindings(1.0)
-                    self.assertIs(records[1]["weights"], network.layers[1].weights)
+        for restore in (False, True):
+            with self.subTest(restore=restore):
+                network = MultilayerGLE.from_widths(2, (3, 4, 2))
+                network._start_moments(("velocity", "second_moment"))
+                previous = [ref(getattr(network.layers[0], field))
+                            for field in ("weights", "velocity", "second_moment")]
+                if restore:
+                    network.load_state_dict(network.state_dict())
+                else:
+                    network._take_over(MultilayerGLE.from_widths(2, (3, 5, 2)))
+                self.assertTrue(all(owner() is None for owner in previous))
 
-    def test_rejected_restore_keeps_current_binding(self) -> None:
+    def test_a_refused_restore_leaves_the_layers(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 4, 2))
-        binding = network._cpu_bindings(1.0)
+        layers, before = network.layers, network.state_dict()
         replacement = MultilayerGLE.from_widths(2, (3, 5, 2))
         with self.assertRaisesRegex(ValueError, "differ"):
             network.load_state_dict(replacement.state_dict())
-        self.assertIs(network._cpu_bindings(1.0), binding)
+        self.assertIs(network.layers, layers)
+        self.assertEqual(network.state_dict(), before)
 
     def test_new_moments_leave_those_that_there_were(self) -> None:
-        for bind_first in (False, True):
-            with self.subTest(bind_first=bind_first):
-                network = MultilayerGLE.from_widths(2, (3, 3, 3))
-                layer = network.layers[0]
-                if bind_first:
-                    network._cpu_bindings(1.0)
-                network._start_moments(("velocity",))
-                self.assertFalse(len(layer.second_moment))
-                self.assertIs(network._cpu_bindings(1.0)[0][0]["velocity"], layer.velocity)
-                layer.velocity[0] = 2.0
-                network._start_moments(("velocity", "second_moment"))
-                self.assertEqual(layer.velocity[0], 2.0)
-                second = layer.second_moment
-                second[0] = 3.0
-                layer.velocity = array("f")
-                network._start_moments(("velocity",))
-                self.assertIs(layer.second_moment, second)
-                self.assertEqual(second[0], 3.0)
-                self.assertFalse(any(layer.velocity))
-
-    def test_starting_adam_refreshes_records(self) -> None:
-        for bind_first in (False, True):
-            with self.subTest(bind_first=bind_first):
-                network = MultilayerGLE.from_widths(2, (3, 3, 3))
-                if bind_first:
-                    network._cpu_bindings(1.0)
-                layer = network.layers[0]
-                network._start_moments(("velocity", "second_moment"))
-                record = network._cpu_bindings(1.0)[0][0]
-                self.assertIs(record["velocity"], layer.velocity)
-                self.assertIs(record["second_moment"], layer.second_moment)
-                layer.velocity[0] = 1.0
-                self.assertEqual(layer.second_moment[0], 0.0)
+        network = MultilayerGLE.from_widths(2, (3, 3, 3))
+        layer = network.layers[0]
+        network._start_moments(("velocity",))
+        self.assertFalse(len(layer.second_moment))
+        layer.velocity[0] = 2.0
+        network._start_moments(("velocity", "second_moment"))
+        self.assertEqual((layer.velocity[0], layer.second_moment[0]), (2.0, 0.0))
+        second = layer.second_moment
+        second[0] = 3.0
+        layer.velocity = array("f")
+        network._start_moments(("velocity",))
+        self.assertIs(layer.second_moment, second)
+        self.assertEqual(second[0], 3.0)
+        self.assertFalse(any(layer.velocity))
 
     def test_no_program_can_resize_or_mix_up_the_state(self) -> None:
         fields = ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback")
         network = MultilayerGLE.from_widths(2, (3, 4, 5))
-        records, _ = network._cpu_bindings(1.0)
-        for layer, record in zip(network.layers, records, strict=True):
-            for field in fields:
-                self.assertIs(record[field], getattr(layer, field))
         for field in fields:
             with self.subTest(field=field):
                 layer = network.layers[1]
@@ -148,70 +121,56 @@ class DenseTrajectory(unittest.TestCase):
         first.soma[0] = 9.0
         self.assertEqual(last.rates[0], 0.0)
 
-    def test_a_moment_of_another_type_is_refused_before_binding(self) -> None:
+    def test_a_moment_of_another_type_is_refused(self) -> None:
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
                 setattr(network.layers[1], name, array("d"))
                 with self.assertRaisesRegex(ValueError, rf"layers\[1\].{name} expects"):
-                    network._cpu_bindings(1.0, defer_models=True)
-                self.assertNotIn("_bound", vars(network))
+                    network._check(1.0)
                 setattr(network.layers[1], name, array("f"))
-                self.assertEqual(len(network._cpu_bindings(1.0)[0][1][name]), 0)
+                network._check(1.0)
 
-    def test_first_binding_validates_moments_and_changed_dimensions(self) -> None:
+    def test_moments_and_changed_dimensions_are_checked(self) -> None:
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
                 setattr(network.layers[1], name, array("f", [1.0]))
                 with self.assertRaisesRegex(ValueError, rf"layers\[1\]\.{name} expects"):
-                    network._cpu_bindings(1.0)
+                    network._check(1.0)
                 setattr(network.layers[1], name, array("f", [1.0] + [0.0] * 11))
-                taken = network._cpu_bindings(1.0)[0][1][name]
-                self.assertIs(taken, getattr(network.layers[1], name))
-                self.assertEqual(list(taken), [1.0] + [0.0] * 11)
+                network._check(1.0)
 
         network = MultilayerGLE.from_widths(2, (3, 3, 3))
         network.layers[1].inputs = 4
         with self.assertRaisesRegex(ValueError, "dimensions must match"):
-            network._cpu_bindings(1.0)
+            network._check(1.0)
 
-    def test_shared_layer_rebinds_in_every_network_after_an_unrelated_edit(self) -> None:
+    def test_trainers_of_one_network_look_its_layers_up_again_only_where_these_have_changed(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
-        shared = MultilayerGLE(network.layers)
+        trainers = [RowTrainer(network), RowTrainer(MultilayerGLE(network.layers))]
         other = MultilayerGLE.from_widths(2, (3, 3), seed=7)
-        bindings = [model._cpu_bindings(1.0) for model in (network, shared)]
+        found = [trainer._described() for trainer in trainers]
         other.layers[0].eta_scale = 0.5
-        for model, previous in zip((network, shared), bindings):
-            self.assertIs(model._cpu_bindings(1.0), previous)
+        for trainer, previous in zip(trainers, found):
+            self.assertIs(trainer._described(), previous)
         layer = network.layers[1]
         layer.weights = array("f", layer.weights)
         layer.eta_scale = 0.25
         other.layers[0].eta_scale = 0.75
-        for model, previous in zip((network, shared), bindings):
-            current = model._cpu_bindings(1.0)
+        for trainer, previous in zip(trainers, found):
+            current = trainer._described()
             self.assertIsNot(current, previous)
             self.assertIs(current[0][1]["weights"], layer.weights)
             self.assertEqual(current[0][1]["eta_scale"], 0.25)
 
-    def test_new_time_step_reuses_records_only_after_validation(self) -> None:
+    def test_a_time_constant_shorter_than_the_step_is_refused(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3))
         last = network.layers[-1]
         last.tau_m = array("f", [1.0]) * last.outputs
-        records, models = network._cpu_bindings(0.5)
+        network._check(0.5)
         with self.assertRaisesRegex(ValueError, "tau_m"):
-            network._cpu_bindings(2.0)
-        self.assertIs(network._cpu_bindings(0.5)[1], models)
-        retimed, configuration = network._cpu_bindings(1.0)
-        self.assertIs(retimed, records)
-        self.assertIs(configuration, models)
-        self.assertIsNone(network._cpu_bindings(2.0, defer_models=True)[1])
-        with self.assertRaisesRegex(ValueError, "tau_m"):
-            network._cpu_bindings(2.0)
-        last.eta_scale = 0.25
-        updated, _ = network._cpu_bindings(0.5)
-        self.assertIsNot(updated, records)
-        self.assertEqual(updated[-1]["eta_scale"], 0.25)
+            network._check(2.0)
 
     def test_two_steps(self) -> None:
         for chunks in ((2,), (1, 1)):

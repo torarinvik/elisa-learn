@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from array import array
 from ctypes import byref
-from operator import index
-from typing import TYPE_CHECKING, SupportsIndex, TypeVar
+from operator import attrgetter, index
+from typing import TYPE_CHECKING, Final, SupportsIndex, TypeVar
 
 from .._descent import _adam_steps_after
-from .._layers import _cpu_backend
+from .._layers import DenseGLE, _cpu_backend, _latest_change, _record
 from .._history import _min_delta, _patience
 from .._library_calls import lend
+from .._owned import at_home
 from ._buffers import flat
 from ._calls import descending, fitted, practice_of, seed_of
 from ._signal_trainer import SignalTrainer, named_pace
@@ -21,10 +22,14 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, Gates, Numbers, RowOptions
+    from .._types import Floats, Gates, LayerModel, LayerRecord, Numbers, RowOptions
     from ..objectives._objective import Objective
 
     Result = TypeVar("Result")
+    Found = tuple[tuple[DenseGLE, ...], int, tuple[list[LayerRecord], list[LayerModel]]]
+
+_REVISION: Final = attrgetter("_revision")
+_PLAIN: Final = attrgetter("is_plain")
 
 
 class RowTrainer(SignalTrainer):
@@ -46,6 +51,8 @@ class RowTrainer(SignalTrainer):
             raise ValueError("RowTrainer teaches networks whose layers have no time constants of their own")
         # What the latest signals were multiplied by, as step() divides every gradient by the network's batch.
         self._share = 1.0
+        # The layers as `_described` found them last, and the number of the latest change that it had seen.
+        self._found: Found | None = None
 
     @property
     def work(self) -> int:
@@ -131,13 +138,26 @@ class RowTrainer(SignalTrainer):
         del losses[completed[0]:]
         return losses
 
+    def _described(self) -> tuple[list[LayerRecord], list[LayerModel]]:
+        """The buffers and the models of the network's layers, looked up again only where a layer has changed."""
+        network = self.network
+        layers = network._layers
+        if self._found is None or self._found[0] is not layers or max(map(_REVISION, layers)) > self._found[1]:
+            if not all(map(DenseGLE._lies_in_memory, layers)):
+                at_home(network)
+            network._check(self._timing["dt"])
+            # Plain layers need no models.
+            models = [] if all(map(_PLAIN, layers)) else list(map(DenseGLE._model, layers))
+            self._found = network._layers, _latest_change[0], (list(map(_record, layers, network._validated_state())), models)
+        return self._found[2]
+
     def rows_native(self, predict: Callable[..., Result], *args: object) -> Result:
         """Run a trusted native prediction loop with borrowed layers, models and thread count.
 
         The loop can update activations but must leave parameters and optimizer state unchanged.
         """
         network = self.network
-        result = predict(*network._cpu_bindings(self._timing["dt"]), self._threads, *args)
+        result = predict(*self._described(), self._threads, *args)
         network._steps += 1
         network._block_learner.continues = False
         return result
@@ -153,7 +173,7 @@ class RowTrainer(SignalTrainer):
         if steps < 1 or self._credit != "reverse":
             raise ValueError("native row training requires positive steps and reverse credit")
         network, pace = self.network, self._pace(eta)
-        result = train(*network._cpu_bindings(self._timing["dt"]), named_pace(*pace),
+        result = train(*self._described(), named_pace(*pace),
                        self._batch, self._threads, steps, *args)
         network._steps += steps
         network._block_learner.continues = False

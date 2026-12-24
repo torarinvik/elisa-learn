@@ -56,6 +56,11 @@ class Contest:
         return self._advice[0], self._advice[1]
 
 
+def copy_seed(specialists: array[float], seed: int) -> int:
+    """What the library draws a copy of an expert from, by what it knows of the experts now."""
+    return sizing("specialists_draw")(*lend(specialists), c_uint64(seed))
+
+
 class CompetingMixture:
     """Teach a mixture by letting its experts compete for each row, and give it more where it needs them.
 
@@ -115,7 +120,6 @@ class CompetingMixture:
             del members[expert]
         elif advice == _SPLIT:
             members.append(expert)
-            self._seed += 1
         if advice in (_REMOVE, _SPLIT):
             self.mixture = self._regrouped(members)
         if advice:
@@ -130,5 +134,5 @@ class CompetingMixture:
             DenseNetwork._described(1, router.batch, (*router.widths[:-1], len(members)), router.activations, plain, moments),
             experts._like(members, moments), keep=min(self._candidates or len(members), len(members)), threads=old._threads)
         _checked(quick("mixture_regroup")(*old._mixture, *new._mixture, c_uint64(new.keep), *lend(array("I", members)),
-                                          c_double(self._nudge), c_uint64(self._seed)))
+                                          c_double(self._nudge), c_uint64(copy_seed(self._specialists, self._seed))))
         return new

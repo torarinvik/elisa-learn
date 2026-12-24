@@ -8,7 +8,7 @@ from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
+from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, RowTrainer, _cpu_backend
 from reinforcement.reference_actor import eligibility, policy
 
 if TYPE_CHECKING:
@@ -93,7 +93,7 @@ class HiddenSensitivity(unittest.TestCase):
 class HiddenReward(unittest.TestCase):
     def test_native_credit_rejects_ragged_weights_before_decay_or_update(self) -> None:
         model = MultilayerGLE.from_widths(1, (2, 2, 1), seed=3)
-        layers, models = model._cpu_bindings(TIMING["dt"])
+        layers, models = RowTrainer(model)._described()
         # Seven traces match the parameter count but five weights cannot
         # form two complete neuron rows.
         weights = array("f", [1.0] * 5)

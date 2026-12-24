@@ -263,7 +263,7 @@ class ActorCritic(Closed):
         if status == RUNNING:
             done(status, self._numbers(0)[1])
         if status == _SETTING:
-            self._models[0]._cpu_bindings(self._timing["dt"], recheck=True)
+            self._models[0]._check(self._timing["dt"])
         return not status
 
     def _here(self, environment: int) -> tuple[Any, ...]:
@@ -556,7 +556,7 @@ class ActorCritic(Closed):
         environment.raise_failure()
         if status == _SETTING:
             for model in self._models:
-                model._cpu_bindings(self._timing["dt"], recheck=True)
+                model._check(self._timing["dt"])
         if status not in (0, _CANCELLED, DIVERGED, RUNNING):
             raise ValueError(f"the environments must match the agent and give finite rewards: {explained(status)}")
         if status in (DIVERGED, RUNNING):

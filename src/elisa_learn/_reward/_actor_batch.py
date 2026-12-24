@@ -166,7 +166,7 @@ class BatchActorCritic(Closed):
                           for own in model._layers[:layer + 1]):
             raise ValueError("hidden_learning_rate requires hidden layers without time constants of their own")
         copied = model.with_batch(rows)
-        copied._models(dt)
+        copied._check(dt)
         native = dense_network_of(copied)
         counts, cells, values = array("Q", bytes(8 * (_NETWORK + len(native._counts) + rows))), c_uint64(), c_uint64()
         _call("describe", *_borrowed(counts), *_borrowed(native._counts), rows, actions, len(self._critics), layer, taught)

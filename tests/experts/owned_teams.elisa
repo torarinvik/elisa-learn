@@ -85,6 +85,20 @@ module OwnedTeamTests:
             other = asked(&second, 1000)
             one.lesson != 0 and one.lesson == other.lesson and one.change.advice == SpecialistAdvice::Split and one.change.expert == 0 and same(first.doubles[:], second.doubles[:])
 
+        def lower(left: u64, right: u64) -> bool:
+            left < right
+
+        # No two of small seeds and early lessons draw a copy alike.
+        def draws_apart() -> bool error[TeamError] can[Abort.Panic, Memory.Allocate]:
+            draws: mutable darray[u64] =
+                record: mutable Owned[SpecialistRecord] = try OwnedTeams::record(2, Rule)
+                state = OwnedValues::lent[SpecialistRecord](&record).cells
+                for lesson in 0..<256 |drawn: darray[u64] = []| -> drawn:
+                    state[SpecialistCell::Lessons] <- lesson.f64()
+                    drawn <- drawn.extend([Specialists::draw(state, seed.u64()) for seed in 0..<64])
+            sort[u64](&draws, lower)
+            draws.count == 256 * 64 and all place, draw in draws[1:].enumerate() where draw != draws[place]
+
         def refuses() -> bool can[Abort.Panic, Memory.Allocate]:
             nobody =
                 catch OwnedTeams::made([0.u32()][0:0], Free[0:0], 1, 2.0, 2.0):
@@ -103,13 +117,14 @@ module OwnedTeamTests:
         def every() -> i32 error[TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return 1 if not (try acts())
             return 2 if not (try splits())
-            0 if refuses() else 3
+            return 3 if not refuses()
+            0 if (try draws_apart()) else 4
 
     public:
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch every():
                 failed: failed
-                error _: 4
+                error _: 5
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     OwnedTeamTests::run()

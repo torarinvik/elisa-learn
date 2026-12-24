@@ -3,21 +3,20 @@
 from __future__ import annotations
 
 from array import array
-from dataclasses import dataclass
 from operator import index
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex, Union, overload
+from typing import TYPE_CHECKING, Any, NoReturn, SupportsIndex, overload
 
 from ._callers import Uncopied
 from ._arguments import (_ZERO, _alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32,
                          _step_parameters, _thread_count, _weight_keep)
-from ._descent import (_adam_steps_after, _check_moments, _descent, _restore_moments, _wanted_moments)
+from ._descent import (_check_moments, _descent, _restore_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
 from ._network_rule import network_rule
 from ._owned import ADAM_STEPS, MOMENTS, STEPS, OwnedNetwork, at_home, belong_together
-from ._layers import (DenseGLE, _STATE_FIELDS, _cpu_backend, _host_parts, _latest_change,
-                      _layer_checkpoint, _model_options, _record, _sequence_buffer, _templates)
+from ._layers import (DenseGLE, _STATE_FIELDS, _host_parts, _latest_change,
+                      _layer_checkpoint, _model_options, _sequence_buffer, _templates)
 from ._workflow import NetworkWorkflow
 
 if TYPE_CHECKING:
@@ -28,25 +27,12 @@ if TYPE_CHECKING:
 
     from ._gpu_training._gpu import GPUTraining
     from ._types import (AdamCount, AlignmentChoice, AlignmentRule, Checkpoint, DescentChoice, DescentRule, Device,
-                         DeviceMetrics, Floats, Integration, LayerModel, LayerRecord, NetworkFrames, Optimizer,
+                         DeviceMetrics, Floats, Integration, NetworkFrames, Optimizer,
                          RunResult, RunSettings, StateBuffers, TrainingSettings)
 
-    # The record of every layer, and what sets the layers apart from plain ones once that has been asked for.
-    Bindings = tuple[list[LayerRecord], list[LayerModel]]
-    # The models are None where the caller left them for later.
-    PendingBindings = tuple[list[LayerRecord], Union[list[LayerModel], None]]
 
-
-@dataclass(eq=False, repr=False)
 class _CpuBinding:
-    """Validated layers and their native arguments at one step duration."""
-
-    __slots__ = ("change", "dt", "layers", "arguments")
-
-    change: int
-    dt: float
-    layers: tuple[DenseGLE, ...]
-    arguments: PendingBindings
+    """What pickles written before the library owned networks name. They can be read, and nothing of it is kept."""
 
 
 class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
@@ -54,7 +40,6 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
 
     _own_copy = "its copy()"
 
-    _bound: _CpuBinding | None = None
     # The library's network that holds the layers, which all networks of the same layers have together. One on a GPU has none.
     _owned: OwnedNetwork | None = None
 
@@ -129,18 +114,28 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         """Move the layers into a network of the library, with at least so many moments.
 
         Layers that make up such a network already stay in it, and it goes on for everybody who has them. own=True
-        refuses layers that belong to another network: each belongs to one.
+        refuses layers that belong to another network: each belongs to one. A mixture that has them takes them in again
+        at its next call.
         """
+        clock, steps = self._adam_clock, (self._steps, self._adam_steps)
         home = belong_together(self._layers) if own or self._owned is None else self._owned
         if home is None or not home.consists_of(self._layers):
-            clock, self._owned = self._adam_clock, OwnedNetwork(self._layers, (self._steps, self._adam_steps), moments)
-            self._adam_clock = clock
-            return
-        self._layers, self._owned = home._layers, home
-        if home.holds(home._layers):
-            home.remember(moments)
+            self._owned = OwnedNetwork(self._layers, steps, moments)
         else:
-            home.renew(moments)
+            self._layers, self._owned = home._layers, home
+            if clock is not None:
+                home.counts[ADAM_STEPS] = steps[1]
+            if home.holds(home._layers):
+                home.remember(moments)
+            else:
+                home.renew(moments)
+        self._stay_at_home(clock)
+
+    def _stay_at_home(self, clock: memoryview[Any] | None) -> None:
+        """Count Adam's steps here again, and let the mixture whose `clock` did so see that the network has changed."""
+        if clock is not None:
+            self._adam_clock = None
+            _latest_change[1] = _latest_change[0]
 
     def _duplicate(self) -> Self | None:
         """A copy that the library makes of its own memory, or None where the layers lie elsewhere."""
@@ -159,7 +154,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
     def __getstate__(self) -> dict[str, Any]:
         """What a deep or pickled copy keeps, which belongs to no mixture and gets memory of its own."""
         state = {**self.__dict__, "_steps": self._steps, "_adam_steps": self._adam_steps}
-        for name in ("_adam_clock", "_owned", "_bound"):
+        for name in ("_adam_clock", "_owned"):
             state.pop(name, None)
         return state
 
@@ -199,13 +194,11 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
                 layer.reset_state()
         self._block_learner.continues = False
 
-    def _cpu_records(self) -> list[LayerRecord]:
-        """The buffers of the layers, all of them in memory whose size no program can change."""
-        states = self._validated_state()
-        if not all(layer._lies_in_memory() for layer in self._layers):
-            self._take_in()
-            states = self._validated_state()
-        return [_record(layer, state) for layer, state in zip(self._layers, states)]
+    def _check(self, dt: float) -> None:
+        """Refuse buffers, moments and time constants that a step of `dt` cannot take."""
+        self._validated_state()
+        for layer in self._layers:
+            _check_time_constants(layer, dt)
 
     def _validated_state(self) -> list[StateBuffers]:
         states: list[StateBuffers] = []
@@ -317,46 +310,6 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
                          weight_decay=weight_decay, descent=(optimizer, momentum, nesterov, betas, epsilon),
                          alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
 
-    def _models(self, dt: float, eta_tau: float = 0.0) -> list[LayerModel]:
-        """One model per layer for the CPU backend, or none when every layer is plain."""
-        return ([] if all(layer.is_plain for layer in self._layers)
-                else [layer._model(dt, eta_tau) for layer in self._layers])
-
-    @overload
-    def _cpu_bindings(self, dt: float, *, defer_models: Literal[False] = False, recheck: bool = False) -> Bindings: ...
-    @overload
-    def _cpu_bindings(self, dt: float, *, defer_models: bool, recheck: bool = False) -> PendingBindings: ...
-    def _cpu_bindings(self, dt: float, *, defer_models: bool = False, recheck: bool = False) -> PendingBindings:
-        """The layer records and models a native call borrows, refreshed on buffer or setting changes.
-
-        A change elsewhere only requires checking each layer's revision.
-        Sequence calls also recheck time constants, which programs edit in place.
-        Activation-only trainers can defer model dictionaries. None means
-        pending, while an empty list represents a validated plain network.
-        """
-        layers, change = self._layers, _latest_change[0]
-        cached = self._bound
-        if cached is not None and cached.layers is layers and (
-                cached.change == change or all(layer._revision <= cached.change for layer in layers)):
-            records, models = cached.arguments
-            if defer_models and cached.dt != dt:
-                # Nobody has checked the time constants against this step.
-                models = None
-            elif models and not defer_models and (recheck or cached.dt != dt):
-                for layer in layers:
-                    _check_time_constants(layer, dt)
-            if models is None and not defer_models:
-                models = self._models(dt)
-            if cached.dt == dt and models is cached.arguments[1]:
-                cached.change = change
-                return cached.arguments
-        else:
-            records, models = self._cpu_records(), None if defer_models else self._models(dt)
-            # Taking the layers in is a change of its own.
-            change = _latest_change[0]
-        self._bound = _CpuBinding(change, dt, layers, (records, models))
-        return self._bound.arguments
-
     def _settled(self, dt: float, tau_m: float, tau_r: float, eta: float, eta_backward: float, weight_decay: float,
                  descent: DescentChoice, alignment: AlignmentChoice,
                  eta_tau: float) -> tuple[Integration, AlignmentRule, DescentRule, float]:
@@ -380,7 +333,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
              eta_tau: float = 0.0) -> RunResult:
         supervised = values_name == "targets"
         rule = settled = None
-        if self._gpu is None and not self._lives_elsewhere():
+        if self._gpu is None:
             optimizer, momentum, nesterov, betas, epsilon = descent
             rule = network_rule(betas, dt, tau_m, tau_r, eta, eta_backward, weight_decay, optimizer, momentum, nesterov, epsilon,
                                 *alignment, eta_tau, _thread_count(threads))
@@ -421,9 +374,6 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             # The network is looked at after the inputs, whose iteration can edit layer buffers.
             loss = self._run_at_home(rule, frames, incoming, supervised, 0 if record_layer is None else recorded_index + 1,
                                      trajectory, vectorized)
-        elif self._gpu is None:
-            loss = self._run_where_it_lies(frames, incoming, trajectory, recorded_index, supervised, batch, steps, settled,
-                                           vectorized, _thread_count(threads))
         else:
             integration, noise, rates, time_rate = settled
             self._start_moments(_wanted_moments(rates[0], rates[2]))
@@ -443,7 +393,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         moments = 2 if rule.adam else 1 if rule.momentum else 0
         if owned.counts[MOMENTS] < moments:
             # A call that is refused leaves the network without them.
-            self._cpu_bindings(rule.dt, recheck=True)
+            self._check(rule.dt)
             owned.remember(moments)
         taken, loss = owned.run(rule, frames, heard, supervised, recorded, rates, vectorized)
         if not taken:
@@ -452,54 +402,19 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
 
     def _refused(self, dt: float) -> NoReturn:
         """Say what is wrong with a layer that the library refused."""
-        self._bound = None
-        self._cpu_bindings(dt, recheck=True)
+        self._check(dt)
         raise ValueError("every layer needs finite tau_m and tau_r of at least dt, and a finite eta_scale and plasticity "
                          "that are not negative")
-
-    def _lives_elsewhere(self) -> bool:
-        """Whether what the layers learn lies in the memory of a mixture."""
-        return self._adam_clock is not None
-
-    def _run_where_it_lies(self, frames: Floats, heard: Floats, trajectory: array[float], recorded: int, supervised: bool,
-                           batch: int, steps: int, settled: tuple[Integration, AlignmentRule, DescentRule, float],
-                           vectorized: bool, workers: int) -> float | None:
-        """Take a chunk of steps in another owner's memory, which views that a program has go on following."""
-        integration, noise, descent, eta_tau = settled
-        moments = _wanted_moments(descent[0], descent[2])
-        # Learned time rates belong to a call, never to the shared binding.
-        records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)
-        if moments:
-            # A call that is refused leaves the network without them.
-            self._start_moments(moments)
-            records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau))
-        if eta_tau or models is None:
-            models = self._models(integration[0], eta_tau)
-        arguments = (records, models, frames, heard, trajectory, recorded, batch, steps, *integration, *descent, noise)
-        loss: float | None = None
-        if supervised:
-            loss = _cpu_backend().train_sequence(*arguments, vectorized, workers)
-            valid = loss != -1.0
-        else:
-            valid = _cpu_backend().advance_sequence(*arguments, workers)
-        if not valid:
-            raise ValueError("state and sequence buffers must match layer dimensions")
-        self._steps += steps
-        if descent[2]["stepping"] or integration[3]:
-            self._adam_steps = _adam_steps_after(self._layers[0], self._adam_steps, steps, descent[2])
-        return loss
 
     def _replace_cpu_layers(self, other: MultilayerGLE) -> None:
         # Both caches own the previous layers. Only the incoming constructor
         # checks can be reused, subject to the usual revision and size checks.
         self._layers, clock = other._layers, self._adam_clock
-        # The other network goes, and leaves its memory and its layers to this one, which stays in its mixture.
+        # The other network goes, and leaves its memory and its layers to this one.
         self._owned = other._owned
-        if self._owned is not None:
-            self._owned.clock = clock
-        self._bound = None
         # The layers may be older than what a mixture has last seen of this network.
         self._layers[0]._bindings_changed()
+        self._stay_at_home(clock)
 
     def _take_over(self, other: MultilayerGLE) -> None:
         """Become the CPU network `other`, whose layers may have other widths."""
