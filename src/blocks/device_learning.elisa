@@ -6,7 +6,7 @@ precision. The first step that a curvature divides settles its damping, floor,
 decay, bound, diagonal blocks and how often it is inverted.
 """
 include "./device_network.elisa"
-include "./backend_device.elisa"
+include "./gpu_device.elisa"
 
 # How lessons are taken.
 enum LessonOrder:
