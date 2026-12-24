@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import c_char_p, c_double, c_float, c_uint64
+from ctypes import c_char_p, c_double, c_float, c_ubyte, c_uint32, c_uint64
 from os import fsencode
 from typing import TYPE_CHECKING, Any, Final, NoReturn
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ._types import FilePath
 
 _STORAGE, _NO_MEMORY = 6, 52
-_KINDS: Final = {"Q": c_uint64, "f": c_float, "d": c_double}
+_KINDS: Final = {"Q": c_uint64, "I": c_uint32, "B": c_ubyte, "f": c_float, "d": c_double}
 
 
 def done(status: int) -> None:

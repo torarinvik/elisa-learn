@@ -21,6 +21,12 @@ module Labels:
         def alike(one: view[u8], other: view[u8]) -> bool:
             one.len == other.len and not before(one, other) and not before(other, one)
 
+        def sorted(texts: Texts) -> darray[Named] can[Abort.Panic, Memory.Allocate]:
+            entries: mutable darray[Named] = [Named{text: text(texts, row), row: row} for row in 0..<texts.ends.len]
+            sort[Named](&entries, named_lower)
+            entries
+
+    public:
         def text(texts: Texts, place: usize) -> view[u8] can[Abort.Panic]:
             texts.bytes[(texts.ends[place - 1].usize() if place > 0 else 0):texts.ends[place].usize()]
 
@@ -31,12 +37,12 @@ module Labels:
                 last <- end
             last <= texts.bytes.len.u64()
 
-        def sorted(texts: Texts) -> darray[Named] can[Abort.Panic, Memory.Allocate]:
-            entries: mutable darray[Named] = [Named{text: text(texts, row), row: row} for row in 0..<texts.ends.len]
-            sort[Named](&entries, named_lower)
-            entries
+        # Where NAME is among the texts, if anywhere.
+        def place(texts: Texts, name: view[u8]) -> usize? can[Abort.Panic]:
+            for index in 0..<texts.ends.len:
+                return index if alike(text(texts, index), name)
+            null
 
-    public:
         # Whether ONE comes before OTHER in the order of their bytes, which is that of their letters in UTF-8.
         def before(one: view[u8], other: view[u8]) -> bool:
             for place, byte in one.enumerate():

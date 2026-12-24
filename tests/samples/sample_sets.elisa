@@ -1,0 +1,176 @@
+"""Data sets read, divided, scaled, kept and learned from, from a table in a file to a network that is right about samples it never saw."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/networks/fitting.elisa"
+include "../../src/evaluation/classification.elisa"
+include "../../src/samples/sample_checkpoints.elisa"
+
+module SampleTests:
+    private:
+        const Table: cstr = "build/test_samples.csv"
+        const Kept: cstr = "build/test_samples.checkpoint"
+        const Passes: usize = 60
+        const Batch: usize = 16
+
+        def written(text: sview) -> cstr error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                bytes: darray[u8] = [byte for byte in text]
+                try CheckpointFiles::replace(bytes[:], Table)
+            Table
+
+        def commas(labelled: bool) -> TableFormat:
+            TableFormat{delimiter: 44, header: true, labelled: labelled, label_column: -1}
+
+        def spells(name: view[u8], text: sview) -> bool:
+            name.len == text.len and not any place, byte in name.enumerate() where byte != text[place]
+
+        def same(one: view[f64], other: view[f64]) -> bool:
+            one.len == other.len and not any place, value in one.enumerate() where value != other[place]
+
+        # Classes are numbered in the order of their letters, whatever order the rows have.
+        def reads() -> bool error[SampleError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            set = try SampleSets::read(try written("wide,high,kind\n1,2.5,pear\n\n3,-4,\"apple, red\"\n5,6,pear\n"), commas(true))
+            expected: f64[6] = [1.0, 2.5, 3.0, -4.0, 5.0, 6.0]
+            return false if not same(set.values[:], expected[:]) or SampleSets::count(&set) != 3 or SampleSets::class_count(&set) != 2
+            return false if set.classes[0] != 1 or set.classes[1] != 0 or set.classes[2] != 1
+            spells(SampleSets::class_name(&set, 0), "apple, red") and spells(SampleSets::class_name(&set, 1), "pear")
+
+        # What is wrong with a table, by its line, or that it is not there.
+        def refuses() -> bool error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            ragged =
+                catch SampleSets::read(try written("a,b\n1,2\n1,2,3\n"), commas(false)):
+                    _: false
+                    SampleError.Ragged(line, columns, expected): line == 3 and columns == 3 and expected == 2
+                    error _: false
+            words =
+                catch SampleSets::read(try written("a,b\n1,2\n1,two\n"), commas(false)):
+                    _: false
+                    SampleError.NotANumber(line): line == 3
+                    error _: false
+            missing =
+                catch SampleSets::read("build/no_such_table.csv", commas(false)):
+                    _: false
+                    error reason: reason == SampleError.Storage
+            ragged and words and missing
+
+        # Every sample is held out once over the folds, and each part has its share of every class.
+        def folds(set: SampleSet&) -> bool error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            seen = for part in 0..<4 |seen: mutable darray[u32] = [0 for _ in 0..<90]| -> seen:
+                division = try SampleSets::fold(set, part, 4, 11, true)
+                return false if division.kept.count + division.held.count != 90 or not all class in 0..<3 where shared(set, division.held[:], class.u32())
+                for place in division.held |seen|:
+                    seen[place.usize()] <- seen[place.usize()] + 1
+            not any times in seen where times != 1
+
+        # Whether 7 or 8 of these samples are of a class that 30 are of.
+        def shared(set: SampleSet&, held: view[u64], class: u32) -> bool can[Abort.Panic]:
+            (total + 1 for place in held if set.classes[place.usize()] == class with total: usize = 0) in [7, 8]
+
+        def divides() -> bool error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            set = try SampleSets::spirals(90, 3, 1.5, 0.05, 4)
+            (try folds(&set)) and (try repeats(&set))
+
+        # The same seed holds out the same samples.
+        def repeats(set: SampleSet&) -> bool error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            again = try SampleSets::divided(set, 0.2, 5, false)
+            one = try SampleSets::divided(set, 0.2, 5, false)
+            one.held.count == 18 and one.kept.count == 72 and not any index, place in one.held.enumerate() where place != again.held[index]
+
+        # Whether the kept scale turns the values into the expected ones, which it then undoes.
+        def round_trip(values: mutable view[f64], expected: view[f64]) -> bool error[SampleError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            scale = try SampleCheckpoints::load_scale(Kept)
+            try SampleScales::apply(&scale, values)
+            return false if not same(values, expected)
+            try SampleScales::undo(&scale, values)
+            true
+
+        def scales() -> bool error[SampleError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            # The last feature does not vary.
+            numbers: f64[9] = [1.0, 10.0, 7.0, 2.0, 30.0, 7.0, 3.0, 50.0, 7.0]
+            set: mutable SampleSet = try SampleSets::unlabelled(numbers[:], 3)
+            try SampleCheckpoints::save_scale(&(try SampleScales::between(&set, -1.0, 1.0)), Kept)
+            scaled = |set|
+                expected: f64[9] = [-1.0, -1.0, -1.0, 0.0, 0.0, -1.0, 1.0, 1.0, -1.0]
+                try round_trip(set.values[:], expected[:])
+            scaled and same(set.values[:], numbers[:])
+
+        def keeps() -> bool error[SampleError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            set = try SampleSets::moons(12, 0.1, 3)
+            try SampleCheckpoints::save(&set, Kept)
+            loaded = try SampleCheckpoints::load(Kept)
+            return false if any place, class in loaded.classes.enumerate() where class != set.classes[place]
+            same(loaded.values[:], set.values[:]) and spells(SampleSets::class_name(&loaded, 1), "1") and SampleSets::count(&loaded) == 12
+
+        # Another table names its classes in the numbers of the first, or has one that the first does not know.
+        def renumbers() -> bool error[SampleError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            known = try SampleSets::read(try written("x,kind\n1,ant\n2,bee\n3,cow\n"), commas(true))
+            other = try SampleSets::read(try written("x,kind\n1,cow\n2,bee\n"), commas(true))
+            _ =
+                numbered = try SampleSets::numbered_as(&other, &known)
+                return false if numbered.classes[0] != 2 or numbered.classes[1] != 1 or SampleSets::class_count(&numbered) != 3
+            catch SampleSets::numbered_as(&known, &other):
+                _: false
+                SampleError.UnknownClass(sample): sample == 0
+                error _: false
+
+        # Train on the frames of a set.
+        def fitted(network: DenseNetwork, set: SampleSet&) -> void error[SampleError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            inputs = try SampleSets::inputs(set, Batch, 1)
+            targets = try SampleSets::targets(set, Batch, 1)
+            rates: darray[f64] = [0.01 for _ in 0..<Passes]
+            losses: mutable darray[f64] = [0.0 for _ in 0..<Passes]
+            seconds: mutable darray[f64] = [0.0 for _ in 0..<Passes]
+            passes: mutable u64[2] = [0, 0]
+            plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 0, copies: 3, shuffled: true, hold: 1, seed: 3, below: false, rested: true, patience: 0, margin: 0.0, restored: false}
+            record = NetworkFitting::FitRecord{losses: losses[:], validation: losses[0:0], seconds: seconds[:], passes: passes[:]}
+            can Cancellation with Uncancelled():
+                can Companions with Alone():
+                    try NetworkFitting::fit(network, DenseNetworks::rule_for_rows(1.0, Descent.Adam(0.9, 0.999, 1e-8)), plan, NetworkFitting::Lessons{inputs: inputs[:], targets: targets[:]}, NetworkFitting::Lessons{inputs: inputs[0:0], targets: targets[0:0]}, record)
+
+        # The share of the samples whose class the network finds.
+        def right(network: DenseNetwork, set: SampleSet&) -> f64 error[SampleError, NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rates =
+                inputs = try SampleSets::inputs(set, Batch, 1)
+                try HeldOut::settled(network, DenseNetworks::rule_for_rows(0.0, Descent.Plain), inputs[:], 3, 1)
+            labels: darray[i64] = [class.i64() for class in set.classes]
+            try Classification::top[f32](rates[:labels.count * SampleSets::class_count(set)], SampleSets::class_count(set), labels[:], 1)
+
+        def learns() -> bool error[SampleError, NetworkError, FitError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            all = try SampleSets::moons(400, 0.1, 1)
+            division = try SampleSets::divided(&all, 0.25, 2, true)
+            training: mutable SampleSet = try SampleSets::taken(&all, division.kept[:])
+            held: mutable SampleSet = try SampleSets::taken(&all, division.held[:])
+            _ = |training, held|
+                scale = try SampleScales::standard(&training)
+                try SampleScales::apply(&scale, training.values[:])
+                try SampleScales::apply(&scale, held.values[:])
+            layers: LayerPlan[2] = [LayerPlan{outputs: 16, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 2}]
+            owned: mutable OwnedNetwork = try DenseNetworks::made(Batch.u64(), 2, layers[:], Descent.Adam(0.9, 0.999, 1e-8), 7)
+            before = try right(DenseNetworks::views(&owned), &held)
+            try fitted(DenseNetworks::views(&owned), &training)
+            before < 0.9 and (try right(DenseNetworks::views(&owned), &held)) > 0.95
+
+        def tried(number: i32) -> bool error[SampleError, CheckpointError, NetworkError, FitError, ScoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try reads()
+                2: try refuses()
+                3: try divides()
+                4: try scales()
+                5: try keeps()
+                6: try renumbers()
+                _: try learns()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<8:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    SampleTests::run()

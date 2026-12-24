@@ -1,0 +1,247 @@
+"""
+The part of the C interface with data sets that the library owns, and the scales found in
+them. `elisa_learn.elisa` includes it and has the rules for all of it. A program holds a
+number for each, which the functions that make one write and `close` gives back.
+
+`elisa_learn_sample_set_open` copies samples of `width` features, one after another. With
+`classes`, each sample has one, counted from 0, and `names` has the classes' names one
+after the other, up to their `ends`. `read` reads the table in a file, as
+`elisa_learn_table_read` does. Where it refuses a row, `fault` receives the row's line, how
+many columns it has and how many the first has. `moons` and `spirals` draw points whose
+classes take turns, from `seed` as all that follows.
+
+`elisa_learn_sample_set_divide` writes every sample's place, those to hold out first, and
+how many these are into `held`: a `share` of them, or part `part` of so many `parts`. With
+`stratified`, both sides have every class in proportion. `take` makes a set of the samples
+at these places, and `number_as` one whose classes have the numbers of those with the same
+names in `other`. `unknown` receives the first sample of a class that `other` has none of.
+
+`elisa_learn_sample_set_frames` answers how many frames the set fills for a network with
+`batch` rows that sees each sample for `steps` frames. `inputs` writes them and `targets`
+what the network should answer: `on` for the sample's class and `off` for the others.
+`lend` writes where the features, the classes, the names and their ends are, and how many.
+They stay there until `close`. `width` answers how many features a sample has.
+
+`elisa_learn_sample_scale_standard` finds what gives every feature the mean 0 and the
+deviation 1, and `between` what maps its least value to `low` and its greatest to `high`.
+`apply` scales samples in place and `undo` brings them back. `save` keeps a set or a scale
+in a file, which `load` opens.
+"""
+include "./owned_learners.elisa"
+include "./tables.elisa"
+include "../samples/sample_checkpoints.elisa"
+
+module SampleSetInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def set_at(set: u64) -> mutable SampleSet& can[Unsafe.PointerCast]:
+            Handles::at[SampleSet](set)
+
+        def scale_at(scale: u64) -> mutable SampleScale& can[Unsafe.PointerCast]:
+            Handles::at[SampleScale](scale)
+
+        def refused(reason: SampleError) -> i32:
+            match reason:
+                SampleError.Shape: Shape
+                SampleError.Setting: 40
+                SampleError.Storage: 6
+                SampleError.NoColumn: 16
+                SampleError.Ragged(_, _, _): 14
+                SampleError.NotANumber(_): 15
+                SampleError.UnknownClass(_): 8
+
+        # Say which row of a table was refused.
+        def told(reason: SampleError, fault: mutable view[u64]) -> i32 can[Abort.Panic]:
+            line, columns, expected =
+                match reason:
+                    SampleError.Ragged(line, columns, expected): (line, columns, expected)
+                    SampleError.NotANumber(line): (line, 0, 0)
+                    _: (0, 0, 0)
+            fault[0] <- line.u64()
+            fault[1] <- columns.u64()
+            fault[2] <- expected.u64()
+            refused(reason)
+
+        def start_of[Number](numbers: view[Number]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if numbers.len == 0
+            (&numbers[0]).uintptr().u64()
+
+        def placed(division: Division, places: mutable view[u64], held: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if held.len != 1 or places.len != division.held.count + division.kept.count
+            places[0:division.held.count] <- division.held[:]
+            places[division.held.count:] <- division.kept[:]
+            held[0] <- division.held.count.u64()
+            Success
+
+    public:
+        def open(values: view[f64], width: u64, classes: view[u32], names: view[u8], ends: view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SampleSets::made(SampleParts{values: values, width: width.usize(), classes: classes, names: Texts{bytes: names, ends: ends}}):
+                set: return OwnedLearners::keep[SampleSet](move set, handle)
+                error reason: refused(reason)
+
+        def read(path: cstr, format: ElisaLearnTableFormat&, fault: mutable view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or fault.len != 3
+            return 16 if not Tables::separates(format.delimiter)
+            catch SampleSets::read(path, TableInterface::format_of(format)):
+                set: return OwnedLearners::keep[SampleSet](move set, handle)
+                error reason: told(reason, fault)
+
+        def moons(points: u64, noise: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SampleSets::moons(points.usize(), noise, seed):
+                set: return OwnedLearners::keep[SampleSet](move set, handle)
+                error reason: refused(reason)
+
+        def spirals(points: u64, arms: u64, turns: f64, noise: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SampleSets::spirals(points.usize(), arms.usize(), turns, noise, seed):
+                set: return OwnedLearners::keep[SampleSet](move set, handle)
+                error reason: refused(reason)
+
+        def lend(set: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if set == 0 or found_at.len != 8
+            found_at[0] <- start_of[f64](set_at(set).values[:])
+            found_at[1] <- set_at(set).values.count.u64()
+            found_at[2] <- start_of[u32](set_at(set).classes[:])
+            found_at[3] <- set_at(set).classes.count.u64()
+            found_at[4] <- start_of[u8](set_at(set).names[:])
+            found_at[5] <- set_at(set).names.count.u64()
+            found_at[6] <- start_of[u64](set_at(set).name_ends[:])
+            found_at[7] <- set_at(set).name_ends.count.u64()
+            Success
+
+        def width(set: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if set == 0
+            set_at(set).width.u64()
+
+        def divide(set: u64, share: f64, seed: u64, stratified: u32, places: mutable view[u64], held: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0
+            catch SampleSets::divided(set_at(set), share, seed, stratified != 0):
+                division: placed(division, places, held)
+                error reason: refused(reason)
+
+        def fold(set: u64, part: u64, parts: u64, seed: u64, stratified: u32, places: mutable view[u64], held: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0
+            catch SampleSets::fold(set_at(set), part.usize(), parts.usize(), seed, stratified != 0):
+                division: placed(division, places, held)
+                error reason: refused(reason)
+
+        def take(set: u64, places: view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0 or handle.len != 1
+            catch SampleSets::taken(set_at(set), places):
+                part: return OwnedLearners::keep[SampleSet](move part, handle)
+                error reason: refused(reason)
+
+        def number_as(set: u64, other: u64, unknown: mutable view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0 or other == 0 or handle.len != 1 or unknown.len != 1
+            catch SampleSets::numbered_as(set_at(set), set_at(other)):
+                numbered: return OwnedLearners::keep[SampleSet](move numbered, handle)
+                SampleError.UnknownClass(sample):
+                    unknown[0] <- sample.u64()
+                    8
+                error reason: refused(reason)
+
+        def frames(set: u64, batch: u64, steps: u64) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if set == 0
+            catch SampleSets::frame_count(set_at(set), batch.usize(), steps.usize()):
+                count: count.u64()
+                error _: 0
+
+        def inputs(set: u64, batch: u64, steps: u64, frames: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0
+            catch SampleSets::inputs(set_at(set), batch.usize(), steps.usize()):
+                found:
+                    return Shape if found.count != frames.len
+                    frames[:] <- found[:]
+                    Success
+                error reason: refused(reason)
+
+        def targets(set: u64, batch: u64, steps: u64, on: f32, off: f32, frames: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0
+            catch SampleSets::targets(set_at(set), batch.usize(), steps.usize(), on, off):
+                found:
+                    return Shape if found.count != frames.len
+                    frames[:] <- found[:]
+                    Success
+                error reason: refused(reason)
+
+        def save(set: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if set == 0
+            catch SampleCheckpoints::save(set_at(set), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SampleCheckpoints::load(path):
+                set: return OwnedLearners::keep[SampleSet](move set, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(set: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[SampleSet](set)
+
+        def standard(set: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0 or handle.len != 1
+            catch SampleScales::standard(set_at(set)):
+                scale: return OwnedLearners::keep[SampleScale](move scale, handle)
+                error reason: refused(reason)
+
+        def between(set: u64, low: f64, high: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if set == 0 or handle.len != 1
+            catch SampleScales::between(set_at(set), low, high):
+                scale: return OwnedLearners::keep[SampleScale](move scale, handle)
+                error reason: refused(reason)
+
+        def apply(scale: u64, values: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if scale == 0
+            catch SampleScales::apply(scale_at(scale), values):
+                _: Success
+                error reason: refused(reason)
+
+        def undo(scale: u64, values: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if scale == 0
+            catch SampleScales::undo(scale_at(scale), values):
+                _: Success
+                error reason: refused(reason)
+
+        def save_scale(scale: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if scale == 0
+            catch SampleCheckpoints::save_scale(scale_at(scale), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_scale(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SampleCheckpoints::load_scale(path):
+                scale: return OwnedLearners::keep[SampleScale](move scale, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_scale(scale: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[SampleScale](scale)
+
+export fn elisa_learn_sample_set_open(values: view[f64], width: u64, classes: view[u32], names: view[u8], ends: view[u64], handle: mutable view[u64]) -> i32 = SampleSetInterface::open
+export fn elisa_learn_sample_set_read(path: cstr, format: ElisaLearnTableFormat&, fault: mutable view[u64], handle: mutable view[u64]) -> i32 = SampleSetInterface::read
+export fn elisa_learn_sample_set_moons(points: u64, noise: f64, seed: u64, handle: mutable view[u64]) -> i32 = SampleSetInterface::moons
+export fn elisa_learn_sample_set_spirals(points: u64, arms: u64, turns: f64, noise: f64, seed: u64, handle: mutable view[u64]) -> i32 = SampleSetInterface::spirals
+export fn elisa_learn_sample_set_lend(set: u64, found_at: mutable view[u64]) -> i32 = SampleSetInterface::lend
+export fn elisa_learn_sample_set_width(set: u64) -> u64 = SampleSetInterface::width
+export fn elisa_learn_sample_set_divide(set: u64, share: f64, seed: u64, stratified: u32, places: mutable view[u64], held: mutable view[u64]) -> i32 = SampleSetInterface::divide
+export fn elisa_learn_sample_set_fold(set: u64, part: u64, parts: u64, seed: u64, stratified: u32, places: mutable view[u64], held: mutable view[u64]) -> i32 = SampleSetInterface::fold
+export fn elisa_learn_sample_set_take(set: u64, places: view[u64], handle: mutable view[u64]) -> i32 = SampleSetInterface::take
+export fn elisa_learn_sample_set_number_as(set: u64, other: u64, unknown: mutable view[u64], handle: mutable view[u64]) -> i32 = SampleSetInterface::number_as
+export fn elisa_learn_sample_set_frames(set: u64, batch: u64, steps: u64) -> u64 = SampleSetInterface::frames
+export fn elisa_learn_sample_set_inputs(set: u64, batch: u64, steps: u64, frames: mutable view[f32]) -> i32 = SampleSetInterface::inputs
+export fn elisa_learn_sample_set_targets(set: u64, batch: u64, steps: u64, on: f32, off: f32, frames: mutable view[f32]) -> i32 = SampleSetInterface::targets
+export fn elisa_learn_sample_set_save(set: u64, path: cstr) -> i32 = SampleSetInterface::save
+export fn elisa_learn_sample_set_load(path: cstr, handle: mutable view[u64]) -> i32 = SampleSetInterface::load
+export fn elisa_learn_sample_set_close(set: u64) -> i32 = SampleSetInterface::close
+export fn elisa_learn_sample_scale_standard(set: u64, handle: mutable view[u64]) -> i32 = SampleSetInterface::standard
+export fn elisa_learn_sample_scale_between(set: u64, low: f64, high: f64, handle: mutable view[u64]) -> i32 = SampleSetInterface::between
+export fn elisa_learn_sample_scale_apply(scale: u64, values: mutable view[f64]) -> i32 = SampleSetInterface::apply
+export fn elisa_learn_sample_scale_undo(scale: u64, values: mutable view[f64]) -> i32 = SampleSetInterface::undo
+export fn elisa_learn_sample_scale_save(scale: u64, path: cstr) -> i32 = SampleSetInterface::save_scale
+export fn elisa_learn_sample_scale_load(path: cstr, handle: mutable view[u64]) -> i32 = SampleSetInterface::load_scale
+export fn elisa_learn_sample_scale_close(scale: u64) -> i32 = SampleSetInterface::close_scale

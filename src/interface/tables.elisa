@@ -57,13 +57,13 @@ module TableInterface:
         const NotANumber: i32 = 15
         const NoColumn: i32 = 16
 
-        def format_of(format: ElisaLearnTableFormat&) -> TableFormat:
-            TableFormat{delimiter: format.delimiter.u8(), header: format.header != 0, labelled: format.labelled != 0, label_column: format.label_column}
-
         def refused(fault: TableFault, columns: usize, expected: usize) -> ElisaLearnTable:
             ElisaLearnTable{rows: 0, features: expected.u64(), label_bytes: 0, row: fault.row.u64(), columns: columns.u64(), start: fault.start.u64(), end: fault.end.u64()}
 
     public:
+        def format_of(format: ElisaLearnTableFormat&) -> TableFormat:
+            TableFormat{delimiter: format.delimiter.u8(), header: format.header != 0, labelled: format.labelled != 0, label_column: format.label_column}
+
         def file_size(path: cstr, size: mutable u64&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch CheckpointFiles::size(path):
                 found:
