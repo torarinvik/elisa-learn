@@ -129,12 +129,12 @@ class GPUTraining(Trainer):
     _copy_number = 0
 
     def __init__(self, device: Device, networks: Sequence[Sequence[DenseGLE]], steps: int = 0, adam_steps: int = 0) -> None:
+        if any(len(layer.plasticity) for layers in networks for layer in layers):
+            raise ValueError("plasticity runs on the CPU; set_eta_scale() slows or freezes a layer on a GPU")
         kind, number = _device_kind(device), _device_number(device)
         platform, refusal = _PLATFORMS[kind]
         if not sys.platform.startswith(platform):
             raise RuntimeError(refusal)
-        if any(len(layer.plasticity) for layers in networks for layer in layers):
-            raise ValueError("plasticity runs on the CPU; set_eta_scale() slows or freezes a layer on a GPU")
         self._library, library = _library(kind)
         if number is not None:
             _check_number(self._library, kind, number)
