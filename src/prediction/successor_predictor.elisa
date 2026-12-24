@@ -127,6 +127,21 @@ module SuccessorPredictors:
             own: darray[f32] @memory = catalog.clone()
             SuccessorPredictor{memory: move memory, network: move network, timing: timing, descent: descent, actions: actions, features: features, catalog: move own}
 
+        # The model whose network this is, and whose actions have these descriptors, or none.
+        def over_described(network: OwnedNetwork, timing: SuccessorTiming, descent: Descent, features: usize, actions: usize, descriptors: view[f32]) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catalog = try coefficients(descriptors, actions)
+            try over(move network, timing, descent, features, actions, catalog[:])
+
+        # How many numbers describe an action, or 0 where each is learned on its own.
+        def descriptor_width(model: SuccessorPredictor&) -> usize:
+            return 0 if model.catalog.count == 0
+            model.catalog.count / model.actions - 1
+
+        # A row of numbers for each action, as the model was made with.
+        def descriptors(model: SuccessorPredictor&) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            width = descriptor_width(model) + 1
+            [value for place, value in model.catalog.enumerate() if place % width != 0]
+
         # The network, on which every operation on networks works too.
         def network(model: mutable SuccessorPredictor&) -> DenseNetwork can[Abort.Panic]:
             DenseNetworks::views(&model.network)

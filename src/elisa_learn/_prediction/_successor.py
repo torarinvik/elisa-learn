@@ -14,6 +14,8 @@ from .._gpu_training._prediction_replay import keep_replay, release_targets, rep
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
 from ._indexed_training import _executed_actions, train_indexed
+from ._learning_rules import LearningRules
+from ._successor_files import loaded, save, take_over
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -21,7 +23,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
-    from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, Floats, Matrix,
+    from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, FilePath, Floats, Matrix,
                           MatrixPrecision, NetworkFrames, Optimizer)
 
 # The library's status for an action there is none of.
@@ -36,6 +38,9 @@ class SuccessorPredictor:
     coordinate and a shared intercept compose the successor instead.
     Both forms learn from the executed action through EVLE's block reverse.
     """
+
+    # The rate of the last training call with its step in FP32, for the next one.
+    _stepped: tuple[float, tuple[float, ...]]
 
     def __init__(self, batch: SupportsIndex, observation_width: SupportsIndex, hidden_widths: Iterable[SupportsIndex],
                  actions: SupportsIndex, feature_width: SupportsIndex, *, dt: float, tau_m: float, tau_r: float,
@@ -59,6 +64,7 @@ class SuccessorPredictor:
                                            tau_m=immediate, tau_r=immediate, activation="linear"))
         self._network = MultilayerGLE(layers, device=device)
         self._timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        self._rules = LearningRules()
         self._actions = actions
         self._feature_width = feature_width
         self._coefficients = coefficients
@@ -66,10 +72,9 @@ class SuccessorPredictor:
         self._wide_catalog = array("d", self._catalog)
         # The readout's weights and biases, once a forecast has asked for them.
         self._head: tuple[Floats, Floats] | None = None
-        # Buffers that uploads and training calls leave for the next one, and the last rate with its step in FP32.
+        # Buffers that uploads leave for the next one.
         self._replay_staging: Floats
         self._replay_input_staging: list[bytearray | None]
-        self._stepped: tuple[float, tuple[float, ...]]
 
     @property
     def network(self) -> MultilayerGLE:
@@ -90,6 +95,7 @@ class SuccessorPredictor:
         result = object.__new__(type(self))
         result._network = self._network.with_batch(batch, device=device)
         result._timing = self._timing.copy()
+        result._rules = self._rules.copy()
         result._actions = self._actions
         result._feature_width = self._feature_width
         result._coefficients = self._coefficients
@@ -97,6 +103,30 @@ class SuccessorPredictor:
         result._wide_catalog = self._wide_catalog
         result._head = None
         return result
+
+    def save(self, path: FilePath, *, optimizer: Optimizer | None = None) -> None:
+        """Keep the predictor in a file, in the middle of its histories too. Elisa and C programs load it as well.
+
+        The file says which optimizer such a program goes on learning by, and its settings: those of the training calls,
+        or Adam with its default settings if there were none. Where calls used different optimizers, or the network
+        took steps of Adam without the predictor, `optimizer` has to name one. Name it too after plain descent on
+        `network` itself, which leaves no trace.
+        """
+        save(self, path, optimizer)
+
+    @classmethod
+    def load(cls, path: FilePath, *, device: Device = "cpu") -> Self:
+        """The predictor that `save`, or a program in Elisa or C, wrote.
+
+        Training calls name their optimizer anew. The one that the file names keeps the file's settings, such as Adam's
+        decays; a GPU refuses to train with others than the default ones.
+        """
+        model, settings, learning = loaded(path)
+        predictor = cls(**settings)
+        take_over(predictor, model, learning)
+        if device != "cpu":
+            predictor._network = predictor._network.copy(device=device)
+        return predictor
 
     def observe(self, observations: NetworkFrames) -> None:
         """Advance the predictor without allocating a hidden activity trajectory."""
@@ -220,18 +250,18 @@ class SuccessorPredictor:
         if passes < 1:
             raise ValueError("passes must be positive")
         precision = self._feature_precision(precision)
-        if optimizer not in ("adam", "sgd"):
-            raise ValueError("optimizer must be 'adam' or 'sgd'")
+        rule, before = self._rules.rule(optimizer), self._network._adam_steps
         if self._network.device == "cpu":
             if matrix_precision != "single":
                 raise ValueError("CPU prediction training requires matrix_precision='single'")
             loss = train_indexed(self, frames, actions, features, events, block=block, eta=eta,
-                                 optimizer=optimizer, start=start, checkpoint_steps=checkpoint_steps,
+                                 rule=rule, start=start, checkpoint_steps=checkpoint_steps,
                                  forward=forward, reset_each_block=reset_each_block, passes=passes, precision=precision,
                                  encoded_actions=encoded_actions, event_schema=event_schema)
         else:
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
+            self._rules.check_device(optimizer)
             scratch = self.__dict__.pop("_replay_staging", None)
             targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch, events,
                                            event_schema=event_schema)
@@ -245,6 +275,7 @@ class SuccessorPredictor:
                 groups = self._actions if self._coefficients is None else 1
                 loss *= (steps * first.batch * groups) / count
             release_targets(self, scratch, targets)
+        self._rules.learned(optimizer, before, self._network._adam_steps)
         self._head = None
         return loss
 
@@ -288,7 +319,11 @@ class SuccessorPredictor:
                      optimizer: Optimizer = "adam", matrix_precision: MatrixPrecision = "single",
                      max_batches: SupportsIndex | None = None) -> tuple[float, ...]:
         """Replay indexed GPU histories, with one update per batch and a loss per batch."""
-        return train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
+        self._rules.check_device(optimizer)
+        before = self._network._adam_steps
+        losses = train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
+        self._rules.learned(optimizer, before, self._network._adam_steps)
+        return losses
 
     def _check_forward_credit(self, checkpoint_steps: SupportsIndex | None) -> None:
         layers = self._network._layers

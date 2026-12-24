@@ -6,11 +6,12 @@ from array import array
 from typing import TYPE_CHECKING
 
 from .._arguments import _step_parameters
-from .._descent import _descent, _wanted_moments
+from .._descent import _wanted_moments
 from .._layers import _cpu_backend
 
 if TYPE_CHECKING:
     from .._types import Actions, Codes, EventSchema, Floats
+    from ._learning_rules import LearningRule
     from ._successor import SuccessorPredictor
 
 # Bound both row objects and optional integers in the binding's temporary arena.
@@ -73,7 +74,7 @@ def _executed_actions(actions: Actions, steps: int, batch: int, choices: int, *,
 
 
 def train_indexed(predictor: SuccessorPredictor, frames: Floats, actions: Actions, features: Floats,
-                  events: Codes | None, *, block: int, eta: float, optimizer: str, start: bool,
+                  events: Codes | None, *, block: int, eta: float, rule: LearningRule, start: bool,
                   checkpoint_steps: int | None, forward: bool, reset_each_block: bool, passes: int,
                   precision: array[float], encoded_actions: bool, event_schema: EventSchema | None = None) -> float:
     backend = _cpu_backend()
@@ -91,7 +92,7 @@ def train_indexed(predictor: SuccessorPredictor, frames: Floats, actions: Action
     if stepped is None or stepped[0] != eta:
         stepped = predictor._stepped = eta, _step_parameters(1, **predictor._timing, eta=eta)[1:]
     dt, tau_m, tau_r, eta = stepped[1]
-    momentum, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
+    momentum, _, adam = rule.descent(model._adam_steps)
     # Python checks types and nonaliasing when the model's buffers change. The
     # native call checks shapes and histories before applying updates.
     layers, models = model._cpu_bindings(dt)

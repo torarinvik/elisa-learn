@@ -425,6 +425,8 @@ constants, optimizer and descriptors are one model that is taught, asked and sav
 it is `SuccessorPredictors` of `src/prediction/successor_predictor.elisa`, and `SuccessorCheckpoints`
 saves the events that actions can lead to as well
 ([`successor_predictor.elisa`](../tests/prediction/successor_predictor.elisa)).
+`SuccessorPredictor.save` and `load` in Python use the same files. `over` makes a predictor from a network
+of your own, and `describe` says what one was made with.
 
 `elisa_learn_device_replay_keep` leaves a whole history on a GPU, and
 `elisa_learn_device_replay_train` teaches a network's copy there from batches of it that

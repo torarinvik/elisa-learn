@@ -66,6 +66,20 @@ module SuccessorTests:
             return false if (try taught(&model, 20)) != (try taught(&loaded, 20))
             not any place, cell in model.network.cells.enumerate() where cell != loaded.network.cells[place]
 
+        def copied(model: SuccessorPredictor&) -> OwnedNetwork can[Abort.Panic, Memory.Allocate]:
+            network: mutable OwnedNetwork = DenseNetworks::holding(model.network.counts[:], model.network.cells.count)
+            network.cells[:] <- model.network.cells[:]
+            move network
+
+        # A model over a network of the program's own goes on like the one whose network it was.
+        def continues() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try made(3, 1, Effects[:])
+            _ = try taught(&model, 20)
+            described = SuccessorPredictors::descriptors(&model)
+            return false if SuccessorPredictors::descriptor_width(&model) != 1 or described.count != Effects.len or any place, value in described.enumerate() where value != Effects[place]
+            other: mutable SuccessorPredictor = try SuccessorPredictors::over_described(copied(&model), Timing, model.descent, 1, 3, described[:])
+            (try taught(&model, 20)) == (try taught(&other, 20))
+
         def refuses() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             model: mutable SuccessorPredictor = try made(3, 1, Effects[0:0])
             unknown: u64[1] = [3]
@@ -131,6 +145,7 @@ module SuccessorTests:
                 2: try learns(true)
                 3: try keeps()
                 4: try refuses()
+                5: try continues()
                 _: try tells_events()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -141,7 +156,7 @@ module SuccessorTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<6:
+            for number in 1..<7:
                 return number if not passes(number)
             0
 

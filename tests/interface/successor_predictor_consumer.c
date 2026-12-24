@@ -88,6 +88,24 @@ int main(int count, char **values) {
     REQUIRE(elisa_learn_successor_predictor_expected(loaded, 3, every, ACTIONS, again, ACTIONS) == 0);
     REQUIRE(memcmp(features, again, sizeof features) == 0);
 
+    /* It says what it was made with, and a model over its network goes on like it. */
+    ElisaLearnSuccessorDesign made = {0};
+    ElisaLearnSuccessorRule kept = {0};
+    float described[ACTIONS];
+    uint64_t place[4], copy = 0;
+    REQUIRE(elisa_learn_successor_predictor_described(model) == ACTIONS && elisa_learn_successor_predictor_described(0) == 0);
+    REQUIRE(elisa_learn_successor_predictor_describe(model, &made, &kept, described, ACTIONS - 1) == SHAPE);
+    REQUIRE(elisa_learn_successor_predictor_describe(model, &made, &kept, described, ACTIONS) == 0);
+    REQUIRE(memcmp(described, slopes, sizeof slopes) == 0 && made.batch == BATCH && made.inputs == 1 && made.actions == ACTIONS);
+    REQUIRE(made.features == 1 && kept.dt == rule.dt && kept.adam == 1 && kept.epsilon == rule.epsilon && kept.eta == 0);
+    REQUIRE(elisa_learn_successor_predictor_lend(model, place, 4) == 0);
+    uint64_t *counts = (uint64_t *)(uintptr_t)place[0];
+    float *cells = (float *)(uintptr_t)place[2];
+    REQUIRE(elisa_learn_successor_predictor_over(&made, &kept, described, ACTIONS, counts, place[1], cells, place[3] - 1, &copy, 1) == SHAPE);
+    REQUIRE(elisa_learn_successor_predictor_over(&made, &kept, described, 0, counts, place[1], cells, place[3], &copy, 1) == SHAPE);
+    REQUIRE(elisa_learn_successor_predictor_over(&made, &kept, described, ACTIONS, counts, place[1], cells, place[3], &copy, 1) == 0);
+    REQUIRE(taught(model, 3) == taught(copy, 3) && elisa_learn_successor_predictor_close(copy) == 0);
+
     REQUIRE(elisa_learn_successor_predictor_expected(model, 0, unknown, 1, features, 1) == NO_ACTION);
     REQUIRE(elisa_learn_successor_predictor_expected(model, BATCH, every, ACTIONS, features, ACTIONS) == SHAPE);
     REQUIRE(elisa_learn_successor_predictor_expected(model, 0, every, ACTIONS, features, 1) == SHAPE);
