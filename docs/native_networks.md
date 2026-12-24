@@ -209,7 +209,9 @@ model there, bit for bit.
 resumed and watched just as one on the processor. An `ElisaLearnFitPlace` names
 the open device, or a trainer that its caller keeps on a backend, in which case
 `runs` says which of the network's cells lie where in the trainer's state, and
-feedback and time constants may learn. Python's `fit` does the latter. The place
+feedback and time constants may learn. They may also in `elisa_learn_device_network_fit`,
+which fits a network on the copy of it that `elisa_learn_device_network_open` made,
+as Python's `fit` does. The place
 also takes what the plan and the rule have no room for: the bits of a shuffled
 fit's seed above the lowest 64, and `vectorized` for a fit on the processor.
 [`device_fits.elisa`](../src/interface/device_fits.elisa) is

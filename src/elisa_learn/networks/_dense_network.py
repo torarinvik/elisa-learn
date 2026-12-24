@@ -80,7 +80,7 @@ class Trial(Structure):
 
 
 class FitPlace(Structure):
-    """`ElisaLearnFitPlace`: a trainer on a GPU whose networks a fit teaches, and what a fit's rule and plan cannot say."""
+    """`ElisaLearnFitPlace`: what a fit's rule and plan cannot say."""
 
     _fields_ = [*((name, c_uint64) for name in ("device", "library", "trainer", "layout", "state", "block")),
                 ("seconds", c_double), ("seed_above", POINTER(c_uint32)), ("seed_words", c_uint64), ("vectorized", c_uint32)]
@@ -93,6 +93,8 @@ _NETWORK = (*_COUNTS, *_CELLS)
 # What a fit with an observer takes besides where it happens and what cancels it.
 _OBSERVED = (*_NETWORK, POINTER(Rule), POINTER(Plan), POINTER(Observer), *_REALS, *_CELLS, *_CELLS, *_CELLS, *_CELLS, *_CELLS,
              POINTER(c_int64), c_size_t, *_REALS, *_REALS, *_REALS, *_REALS, *_REALS, *_COUNTS, *_COUNTS, *_CELLS)
+# Room for the words of a device that refuses, and what cancels a fit.
+_ENDS = (c_char_p, c_size_t, POINTER(c_uint32))
 # The parameters of each function that answers a status, as elisa_learn_networks.h declares them.
 SIGNATURES: Final = {
     "describe": (*_COUNTS, c_uint64, *_COUNTS, *_COUNTS, *_COUNTS, c_uint64),
@@ -103,7 +105,7 @@ SIGNATURES: Final = {
     "fit": (*_NETWORK, POINTER(Rule), POINTER(Plan), *_REALS, *_CELLS, *_CELLS, *_CELLS, *_CELLS, *_REALS, *_REALS,
             *_REALS, *_COUNTS, POINTER(c_uint32)),
     "fit_observed": (*_OBSERVED, POINTER(c_uint32)),
-    "fit_observed_on": (*_OBSERVED, POINTER(FitPlace), POINTER(c_uint32), c_size_t, c_char_p, c_size_t, POINTER(c_uint32)),
+    "fit_observed_on": (*_OBSERVED, POINTER(FitPlace), POINTER(c_uint32), c_size_t, *_ENDS),
     "evaluate": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS, *_REALS),
     "predict": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS),
     "answer": (*_NETWORK, POINTER(Rule), POINTER(Trial), *_CELLS, *_CELLS),
@@ -113,6 +115,10 @@ SIGNATURES: Final = {
     "saved": (c_char_p, *_COUNTS, *_COUNTS),
     "load": (*_NETWORK, c_char_p),
 }
+
+
+# What a fit on the copy of a network that lies on a GPU takes, by the copy's number.
+ON_A_COPY: Final = (c_uint64, *_OBSERVED[len(_NETWORK):], POINTER(FitPlace), *_ENDS)
 
 
 class NetworkError(ValueError):
@@ -161,16 +167,15 @@ class Companions:
 
 
 class Elsewhere:
-    """A trainer on a GPU for a fit, and which runs of the networks' cells its state holds where.
+    """The copy of a fit's networks on a GPU, by its number, or zero where the fit stays on the CPU.
 
-    Without them the fit stays on the CPU, and may still say more than its rule and plan have room for.
+    Either may say more than its rule and plan have room for.
     """
     place: FitPlace
     message: Array[c_char]
 
-    def __init__(self, place: FitPlace | None = None, runs: array[int] | None = None) -> None:
-        self.place, self.message = FitPlace() if place is None else place, create_string_buffer(1024)
-        self._runs = _library_binding.lent(array("I") if runs is None else runs, c_uint32, "I")
+    def __init__(self, copy: int = 0) -> None:
+        self.copy, self.place, self.message = copy, FitPlace(), create_string_buffer(1024)
 
     def tell(self, seed: int, vectorized: bool) -> None:
         """Say how to sum, and the bits of the size of `seed` above the lowest 64."""
@@ -179,8 +184,8 @@ class Elsewhere:
         self.place.vectorized = vectorized
 
     def lent(self) -> tuple[object, ...]:
-        """The trainer, the runs and the room for a refusal, as the library takes them."""
-        return byref(self.place), *self._runs, self.message, len(self.message)
+        """The place and the room for a refusal, as the library takes them."""
+        return byref(self.place), self.message, len(self.message)
 
 
 @lru_cache(maxsize=1)
@@ -191,6 +196,19 @@ def _functions() -> dict[str, Callable[..., int]]:
 @lru_cache(maxsize=1)
 def _sizes() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("network_", {"counts": (c_uint64,), "cells": _COUNTS}, c_uint64)
+
+
+@lru_cache(maxsize=1)
+def _on_a_copy() -> Callable[..., int]:
+    return _library_binding.functions("device_network_", {"fit": ON_A_COPY}, c_int32)["fit"]
+
+
+def _observed(copy: int, *given: object) -> int:
+    """The library's fit of the networks with the number `copy` on a GPU, or for zero of those in the arrays."""
+    if copy:
+        return _on_a_copy()(copy, *given[len(_NETWORK):])
+    *asked, message, room, stop = given
+    return _functions()["fit_observed_on"](*asked, None, 0, message, room, stop)
 
 
 def _call(name: str, *arguments: object) -> None:
@@ -265,6 +283,14 @@ class NetworkArrays(Generic[Loss]):
         """Networks at rest whose weights are zero until their caller fills them in."""
         network = cls.__new__(cls)
         network._describe(count, batch, widths, activations, extras, moments)
+        return network
+
+    @classmethod
+    def lying_in(cls, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float]) -> Self:
+        """Networks whose state these arrays hold and keep."""
+        network = cls.__new__(cls)
+        network._places = {}
+        network._keep_in(counts, cells)
         return network
 
     def _lent_counts(self) -> tuple[Borrowed, int]:
@@ -397,8 +423,8 @@ class NetworkArrays(Generic[Loss]):
         The other settings mean what they do in `MultilayerGLE.fit`, and the losses are the same. chunk_steps is
         how often a cancellation is looked for, and zero takes a pass whole. A fit that is cancelled or diverges
         raises FitStopped. With `companions`, networks elsewhere take the same passes. An `observation` says what
-        happens between the passes, for networks that are all here. `elsewhere` names a GPU's trainer to take the
-        passes on. `vectorized` sums as it does in `MultilayerGLE.train`.
+        happens between the passes, for networks that are all here. `elsewhere` names the networks' copy on a GPU to
+        take the passes on. `vectorized` sums as it does in `MultilayerGLE.train`.
         """
         if min(patience, chunk_steps, repeat, hold) < 0:
             raise ValueError("patience, chunk_steps, repeat and hold are not negative")
@@ -438,7 +464,7 @@ class NetworkArrays(Generic[Loss]):
                      len(labels), answers, len(answers), *_reals(losses), *_reals(arrays.validation), *_reals(arrays.scores),
                      *record, *best_counts, *_frames(arrays.best_cells))
             status = (_functions()["fit_observed"](*asked, stop) if elsewhere is None
-                      else _functions()["fit_observed_on"](*asked, *elsewhere.lent(), stop))
+                      else _observed(elsewhere.copy, *asked, *elsewhere.lent(), stop))
         if status == _DEVICE and elsewhere is not None:
             raise RuntimeError(elsewhere.message.value.decode(errors="replace"))
         if status not in (0, _CANCELLED, _DIVERGED):

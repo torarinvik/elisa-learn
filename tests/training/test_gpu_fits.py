@@ -75,7 +75,7 @@ class DeviceFitTests(unittest.TestCase):
             history = model.fit(*lessons, **settings)
         self.assertEqual(taken.call_count, native)
         return (list(history), history.validation, history.scores, history.best_epoch, watcher.heard, lines, model._steps,
-                model._adam_steps, model._gpu.raw_state().tobytes())
+                model._adam_steps, model._gpu.brought_back()[1].tobytes())
 
     def check(self, make: Callable[[], Model], lessons: Sequence[Any], **settings: Any) -> None:
         settings = {"epochs": 3, "eta": 0.05, "chunk_steps": 3, **TIMING, **settings}
@@ -152,7 +152,7 @@ class DeviceFitTests(unittest.TestCase):
             losses = whole.fit(*lessons, epochs=4, **settings)
             first.fit(*lessons, epochs=2, resume=f"{folder}/fit", checkpoint=f"{folder}/network", **settings)
             self.assertEqual(second.fit(*lessons, epochs=4, resume=f"{folder}/fit", **settings), losses)
-            self.assertEqual(second._gpu.raw_state(), whole._gpu.raw_state())
+            self.assertEqual(second._gpu.brought_back()[1].tobytes(), whole._gpu.brought_back()[1].tobytes())
             self.assertEqual(MultilayerGLE.load(f"{folder}/network").state_dict(), first.state_dict())
 
     def test_a_loss_that_diverges_is_reported_with_the_network_as_it_is(self) -> None:

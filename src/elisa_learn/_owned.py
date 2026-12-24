@@ -160,10 +160,7 @@ class OwnedNetwork:
     def arrays(self) -> DenseNetwork:
         """The network's own memory, for the library's functions that take a whole network."""
         self.scaled()
-        network = DenseNetwork.__new__(DenseNetwork)
-        network._places = {}
-        network._keep_in(self.counts, self._cells)
-        return network
+        return DenseNetwork.lying_in(self.counts, self._cells)
 
     def scaled(self) -> None:
         """Tell the library the layers' own scales, which are numbers of Python's."""

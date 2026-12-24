@@ -131,9 +131,7 @@ class LibraryFit(ABC):
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
         if best_epoch is None or not len(arrays.best_cells):
             return None
-        best = type(self._native).__new__(type(self._native))
-        best._places = {}
-        best._keep_in(arrays.best_counts, arrays.best_cells)
+        best = type(self._native).lying_in(arrays.best_counts, arrays.best_cells)
         return [network.state_dict() for network in networks_of(best)]
 
 

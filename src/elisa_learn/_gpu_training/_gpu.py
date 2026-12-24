@@ -33,12 +33,8 @@ if TYPE_CHECKING:
     from ..networks._block_learner import BlockPlan
 
 _INVALID, _SETTING, _NO_MEMORY = 1, 11, 52
-# The backends that take a chunk that teaches nothing in blocks. The others keep the one launch their kernels were shaped for.
-_FORWARDS_IN_BLOCKS: Final = ("metal",)
 # The backends whose spans may keep their tape of rates in half precision.
 _HALF_RATES: Final = ("cuda", "rocm")
-# Steps per block when a fit's chunk that leaves the weights still runs forward in blocks.
-_FORWARD_BLOCK: Final = 64
 _PLATFORMS: Final = {"metal": ("darwin", "Metal requires macOS and a Metal-capable GPU"),
                      "cuda": ("linux", "CUDA requires Linux with a compatible NVIDIA GPU and CUDA toolkit"),
                      "rocm": ("linux", "ROCm requires Linux with a supported AMD GPU and ROCm's HIP, hipBLAS and rocSOLVER")}
@@ -149,7 +145,6 @@ class GPUTraining(Trainer):
             _check_number(self._library, kind, number)
         self._device = device
         self.keeps_half_rates = kind in _HALF_RATES
-        self._forwards_in_blocks = kind in _FORWARDS_IN_BLOCKS
         loads_apart = hasattr(self._library, "elisa_gpu_load_blocks")
         self._has_blocks = not loads_apart or _block_kernels(kind, library) is not None
         self._holds_blocks = not loads_apart
@@ -210,6 +205,17 @@ class GPUTraining(Trainer):
         found = array("Q", bytes(32))
         _done(quick("network_lend")(whole(self._room.number), *lend(found)))
         return self._room.view(found[0], found[1], c_uint64, "Q"), self._room.view(found[2], found[3], c_float, "f")
+
+    def brought_back(self) -> tuple[memoryview[int], memoryview[float]]:
+        """The library's counts and cells, once they have what the copy has learned."""
+        with self._lock:
+            return self._current()
+
+    def take_over(self, counts: memoryview[int], cells: memoryview[float]) -> None:
+        """Go on as networks of the same shape do, whose counts and cells these are."""
+        own_counts, own_cells = self.brought_back()
+        own_counts[:], own_cells[:] = counts, cells
+        self._asked("send")
 
     def __del__(self, _close: Callable[..., int] = quick("device_network_close")) -> None:
         # The copy goes first. The library's network goes with the last view of it.

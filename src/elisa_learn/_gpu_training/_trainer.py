@@ -255,14 +255,6 @@ class Trainer:
         """Replace the packed model state of the device."""
         self._copy(self._library.elisa_gpu_write, values, 0)
 
-    def with_trajectory_of(self, state: Floats, other: Floats) -> array[float]:
-        """`state` with what a trajectory keeps between steps taken from `other`; both are packed model states."""
-        merged = array("f", state)
-        for position in range(0, len(self._dynamic), 2):
-            first, count = self._dynamic[position], self._dynamic[position + 1]
-            merged[first:first + count] = other[first:first + count]  # type: ignore[assignment]  # an array of FP32 as it is
-        return merged
-
     def _copy(self, entry: Callable[..., int], values: Floats, first: int | None) -> None:
         """Copy between `values` and the device through `entry`, from device value `first` on where it takes one."""
         error, (lent, _owner) = create_string_buffer(1024), _view(values)

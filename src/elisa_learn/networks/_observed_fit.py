@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from array import array
+from contextlib import contextmanager
 from ctypes import (
     CFUNCTYPE,
     POINTER,
@@ -20,8 +21,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from ctypes import _Pointer, Array
+    from threading import Lock
 
     from typing_extensions import Unpack
 
@@ -94,6 +96,27 @@ class Observation:
     def scored(self) -> bool:
         """Whether each pass has scores."""
         return self.score is not None or bool(self.stages & SCORES)
+
+    @contextmanager
+    def outside(self, lock: Lock | None) -> Iterator[None]:
+        """Let what watches the fit use what `lock` guards, which the fit holds at all other times."""
+        watch = self.watch
+        if lock is None or watch is None:
+            yield
+            return
+
+        def watched(*question: Unpack[Question]) -> int:
+            lock.release()
+            try:
+                return watch(*question)
+            finally:
+                lock.acquire()
+
+        self.watch = watched
+        try:
+            yield
+        finally:
+            self.watch = watch
 
     def observer(self) -> Observer:
         """The settings as the library takes them. They hold on to the callback."""
