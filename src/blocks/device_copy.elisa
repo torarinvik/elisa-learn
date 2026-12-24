@@ -1,0 +1,84 @@
+"""
+What the copy of a network on a GPU keeps, and the chunks of steps that it is
+asked to run. `DeviceNetworks` works on them.
+"""
+include "./gpu_device.elisa"
+include "./device_frames.elisa"
+
+# What a copy tells of its latest work.
+struct DeviceReport:
+    # Whether the device has failed.
+    failed: bool
+    # How long the latest chunk ran on the device, and the parts of that where they were asked for.
+    seconds: f64
+    phases: f64[3]
+    # How the backend took the latest blocks, as `BlockHost::Passes` numbers it.
+    passes: u32
+
+# The rules that the latest blocks on a copy followed, by which the device laid out what it keeps.
+enum LatestBlocks:
+    Nobody
+    Taken(network_rule: NetworkRule, rule: BlockRule)
+
+# What block learning on a copy goes on from, besides what the device keeps.
+struct DeviceLearning:
+    memory: owned region
+    # As `BlockProgress` says. The curvature is `Apart` or `Beside`.
+    progress: mutable darray[u64] @memory
+    values: mutable darray[f64] @memory
+    # The rule of the first step that a curvature divided.
+    curvature: CurvatureRule
+    latest: mutable LatestBlocks
+    # Whether the calibrated boundary has learned anything.
+    calibrated: mutable bool
+    # The values of a whole `BlockLearner` that the next blocks give to the device, or nothing. Until then the progress is that
+    # learner's too.
+    waiting: mutable darray[f64] @memory
+
+# What a network's cells have learned from, as `DenseNetworks::all_taken` answers it.
+struct SettledSteps:
+    memory: owned region
+    taken: mutable darray[u64] @memory
+
+struct DeviceNetwork:
+    # Its own number among `Handles`.
+    number: mutable u64
+    # The network's number among `NetworkHandles`.
+    network: u64
+    # What `GpuLibrary::open` answered.
+    device: uintptr
+    # The backend's trainer, or zero where it could make none.
+    trainer: mutable uintptr
+    # Whether the trainer has the kernels of blocks, which CUDA and ROCm load apart.
+    learns_blocks: mutable bool
+    # The longest step in time that the time constants are known to exceed.
+    longest: mutable f64
+    settled: mutable SettledSteps
+    learning: mutable DeviceLearning
+    report: mutable DeviceReport
+
+# How a device takes a chunk.
+enum Pace:
+    # In blocks where nothing learns and every trainer shares the kernels of blocks, and else a step at a time. Both answer alike.
+    Fastest
+    # A step at a time, with each phase of the work apart and timed.
+    Timed
+    # A step at a time, which leaves what the calibrated boundary keeps as it is.
+    Steps
+    # In blocks of up to LENGTH steps, which teach nothing. The layers do not hear from the ones above.
+    Blocks(length: usize, device: PassRule)
+
+# Where the steps of a chunk lie. The signals are what the last layer should answer where the chunk is supervised, and
+# else what drives it.
+enum ChunkFrames:
+    # In this program's memory.
+    Here(inputs: view[f32], signals: view[f32])
+    # On the copy's device, where a step is taken at a time. Whoever keeps them waits with letting go until the chunk is done.
+    There(inputs: DeviceFrames, signals: DeviceFrames)
+
+# Steps for every network, one network after another.
+struct DeviceChunk:
+    frames: ChunkFrames
+    supervised: bool
+    recording: DenseNetworks::Recording
+    pace: Pace

@@ -32,7 +32,7 @@ include "./network_settings.elisa"
 include "./pass_numbers.elisa"
 include "../blocks/block_checkpoint.elisa"
 include "../blocks/host_device.elisa"
-include "../blocks/gpu_device.elisa"
+include "../blocks/backend_device.elisa"
 include "./devices.elisa"
 
 # Which samples of a larger batch the lessons have, where several learners share one: the first of them, and that
