@@ -209,5 +209,4 @@ module DeviceReplays:
             scales: darray[f64] = try scales(replay, batches, counts[0].usize())
             raise ReplayError.Shape if losses.len != scales.count
             try in_calls(copy, rule, one_block(replay, rule.dt, blocks), replay, batches, try together(counts, replay, most), losses, message)
-            for place, scale in scales.enumerate() |losses|:
-                losses[place] <- losses[place] * scale
+            losses[:] *= scales[:]

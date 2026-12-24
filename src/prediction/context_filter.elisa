@@ -66,8 +66,7 @@ module ContextFilters:
             catalog = CorrectionLayout::catalog(correction)
             if catalog.len == 0:
                 raise ContextError.Shape if rates.len < (action.usize() + 1) * baseline.len
-                for place, rate in rates[action.usize() * baseline.len:(action.usize() + 1) * baseline.len].enumerate() |baseline|:
-                    baseline[place] <- rate
+                baseline[:] <- rates[action.usize() * baseline.len:(action.usize() + 1) * baseline.len]
             else:
                 chosen: u64[1] = [action]
                 catch SuccessorForecasts::compose(rates, catalog, baseline.len, chosen[:], baseline):
