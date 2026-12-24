@@ -62,7 +62,7 @@ module PolicyCheckpoints:
             _ =
                 bytes =
                     kept = body(learner)
-                    CheckpointFiles::sealed(magic(), learner.counts, (&kept[0]).cast[void&], kept.count)
+                    CheckpointFiles::sealed[u8](magic(), learner.counts, kept[:])
                 try CheckpointFiles::replace(bytes[:], path)
 
         # Fill a learner whose arrays have the checkpoint's sizes. A file that does not fit

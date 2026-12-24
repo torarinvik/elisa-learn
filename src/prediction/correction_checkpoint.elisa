@@ -45,7 +45,7 @@ module CorrectionCheckpoints:
         def save(correction: Correction, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try sound(correction)
             _ =
-                bytes = CheckpointFiles::sealed(magic(), correction.counts, (&correction.values[0]).cast[void&], 8 * correction.values.len)
+                bytes = CheckpointFiles::sealed[f64](magic(), correction.counts, correction.values)
                 try CheckpointFiles::replace(bytes[:], path)
 
         # Fill a correction whose arrays have the checkpoint's lengths. A file that does not fit

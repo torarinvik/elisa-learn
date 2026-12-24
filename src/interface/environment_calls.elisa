@@ -2,8 +2,8 @@
 Learners that take many turns in one call, for the module Python loads: the layers
 of their networks lie apart, and an `ElisaLearnEnvironment` comes as its address.
 """
-include "./actor_calls.elisa"
-include "./rollout_calls.elisa"
+include "../reward/actor_calls.elisa"
+include "../reward/rollout_calls.elisa"
 
 module EnvironmentCalls:
     private:

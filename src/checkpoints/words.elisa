@@ -43,7 +43,7 @@ module WordFiles:
             requires words.len > 0
             bytes =
                 count: u64[1] = [words.len.u64()]
-                CheckpointFiles::sealed(magic, count[:], (&words[0]).cast[void&], 8 * words.len)
+                CheckpointFiles::sealed[u64](magic, count[:], words)
             try CheckpointFiles::replace(bytes[:], path)
 
         def load(magic: sview, path: cstr) -> WordsLeft error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

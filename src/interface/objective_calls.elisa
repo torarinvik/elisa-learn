@@ -4,7 +4,7 @@ C interface could be called. What draws random numbers keeps its draw as two
 numbers: the seed and how many turns there have been. A call moves the draw on
 where it has used a turn.
 """
-include "../interface/objective_tables.elisa"
+include "./objective_tables.elisa"
 
 module ObjectiveCalls:
     public:

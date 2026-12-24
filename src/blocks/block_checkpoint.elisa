@@ -98,5 +98,5 @@ module BlockCheckpoints:
                         counts <- counts.push(count)
                     counts <- counts.push((try networks_of(learner)).u64())
                     words: darray[u64] = body(learner)
-                    CheckpointFiles::sealed(magic(), counts[:], (&words[0]).cast[void&], 8 * words.count)
+                    CheckpointFiles::sealed[u64](magic(), counts[:], words[:])
                 try CheckpointFiles::replace(bytes[:], path)

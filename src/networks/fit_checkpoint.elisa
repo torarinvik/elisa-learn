@@ -73,7 +73,7 @@ module FitCheckpoints:
                         numbers: darray[u64] = [f64_to_bits(value) for values in noted(record, memory, record.passes[0].usize()) for value in values]
                         known.extend(network.counts).extend(memory.best.counts).extend(numbers[:])
                     cells: darray[f32] = [cell for each in [network.cells, memory.best.cells] for cell in each]
-                    CheckpointFiles::sealed(magic(), counts[:], (&cells[0]).cast[void&], 4 * cells.count)
+                    CheckpointFiles::sealed[f32](magic(), counts[:], cells[:])
                 try CheckpointFiles::replace(bytes[:], path)
 
         # Fill the network, the record and the memory from a fit that had arrays of the same sizes, though perhaps

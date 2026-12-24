@@ -64,5 +64,5 @@ module NetworkCheckpoints:
                     raise CheckpointError.Format
             raise CheckpointError.Format if not finite(network.cells)
             _ =
-                bytes = CheckpointFiles::sealed(magic(), network.counts, (&network.cells[0]).cast[void&], 4 * network.cells.len)
+                bytes = CheckpointFiles::sealed[f32](magic(), network.counts, network.cells)
                 try CheckpointFiles::replace(bytes[:], path)
