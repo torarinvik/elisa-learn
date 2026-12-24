@@ -34,8 +34,8 @@ module HostCurvature:
             for row in 0..<width |inverse|:
                 inverse[row * (width + 1)] <- 1.0
             return false if not solve(matrix, inverse[:], width)
-            for index, value in inverse.enumerate() |matrix| -> true:
-                matrix[index] <- value
+            matrix[:] <- inverse
+            true
 
     private:
         def fits(length: usize, sizes: view[u32]) -> bool:
