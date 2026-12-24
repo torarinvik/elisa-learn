@@ -774,7 +774,7 @@ a GPU. The library then runs the loop, scores a `HeldOutScore` and writes `check
 `score` or schedule of your own, for `reduce_on_plateau` and for `verbose=True`,
 and it does so on the thread that called `fit`. What a callback raises ends the
 fit after that pass and comes out of `fit`. Python runs the loop itself for
-subclasses and layers of your own, and on a GPU when its phases are profiled.
+subclasses and layers of your own.
 The results are the same either way.
 
 A file for `resume` is written through to the disk after every pass, which takes

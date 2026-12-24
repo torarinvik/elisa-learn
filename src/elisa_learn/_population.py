@@ -141,7 +141,7 @@ class GLEPopulation(Uncopied, PopulationFitting):
         """GPU execution time for the last chunk, and the device memory the networks' buffers hold now."""
         if self._gpu is None:
             return None
-        return {"seconds": self._gpu.seconds, "allocated_bytes": self._gpu.held_bytes}
+        return self._gpu.metrics()
 
     def reset_state(self) -> None:
         """Start a new trajectory on every network, keeping the weights and biases."""
@@ -157,7 +157,7 @@ class GLEPopulation(Uncopied, PopulationFitting):
               momentum: float = 0.0, nesterov: bool = False, optimizer: Optimizer = "sgd",
               betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
               pal_rate: float = 0.0, pal_decay: float | None = None, pal_seed: SupportsIndex = 0,
-              threads: SupportsIndex | None = None) -> tuple[float, ...]:
+              threads: SupportsIndex | None = None, timed: bool = False) -> tuple[float, ...]:
         """Train every network on its own chunk and return each pre-update mean squared error.
 
         Inputs hold one sequence per network: FP32 with shape
@@ -169,13 +169,15 @@ class GLEPopulation(Uncopied, PopulationFitting):
         networks than that and a chunk that fits in half the shared cache,
         every available CPU up to 32 and one per network. eta_backward is the learning rate of the layers'
         backward weights, and weight_decay, momentum, nesterov, optimizer,
-        betas, epsilon and the pal_ settings work as MultilayerGLE.run() describes;
+        betas, epsilon, the pal_ settings and timed work as MultilayerGLE.run() describes;
         each network keeps its own moments. Inputs and targets may instead
         both be the DeviceChunks to_device() gives.
         """
         if isinstance(inputs, DeviceChunk) != isinstance(targets, DeviceChunk):
             raise TypeError("inputs and targets must both come from to_device(), or neither")
         if self._gpu is None:
+            if timed:
+                raise ValueError("timed needs networks on a GPU, whose phases it times")
             settings = (dt, tau_m, tau_r, eta, eta_backward, weight_decay, optimizer, momentum, nesterov, epsilon, pal_noise,
                         pal_rate, pal_decay, pal_seed, 0.0)
             return self._train_on_cpu(inputs, targets, betas, settings, threads)
@@ -192,7 +194,7 @@ class GLEPopulation(Uncopied, PopulationFitting):
         if steps == 0:
             raise ValueError("targets must contain at least one frame")
         losses = self._gpu.run(frames, wanted, array("f"), len(self._shape), True, integration, weight_decay, noise,
-                               (momentum, nesterov, adam))
+                               (momentum, nesterov, adam), timed=timed)
         return losses if self._count > 1 else (losses,)  # type: ignore[return-value]  # one number for a single network
 
     def _settled(self, dt: float, tau_m: float, tau_r: float, eta: float, eta_backward: float, weight_decay: float,

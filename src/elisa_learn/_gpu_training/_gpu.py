@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from array import array
 from ctypes import Structure, byref, c_double, c_float, c_size_t, c_uint, c_uint32, c_uint64
@@ -31,7 +30,7 @@ if TYPE_CHECKING:
     from .._layers import DenseGLE
     from typing_extensions import Unpack
 
-    from .._types import AlignmentRule, DescentRule, Device, Dynamics, Floats, LayerParts, Losses
+    from .._types import AlignmentRule, DescentRule, Device, DeviceMetrics, Dynamics, Floats, LayerParts, Losses
     from ..networks._block_learner import BlockPlan
 
 _INVALID, _SETTING, _NO_MEMORY = 1, 11, 52
@@ -140,8 +139,6 @@ class GPUTraining(Trainer):
     here borrows it, and the library learns of it through `_check_state` and `_failed`.
     """
 
-    seconds = 0.0
-    phase_seconds: tuple[float, ...] | None = None
     _copy_number = 0
 
     def __init__(self, device: Device, networks: Sequence[Sequence[DenseGLE]],
@@ -267,6 +264,12 @@ class GPUTraining(Trainer):
         _done(quick("device_network_report")(whole(self._copy_number), byref(report)))
         return report
 
+    def metrics(self) -> DeviceMetrics:
+        """How long the last call kept the device, each phase's time where they were timed, and the memory held there."""
+        report = self._report()
+        phases = report.forward_seconds, report.feedback_seconds, report.learning_seconds
+        return {"seconds": report.seconds, "allocated_bytes": report.bytes, "phase_seconds": phases if any(phases) else None}
+
     def refused(self, status: int) -> None:
         """Raise what a status means, in the device's words where it had any."""
         _done(status, self._message)
@@ -384,12 +387,13 @@ class GPUTraining(Trainer):
 
     def run(self, frames: Floats | DeviceFrames, signals: Floats | DeviceFrames, trajectory: array[float],
             record_layer: int, supervised: bool, parameters: Sequence[float], weight_decay: float,
-            alignment: AlignmentRule, descent: DescentRule, time_rate: float = 0.0) -> Losses | None:
+            alignment: AlignmentRule, descent: DescentRule, time_rate: float = 0.0, timed: bool = False) -> Losses | None:
         """Run one chunk per network and count its steps. Returns one loss per network, or one float for a single network.
 
         `parameters` holds dt, tau_m, tau_r, eta and eta_backward, `alignment` the Phaseless Alignment Learning settings,
         and `descent` the momentum, whether steps look ahead by Nesterov's rule, and Adam's settings. `time_rate` moves the
-        time constants of the layers that learn them. Frames and signals are both host buffers, or both `DeviceFrames`.
+        time constants of the layers that learn them, and `timed` takes each phase apart and times it. Frames and signals are
+        both host buffers, or both `DeviceFrames`.
         """
         kept = isinstance(frames, DeviceFrames)
         if kept != isinstance(signals, DeviceFrames):
@@ -398,7 +402,7 @@ class GPUTraining(Trainer):
         rule = Rule(*parameters[:4], weight_decay, momentum, adam["second_decay"], adam["epsilon"], parameters[4],
                     alignment["deviation"], alignment["rate"], alignment["decay"], time_rate, nesterov, adam["stepping"], 1,
                     alignment["seed"])
-        chunk = _Chunk(supervised, record_layer + 1 if len(trajectory) else 0, os.environ.get("ELISA_GPU_PROFILE") == "1")
+        chunk = _Chunk(supervised, record_layer + 1 if len(trajectory) else 0, timed)
         losses = array("f", bytes(4 * self._networks))
         given = ((whole(frames._number), whole(signals._number)) if kept  # type: ignore[union-attr]  # both are
                  else (*lend(as_view(frames)), *lend(as_view(signals))))  # type: ignore[arg-type]  # both are the host's
@@ -406,9 +410,6 @@ class GPUTraining(Trainer):
             _done(quick("device_network_run_kept" if kept else "device_network_run")(
                 whole(self._copy_number), byref(rule), byref(chunk), *given, *lend(losses), *lend(trajectory),
                 *lend(self._message)), self._message)
-            report = self._report()
-        self.seconds = report.seconds
-        self.phase_seconds = ((report.forward_seconds, report.feedback_seconds, report.learning_seconds) if chunk.timed else None)
         if not supervised:
             return None
         return tuple(losses) if self._networks > 1 else losses[0]

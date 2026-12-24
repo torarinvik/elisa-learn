@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 
 # The settings of `train` the library has. A fit with any other one is taken in Python.
 _SETTINGS: Final = frozenset({"weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon", "threads",
-                              "eta_backward", "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau", "vectorized"})
+                              "eta_backward", "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau", "vectorized", "timed"})
 
 
 class LibraryFit(ABC):
@@ -281,7 +281,7 @@ def settled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: C
     `owner` counts the steps behind the networks whose `layers` learn. None says that the library cannot take the fit:
     `train` says what is wrong with a setting that it refuses.
     """
-    if not epochs or not settings.keys() <= _SETTINGS:
+    if not epochs or not settings.keys() <= _SETTINGS or (settings.get("timed") and owner._gpu is None):
         return None
     if owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
         return None
@@ -337,11 +337,13 @@ def unkept(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Ca
         reason = f"{own[0]} is not the library's own"
     elif unknown:
         reason = f"it has no setting {unknown[0]} for {type(owner).__name__}"
+    elif settings.get("timed") and owner._gpu is None:
+        reason = "only a GPU's phases can be timed"
     elif owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
         reason = f"it would take more than {_ADAM_STEP_LIMIT} Adam steps"
     else:
         _ruled(owner, layers, epochs, schedule, timing, settings, 1)
-        reason = ("the networks have layers of different kinds" if owner._gpu is None else "the backend was built without passes, or its phases are profiled")
+        reason = ("the networks have layers of different kinds" if owner._gpu is None else "the backend was built without passes")
     return ValueError(f"resume needs a fit that the library takes, and it does not take this one: {reason}")
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from array import array
-import os
 import platform
 from random import Random
 from statistics import median
@@ -56,15 +55,7 @@ def measure(device: Device, batch: int, widths: tuple[int, int, int], steps: int
     tracemalloc.stop()
     print(f"  {peak / 1024:.1f} KiB peak traced Python allocations (excluding prepared model and inputs)")
     if profile and device != "cpu":
-        previous = os.environ.get("ELISA_GPU_PROFILE")
-        os.environ["ELISA_GPU_PROFILE"] = "1"
-        try:
-            trainer.train(inputs, targets, **options)
-        finally:
-            if previous is None:
-                del os.environ["ELISA_GPU_PROFILE"]
-            else:
-                os.environ["ELISA_GPU_PROFILE"] = previous
+        trainer.train(inputs, targets, timed=True, **options)
         forward, feedback, learning = trainer.device_metrics["phase_seconds"]
         print(f"  first-step GPU phase timing in µs, forward {forward * 1e6:.1f}, "
               f"feedback {feedback * 1e6:.1f}, parameter update {learning * 1e6:.1f}")

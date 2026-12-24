@@ -94,6 +94,26 @@ class DeviceFitTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.check(network, lessons, **settings)
 
+    def test_a_timed_fit_says_how_long_its_phases_took_and_ends_as_any_other(self) -> None:
+        for make, lessons in ((network, [sequence(1, WIDTHS[0]), sequence(2, WIDTHS[-1])]),
+                              (population, [[sequence(1 + 2 * place + side, WIDTHS[-side]) for place in range(2)] for side in (0, 1)])):
+            model, plain = make(), make()
+            settings: dict[str, Any] = {"epochs": 3, "eta": 0.05, "chunk_steps": 3, "shuffle": True, **TIMING}
+            with self.subTest(model=type(model).__name__):
+                timed, found = self.fitted(model, lessons, {**settings, "timed": True}, True), self.fitted(plain, lessons, settings, True)
+                if BLOCK_DEVICE == "metal" or isinstance(model, GLEPopulation):
+                    self.assertEqual(timed, found)
+                else:
+                    # Phases that are taken apart there are matrix products, which add up in another order.
+                    self.assertLess(max(abs(one - other) for one, other in zip(timed[0], found[0])), 1e-6)
+                phases = model.device_metrics["phase_seconds"]
+                if BLOCK_DEVICE == "metal" or isinstance(model, MultilayerGLE):
+                    self.assertTrue(all(seconds > 0 for seconds in phases))
+                else:
+                    self.assertIsNone(phases)
+                self.assertIsNone(plain.device_metrics["phase_seconds"])
+                self.check(make, lessons, timed=True)
+
     def test_learned_feedback_and_time_constants_train_as_chunk_by_chunk(self) -> None:
         def make() -> MultilayerGLE:
             draw, layers = random.Random(3), []

@@ -99,9 +99,13 @@ a pass in one call too
 share): it gathers the chunks in the pass's order, repeats frames, and
 counts Adam's steps, and looks between chunks for a Ctrl-C. A pass that leaves
 the weights still, and the frames that a score needs, run forward in blocks
-of steps. A model with a `train` of its own and a profiled run
-(`ELISA_GPU_PROFILE=1`) go through `train` chunk by chunk instead, to the
-same result.
+of steps. With `timed=True` the passes that learn take each phase of a step
+apart, which is slower and comes to the same up to rounding, and
+`device_metrics` has the time of each phase over the whole fit. `run` and
+`train` take `timed` too. CUDA and ROCm can do so for a single network of
+layers that take the matrix path. For any other, `phase_seconds` stays None. A
+model with a `train` of its own goes through that chunk by chunk instead, to
+the same result.
 
 The Metal host is written in Elisa
 ([`src/gpu/metal/metal.elisa`](../src/gpu/metal/metal.elisa)). It calls Metal through the
@@ -267,7 +271,7 @@ single kernel launch. Once any other network's largest forward pass reaches
 about a million multiply-accumulates, or its largest layer has 16,384
 weights whatever the batch, each phase becomes a cuBLAS or hipBLAS matrix
 multiply, whose summation order can differ from the CPU's in the last bits.
-Phase timing uses the matrix path, so it covers those networks. A layer that
+Phase timing uses the matrix path, whatever the size, so it covers a single network without those kinds of layers. A layer that
 keeps moments for momentum or Adam has its summed weight gradients written
 by one multiply, and a kernel then moves each weight through its moments.
 The matrix path keeps each step's squared errors apart and adds up the loss

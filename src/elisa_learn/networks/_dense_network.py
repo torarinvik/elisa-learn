@@ -176,13 +176,13 @@ class Companions:
 class Elsewhere:
     """The copy of a fit's networks on a GPU, by its number, or zero where the fit stays on the CPU.
 
-    Either may say more than its rule and plan have room for.
+    A copy can take the phases of its steps apart and time them. Either may say more than its rule and plan have room for.
     """
     place: FitPlace
     message: Array[c_char]
 
-    def __init__(self, copy: int = 0) -> None:
-        self.copy, self.place, self.message = copy, FitPlace(), create_string_buffer(1024)
+    def __init__(self, copy: int = 0, timed: bool = False) -> None:
+        self.copy, self.timed, self.place, self.message = copy, timed, FitPlace(), create_string_buffer(1024)
 
     def tell(self, seed: int, vectorized: bool) -> None:
         """Say how to sum, and the bits of the size of `seed` above the lowest 64."""
@@ -206,14 +206,14 @@ def _sizes() -> dict[str, Callable[..., int]]:
 
 
 @lru_cache(maxsize=1)
-def _on_a_copy() -> Callable[..., int]:
-    return _library_binding.functions("device_network_", {"fit": ON_A_COPY}, c_int32)["fit"]
+def _on_a_copy() -> dict[str, Callable[..., int]]:
+    return _library_binding.functions("device_network_", {"fit": ON_A_COPY, "fit_timed": ON_A_COPY}, c_int32)
 
 
-def _observed(copy: int, *given: object) -> int:
-    """The library's fit of the networks with the number `copy` on a GPU, or for zero of those in the arrays."""
-    if copy:
-        return _on_a_copy()(copy, *given[len(_NETWORK):])
+def _observed(elsewhere: Elsewhere, *given: object) -> int:
+    """The library's fit of the networks on their copy on a GPU, or of those in the arrays where there is none."""
+    if elsewhere.copy:
+        return _on_a_copy()["fit_timed" if elsewhere.timed else "fit"](elsewhere.copy, *given[len(_NETWORK):])
     *asked, message, room, stop = given
     return _functions()["fit_observed_on"](*asked, None, 0, message, room, stop)
 
@@ -483,7 +483,7 @@ class NetworkArrays(Generic[Loss]):
                      len(labels), answers, len(answers), *_reals(losses), *_reals(arrays.validation), *_reals(arrays.scores),
                      *record, *best_counts, *_frames(arrays.best_cells))
             status = (_functions()["fit_observed"](*asked, stop) if elsewhere is None
-                      else _observed(elsewhere.copy, *asked, *elsewhere.lent(), stop))
+                      else _observed(elsewhere, *asked, *elsewhere.lent(), stop))
         if status == _DEVICE and elsewhere is not None:
             raise RuntimeError(elsewhere.message.value.decode(errors="replace"))
         if status not in (0, _CANCELLED, _DIVERGED):

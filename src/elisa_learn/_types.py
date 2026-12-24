@@ -213,6 +213,7 @@ class PopulationStep(_Descent, total=False):
     pal_decay: float | None
     pal_seed: SupportsIndex
     threads: SupportsIndex | None
+    timed: bool
 
 
 class NetworkStep(PopulationStep, total=False):
@@ -352,13 +353,13 @@ class Checkpoint(AdamCount):
     layers: list[LayerState]
 
 
-class PopulationMetrics(TypedDict):
+class DeviceMetrics(TypedDict):
     seconds: float
     allocated_bytes: int
-
-
-class DeviceMetrics(PopulationMetrics):
     phase_seconds: tuple[float, ...] | None
+
+
+PopulationMetrics: TypeAlias = DeviceMetrics
 
 
 class ClassScore(TypedDict):

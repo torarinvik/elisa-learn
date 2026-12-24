@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from array import array
 from math import sin
-import os
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_learn import GLEPopulation, MultilayerGLE
@@ -73,16 +71,14 @@ class PopulationBlocks(unittest.TestCase):
                         self.assertAlmostEqual(one, other, places=6)
 
     def test_a_population_predicts_in_blocks_as_step_by_step(self) -> None:
-        """Predicting leaves the weights still, so Metal runs it forward in blocks; the rates match those of a run whose
-        phases are timed, which goes step by step."""
-        population = GLEPopulation(members(output_activation="softmax"), device=BLOCK_DEVICE)
-        results = []
-        for timed in (True, False):
-            with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": str(int(timed))}):
-                rates = population.predict([inputs_of(n) for n in range(NETWORKS)], from_rest=True, **INTEGRATION)
-            results.append([list(view.cast("B").cast("f")) for view in rates])
-        for one, other in zip(*results):
-            self.assertLess(max(abs(a - b) for a, b in zip(one, other)), 1e-5)
+        """Predicting leaves the weights still, so Metal runs it forward in blocks; the rates match those of each network
+        in a run whose phases are timed, which goes step by step."""
+        given = [inputs_of(n) for n in range(NETWORKS)]
+        rates = GLEPopulation(members(output_activation="softmax"), device=BLOCK_DEVICE).predict(given, from_rest=True, **INTEGRATION)
+        for view, member, frames in zip(rates, members(output_activation="softmax"), given):
+            alone = MultilayerGLE.from_state_dict(member.state_dict(), device=BLOCK_DEVICE)
+            _, stepped = alone.train(frames, targets_of(0), eta=0.0, record_layer=-1, timed=True, **INTEGRATION)
+            self.assertLess(max(abs(a - b) for a, b in zip(view.cast("B").cast("f"), stepped.cast("B").cast("f"))), 1e-5)
 
     def test_each_network_takes_gauss_newton_steps_as_it_would_alone(self) -> None:
         """Each network probes with its own noise, keeps its own curvature, and the trust region judges it alone,

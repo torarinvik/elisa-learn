@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
@@ -30,11 +29,12 @@ if TYPE_CHECKING:
 class DeviceFit(LibraryFit):
     """The fit of a network or a population on its copy on a GPU."""
 
-    def __init__(self, owner: MultilayerGLE | GLEPopulation, rates: list[float], rule: FitRule, *, population: bool) -> None:
+    def __init__(self, owner: MultilayerGLE | GLEPopulation, rates: list[float], rule: FitRule, *, population: bool,
+                 timed: bool) -> None:
         gpu = self._gpu = self._held(owner)
         native = (DensePopulation if population else DenseNetwork).lying_in(*gpu.brought_back())
         super().__init__(owner, native, rates, rule)
-        self._structure = self._described()
+        self._structure, self._timed = self._described(), timed
 
     @staticmethod
     def _held(owner: Trained) -> GPUTraining:
@@ -68,31 +68,32 @@ class DeviceFit(LibraryFit):
         gpu = self._gpu
         with gpu._lock, nullcontext() if observation is None else observation.outside(gpu._lock):
             gpu._check_state()
-            place = Elsewhere(gpu._copy_number)
+            place = Elsewhere(gpu._copy_number, self._timed)
             try:
                 return self._native.fit(**arguments, observation=observation, elsewhere=place)
             except NetworkError as error:
                 if error.status != RUNNING:
                     raise
                 raise RuntimeError(f"{place.message.value.decode()} is still running on these networks") from error
-            finally:
-                gpu.seconds, gpu.phase_seconds = gpu._report().seconds, None
 
 
 def device_fit(owner: MultilayerGLE | GLEPopulation, epochs: int, schedule: Callable[[int], float] | None, seed: int,
                steps: int, timing: Timing, settings: Mapping[str, Any], *,
                population: bool = False) -> DeviceFit | None:
     """How the library would take these passes of networks on a GPU, or None where Python has to, as `settled` says: also
-    where the backend was built without passes, and where its phases are profiled."""
+    where the backend was built without passes."""
     gpu = owner._gpu
     assert gpu is not None  # a fit asks here only for networks on a device
-    if not hasattr(gpu._library, "elisa_gpu_train_pass") or os.environ.get("ELISA_GPU_PROFILE") == "1":
+    if not hasattr(gpu._library, "elisa_gpu_train_pass"):
         return None
+    own = dict(settings)
+    timed = bool(own.pop("timed", False))
     # A device takes its products in its own way whatever these say.
-    settings = {name: value for name, value in settings.items() if name not in ("vectorized", "threads")}
-    found = settled(owner, owner._layers, epochs, schedule, seed, steps, timing, settings)
+    own.pop("vectorized", None)
+    own.pop("threads", None)
+    found = settled(owner, owner._layers, epochs, schedule, seed, steps, timing, own)
     if found is None:
         return None
     rates, rule, moments = found
     owner._start_moments(moments)
-    return DeviceFit(owner, rates, rule, population=population)
+    return DeviceFit(owner, rates, rule, population=population, timed=timed)

@@ -15,7 +15,6 @@
 3 19 src/elisa_learn/_gpu_training/_blocks.py
 4 10 src/elisa_learn/_gpu_training/_curvature.py
 3 83 src/elisa_learn/_gpu_training/_examples.py
-1 12 src/elisa_learn/_gpu_training/_fits.py
 14 43 src/elisa_learn/_gpu_training/_gpu.py
 2 11 src/elisa_learn/_gpu_training/_pause.py
 15 63 src/elisa_learn/_gpu_training/_processor.py

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from array import array
 from math import sin
-import os
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
@@ -235,11 +234,11 @@ class BlockLearning(unittest.TestCase):
         Metal runs such a chunk in blocks; the other backends take steps either way."""
         results = []
         for timed in (True, False):
-            with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": str(int(timed))}):
-                model = MultilayerGLE.from_widths(BATCH, WIDTHS, output_activation="softmax", device=BLOCK_DEVICE)
-                loss, rates = model.train(INPUTS, TARGETS, eta=0.0, record_layer=-1, **INTEGRATION)
-                hidden = model.run(INPUTS, TARGETS, eta=0.0, record_layer=0, **INTEGRATION)
-            self.assertEqual(model.device_metrics["phase_seconds"] is not None, timed)
+            model = MultilayerGLE.from_widths(BATCH, WIDTHS, output_activation="softmax", device=BLOCK_DEVICE)
+            loss, rates = model.train(INPUTS, TARGETS, eta=0.0, record_layer=-1, timed=timed, **INTEGRATION)
+            hidden = model.run(INPUTS, TARGETS, eta=0.0, record_layer=0, timed=timed, **INTEGRATION)
+            # CUDA and ROCm cannot take the phases of a softmax layer apart.
+            self.assertEqual(model.device_metrics["phase_seconds"] is not None, timed and BLOCK_DEVICE == "metal")
             state = [value for layer in model.state_dict()["layers"] for name in ("soma", "rates", "errors")
                      for value in layer[name]]
             results.append((loss, list(rates.cast("B").cast("f")), list(hidden.cast("B").cast("f")), state))

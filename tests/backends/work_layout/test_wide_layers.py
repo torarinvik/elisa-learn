@@ -13,7 +13,6 @@ import os
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest import mock
 
 from elisa_learn import DenseGLE, MultilayerGLE
 
@@ -49,8 +48,7 @@ class WideLayerTests(unittest.TestCase):
 
     def test_a_wide_layer_at_a_small_batch_takes_the_matrix_path(self) -> None:
         timed = network(DEVICE)
-        with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": "1"}):
-            timed.train(self.inputs, self.targets, **OPTIONS)
+        timed.train(self.inputs, self.targets, timed=True, **OPTIONS)
         trained = network(DEVICE)
         trained.train(self.inputs, self.targets, **OPTIONS)
         self.assertEqual(trained.device_metrics["allocated_bytes"], timed.device_metrics["allocated_bytes"])

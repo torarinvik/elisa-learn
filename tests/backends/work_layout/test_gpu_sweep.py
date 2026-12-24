@@ -6,7 +6,6 @@ import os
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest import mock
 
 from elisa_learn import DenseGLE, MultilayerGLE
 
@@ -17,8 +16,6 @@ if TYPE_CHECKING:
 
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
-# A profiled chunk times every piece of a layer's work alone, so it takes the layers in order and never sweeps.
-IN_ORDER = {"ELISA_GPU_PROFILE": "1"}
 # Every layer is small enough to sweep. The first layer feeds back on the last step only. The widest
 # layer has twelve neurons, so a threadgroup takes five samples and the batch ends in a short group.
 WIDTHS = (5, 12, 9, 4)
@@ -52,8 +49,8 @@ class SweepTests(unittest.TestCase):
         swept, ordered = make(), make()
         for _ in range(2):
             result = swept.train(inputs, targets, **options)
-            with mock.patch.dict(os.environ, IN_ORDER):
-                expected = ordered.train(inputs, targets, **options)
+            # A timed chunk times every piece of a layer's work alone, so it takes the layers in order and never sweeps.
+            expected = ordered.train(inputs, targets, timed=True, **options)
             self.assertEqual(result, expected)
         self.assertEqual(swept.state_dict(), ordered.state_dict())
 

@@ -171,12 +171,12 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
 
     @property
     def device_metrics(self) -> DeviceMetrics | None:
-        """GPU execution time and phase times for the last chunk, and the device memory the network's buffers hold
-        now, block learning's and Gauss-Newton's included."""
-        if self._gpu is None:
-            return None
-        return {"seconds": self._gpu.seconds, "allocated_bytes": self._gpu.held_bytes,
-                "phase_seconds": self._gpu.phase_seconds}
+        """GPU execution time and phase times for the last call, and the device memory the network's buffers hold
+        now, block learning's and Gauss-Newton's included. The phases of a chunk or a fit that was `timed` are the forward
+        pass, what the layers hear from above, and learning. Of a fit they are the times of all passes together, and
+        `seconds` that of the last chunk. Without `timed` they are None, and on CUDA and ROCm also for layers whose
+        phases these cannot take apart, such as softmax."""
+        return None if self._gpu is None else self._gpu.metrics()
 
     @property
     def layers(self) -> tuple[DenseGLE, ...]:
@@ -225,7 +225,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             optimizer: Optimizer = "sgd", betas: tuple[float, float] | None = None, epsilon: float | None = None,
             pal_noise: float = 0.0, pal_rate: float = 0.0, pal_decay: float | None = None, pal_seed: SupportsIndex = 0,
             eta_tau: float = 0.0, record_layer: SupportsIndex | None = None,
-            threads: SupportsIndex | None = None) -> RunResult:
+            threads: SupportsIndex | None = None, timed: bool = False) -> RunResult:
         """Train on paired sequences of batch matrices, taking one step per pair.
 
         With record_layer set, return a read-only FP32 snapshot with shape
@@ -273,11 +273,15 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         Adam moves the logarithm of each neuron's tau_m and tau_r by about
         eta_tau along an online estimate of how the loss falls, and no time
         constant falls below dt.
+
+        With timed=True, a GPU takes each phase of a step apart, which is
+        slower and comes to the same up to rounding, and `device_metrics`
+        says how long each took. The CPU refuses it.
         """
         return self._run(inputs, signals, "signals", dt, tau_m, tau_r, eta, record_layer,
                          threads=threads, eta_backward=eta_backward, weight_decay=weight_decay,
                          descent=(optimizer, momentum, nesterov, betas, epsilon),
-                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
+                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau, timed=timed)
 
     @overload
     def train(self, inputs: NetworkFrames, targets: NetworkFrames, *, record_layer: None = None,
@@ -290,7 +294,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
               optimizer: Optimizer = "sgd", betas: tuple[float, float] | None = None, epsilon: float | None = None,
               pal_noise: float = 0.0, pal_rate: float = 0.0, pal_decay: float | None = None,
               pal_seed: SupportsIndex = 0, eta_tau: float = 0.0, record_layer: SupportsIndex | None = None,
-              vectorized: bool = False, threads: SupportsIndex | None = None) -> RunResult:
+              vectorized: bool = False, threads: SupportsIndex | None = None, timed: bool = False) -> RunResult:
         """Train on targets and return pre-update mean squared error.
 
         With record_layer set, return (mean_loss, trajectory). An empty
@@ -302,13 +306,14 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         of the layers' backward weights, weight_decay shrinks the forward
         weights, momentum and nesterov carry their steps on and
         optimizer="adam" moves them by Adam as run() describes, the pal_ settings turn on
-        Phaseless Alignment Learning and eta_tau moves learned time constants as run() describes.
+        Phaseless Alignment Learning and eta_tau moves learned time constants as run() describes,
+        as it does timed=True.
         The loss is the mean squared distance between rates and targets for every activation.
         """
         return self._run(inputs, targets, "targets", dt, tau_m, tau_r, eta, record_layer,
                          vectorized=vectorized, threads=threads, eta_backward=eta_backward,
                          weight_decay=weight_decay, descent=(optimizer, momentum, nesterov, betas, epsilon),
-                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
+                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau, timed=timed)
 
     def _settled(self, dt: float, tau_m: float, tau_r: float, eta: float, eta_backward: float, weight_decay: float,
                  descent: DescentChoice, alignment: AlignmentChoice,
@@ -330,8 +335,10 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
              tau_r: float, eta: float, record_layer: SupportsIndex | None, *, vectorized: bool = False,
              threads: SupportsIndex | None = None, eta_backward: float = 0.0, weight_decay: float = 0.0,
              descent: DescentChoice = ("sgd", 0.0, False, None, None), alignment: AlignmentChoice = (0.0, 0.0, None, 0),
-             eta_tau: float = 0.0) -> RunResult:
+             eta_tau: float = 0.0, timed: bool = False) -> RunResult:
         supervised = values_name == "targets"
+        if timed and self._gpu is None:
+            raise ValueError("timed needs a network on a GPU, whose phases it times")
         rule = settled = None
         if self._gpu is None:
             optimizer, momentum, nesterov, betas, epsilon = descent
@@ -378,7 +385,7 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             integration, noise, rates, time_rate = settled
             self._start_moments(_wanted_moments(rates[0], rates[2]))
             loss = self._gpu.run(frames, incoming, trajectory, recorded_index, supervised, integration, weight_decay,  # type: ignore[assignment]  # one network has one loss
-                                 noise, rates, time_rate)
+                                 noise, rates, time_rate, timed)
         self._block_learner.continues = False
         if record_layer is None:
             return loss  # type: ignore[return-value]  # one network has one loss

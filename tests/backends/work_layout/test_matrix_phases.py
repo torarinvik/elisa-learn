@@ -12,7 +12,6 @@ import os
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest import mock
 
 from elisa_learn import DenseGLE, MultilayerGLE
 
@@ -67,8 +66,7 @@ class MatrixPhaseTests(unittest.TestCase):
 
     def test_phase_timing_covers_every_activation_but_softmax(self) -> None:
         trained = network(DEVICE)
-        with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": "1"}):
-            loss = trained.train(self.inputs, self.targets, **OPTIONS)
+        loss = trained.train(self.inputs, self.targets, timed=True, **OPTIONS)
         self.assertTrue(all(seconds > 0 for seconds in trained.device_metrics["phase_seconds"]))
         self.assert_matches_the_cpu(trained, loss)
 
@@ -80,8 +78,7 @@ class MatrixPhaseTests(unittest.TestCase):
                 options: dict[str, Any] = dict(OPTIONS, **descent)
                 self.expect(options)
                 trained = network(DEVICE)
-                with mock.patch.dict(os.environ, {"ELISA_GPU_PROFILE": "1"}):
-                    loss = trained.train(self.inputs, self.targets, **options)
+                loss = trained.train(self.inputs, self.targets, timed=True, **options)
                 self.assertTrue(all(seconds > 0 for seconds in trained.device_metrics["phase_seconds"]))
                 self.assert_matches_the_cpu(trained, loss)
                 for layer, expected in zip(trained.layers, self.expected.layers):
