@@ -409,7 +409,7 @@ static void taught(void) {
             if (round == 0) first = loss;
         }
         /* Going on from the end of a block, a network answers the next one differently, so its losses do not compare. */
-        REQUIRE((way == 3 || loss < first) && network.counts[2] == (way == 3 ? 120 : 60) * STEPS);
+        REQUIRE((way == 3 || loss < first) && network.counts[2] == 60 * STEPS);
         Network fresh = begun(ROWS, 5);
         REQUIRE(*parameter(&network, 0) != *parameter(&fresh, 0) && isfinite(*parameter(&network, 0)));
         free(fresh.cells);

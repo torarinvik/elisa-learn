@@ -256,6 +256,9 @@ two networks of yours, the second of which follows the first slowly, and 627
 doubles of random numbers. [`quantiles.elisa`](../src/interface/quantiles.elisa)
 is the contract, and
 [`quantile_consumer.c`](../tests/interface/quantile_consumer.c) a complete program.
+In Elisa, `QuantileLearners` of [`quantile_learner.elisa`](../src/reward/quantile_learner.elisa)
+makes a critic that holds both networks and the random numbers itself, and `QuantileCheckpoints`
+keeps it in one file ([`quantile_learner.elisa`](../tests/reinforcement/quantile_learner.elisa)).
 In Python it is [`QuantileCritic`](rollouts.md#know-more-than-the-average).
 
 ## Exploration from C

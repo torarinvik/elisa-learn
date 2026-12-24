@@ -1,0 +1,64 @@
+"""
+Networks and ways to follow the gradient among the words of a larger file, for models that keep
+them together with settings of their own (`checkpoints/words.elisa`).
+"""
+include "../checkpoints/words.elisa"
+include "./owned_network.elisa"
+
+module NetworkWords:
+    private:
+        # How a file names a way to follow the gradient.
+        const module DescentCode:
+            Plain: u64 = 0
+            Momentum: u64 = 1
+            Nesterov: u64 = 2
+            Adam: u64 = 3
+
+        def code_of(descent: Descent) -> u64:
+            match descent:
+                Descent.Plain: DescentCode::Plain
+                Descent.Momentum(_, nesterov): DescentCode::Nesterov if nesterov else DescentCode::Momentum
+                Descent.Adam(_, _, _): DescentCode::Adam
+
+        def numbers_of(descent: Descent) -> f64[3]:
+            match descent:
+                Descent.Plain: [0.0, 0.0, 0.0]
+                Descent.Momentum(decay, _): [decay, 0.0, 0.0]
+                Descent.Adam(first_decay, second_decay, epsilon): [first_decay, second_decay, epsilon]
+
+        def single(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                networks: networks == 1
+                error _: false
+
+    public:
+        def finite(cells: view[f32]) -> bool:
+            all cell in cells where cell - cell == 0.0
+
+        def with_descent(words: mutable darray[u64], descent: Descent) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            words <- words.push(code_of(descent))
+            numbers = numbers_of(descent)
+            WordFiles::with_numbers(words, numbers[:])
+
+        def descent_taken(left: mutable WordsLeft&) -> Descent error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            code = try WordFiles::one(left)
+            numbers = try WordFiles::numbers(left, 3)
+            match code:
+                DescentCode::Plain: Descent.Plain
+                DescentCode::Momentum: Descent.Momentum(numbers[0], false)
+                DescentCode::Nesterov: Descent.Momentum(numbers[0], true)
+                DescentCode::Adam: Descent.Adam(numbers[0], numbers[1], numbers[2])
+                _: raise CheckpointError.Format
+
+        def with_network(words: mutable darray[u64], network: OwnedNetwork&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            WordFiles::with_singles(WordFiles::with_words(words, network.counts[:]), network.cells[:])
+
+        # Memory of its own for the one whole network that comes next.
+        def network_taken(left: mutable WordsLeft&) -> OwnedNetwork error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            counts = try WordFiles::take(left, try WordFiles::one(left))
+            cells = try WordFiles::singles(left)
+            raise CheckpointError.Format if counts.len < NetworkLayout::count(1) or not finite(cells[:])
+            network: mutable OwnedNetwork = DenseNetworks::holding(counts, cells.count)
+            network.cells[:] <- cells[:]
+            raise CheckpointError.Format if not single(DenseNetworks::views(&network))
+            move network

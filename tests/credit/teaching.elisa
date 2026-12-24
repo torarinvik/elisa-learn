@@ -1,0 +1,95 @@
+"""
+A network taught block by block by a judge of the program's own, in every way that finds each
+weight's share. A judge that gives a block up leaves the network as it was.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/credit/teaching.elisa"
+
+# Judges by half the squared distance from TARGETS, or gives every block up.
+handler static Aiming(targets: view[f32], patient: bool) for BlockJudge:
+    def judged(rates: view[f32], signals: mutable view[f32]) -> f64:
+        signals[:] <- [target - rates[place] for place, target in targets.enumerate()]
+        return 0.0 / 0.0 if not patient
+        (sum + 0.5 * signal.f64() * signal.f64() for signal in signals with sum: f64 = 0.0)
+
+module TeachingTests:
+    private:
+        const Rows: usize = 4
+        const Steps: usize = 5
+        const Hidden: usize = 8
+        # What traces keep from step to step.
+        const Decays: f32[1] = [0.5]
+
+        def made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+            try DenseNetworks::made(Rows.u64(), 1, layers[:], Descent.Plain, 7)
+
+        # Carrying effects forward needs a last layer that remembers nothing.
+        def rule(eta: f64, way: Teaching::Way) -> NetworkRule:
+            plain = DenseNetworks::rule_for_rows(eta, Descent.Plain)
+            plain if way == Teaching::Way.Forward else NetworkRule{..plain, dt: 0.5, tau_m: 1.0, tau_r: 1.0}
+
+        # A number for each row that lasts for the whole block.
+        def shown() -> darray[f32] can[Memory.Allocate]:
+            [(place % Rows).f32() / 2.0 - 0.75 for place in 0..<Rows * Steps]
+
+        def lesson(network: DenseNetwork, way: Teaching::Way, eta: f64, patient: bool) -> f64 error[TeachingError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            inputs = shown()
+            targets: darray[f32] = [0.5 - 0.5 * value for value in inputs]
+            rates: mutable darray[f32] = [0.0 for _ in 0..<Rows * Steps * (Hidden + 1)]
+            can BlockJudge with Aiming(targets[:], patient):
+                try Teaching::teach(network, rule(eta, way), way, Decays[:], inputs[:], rates[:])
+
+        # Many blocks bring the loss to a small part of what it was.
+        def learns(way: Teaching::Way, eta: f64) -> bool error[NetworkError, TeachingError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&owned)
+            first = try lesson(network, way, eta, true)
+            last = for _ in 0..<400 |loss: f64 = first| -> loss:
+                loss <- try lesson(network, way, eta, true)
+            last < 0.1 * first and network.counts[2] == 401 * Steps.u64()
+
+        def gives_up(way: Teaching::Way) -> bool error[NetworkError, TeachingError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            _ = |owned|
+                _ = try lesson(DenseNetworks::views(&owned), way, 0.05, true)
+            before = owned.cells.clone()
+            unjudged = |owned|
+                catch lesson(DenseNetworks::views(&owned), way, 0.05, false):
+                    _: false
+                    error reason: reason == TeachingError.Unjudged
+            unjudged and owned.counts[2] == Steps.u64() and all place, cell in before.enumerate() where cell == owned.cells[place]
+
+        def refuses() -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&owned)
+            rates: mutable f32[1] = []
+            can BlockJudge with Aiming(Decays[:], true):
+                untraced =
+                    catch Teaching::teach(network, rule(0.05, Teaching::Way.Traces), Teaching::Way.Traces, Decays[0:0], shown()[:], rates[:]):
+                        _: false
+                        error reason: reason == TeachingError.Setting
+                cramped =
+                    catch Teaching::teach(network, rule(0.05, Teaching::Way.Reverse), Teaching::Way.Reverse, Decays[:], shown()[:], rates[:]):
+                        _: false
+                        error reason: reason == TeachingError.Shape
+                return untraced and cramped
+
+        def every() -> i32 error[NetworkError, TeachingError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return 1 if not (try learns(Teaching::Way.Reverse, 0.05))
+            return 2 if not (try learns(Teaching::Way.Traces, 0.05))
+            return 3 if not (try learns(Teaching::Way.Forward, 0.05))
+            return 4 if not (try learns(Teaching::Way.Dynamics, 0.05))
+            return 5 if not (try gives_up(Teaching::Way.Reverse)) or not (try gives_up(Teaching::Way.Dynamics))
+            0 if (try refuses()) else 6
+
+    public:
+        # The number of the first check that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    TeachingTests::run()

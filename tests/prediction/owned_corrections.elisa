@@ -50,7 +50,18 @@ module OwnedCorrectionTests:
             means: mutable f64[Actions * Features] = []
             variances: mutable f64[Actions] = []
             try Corrections::predict(OwnedValues::lent[Correction](correction), activity.hidden, activity.rates, Every[:], means[:], variances[:])
+            return false if not (try alike_in_doubles(OwnedValues::lent[Correction](correction), activity, means[:]))
             all place, mean in means[:].enumerate() where close(mean, followed(step, place / Features)[place % Features])
+
+        # A program that has the predictor's rates in double precision gets the same.
+        def alike_in_doubles(correction: Correction, activity: SuccessorActivity, expected: view[f64]) -> bool error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            means: mutable f64[Actions * Features] = []
+            _ = |means|
+                unasked: mutable f64[1] = []
+                hidden: darray[f64] = [rate.f64() for rate in activity.hidden]
+                rates: darray[f64] = [rate.f64() for rate in activity.rates]
+                try Corrections::predict_wide(correction, hidden[:], rates[:], Every[:], means[:], unasked[0:0])
+            all place, mean in means[:].enumerate() where mean == expected[place]
 
         def close(one: f64, other: f64) -> bool:
             one - other < 0.1 and other - one < 0.1

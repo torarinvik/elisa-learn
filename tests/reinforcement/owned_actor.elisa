@@ -127,11 +127,45 @@ def refuses_files(networks: DenseNetwork) -> void error[Failure, CheckpointError
         _: raise Failure.Case(14)
         error reason: try require(reason == CheckpointError.Format, 15)
 
+def changed(actor: Actor, part: usize, before: view[f64]) -> bool can[Abort.Panic]:
+    any place, value in before.enumerate() where value != Actors::part(actor, part)[place]
+
+# Errors that another learner found teach the choices made before the one that waits, until the episode ends and they are
+# forgotten. A critic that did not err learns nothing. Then time passes unseen, and half of the network's activity is left.
+def told_errors() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try networks_made()
+    made: mutable OwnedActor = try actor_made(DenseNetworks::views(&owned))
+    actor = OwnedActors::lent(&made)
+    network = try ActorNetworks::nth(DenseNetworks::views(&owned), actor, 0, 1)
+    _ =
+        _ =
+            seen = shining(1)
+            _ = try chosen(actor, network, 0, seen[:], LIGHTS)
+        try paid(actor, network, 0, 0.0, ActorEnding.Open)
+    _ =
+        before = Actors::part(actor, ActorPart::Actor).clone()
+        watching = Actors::part(actor, ActorPart::Critic).clone()
+        try Actors::learn_from(actor, network, 0, [0.5, 0.0][:], 1.0, true)
+        half = watching.count / 2
+        now = Actors::part(actor, ActorPart::Critic)
+        try require(changed(actor, ActorPart::Actor, before[:]) and (any place in 0..<half where now[place] != watching[place]) and all place in half..<watching.count where now[place] == watching[place], 16)
+    _ =
+        before = Actors::part(actor, ActorPart::Actor).clone()
+        try Actors::learn_from(actor, network, 0, [0.5, 0.0][:], 1.0, true)
+        try require(not changed(actor, ActorPart::Actor, before[:]), 17)
+    _ =
+        seen = shining(2)
+        _ = try chosen(actor, network, 0, seen[:], LIGHTS)
+    before = network.layers[0].soma.clone()
+    try Actors::keep_activity(actor, network, 0, 0.5)
+    try require((any value in before where value != 0.0) and all place, value in before.enumerate() where network.layers[0].soma[place] == 0.5 * value, 18)
+
 def run() -> void error[Failure, NetworkError, PolicyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     owned: mutable OwnedNetwork = try networks_made()
     networks = DenseNetworks::views(&owned)
     try refuses_plans(networks)
     try refuses_files(networks)
+    try told_errors()
     made: mutable OwnedActor = try actor_made(networks)
     actor = OwnedActors::lent(&made)
     # The watching critic's traces last longer than the policy's from step to step, but its discount shortens them.
@@ -144,4 +178,7 @@ def run() -> void error[Failure, NetworkError, PolicyError, CheckpointError] can
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch run():
         _: 0
-        error _: 1
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 99
