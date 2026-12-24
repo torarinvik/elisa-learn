@@ -3,7 +3,8 @@
 `build` compiles a library that has every function of the headers under its own name, reads the calling thread's
 clock around the real one, and answers what `_cpu_budget.Budget` asks for. `timed` lets the package call it.
 
-What a function that Python handed over does inside such a call counts as Elisa's time. Controls take calls without one.
+What a function that Python handed over does inside such a call counts as Elisa's time, unless it calls the library again:
+then only those calls count, and the outer one's own work with them counts as time outside.
 """
 
 from __future__ import annotations
@@ -33,13 +34,13 @@ _FUNCTION: Final = re.compile(r"^(\w[\w ]*?[ *]+)elisa_learn_(\w+)\((.*)\);$", r
 def wrapper(answer: str, name: str, parameters: str) -> str:
     """C code for one function that times the real one of its name."""
     given = ", ".join(re.findall(r"(\w+)(?:,|$)", "" if parameters == "void" else parameters))
-    real, ends = f"real_{name}", f"elapsed += thread_ns() - start; ++calls; ++calls_{name}; last_entry = \"{name}\";"
+    real, ends = f"real_{name}", f"if (elapsed == before) elapsed += thread_ns() - start; ++calls; ++calls_{name}; last_entry = \"{name}\";"
     call = f"real({given}); {ends}" if answer.strip() == "void" else f"{answer}found = real({given}); {ends} return found;"
     return (f"static _Atomic uint64_t calls_{name};\nuint64_t learn_calls_{name}(void) {{ return calls_{name}; }}\n"
             f"{answer}elisa_learn_{name}({parameters}) {{\n"
             f"    static __typeof__(elisa_learn_{name}) *{real};\n"
             f"    if (!{real}) {real} = (__typeof__({real}))found_in_library(\"elisa_learn_{name}\");\n"
-            f"    uint64_t start = thread_ns();\n    {call.replace('real(', real + '(', 1)}\n}}\n")
+            f"    uint64_t before = elapsed, start = thread_ns();\n    {call.replace('real(', real + '(', 1)}\n}}\n")
 
 
 def source(headers: Sequence[Path], library: Path) -> str:

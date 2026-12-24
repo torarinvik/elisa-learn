@@ -20,10 +20,11 @@ class LibraryClocks(unittest.TestCase):
     def test_a_wrapper_hands_every_argument_on_and_reads_the_clock_around_the_call_alone(self) -> None:
         code = _library_budget.wrapper("int32_t ", "step", "const double *arg0, size_t arg0_len, ElisaLearnRule *arg1")
         self.assertIn("int32_t elisa_learn_step(const double *arg0, size_t arg0_len, ElisaLearnRule *arg1) {", code)
-        around = "uint64_t start = thread_ns();\n    int32_t found = real_step(arg0, arg0_len, arg1); elapsed += thread_ns() - start;"
+        around = ("uint64_t before = elapsed, start = thread_ns();\n    int32_t found = real_step(arg0, arg0_len, arg1); "
+                  "if (elapsed == before) elapsed += thread_ns() - start;")
         self.assertIn(around, code)
         nothing = _library_budget.wrapper("void ", "stop", "void")
-        self.assertIn("real_stop(); elapsed", nothing)
+        self.assertIn("real_stop(); if (elapsed == before) elapsed", nothing)
         self.assertNotIn("return found", nothing)
 
     @unittest.skipUnless(which("cc") and list(_library_budget.HEADERS.glob("elisa_learn*.h")),

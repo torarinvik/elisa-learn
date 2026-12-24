@@ -9,18 +9,20 @@ from typing import TYPE_CHECKING, Any, Literal, SupportsIndex, Union, overload
 from weakref import ref
 
 from ._callers import Uncopied
-from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
-                         _thread_count, _weight_keep)
+from ._arguments import (_ZERO, _alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32,
+                         _step_parameters, _thread_count, _weight_keep)
 from ._descent import (_check_moments, _descent, _restore_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
-from ._owned import ADAM_STEPS, STEPS, OwnedNetwork
+from ._network_rule import network_rule
+from ._owned import ADAM_STEPS, MOMENTS, STEPS, OwnedNetwork, at_home
 from ._layers import (DenseGLE, _STATE_FIELDS, _cpu_backend, _host_parts, _latest_change,
                       _layer_checkpoint, _model_options, _record, _sequence_buffer, _templates)
 from ._workflow import NetworkWorkflow
 
 if TYPE_CHECKING:
+    from .networks._dense_network import Rule
     from collections.abc import Callable, Iterable
     from weakref import ReferenceType
 
@@ -370,8 +372,13 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
              descent: DescentChoice = ("sgd", 0.0, False, None, None), alignment: AlignmentChoice = (0.0, 0.0, None, 0),
              eta_tau: float = 0.0) -> RunResult:
         supervised = values_name == "targets"
-        integration, noise, (momentum, nesterov, adam), eta_tau = self._settled(
-            dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment, eta_tau)
+        rule = settled = None
+        if self._gpu is None and not self._lives_elsewhere():
+            optimizer, momentum, nesterov, betas, epsilon = descent
+            rule = network_rule(betas, dt, tau_m, tau_r, eta, eta_backward, weight_decay, optimizer, momentum, nesterov, epsilon,
+                                *alignment, eta_tau, _thread_count(threads))
+        else:
+            settled = self._settled(dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment, eta_tau)
         layer_count = len(self._layers)
         recorded_index = layer_count
         if record_layer is not None:
@@ -399,43 +406,77 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
 
         recorded_width = 0 if record_layer is None else self._layers[recorded_index].outputs
         stride = batch * recorded_width
-        trajectory = array("f", [0]) * (steps * stride)
+        trajectory = _ZERO * (steps * stride)
         # Empty chunks and rejected sequence shapes must leave moments untouched.
-        moments = _wanted_moments(momentum, adam)
-        if self._gpu is not None:
-            self._start_moments(moments)
-            loss = self._gpu.run(frames, incoming, trajectory, recorded_index, supervised, integration, weight_decay,
-                                 noise, (momentum, nesterov, adam), eta_tau)
+        loss: float | None
+        if settled is None:
+            assert rule is not None  # one of the two is there
+            # The network is looked at after the inputs, whose iteration can edit layer buffers.
+            loss = self._run_at_home(rule, frames, incoming, supervised, 0 if record_layer is None else recorded_index + 1,
+                                     trajectory, vectorized)
+        elif self._gpu is None:
+            loss = self._run_where_it_lies(frames, incoming, trajectory, recorded_index, supervised, batch, steps, settled,
+                                           vectorized, _thread_count(threads))
         else:
-            _cpu = _cpu_backend()
-            workers = _thread_count(threads)
-            # Binding follows input iteration, which can edit layer buffers.
-            # Learned time rates belong to a call, never to the shared binding.
-            records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)
-            if moments:
-                # A call that is refused leaves the network without them.
-                self._start_moments(moments)
-                records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau))
-            if eta_tau or models is None:
-                models = self._models(integration[0], eta_tau)
-            arguments = (records, models, frames, incoming, trajectory, recorded_index,
-                         batch, steps, *integration, momentum, nesterov, adam, noise)
-            if supervised:
-                loss = _cpu.train_sequence(*arguments, vectorized, workers)
-                valid = loss != -1.0
-            else:
-                loss = None
-                valid = _cpu.advance_sequence(*arguments, workers)
-            if not valid:
-                raise ValueError("state and sequence buffers must match layer dimensions")
-            self._steps += steps
-            self._adam_steps += steps if adam["stepping"] else 0
+            integration, noise, rates, time_rate = settled
+            self._start_moments(_wanted_moments(rates[0], rates[2]))
+            loss = self._gpu.run(frames, incoming, trajectory, recorded_index, supervised, integration, weight_decay,  # type: ignore[assignment]  # one network has one loss
+                                 noise, rates, time_rate)
         self._block_learner.continues = False
         if record_layer is None:
             return loss  # type: ignore[return-value]  # one network has one loss
         captured = memoryview(trajectory).toreadonly().cast("B").cast(
             "f", (steps, batch, recorded_width))
         return (loss, captured) if supervised else captured  # type: ignore[return-value]  # one network has one loss
+
+    def _run_at_home(self, rule: Rule, frames: Floats, heard: Floats, supervised: bool, recorded: int, rates: array[float],
+                     vectorized: bool) -> float | None:
+        """Take a chunk of steps in the library's own memory of the network, which counts them."""
+        owned = at_home(self)
+        moments = 2 if rule.adam else 1 if rule.momentum else 0
+        if owned.counts[MOMENTS] < moments:
+            # A call that is refused leaves the network without them.
+            self._cpu_bindings(rule.dt, recheck=True)
+            owned.remember(moments)
+        taken, loss = owned.run(rule, frames, heard, supervised, recorded, rates, vectorized)
+        if not taken:
+            # Say what is wrong with a layer, where it is one of the usual things.
+            self._bound = None
+            self._cpu_bindings(rule.dt, recheck=True)
+            raise ValueError("every layer needs finite tau_m and tau_r of at least dt, and a finite eta_scale and plasticity "
+                             "that are not negative")
+        return loss if supervised else None
+
+    def _lives_elsewhere(self) -> bool:
+        """Whether the layers lie in the memory of a mixture, or of another network that is made of the same ones."""
+        return self._adam_clock is not None or self._layers[0]._home_network() not in (None, self)
+
+    def _run_where_it_lies(self, frames: Floats, heard: Floats, trajectory: array[float], recorded: int, supervised: bool,
+                           batch: int, steps: int, settled: tuple[Integration, AlignmentRule, DescentRule, float],
+                           vectorized: bool, workers: int) -> float | None:
+        """Take a chunk of steps in another owner's memory, which views that a program has go on following."""
+        integration, noise, descent, eta_tau = settled
+        moments = _wanted_moments(descent[0], descent[2])
+        # Learned time rates belong to a call, never to the shared binding.
+        records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)
+        if moments:
+            # A call that is refused leaves the network without them.
+            self._start_moments(moments)
+            records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau))
+        if eta_tau or models is None:
+            models = self._models(integration[0], eta_tau)
+        arguments = (records, models, frames, heard, trajectory, recorded, batch, steps, *integration, *descent, noise)
+        loss: float | None = None
+        if supervised:
+            loss = _cpu_backend().train_sequence(*arguments, vectorized, workers)
+            valid = loss != -1.0
+        else:
+            valid = _cpu_backend().advance_sequence(*arguments, workers)
+        if not valid:
+            raise ValueError("state and sequence buffers must match layer dimensions")
+        self._steps += steps
+        self._adam_steps += steps if descent[2]["stepping"] else 0
+        return loss
 
     def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401 - what the attribute takes
         if name == "_layers" and getattr(self, "_expert_binding_watchers", None) is not None:

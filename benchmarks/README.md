@@ -74,19 +74,19 @@ each call.
 
 Run `python3 -m benchmarks.multilayer --native-clocks` with the same build
 requirements. Each configuration measures three consecutive calls on one
-network, including the first binding. Both SGD and Adam run with and without
+network, after a first one that hands it to the library. They need `make library`
+and use one CPU thread. Both SGD and Adam run with and without
 a recorded trajectory. The check compares every result and the final
-checkpoint with the installed CPU extension. Unpacked controls include
+checkpoint with a network that runs without clocks. Unpacked controls include
 conversion of individual frames. The packed control starts with immutable
 FP32 inputs.
 
 Two additional controls time five consecutive calls to `fit` on packed
-sequences. Each call trains for two epochs on one CPU thread. A native call seeds
-and generates the permutation. A second call applies the same order and
-repetition to both input and target frames directly into the training
-chunk. The third trains the sequence. The benchmark checks two calls to each
-entry per fit, the losses and the final checkpoint.
-The first call includes initial binding and has a separate allocation control.
+sequences. Each call trains for two epochs on one CPU thread. One call of the library
+takes the whole fit, puts the frames in order and repeats them, and asks Python to train
+on each epoch, which is another call. The benchmark checks these calls,
+the losses and the final checkpoint. Only the training counts as time inside Elisa.
+The first call includes handing the network over and has a separate allocation control.
 
 Two host gathering controls start each sample with kept FP32 examples and
 32 different packed index schedules. They include allocation of the first

@@ -65,6 +65,12 @@ class Rule(Structure):
                 *((name, c_uint32) for name in ("nesterov", "adam", "threads", "noise_seed"))]
 
 
+class Chunk(Structure):
+    """`ElisaLearnNetworkChunk`."""
+
+    _fields_ = [(name, c_uint32) for name in ("supervised", "recorded", "vectorized")]
+
+
 class Plan(Structure):
     """`ElisaLearnFitPlan`."""
 

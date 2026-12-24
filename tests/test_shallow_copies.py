@@ -15,6 +15,7 @@ from elisa_learn import (GLEPopulation, LoopTrainer, MultilayerGLE, PolicyTraine
 from elisa_learn.estimation import CategoricalFilter, KalmanFilter, MixtureEstimator, ParticleFilter
 from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 from elisa_learn.hierarchy import PredictiveHierarchy
+from elisa_learn.models import WorldModel
 from elisa_learn.networks import DenseNetwork, RolloutLearner
 from elisa_learn.plasticity import Controls
 
@@ -177,6 +178,31 @@ class ShallowCopies(unittest.TestCase):
         again.learn(0.5)
         self.assertNotEqual(list(again.network._cells), list(cells))
         self.assertEqual((list(learner.network._cells), learner.steps), (list(cells), steps))
+
+    def test_a_copy_that_loads_a_state_leaves_the_original_alone(self) -> None:
+        """These two may be copied: a copy is the same learner until it loads a state of its own."""
+        adapter = SuccessorAdapter(SuccessorPredictor(1, 2, (4,), 2, 1, **TIMING))
+        unlearned = adapter.state_dict()
+        adapter.update(adapter.capture(), 1, [1.0])
+        learned = repr(adapter.state_dict())
+        other = copy(adapter)
+        self.assertEqual(repr(other.state_dict()), learned)
+        other.load_state_dict(unlearned)
+        other.update(other.capture(), 0, [5.0])
+        self.assertEqual(repr(adapter.state_dict()), learned)
+        self.assertNotEqual(repr(other.state_dict()), learned)
+
+    def test_a_world_model_and_its_copy_are_one_learner(self) -> None:
+        """They share everything that learns, so either goes on where the other stopped, as one model would."""
+        seen, actions = [0.1 * step for step in range(5)], [step % 2 for step in range(4)]
+        one, first = (WorldModel(1, actions=2, state=2, hidden=(4,), batch=1, seed=3) for _ in range(2))
+        for model in (first, copy(first), first):
+            for learner in (one, model):
+                learner.learn(seen, actions, eta=0.1)
+                learner.predict(1)
+                learner.correct([0.5])
+            self.assertEqual((weights(first.network), first.belief()), (weights(one.network), one.belief()))
+            self.assertEqual(first.network.state_dict()["adam_steps"], one.network.state_dict()["adam_steps"])
 
     def test_deep_copies_leave_a_hierarchy_and_a_layer_alone(self) -> None:
         hierarchy = PredictiveHierarchy([2, 1])

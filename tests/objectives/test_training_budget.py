@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from typing import TYPE_CHECKING, Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from benchmarks import _library_budget
 from benchmarks._cpu_budget import Budget
+from elisa_learn._owned import OwnedNetwork
 
 from .test_cpu_budget import clocks
 
@@ -45,49 +47,41 @@ class SequenceBudget(unittest.TestCase):
         with clocks([0, 10000, 10000, 20000]), self.assertRaisesRegex(RuntimeError, "expected crossings"):
             budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=schedule)
 
-    def test_epoch_gate_rejects_wrong_loss_and_restores_backend(self) -> None:
-        from benchmarks.multilayer import _FIT_ENTRIES, measure_fit
-        from elisa_learn import _cpu
+    def test_epoch_gate_rejects_wrong_loss(self) -> None:
+        from benchmarks.multilayer import measure_fit
 
         def check(label: str, entry: str, run: Callable[..., Any], repeats: int, *,
-                  expected_calls: dict[str, int]) -> None:
-            self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, dict.fromkeys(_FIT_ENTRIES, 2)))
-            for _ in range(repeats):
-                run()
+                  expected_calls: dict[str, int], own_thread: bool) -> None:
+            self.assertEqual((entry, repeats, expected_calls, own_thread),
+                             ("learner_fit", 5, {"learner_fit": 1, "networks_run": 2}, True))
+            self.with_wrong_losses(run, repeats)
 
-        installed = {name: getattr(_cpu, name) for name in _FIT_ENTRIES}
-        extension = Mock(**installed)
+        with patch.object(_library_budget, "timed", return_value=nullcontext()), \
+                self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
+            measure_fit(2, (2, 3, 1), 8, Mock(check=check), Mock())
 
-        def wrong(*arguments: Any, **options: Any) -> float:
-            return installed["train_sequence"](*arguments, **options) + 1.0
-
-        extension.train_sequence = wrong
-        with self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
-            measure_fit(2, (2, 3, 1), 8, Mock(check=check), extension)
-        for name, implementation in installed.items():
-            self.assertIs(getattr(_cpu, name), implementation)
-
-    def test_sequence_gate_detects_wrong_loss_and_restores_installed_backend(self) -> None:
+    def test_sequence_gate_detects_wrong_loss(self) -> None:
         from benchmarks.multilayer import measure
-        from elisa_learn import _cpu
 
         def check(label: str, entry: str, run: Callable[..., Any], repeats: int) -> None:
-            self.assertEqual(entry, "train_sequence")
-            self.assertEqual(repeats, 3)
+            self.assertEqual((entry, repeats), ("networks_run", 3))
+            self.with_wrong_losses(run, repeats)
+
+        with patch.object(_library_budget, "timed", return_value=nullcontext()), redirect_stdout(StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
+            measure(2, (2, 3, 1), steps=4, supervised=True, budget=Mock(check=check), clocks=Mock())
+
+    def with_wrong_losses(self, run: Callable[[], object], repeats: int) -> None:
+        """Run it while every chunk of a network answers with another loss than it had."""
+        installed = OwnedNetwork.run
+
+        def wrong(*arguments: Any) -> tuple[bool, float]:
+            taken, loss = installed(*arguments)
+            return taken, loss + 1.0
+
+        with patch.object(OwnedNetwork, "run", wrong):
             for _ in range(repeats):
                 run()
-
-        installed = _cpu.train_sequence
-        extension = Mock()
-
-        def wrong(*args: Any) -> float:
-            return installed(*args) + 1.0
-
-        extension.train_sequence.side_effect = wrong
-        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
-            measure(2, (2, 3, 1), steps=4, supervised=True, budget=Mock(check=check), extension=extension)
-        self.assertEqual(extension.train_sequence.call_count, 3)
-        self.assertIs(_cpu.train_sequence, installed)
 
     def test_replay_gate_rejects_corrupt_snapshot_even_with_correct_scales(self) -> None:
         from benchmarks.multilayer import measure_replay

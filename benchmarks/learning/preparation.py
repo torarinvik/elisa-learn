@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING
 import tracemalloc
 from unittest.mock import patch
 
+from benchmarks import _library_budget
 from elisa_learn import MultilayerGLE
 
 if TYPE_CHECKING:
+    from ctypes import CDLL
     from types import ModuleType
 
     from elisa_learn import FitHistory
@@ -20,17 +22,12 @@ if TYPE_CHECKING:
     from .._cpu_budget import Budget
 
 
-_FIT_ENTRIES = ("train_sequence",)
-
-
 class _FittedInPython(MultilayerGLE):
     """A network that `fit` asks to train on every pass, as it does with every subclass."""
 
 
-def measure_fit(batch: int, widths: tuple[int, int, int], steps: int, budget: Budget, extension: ModuleType) -> None:
+def measure_fit(batch: int, widths: tuple[int, int, int], steps: int, budget: Budget, clocks: CDLL) -> None:
     """Include preparation of both sides of every shuffled, repeated epoch, which counts as time outside the training."""
-    from elisa_learn import _cpu
-
     random = Random(177)
 
     def frames(width: int) -> memoryview[float]:
@@ -43,17 +40,21 @@ def measure_fit(batch: int, widths: tuple[int, int, int], steps: int, budget: Bu
         return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
                          epochs=2, shuffle=True, hold=2, seed=177, repeat=3)
 
-    reference, measured, traced = (_FittedInPython.from_widths(batch, widths, seed=177) for _ in range(3))
+    def network() -> _FittedInPython:
+        return _FittedInPython.from_widths(batch, widths, seed=177)
+
+    reference, traced = network(), network()
     expected, results, durations = [], [], []
     for _ in range(5):
         start = perf_counter_ns()
         expected.append(run(reference))
         durations.append(perf_counter_ns() - start)
     label = f"shuffled fit {batch=} {widths=} {steps=}"
-    with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in _FIT_ENTRIES}):
+    with _library_budget.timed(clocks):
+        measured = network()
         # Each epoch trains once, on frames that were put in order and repeated for it.
-        budget.check(label, "train_sequence", lambda: results.append(run(measured)), len(expected),
-                     expected_calls=dict.fromkeys(_FIT_ENTRIES, 2))
+        budget.check(label, "learner_fit", lambda: results.append(run(measured)), len(expected),
+                     expected_calls={"learner_fit": 1, "networks_run": 2}, own_thread=True)
     if results != expected or measured.state_dict() != reference.state_dict():
         raise RuntimeError(f"instrumentation changed {label} losses or network state")
     tracemalloc.start()

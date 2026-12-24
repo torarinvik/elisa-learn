@@ -18,11 +18,14 @@ import tracemalloc
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
-from benchmarks.learning.preparation import _EXAMPLE_ENTRIES, _FIT_ENTRIES, measure_examples, measure_fit
+from benchmarks import _library_budget
+from benchmarks.learning.preparation import _EXAMPLE_ENTRIES, measure_examples, measure_fit
 from elisa_learn import DenseGLE, MultilayerGLE
+from elisa_learn._owned import OwnedNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from ctypes import CDLL
     from types import ModuleType
 
     from benchmarks._cpu_budget import Budget
@@ -88,8 +91,8 @@ def _sequence_label(method: str, optimizer: str, record: int | None, batch: int,
 
 def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, supervised: bool = False,
             vectorized: bool = False, packed: bool = False, budget: Budget | None = None,
-            extension: ModuleType | None = None) -> None:
-    """Train or run one network."""
+            clocks: CDLL | None = None) -> None:
+    """Train or run one network, whose times are printed or, with a budget, told apart by the library's clocks."""
     random = Random(177)
     weights = [[random.uniform(-.05, .05) for _ in range(inputs * outputs)]
                for inputs, outputs in zip(widths, widths[1:])]
@@ -112,7 +115,6 @@ def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, super
 
     dynamics = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4)
     method = "train" if supervised else "run"
-    native_method = "train_sequence" if supervised else "advance_sequence"
     options = dict(dynamics, vectorized=vectorized) if supervised else dynamics
 
     def run(model: MultilayerGLE, record: int | None = None) -> float | memoryview[float] | None:
@@ -121,25 +123,24 @@ def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, super
     print(f"{batch=} {widths=} {steps=} eta=0.0001 seed=177 "
           f"{supervised=} {vectorized=} {packed=}")
     if budget is not None:
-        from elisa_learn import _cpu
-
+        assert clocks is not None  # a budget reads them
+        # The clocks are read around a call, whose other threads they do not see.
+        options["threads"] = 1
         for optimizer in ("sgd", "adam"):
             options["optimizer"] = optimizer
             for record in (None, -1):
-                reference, measured = network(), network()
-                expected, durations = [], []
+                # The first chunk hands a network to the library and makes room for its moments.
+                reference = network()
+                expected, durations = [run(reference, record)], []
                 for _ in range(3):
                     start = perf_counter_ns()
                     expected.append(run(reference, record))
                     durations.append(perf_counter_ns() - start)
-                results = []
-
-                def sample() -> None:
-                    results.append(run(measured, record))
-
                 label = _sequence_label(method, optimizer, record, batch, widths, steps, packed, vectorized)
-                with patch.object(_cpu, native_method, getattr(extension, native_method)):
-                    budget.check(label, native_method, sample, len(expected))
+                with _library_budget.timed(clocks):
+                    measured = network()
+                    results = [run(measured, record)]
+                    budget.check(label, "networks_run", lambda: results.append(run(measured, record)), len(durations))
                 if results != expected or measured.state_dict() != reference.state_dict():
                     raise RuntimeError(f"instrumentation changed {label} results or network state")
                 traced = network()
@@ -179,12 +180,11 @@ def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, super
     model = network()
     profile = cProfile.Profile()
     profile.runcall(getattr(model, method), inputs, signals, **options)
-    elapsed_by_name = {entry.code.co_name if hasattr(entry.code, "co_name") else entry.code:
-                       entry for entry in profile.getstats()}
-    native = elapsed_by_name[f"<built-in method elisa_learn._cpu.{native_method}>"]
-    normalization = elapsed_by_name["_sequence_buffer"]
-    total = elapsed_by_name[method].totaltime
-    print(f"  profile: {native.callcount} native call in {native.totaltime * 1000:.3f} ms, "
+    entries = {entry.code: entry for entry in profile.getstats()}
+    native = entries[OwnedNetwork.run.__code__]
+    normalization = next(entry for code, entry in entries.items() if getattr(code, "co_name", "") == "_sequence_buffer")
+    total = entries[getattr(MultilayerGLE, method).__code__].totaltime
+    print(f"  profile: {native.callcount} call of the library in {native.totaltime * 1000:.3f} ms, "
           f"input conversion {normalization.totaltime * 1000:.3f} ms, other Python "
           f"{(total - native.totaltime - normalization.totaltime) * 1000:.3f} ms")
 
@@ -542,14 +542,16 @@ def main() -> None:
             return compare_replay_clocks(args.compiler, directory, source)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
-                                              "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
+                                             (*_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
+                                              "expand_prediction_targets", "fresh_prediction_targets", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              worker_cpu=True)
         budget = _cpu_budget.Budget(clock, worker_cpu=True)
-        controls(partial(measure, budget=budget, extension=extension))
-        measure_fit(2, (2, 3, 1), 4096, budget, extension)
-        measure_fit(8, (16, 24, 4), 1024, budget, extension)
+        clocks = _library_budget.build(directory)
+        library_budget = _cpu_budget.Budget(clocks)
+        controls(partial(measure, budget=library_budget, clocks=clocks))
+        measure_fit(2, (2, 3, 1), 4096, library_budget, clocks)
+        measure_fit(8, (16, 24, 4), 1024, library_budget, clocks)
         measure_examples(32, 4, 2, 64, 32, budget, extension)
         measure_examples(64, 64, 16, 16, 16, budget, extension)
         for immutable in (False, True):

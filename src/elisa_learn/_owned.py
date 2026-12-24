@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import c_float, c_uint64
+from ctypes import byref, c_double, c_float, c_uint64
 from functools import lru_cache
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, NamedTuple
 from weakref import ref
 
 from ._library_binding import explained
-from ._library_calls import lend, quick, whole
+from ._library_calls import _NOTHING, count, lend, quick, whole
 from ._arguments import _ZERO
 from ._descent import _MOMENTS
-from .networks._dense_network import PARTS, DenseNetwork, DensePopulation
+from .networks._dense_network import PARTS, Chunk, DenseNetwork, DensePopulation, Rule
 from ._layers import _latest_change
 from ._live import as_view, live
 
@@ -22,10 +22,12 @@ if TYPE_CHECKING:
 
     from ._layers import DenseGLE
     from ._network import MultilayerGLE
+    from ._types import Floats
 
 # Where a network's counts say how many steps it has taken, and Adam, and how many moments it keeps.
 STEPS, ADAM_STEPS, MOMENTS = 2, 3, 4
 _NO_MEMORY = 52
+_ONE = count(1)
 _NAMES = tuple(name for name in PARTS if name != "eta_scale")
 _BUFFERS = attrgetter(*_NAMES)
 
@@ -52,6 +54,16 @@ def _layout(batch: int, widths: tuple[int, ...], activations: tuple[str, ...], e
 @lru_cache(maxsize=1)
 def _calls() -> tuple[Callable[..., int], ...]:
     return tuple(quick(f"network_{name}") for name in ("own", "lend", "remember", "disown"))
+
+
+@lru_cache(maxsize=1)
+def _run() -> Callable[..., int]:
+    return quick("networks_run")
+
+
+@lru_cache(maxsize=128)
+def _chunk(supervised: bool, recorded: int, vectorized: bool) -> Any:  # noqa: ANN401 - a reference, which ctypes has no type for
+    return byref(Chunk(supervised, recorded, vectorized))
 
 
 def at_home(network: MultilayerGLE, moments: int = 0) -> OwnedNetwork:
@@ -114,10 +126,20 @@ def _fitting(values: Any, place: slice, position: int, name: str) -> memoryview[
 class _Room:
     """Memory of the library by its number, freed when neither the network nor a view of it is left."""
 
-    __slots__ = ("number", "_free")
+    __slots__ = ("lent", "numbers", "_free")
 
     def __init__(self, number: int) -> None:
-        self.number, self._free = number, _calls()[3]
+        # As the library's functions for several networks take them.
+        self.numbers, self._free = array("Q", (number,)), _calls()[3]
+        self.lent = lend(self.numbers)
+
+    @property
+    def number(self) -> int:
+        return self.numbers[0]
+
+    @number.setter
+    def number(self, value: int) -> None:
+        self.numbers[0] = value
 
     def __del__(self) -> None:
         self._free(whole(self.number))
@@ -133,7 +155,7 @@ class _Room:
 class OwnedNetwork:
     """The library's network that holds these layers, whose buffers are live views of it from then on."""
 
-    __slots__ = ("counts", "_cells", "_held", "_layers", "_owner", "_room", "_shape", "_shown")
+    __slots__ = ("counts", "_cells", "_held", "_layers", "_owner", "_room", "_scaled", "_shape", "_shown")
 
     counts: memoryview[int]
 
@@ -156,6 +178,18 @@ class OwnedNetwork:
         self.scaled()
         other._own(self.counts, self._cells, layout)
         return other
+
+    def run(self, rule: Rule, frames: Floats, heard: Floats, supervised: bool, recorded: int, rates: array[float],
+            vectorized: bool) -> tuple[bool, float]:
+        """Take a chunk of steps on targets or on errors, and answer whether the library took it, and the loss on targets."""
+        change = _latest_change[0]
+        if self._scaled != change:
+            self.scaled()
+            self._scaled = change
+        loss = c_double()
+        refused = _run()(*self._room.lent, byref(rule), _chunk(supervised, recorded, vectorized), *lend(frames), *lend(heard),
+                         *((byref(loss), _ONE) if supervised else _NOTHING), *(lend(rates) if recorded else _NOTHING))
+        return not refused, loss.value
 
     def arrays(self) -> DenseNetwork:
         """The network's own memory, for the library's functions that take a whole network."""
@@ -207,9 +241,10 @@ class OwnedNetwork:
         """
         change = _latest_change[0]
         if self._held != change:
-            if not all(layer._revision <= self._held or (layer._lies_in_memory() and layer.activation == told and all(
-                    getattr(layer, name) is view for name, view in views.items()))
-                       for layer, told, views in zip(self._layers, self._shape[2], self._shown)):
+            if not all(layer._revision <= self._held or (
+                    layer._lies_in_memory() and (layer.batch, layer.inputs, layer.outputs, layer.activation) == (self._shape[0], *told)
+                    and all(getattr(layer, name) is view for name, view in views.items()))
+                       for layer, told, views in zip(self._layers, zip(self._shape[1], self._shape[1][1:], self._shape[2]), self._shown)):
                 return False
             self._held = change
         return True
@@ -234,7 +269,7 @@ class OwnedNetwork:
                 layout.counts[:8 * STEPS] + layout.counts[8 * MOMENTS:]) or len(self._cells) != layout.cells:
             raise RuntimeError("the library's network has another shape than its layers")
         self._shown = [{name: live(self._cells[place]) for name, place in parts} for parts in layout.parts]
-        self._held = 0
+        self._held = self._scaled = 0
         for layer, views in zip(self._layers, self._shown):
             layer._install_packed_views(views)
             layer.__dict__["_home"] = self._owner
