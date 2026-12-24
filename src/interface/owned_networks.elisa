@@ -4,6 +4,17 @@ holds a number for each, and `lend` says where its counts and cells are, for eve
 function that takes them.
 """
 include "../blocks/device_network.elisa"
+include "../networks/together.elisa"
+include "./network_settings.elisa"
+
+# How networks on the processor take a chunk of steps.
+struct ElisaLearnNetworkChunk layout(c):
+    # Nonzero where the signals are the rates that the last layer should have, and 0 where they are its errors.
+    supervised: u32
+    # One more than the layer whose rates RATES receives, for every step of one network after another, or 0 for none.
+    recorded: u32
+    # Nonzero to let targets be learned with sums taken in another order, which is faster and may change the last bits.
+    vectorized: u32
 
 module OwnedNetworkInterface:
     private:
@@ -34,6 +45,28 @@ module OwnedNetworkInterface:
                 wider: return try NetworkHandles::replace(handle, move wider)
                 error _: 0
 
+        def lesson_of(chunk: ElisaLearnNetworkChunk&, signals: view[f32], losses: mutable view[f64]) -> Lesson error[NetworkError]:
+            return Lesson.Targets(signals, losses) if chunk.supervised != 0
+            raise NetworkError.Shape if losses.len != 0
+            Lesson.Signals(signals)
+
+        def recording_of(chunk: ElisaLearnNetworkChunk&, rates: mutable view[f32]) -> Recording error[NetworkError]:
+            return Recording.Layer(chunk.recorded.usize() - 1, rates) if chunk.recorded != 0
+            raise NetworkError.Shape if rates.len != 0
+            Recording.Nothing
+
+        # One number may stand for a population. Several stand for a network each.
+        def ran(handles: view[u64], rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if handles.len == 1:
+                try DenseNetworks::run(DenseNetworks::views(NetworkHandles::network(handles[0])), rule, inputs, lesson, recording)
+                return
+            group: darray[DenseNetwork] = [DenseNetworks::views(NetworkHandles::network(handle)) for handle in handles]
+            try DenseNetworks::run_together(group[:], rule, inputs, lesson, recording)
+
+        def asked(handles: view[u64], rule: ElisaLearnNetworkRule&, chunk: ElisaLearnNetworkChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f64], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            given = NetworkSettings::rule_of(rule)
+            try ran(handles, NetworkRule{..given, vectorized: chunk.vectorized != 0}, inputs, try lesson_of(chunk, signals, losses), try recording_of(chunk, rates))
+
         # The members of a population, of which there are as many as networks behind numbers.
         def members_for(handles: view[u64], population: DenseNetwork) -> darray[DenseNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             raise NetworkError.Shape if handles.len == 0 or (try DenseNetworks::networks(population)) != handles.len
@@ -57,6 +90,14 @@ module OwnedNetworkInterface:
             carried(member, DenseNetworks::views(NetworkHandles::network(handle)))
 
     public:
+        # Take the networks behind HANDLES through a chunk of steps. A refused chunk changes nothing.
+        def run(handles: view[u64], rule: ElisaLearnNetworkRule&, chunk: ElisaLearnNetworkChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f64], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handles.len == 0 or any handle in handles where handle == 0
+            return Followed if any handle in handles where NetworkHandles::followed(handle)
+            catch asked(handles, rule, chunk, inputs, signals, losses, rates):
+                _: Success
+                error reason: refused(reason)
+
         # Copy the networks behind HANDLES into a population, which counts the steps of the first of them.
         def gather(handles: view[u64], counts: mutable view[u64], cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             catch members_for(handles, DenseNetwork{counts: counts, cells: cells}):

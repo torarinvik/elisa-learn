@@ -69,6 +69,12 @@ extend DenseLayer:
             epsilon: f32
             first_step: u32
 
+        # Where a network's trajectory is when a chunk begins, which picks its noise and how Adam corrects its averages.
+        struct StepsTaken:
+            steps: u32
+            # Those of them that were taken by Adam.
+            adam: u32
+
     private:
         law Positive(self: usize) = self > 0
         type Dimension = usize is Positive
@@ -265,4 +271,5 @@ extend DenseLayer:
             losses: mutable view[f64]
             batch: usize
             steps: usize
-            rule: Rule
+            # One for all networks, or one for each.
+            rules: view[Rule]

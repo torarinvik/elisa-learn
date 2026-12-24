@@ -1,0 +1,226 @@
+"""
+One way to take networks through steps: with targets or with errors, one layer's
+rates kept or none, one network, a population, or networks that own their memory
+apart. Each is compared with the kernel, taking one step at a time.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/together.elisa"
+
+const NETWORKS: usize = 3
+const STEPS: usize = 5
+const ROWS: usize = 2
+const INPUTS: usize = 3
+const HIDDEN: usize = 4
+const OUTPUTS: usize = 2
+
+error Failure:
+    Case(number: i32)
+
+def adam() -> Descent:
+    Descent.Adam(0.9, 0.999, 1e-8)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same(left: view[f32], right: view[f32]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+# Numbers between -1 and 1 that look like no pattern.
+def frames(count: usize, seed: usize) -> darray[f32] can[Memory.Allocate]:
+    [((place * 37 + seed * 11) % 41).f32() / 20.5 - 1.0 for place in 0..<count]
+
+# Time goes by here, unlike in a rule for rows.
+def rule(threads: u32) -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(0.05, adam(), 0.01, threads)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.5, tau_r: 0.2}
+
+# One that no network can follow.
+def timeless() -> NetworkRule:
+    sound = rule(1)
+    NetworkRule{..sound, dt: 0.0}
+
+def made(activation: Activation::Kind, seed: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: HIDDEN.u64(), activation: activation}, LayerPlan{outputs: OUTPUTS.u64()}]
+    try DenseNetworks::made(ROWS.u64(), INPUTS.u64(), layers[:], adam(), seed)
+
+# What networks go through, and what is asked of them.
+struct Chunk:
+    supervised: bool
+    recorded: bool
+    layer: usize
+    threads: u32
+
+def width_of(chunk: Chunk) -> usize:
+    HIDDEN if chunk.layer == 0 else OUTPUTS
+
+# The part numbered INDEX of COUNT equal ones.
+def part[Number](values: mutable view[Number], index: usize, count: usize) -> mutable view[Number] can[Abort.Panic]:
+    values[index * (values.len / count):(index + 1) * (values.len / count)]
+
+# One step by the kernel itself, which answers the loss.
+def kernel_step(network: DenseNetwork, chunk: Chunk, inputs: view[f32], heard: view[f32], rates: mutable view[f32]) -> f64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    own = DenseNetworks::lent(network)
+    pace = DenseNetworks::lent_pace(network, rule(1))
+    still = DenseLayer::Alignment{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}
+    return DenseLayer::train_sequence(own.layers, own.models, inputs, heard, rates, chunk.layer, ROWS, 1, 0.1, 0.5, 0.2, pace.eta, 0.0, pace.weight_keep, pace.momentum, false, pace.adam, still, false, 1) if chunk.supervised
+    0.0 if DenseLayer::advance_sequence(own.layers, own.models, inputs, heard, rates, chunk.layer, ROWS, 1, 0.1, 0.5, 0.2, pace.eta, 0.0, pace.weight_keep, pace.momentum, false, pace.adam, still, 1) else -1.0
+
+# A chunk step by step. The mean of the steps' losses is that of the chunk.
+def stepwise(network: DenseNetwork, chunk: Chunk, inputs: mutable view[f32], heard: mutable view[f32], rates: mutable view[f32]) -> f64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    for step in 0..<STEPS |loss: f64 = 0.0| -> loss:
+        loss <- loss + kernel_step(network, chunk, part(inputs, step, STEPS), part(heard, step, STEPS), part(rates, step, STEPS)) / STEPS.f64()
+        count_step(network)
+
+def count_step(network: DenseNetwork) -> void can[Abort.Panic]:
+    network.counts[2] <- network.counts[2] + 1
+    network.counts[3] <- network.counts[3] + 1
+
+def lesson_of(chunk: Chunk, heard: view[f32], losses: mutable view[f64]) -> Lesson:
+    return Lesson.Targets(heard, losses) if chunk.supervised
+    Lesson.Signals(heard)
+
+def recording_of(chunk: Chunk, rates: mutable view[f32]) -> Recording:
+    return Recording.Layer(chunk.layer, rates) if chunk.recorded
+    Recording.Nothing
+
+def population() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: HIDDEN.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: OUTPUTS.u64()}]
+    try DenseNetworks::made_together(NETWORKS, ROWS.u64(), INPUTS.u64(), layers[:], adam(), 7)
+
+# Whether network INDEX is where the kernel takes the one that it was at first, with the same rates and the same loss. The
+# kernel adds all steps' errors before it divides, so the last bits of the loss may differ.
+def as_the_kernel(first: DenseNetwork, now: DenseNetwork, chunk: Chunk, index: usize, inputs: mutable view[f32], heard: mutable view[f32], rates: mutable view[f32], loss: f64) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    before: mutable OwnedNetwork = try DenseNetworks::cloned(try DenseNetworks::nth(first, index))
+    kept: mutable darray[f32] = [0.0 for _ in 0..<rates.len / NETWORKS]
+    _ = |before, kept|
+        wanted = stepwise(DenseNetworks::views(&before), chunk, part(inputs, index, NETWORKS), part(heard, index, NETWORKS), kept[:])
+        return false if chunk.supervised and not near(wanted, loss)
+    return false if chunk.recorded and not same(kept[:], part(rates, index, NETWORKS))
+    same(before.cells[:], (try DenseNetworks::nth(now, index)).cells)
+
+def near(wanted: f64, found: f64) -> bool:
+    wanted > 0.0 and wanted - found <= 1e-12 * wanted and found - wanted <= 1e-12 * wanted
+
+# Take a population through a chunk and compare every network with the kernel.
+def one_population(chunk: Chunk, number: i32) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try population()
+    first: mutable OwnedNetwork = try population()
+    inputs: mutable darray[f32] = frames(NETWORKS * STEPS * ROWS * INPUTS, 1)
+    heard: mutable darray[f32] = frames(NETWORKS * STEPS * ROWS * OUTPUTS, 2)
+    rates: mutable darray[f32] = [0.0 for _ in 0..<NETWORKS * STEPS * ROWS * width_of(chunk)]
+    losses: mutable f64[NETWORKS] = []
+    try DenseNetworks::run(DenseNetworks::views(&owned), rule(chunk.threads), inputs[:], lesson_of(chunk, heard[:], losses[:]), recording_of(chunk, rates[:]))
+    try require(owned.counts[2] == STEPS.u64() and owned.counts[3] == STEPS.u64(), number)
+    for index, loss in losses[:].enumerate():
+        try require(try as_the_kernel(DenseNetworks::views(&first), DenseNetworks::views(&owned), chunk, index, inputs[:], heard[:], rates[:], loss), number + 1)
+
+# Take two networks through a chunk TOGETHER or one after the other.
+def through(both: view[DenseNetwork], chunk: Chunk, together: bool, rates: mutable view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    inputs: mutable darray[f32] = frames(2 * STEPS * ROWS * INPUTS, 3)
+    heard: mutable darray[f32] = frames(2 * STEPS * ROWS * OUTPUTS, 4)
+    return try DenseNetworks::run_together(both, rule(chunk.threads), inputs[:], lesson_of(chunk, heard[:], losses), recording_of(chunk, rates)) if together
+    for index, one in both.enumerate():
+        try DenseNetworks::run(one, rule(1), part(inputs[:], index, 2), lesson_of(chunk, part(heard[:], index, 2), losses[index:index + 1]), recording_of(chunk, part(rates, index, 2)))
+
+# Everything that two networks of their own come to in a chunk: their losses, one layer's rates, their cells and their steps.
+def came_to(chunk: Chunk, together: bool) -> darray[f64] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rates: mutable darray[f32] = [0.0 for _ in 0..<2 * STEPS * ROWS * width_of(chunk)]
+    losses: mutable f64[2] = []
+    # One has another activation than the other.
+    tangent: mutable OwnedNetwork = try made(Activation::Kind.HyperbolicTangent, 3)
+    plain: mutable OwnedNetwork = try made(Activation::Kind.Linear, 5)
+    both: DenseNetwork[2] = [DenseNetworks::views(&tangent), DenseNetworks::views(&plain)]
+    # And it has taken a chunk of steps more, so Adam corrects its averages by less.
+    _ =
+        inputs = frames(STEPS * ROWS * INPUTS, 5)
+        heard = frames(STEPS * ROWS * OUTPUTS, 6)
+        try DenseNetworks::run(both[0], rule(1), inputs[:], Lesson.Signals(heard[:]))
+    try through(both[:], chunk, together, rates[:], losses[:])
+    steps: darray[f64] = [count.f64() for one in both[:] for count in one.counts[2:4]]
+    [number for numbers in [losses[:], steps[:], wide(rates[:])[:], wide(both[0].cells)[:], wide(both[1].cells)[:]] for number in numbers]
+
+def wide(numbers: view[f32]) -> darray[f64] can[Memory.Allocate]:
+    [number.f64() for number in numbers]
+
+def apart(chunk: Chunk, number: i32) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    found = try came_to(chunk, true)
+    _ =
+        wanted = try came_to(chunk, false)
+        try require(found.count == wanted.count and not any place, value in found.enumerate() where value != wanted[place], number)
+    # Every network has counted its own steps, and those by Adam.
+    try require(found[2] == 2.0 * STEPS.f64() and found[3] == found[2] and found[4] == STEPS.f64() and found[5] == found[4], number + 1)
+
+# What does not go together is refused, and changes nothing.
+def not_together() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    own: mutable OwnedNetwork = try made(Activation::Kind.Linear, 5)
+    before: darray[f32] = own.cells.clone()
+    inputs: mutable darray[f32] = frames(2 * STEPS * ROWS * INPUTS, 3)
+    heard: mutable darray[f32] = frames(2 * STEPS * ROWS * OUTPUTS, 4)
+    # A network given twice, none, and one that takes other frames.
+    _ =
+        twice: DenseNetwork[2] = [DenseNetworks::views(&own), DenseNetworks::views(&own)]
+        try require(refused(twice[:], rule(1), inputs[:], heard[:]) and refused(twice[0:0], rule(1), inputs[:], heard[:]), 50)
+    _ =
+        layers: LayerPlan[2] = [LayerPlan{outputs: HIDDEN.u64() + 1}, LayerPlan{outputs: OUTPUTS.u64()}]
+        wider: mutable OwnedNetwork = try DenseNetworks::made(ROWS.u64(), INPUTS.u64(), layers[:], adam(), 3)
+        both: DenseNetwork[2] = [DenseNetworks::views(&own), DenseNetworks::views(&wider)]
+        try require(refused(both[:], rule(1), inputs[:], heard[:]), 51)
+    try require(same(before[:], own.cells[:]) and own.counts[2] == 0, 52)
+
+def refused(group: view[DenseNetwork], rule: NetworkRule, inputs: view[f32], signals: view[f32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch DenseNetworks::run_together(group, rule, inputs, Lesson.Signals(signals)):
+        _: false
+        error _: true
+
+# What does not fit is refused before anything changes.
+def refusals() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try made(Activation::Kind.HyperbolicTangent, 3)
+    before: darray[f32] = owned.cells.clone()
+    try misfits(DenseNetworks::views(&owned))
+    try require(same(before[:], owned.cells[:]) and owned.counts[2] == 0, 67)
+
+def misfits(network: DenseNetwork) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    inputs = frames(STEPS * ROWS * INPUTS, 1)
+    heard = frames(STEPS * ROWS * OUTPUTS, 2)
+    _ =
+        losses: mutable f64[2] = []
+        try require(fails(network, rule(1), inputs[:], Lesson.Targets(heard[:], losses[:]), Recording.Nothing), 60)
+    _ =
+        rates: mutable darray[f32] = [0.0 for _ in 0..<STEPS * ROWS * OUTPUTS]
+        try require(fails(network, rule(1), inputs[:], Lesson.Signals(heard[:]), Recording.Layer(0, rates[:])), 61)
+        try require(fails(network, rule(1), inputs[:], Lesson.Signals(heard[:]), Recording.Layer(2, rates[:])), 62)
+    try require(fails(network, rule(1), inputs[:], Lesson.Signals(heard[1:]), Recording.Nothing), 63)
+    try require(fails(network, rule(1), inputs[1:], Lesson.Signals(heard[:]), Recording.Nothing), 64)
+    try require(fails(network, rule(1), inputs[0:0], Lesson.Signals(heard[0:0]), Recording.Nothing), 65)
+    try require(fails(network, timeless(), inputs[:], Lesson.Signals(heard[:]), Recording.Nothing), 66)
+
+def fails(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch DenseNetworks::run(network, rule, inputs, lesson, recording):
+        _: false
+        error _: true
+
+def checked() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    _ =
+        chunks: Chunk[6] = [
+            Chunk{supervised: true, recorded: false, layer: 1, threads: 1},
+            Chunk{supervised: true, recorded: false, layer: 1, threads: 2},
+            Chunk{supervised: true, recorded: true, layer: 0, threads: 1},
+            Chunk{supervised: true, recorded: true, layer: 1, threads: 2},
+            Chunk{supervised: false, recorded: true, layer: 0, threads: 1},
+            Chunk{supervised: false, recorded: false, layer: 1, threads: 2}
+        ]
+        for index, chunk in chunks[:].enumerate():
+            try one_population(chunk, 10 + 5 * index.i32())
+            try apart(chunk, 12 + 5 * index.i32())
+    try not_together()
+    try refusals()
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch checked():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                NetworkError.Shape: 98
+                NetworkError.Setting: 99

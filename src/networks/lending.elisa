@@ -38,13 +38,7 @@ extend DenseNetworks:
         # Carry a checked network on through INPUTS while its last layer hears SIGNALS, which its own errors spread and
         # its weights follow as the rule says. Counts the steps.
         def told(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], signals: view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            steps = try steps_of(network, 1, inputs)
-            raise NetworkError.Shape if signals.len != steps * output_frame(network)
-            _ =
-                layers = lent_layers(network)
-                raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network, rule), inputs, signals, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), rule.threads.usize())
-            network.counts[2] <- network.counts[2] + steps.u64()
-            network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
+            try advanced_alone(network, rule, inputs, Lesson.Signals(signals), Recording.Nothing)
 
         # Where a network's trajectory is: every layer's activity, errors and traces, one layer after another.
         def trajectory(network: DenseNetwork) -> darray[f32] can[Abort.Panic, Memory.Allocate]:

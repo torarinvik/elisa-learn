@@ -41,9 +41,6 @@ extend DenseNetworks:
             for layer, place in places.enumerate() |models| -> models:
                 models <- models.push(model(network, place, NetworkLayout::activation(network.counts, layer), 0.0))
 
-        def all_plain(counts: view[u64]) -> bool can[Abort.Panic]:
-            all layer in 0..<NetworkLayout::layers(counts) where plain(counts, layer)
-
         # How many cells a network needs whose counts are known to be right.
         def whole_size(counts: view[u64]) -> usize can[Abort.Panic]:
             (total + NetworkLayout::total(NetworkLayout::shape(counts, layer)) for layer in 0..<NetworkLayout::layers(counts) with total: f64 = 0.0).usize()

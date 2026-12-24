@@ -453,6 +453,14 @@ module DenseLayer:
         def share_of[Record](every: darray[Record], network: usize, layer_count: usize) -> darray[Record]:
             [every[network * layer_count + position] for position in 0..<(layer_count if every.count != 0 else 0)]
 
+        # A rule as a network follows it that has taken steps of its own.
+        def rule_after(rule: Rule, own: StepsTaken) -> Rule:
+            Rule{..rule, adam: AdamRule{..rule.adam, first_step: own.adam}, alignment: Alignment{..rule.alignment, first_step: own.steps}}
+
+        # Which of the run's rules a network follows.
+        def rule_place(run: PopulationRun&, network: usize) -> usize:
+            network if run.rules.len > 1 else 0
+
         # Trains networks `first` up to `stop` of a population, each on its own chunk.
         def train_networks(run: PopulationRun&, first: usize, stop: usize) -> void can[Unsafe.PointerCast]:
             input_stride: usize = run.inputs.len / run.network_count
@@ -460,7 +468,7 @@ module DenseLayer:
             for network in first..<stop:
                 loss: f64 =
                     layers: darray[LayerBuffers] = share_of[LayerBuffers](run.layers, network, run.layer_count)
-                    sequence(layers, share_of[LayerModel](run.models, network, run.layer_count), run.inputs[network * input_stride:(network + 1) * input_stride], run.targets[network * target_stride:(network + 1) * target_stride], layers[0].feedback[0:0], layers.count, run.batch, run.steps, run.rule, 1)
+                    sequence(layers, share_of[LayerModel](run.models, network, run.layer_count), run.inputs[network * input_stride:(network + 1) * input_stride], run.targets[network * target_stride:(network + 1) * target_stride], layers[0].feedback[0:0], layers.count, run.batch, run.steps, run.rules[rule_place(run, network)], 1)
                 run.losses[network] <- loss
 
         def address_of_run(run: PopulationRun&) -> uintptr can[Unsafe.PointerCast]:
@@ -508,12 +516,20 @@ module DenseLayer:
         `models` does the same or is empty.
         """
         def train_population(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], losses: mutable view[f64], network_count: usize, batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, alignment: Alignment, vectorized: bool, threads: usize) -> bool can[Unsafe.PointerCast]:
+            as_the_rule_says: darray[StepsTaken] = []
+            train_beside(layers, models, inputs, targets, losses, network_count, batch, steps, dt, tau_m, tau_r, eta, eta_backward, weight_keep, momentum, nesterov, adam, alignment, vectorized, threads, as_the_rule_says[:])
+
+        # As `train_population`, for networks of which each has taken as many steps as TAKEN says, and learns as it would alone.
+        def train_beside(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], losses: mutable view[f64], network_count: usize, batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, alignment: Alignment, vectorized: bool, threads: usize, taken: view[StepsTaken]) -> bool can[Unsafe.PointerCast]:
             return false if:
                 network_count == 0 or losses.len != network_count
                 layers.count % network_count != 0 or inputs.len % network_count != 0 or targets.len % network_count != 0
                 models.count != 0 and models.count != layers.count
+                taken.len != 0 and taken.len != network_count
             region population_scope:
-                run: PopulationRun = PopulationRun{layers: layers, models: models, layer_count: layers.count / network_count, network_count: network_count, inputs: inputs, targets: targets, losses: losses, batch: batch, steps: steps, rule: Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: vectorized, supervised: true, precision: inputs[0:0], alignment: alignment}}
+                rules: Rule[1] = [Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: vectorized, supervised: true, precision: inputs[0:0], alignment: alignment}]
+                own_rules: darray[Rule] = [rule_after(rules[0], own) for own in taken]
+                run: PopulationRun = PopulationRun{layers: layers, models: models, layer_count: layers.count / network_count, network_count: network_count, inputs: inputs, targets: targets, losses: losses, batch: batch, steps: steps, rules: rules[:] if taken.len == 0 else own_rules[:]}
                 if threads > 1 and network_count > 1:
                     train_networks_in_pieces(&run, threads if threads < network_count else network_count)
                 else:

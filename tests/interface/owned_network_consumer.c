@@ -37,7 +37,73 @@ static double learned(Lent network, ElisaLearnNetworkRule *rule, int steps) {
     return loss;
 }
 
+static uint64_t owned(uint64_t activation, uint64_t seed) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {activation, 0}, extras[LAYERS] = {0, 0};
+    uint64_t counts[32], handle;
+    const size_t length = (size_t)elisa_learn_network_counts(LAYERS);
+    REQUIRE(length <= 32);
+    REQUIRE(elisa_learn_network_describe(counts, length, BATCH, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 0) == 0);
+    const size_t size = (size_t)elisa_learn_network_cells(counts, length);
+    float *cells = calloc(size, sizeof *cells);
+    REQUIRE(cells != NULL && elisa_learn_network_begin(counts, length, cells, size, seed) == 0);
+    REQUIRE(elisa_learn_network_own(counts, length, cells, size, &handle, 1) == 0);
+    free(cells);
+    return handle;
+}
+
+static void as_before(uint64_t handle, uint64_t other) {
+    const Lent left = lent(handle), right = lent(other);
+    REQUIRE(left.size == right.size && memcmp(left.cells, right.cells, left.size * sizeof *left.cells) == 0);
+    REQUIRE(memcmp(left.counts, right.counts, left.length * sizeof *left.counts) == 0);
+}
+
+/* Two networks go together, with targets or with errors, as each goes through `train` or on its own. */
+static void run_by_number(void) {
+    enum { FRAMES = 4, NETWORKS = 2 };
+    static float inputs[NETWORKS * FRAMES * BATCH * INPUTS], signals[NETWORKS * FRAMES * BATCH], rates[NETWORKS * FRAMES * BATCH * HIDDEN],
+        apart[NETWORKS * FRAMES * BATCH * HIDDEN];
+    const size_t given = FRAMES * BATCH * INPUTS, told = FRAMES * BATCH, kept = FRAMES * BATCH * HIDDEN;
+    ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.5, .tau_r = 0.2, .eta = 0.05, .threads = 2};
+    ElisaLearnNetworkChunk targets = {.supervised = 1}, errors = {.recorded = 1}, nowhere = {.recorded = LAYERS + 1};
+    uint64_t both[NETWORKS] = {owned(1, 7), owned(0, 9)}, alone[NETWORKS] = {owned(1, 7), owned(0, 9)}, twice[NETWORKS] = {both[0], both[0]};
+    double losses[NETWORKS], expected[NETWORKS];
+    for (size_t place = 0; place < NETWORKS * given; place++) inputs[place] = (float)(place * 7 % 11) / 5.5f - 1.0f;
+    for (size_t place = 0; place < NETWORKS * told; place++) signals[place] = (float)(place * 5 % 13) / 6.5f - 1.0f;
+
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &targets, inputs, 2 * given, signals, 2 * told, losses, 2, NULL, 0) == 0);
+    for (size_t index = 0; index < NETWORKS; index++) {
+        const Lent one = lent(alone[index]);
+        REQUIRE(elisa_learn_network_train(one.counts, one.length, one.cells, one.size, &rule, inputs + index * given, given,
+                                          signals + index * told, told, &expected[index], 1) == 0);
+        REQUIRE(losses[index] == expected[index] && losses[index] > 0);
+        as_before(both[index], alone[index]);
+    }
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &errors, inputs, 2 * given, signals, 2 * told, NULL, 0, rates, 2 * kept) == 0);
+    for (size_t index = 0; index < NETWORKS; index++) {
+        REQUIRE(elisa_learn_networks_run(&alone[index], 1, &rule, &errors, inputs + index * given, given, signals + index * told, told,
+                                         NULL, 0, apart + index * kept, kept) == 0);
+        as_before(both[index], alone[index]);
+    }
+    REQUIRE(memcmp(rates, apart, sizeof rates) == 0 && rates[kept - 1] != 0 && rates[2 * kept - 1] != 0);
+
+    /* What does not fit is refused and changes nothing. */
+    REQUIRE(elisa_learn_networks_run(both, 0, &rule, &targets, inputs, 0, signals, 0, losses, 0, NULL, 0) == 1);
+    REQUIRE(elisa_learn_networks_run(twice, 2, &rule, &targets, inputs, 2 * given, signals, 2 * told, losses, 2, NULL, 0) == 1);
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &targets, inputs, 2 * given, signals, 2 * told, losses, 1, NULL, 0) == 1);
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &errors, inputs, 2 * given, signals, 2 * told, losses, 2, rates, 2 * kept) == 1);
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &targets, inputs, 2 * given, signals, 2 * told, losses, 2, rates, 2 * kept) == 1);
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &nowhere, inputs, 2 * given, signals, 2 * told, NULL, 0, rates, 2 * kept) == 1);
+    rule.adam = 1;
+    REQUIRE(elisa_learn_networks_run(both, 2, &rule, &targets, inputs, 2 * given, signals, 2 * told, losses, 2, NULL, 0) == 11);
+    for (size_t index = 0; index < NETWORKS; index++) {
+        as_before(both[index], alone[index]);
+        REQUIRE(elisa_learn_network_disown(both[index]) == 0 && elisa_learn_network_disown(alone[index]) == 0);
+    }
+}
+
 int main(void) {
+    run_by_number();
+
     const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
     uint64_t counts[32], handle, former, nothing;
     size_t length = (size_t)elisa_learn_network_counts(LAYERS), size;

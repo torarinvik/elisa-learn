@@ -63,6 +63,22 @@ itself, and is freed with the block that holds it.
 others: a population of new networks or of copies, one network of it by itself, the
 same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
+`DenseNetworks::run` takes a network or a population through a chunk of steps, on
+`Lesson.Targets`, whose errors it works out, or on `Lesson.Signals`, the last layer's
+errors as the program has them. `Recording.Layer` also keeps the rates of one layer at
+every step:
+
+```elisa
+network = DenseNetworks::views(&owned)
+try DenseNetworks::run(network, rule, inputs[:], Lesson.Signals(errors[:]), Recording.Layer(0, rates[:]))
+```
+
+`DenseNetworks::run_together` of `src/networks/together.elisa` does the same with
+networks that each own their memory and share only the batch and the widths. Threads
+divide the networks among them. Each learns exactly as it would alone, from the steps
+that it has taken itself. In C, `elisa_learn_networks_run` takes the numbers of one or
+more networks that the library owns.
+
 `DenseNetworks::advance_coupled` steps a network of two layers as Python's
 `TwoLayerGLE` does, under inputs and error signals that stay; see
 [`coupled.elisa`](../tests/networks/coupled.elisa).
