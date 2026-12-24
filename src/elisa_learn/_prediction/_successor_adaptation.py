@@ -137,20 +137,20 @@ class _Correction:
 
     def _grow(self, actions: tuple[Any, Any]) -> None:
         """Move to arrays with room for each of the actions to learn, where these have none."""
-        counts, values = self._lengths("grown", *actions)
+        counts, values = self._lengths("correction_grown", *actions)
         if counts != len(self.counts):
             larger = _Correction(counts, values)
             _checked(quick("correction_grow")(*self.arrays(), *larger.arrays()))
             self.counts, self.values = larger.counts, larger.values
 
-    def _lengths(self, question: str, *given: Any) -> array[int]:
+    def _lengths(self, name: str, *given: Any) -> array[int]:
         lengths = array("Q", bytes(16))
-        _checked(quick(f"correction_{question}")(*lend(self.counts), *given, *lend(lengths)))
+        _checked(quick(name)(*lend(self.counts), *given, *lend(lengths)))
         return lengths
 
     def factors(self) -> tuple[tuple[int, tuple[float, ...], tuple[float, ...]], ...]:
         """Each group that has learned, with its packed factor and its targets, each followed by its low parts."""
-        learned, (factor, block) = self.counts[_HEADS], self._lengths("rows")
+        learned, (factor, block) = self.counts[_HEADS], self._lengths("correction_rows")
         groups = array("Q", bytes(8 * learned))
         factors, targets = array("d", bytes(8 * learned * factor)), array("d", bytes(8 * learned * block))
         _checked(quick("correction_shown")(*self.arrays(), *lend(groups), *lend(factors), *lend(targets)))
@@ -159,7 +159,7 @@ class _Correction:
     def fill(self, heads: Sequence[tuple[SupportsIndex, Sequence[float], Sequence[float]]]) -> None:
         """Take over what `factors` answered. The correction has learned nothing yet."""
         owners, uppers, rows = zip(*heads) if heads else ((), (), ())
-        factor, block = self._lengths("rows")
+        factor, block = self._lengths("correction_rows")
         # States from before there were low parts have the first halves alone.
         if {*zip(map(len, uppers), map(len, rows))} - {(factor, block)} - {(factor // 2, block // 2)}:
             raise ValueError("invalid successor adaptation factor")

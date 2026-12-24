@@ -226,7 +226,7 @@ class GPUTraining(Trainer):
         """Go on as networks of the same shape do, whose counts and cells these are."""
         own_counts, own_cells = self.brought_back()
         own_counts[:], own_cells[:] = counts, cells
-        self._asked("send")
+        self._asked("device_network_send")
 
     def __del__(self, _close: Callable[..., int] = quick("device_network_close")) -> None:
         # The copy goes first. The library's network goes with the last view of it.
@@ -272,9 +272,9 @@ class GPUTraining(Trainer):
         _done(status, self._message)
 
     def _asked(self, name: str, *arguments: Any) -> None:  # noqa: ANN401 - as the function takes them
-        """Ask the library for something of the copy, with room for the device's words."""
+        """Ask the library's function `name` for something of the copy, with room for the device's words."""
         with self._lock:
-            _done(quick(f"device_network_{name}")(whole(self._copy_number), *arguments, *lend(self._message)), self._message)
+            _done(quick(name)(whole(self._copy_number), *arguments, *lend(self._message)), self._message)
 
     def follow_on(self, continues: bool) -> None:
         """Say whether the next block follows the last one in time."""
@@ -283,7 +283,7 @@ class GPUTraining(Trainer):
     def settle(self, plan: BlockPlan) -> None:
         """Get ready for blocks that the caller takes with the trainer itself by a plan, which gets what the first plan with a
         curvature settled."""
-        self._asked("settle", byref(plan))
+        self._asked("device_network_settle", byref(plan))
 
     def progress(self) -> tuple[array[int], array[float]]:
         """How far the networks' blocks have come, as the library counts it, and each network's damping."""
@@ -305,36 +305,36 @@ class GPUTraining(Trainer):
         batch, widths, *_ = self.shape
         shapes = list(zip(widths[1:], widths))
         factors = array("d", bytes(8 * factor_values(shapes)))
-        self._asked("factors", whole(network), *lend(factors))
+        self._asked("device_network_factors", whole(network), *lend(factors))
         return Curvature(shapes, ShownArray(factors, INSTEAD), self.dampings[network], self._report().folds)
 
     def gradient(self, network: int = 0) -> array[float]:
         """A network's gradient from the last block: layer by layer, the weights' and then the biases'."""
         values = array("f", bytes(4 * self.parameter_count))
-        self._asked("gradient", whole(network), *lend(values))
+        self._asked("device_network_gradient", whole(network), *lend(values))
         return values
 
     def set_gradient(self, values: Floats, network: int = 0) -> None:
         """Replace each of a network's gradients, for a block's step to move its parameters along."""
-        self._asked("replace_gradient", whole(network), *lend(as_view(values)))
+        self._asked("device_network_replace_gradient", whole(network), *lend(as_view(values)))
 
     def calibration(self, network: int = 0) -> array[float]:
         """What a network keeps for the calibrated boundary: each neuron's running sum of products, then of squares,
         then its gain, the neurons layer by layer."""
         values = array("f", bytes(12 * self.neuron_count))
-        self._asked("boundary", whole(network), *lend(values))
+        self._asked("device_network_boundary", whole(network), *lend(values))
         return values
 
     def set_calibration(self, values: Floats, network: int = 0) -> None:
         """Replace what a network keeps for the calibrated boundary, laid out as `calibration` gives it."""
-        self._asked("replace_boundary", whole(network), *lend(as_view(values)))
+        self._asked("device_network_replace_boundary", whole(network), *lend(as_view(values)))
 
     def block_memory(self) -> tuple[int, ...]:
         """Where the block buffer lies: its address, how many FP32 values it holds, and the stream, or on Metal the
         command queue, that orders the work on it. Each network's values lie `block_stride` after the network's
         before it. The address holds until the next call that runs blocks."""
         place = array("Q", bytes(24))
-        self._asked("block_memory", *lend(place))
+        self._asked("device_network_block_memory", *lend(place))
         return tuple(place)
 
     def keeps_frames(self) -> bool:
@@ -350,7 +350,7 @@ class GPUTraining(Trainer):
     def keep_examples(self, inputs: Floats, targets: Floats) -> tuple[DeviceFrames, DeviceFrames] | None:
         """Examples in device memory, where the device gathers sequences from them itself, or None."""
         numbers = array("Q", (0, 0))
-        self._asked("keep_examples", *lend(as_view(inputs)), *lend(as_view(targets)), *lend(numbers))
+        self._asked("device_network_keep_examples", *lend(as_view(inputs)), *lend(as_view(targets)), *lend(numbers))
         return (DeviceFrames(numbers[0], len(inputs)), DeviceFrames(numbers[1], len(targets))) if numbers[0] else None
 
     def taken_by(self, network: int) -> tuple[int, int]:
@@ -418,7 +418,7 @@ class GPUTraining(Trainer):
         from here. Nothing changes."""
         batch, widths, *_ = self.shape
         rates = array("f", bytes(4 * (len(frames) // widths[0] * repeat * widths[-1])))
-        self._asked("answer", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
+        self._asked("device_network_answer", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
                     *lend(as_view(frames)), *lend(rates))
         return memoryview(rates).cast("B").cast("f", (self._networks, len(rates) // (self._networks * batch * widths[-1]), batch,
                                                       widths[-1])).toreadonly()
@@ -426,7 +426,7 @@ class GPUTraining(Trainer):
     def judged(self, frames: Floats, targets: Floats, onward: bool, repeat: int, **time: Unpack[Dynamics]) -> array[float]:
         """Each network's mean squared error, as `answers` runs the networks. Nothing changes."""
         losses = array("d", bytes(8 * self._networks))
-        self._asked("judge", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
+        self._asked("device_network_judge", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
                     *lend(as_view(frames)), *lend(as_view(targets)), *lend(losses))
         return losses
 
@@ -437,7 +437,7 @@ class GPUTraining(Trainer):
         batch, widths, *_ = self.shape
         rates = array("f", bytes(4 * steps * batch * widths[layer + 1] * self._networks))
         chunk = _Chunk(recorded=layer + 1, block=length, device=passes)
-        self._asked("run", byref(Rule(*integration)), byref(chunk), *lend(as_view(frames)), *_NOTHING,
+        self._asked("device_network_run", byref(Rule(*integration)), byref(chunk), *lend(as_view(frames)), *_NOTHING,
                     *lend(array("f", bytes(4 * self._networks))), *lend(rates))
         self.settled_passes = self._report().passes
         return rates

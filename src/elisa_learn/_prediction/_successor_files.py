@@ -44,9 +44,9 @@ def save(predictor: SuccessorPredictor, path: FilePath, optimizer: Optimizer | N
 def loaded(path: FilePath) -> tuple[Handle, dict[str, Any], LearningRule]:
     """The model in a file, what a predictor like it is made with, and how it learns."""
     model = Handle.load(_KIND, path)
-    described = array("f", bytes(4 * sizing(f"{_KIND}_described")(model.number)))
+    described = array("f", bytes(4 * sizing("successor_predictor_described")(model.number)))
     design, rule = _Design(), SuccessorRule()
-    status = quick(f"{_KIND}_describe")(model.number, byref(design), byref(rule), *lend(described))
+    status = quick("successor_predictor_describe")(model.number, byref(design), byref(rule), *lend(described))
     if status == _SETTING:
         raise ValueError("the file's predictor learns by Nesterov's momentum, which only Elisa programs have for predictors")
     done(status)

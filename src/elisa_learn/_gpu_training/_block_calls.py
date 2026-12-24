@@ -80,9 +80,10 @@ def taught(gpu: GPUTraining, rule: Rule, plan: BlockPlan, details: BlockDetails,
     watcher = _Watcher(None, _PAUSED(looked), before_step is not None)
 
     def taken(cancelled: Cancellation | None) -> int:
-        name, (place, *extra) = "train_each" if lessons.each else "train", _given(lessons)
+        place, *extra = _given(lessons)
+        name = ("device_network_train_examples" if extra else "device_network_train_each" if lessons.each else "device_network_train")
         with gpu._lock:
-            return quick(f"device_network_{'train_examples' if extra else name}")(
+            return quick(name)(
                 whole(gpu._copy_number), byref(rule), byref(plan), byref(details), *lend(lessons.rates), *place, *extra,
                 *lend(losses), byref(watcher), *lend(gpu._message), flag(cancelled))
 

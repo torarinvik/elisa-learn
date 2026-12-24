@@ -25,8 +25,18 @@ if TYPE_CHECKING:
     from .._types import Floats, LayerParts
 
 # The entry points that the processor has, by the names they have in a GPU backend.
-_ENTRIES = ("destroy", "read", "write", "read_blocks", "write_blocks", "run_blocks", "newton", "read_curvature",
-            "write_curvature", "invert_curvature")
+_ENTRIES = {
+    "elisa_gpu_destroy": "elisa_learn_processor_destroy",
+    "elisa_gpu_read": "elisa_learn_processor_read",
+    "elisa_gpu_write": "elisa_learn_processor_write",
+    "elisa_gpu_read_blocks": "elisa_learn_processor_read_blocks",
+    "elisa_gpu_write_blocks": "elisa_learn_processor_write_blocks",
+    "elisa_gpu_run_blocks": "elisa_learn_processor_run_blocks",
+    "elisa_gpu_newton": "elisa_learn_processor_newton",
+    "elisa_gpu_read_curvature": "elisa_learn_processor_read_curvature",
+    "elisa_gpu_write_curvature": "elisa_learn_processor_write_curvature",
+    "elisa_gpu_invert_curvature": "elisa_learn_processor_invert_curvature",
+}
 # The offset the phases read as "this layer has no such part".
 _ABSENT = 2**32 - 1
 # How many buffers every layer has, ahead of the parts only some layers have.
@@ -48,7 +58,7 @@ def _entries() -> SimpleNamespace:
     def created(threads: int, state: int, count: int, message: Array[c_char], size: int) -> int | None:
         return create(state, count, threads, message, size)
 
-    found = SimpleNamespace(**{f"elisa_gpu_{name}": getattr(native, f"elisa_learn_processor_{name}") for name in _ENTRIES},
+    found = SimpleNamespace(**{there: getattr(native, here) for there, here in _ENTRIES.items()},
                             elisa_gpu_create_compiled=created)
     found.elisa_gpu_destroy.argtypes, found.elisa_gpu_destroy.restype = [c_void_p], None
     found.elisa_gpu_read.argtypes = [c_void_p, *_VIEW, *_VIEW]
