@@ -353,7 +353,10 @@ their sum. It returns `null` without writing if no score is finite or if
 any score is NaN or positive infinity.
 
 For incremental FP64 ridge regression, include
-`estimation/square_root_ridge.elisa` and call `SquareRootRidge::update`.
+`estimation/ridge_factor.elisa` and call `RidgeFactors::add`, which gives the
+same bits as `SquareRootRidge::update` in less time. Lend it two more arrays of
+nought and it [keeps what rounding takes](#what-rounding-takes) there.
+`RidgeFactors::merge` joins two factors of one kind.
 For larger batches, `matrices/ridge_qr.elisa` supplies `RidgeQR::update`
 using unpivoted LP64 LAPACK QR. Compile with `-fstrict-fp` and link
 Accelerate on macOS or an LP64 library exporting `dgeqrf_` elsewhere,
@@ -380,6 +383,42 @@ same arguments as `update` with the right packed triangle and its
 transformed targets in place of the features and responses. Use N = W
 for the scratch layout. Both states must share the same feature and
 output ordering. Divide any common prior across shards before fitting.
+
+### What rounding takes
+
+A ridge learner rounds each number of its factor and its targets once for every
+row that changes it. `Rounding`, which is chosen when the learner is made, says
+what becomes of what that takes away:
+
+| | `Rounding.Dropped`, the default | `Rounding.Kept` |
+| --- | --- | --- |
+| What it does | Lets it go. | Keeps it beside each number and adds it again with the next row. |
+| For | Ordinary data. | Features that nearly repeat each other, or a very small penalty. |
+| Largest error of a weight, features alike to 1 part in 100 | 5e-13 | 4e-14 |
+| Largest error of a weight, features alike to 1 part in 1,000,000 | 5e-7 | 3e-8 |
+| Time for a row, 1 row a call | 1 | 0.6 to 1.7 |
+| Time for a row, 8 rows a call | 1 | 1.0 to 1.7 |
+| Time for a row, 32 rows a call or more | 1 | 1.1 to 1.6 |
+| Memory | 1 | about 2 |
+| Checkpoint | Every version reads it. | Only versions that know the choice read it. |
+
+The errors are those of 32,768 rows with 256 features and 8 outputs, against the
+answer to 32 digits. The times are processor time on an Apple laptop for 8 to
+256 features and 4 outputs, dense or with 5% of them filled.
+
+A learner cannot change its kind, and only learners of one kind can be merged.
+Within a kind, how rows are divided into calls does not change a bit. The
+corrections of a successor predictor always keep what rounding takes.
+
+Choose `Kept` where features nearly repeat each other and the penalty is too
+small to tell them apart, or where a very small penalty is all that holds the
+weights in place. In the second row of errors above, features came in pairs
+that differed by one part in 1,000,000, with a penalty of 1e-6. Stay with the
+default where features are about independent, or alike to one part in 100 as in
+the first row of errors. If you cannot tell, teach both kinds the same rows and
+compare the weights.
+
+### What is proved about merging
 
 [`RidgeMerging.lean`](../lean/ElisaLearn/Estimation/RidgeMerging.lean) proves
 in exact arithmetic what lets rows be divided among learners:

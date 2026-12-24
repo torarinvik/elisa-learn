@@ -51,6 +51,8 @@ module SquareRootRidge:
 
         const TileRows: usize = 16
 
+    public:
+        # Add rows whose lengths and numbers the caller has checked. `update` checks them itself.
         # Each diagonal sees samples in arrival order. Each sample sees
         # diagonals in ascending order. Keep the active factor row hot.
         def append_rows(upper: mutable view[f64], targets: mutable view[f64], width: usize, outputs: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError]:
@@ -85,6 +87,7 @@ module SquareRootRidge:
                     offset <- stop
                 first <- end
 
+    private:
         def projected_variance(upper: view[f64], design: mutable view[f64]) -> f64 error[RidgeError]:
             result: f64 = for row in 0..<design.len |offset: mutable usize = 0, total: f64 = 0.0, design| -> total:
                 weight = design[row] / upper[offset]

@@ -3,10 +3,11 @@ A ridge learner that owns no memory. The caller lends one array of counts and
 one of cells, so the same operations serve arrays of a native program and the
 block behind a foreign handle.
 
-A failed or cancelled operation leaves the learner as it was: every change is
+A failed or cancelled operation leaves the learner as it was. Few rows are
+added in place, once it is sure that nothing can fail. Every other change is
 worked out on private copies and written back once it has succeeded.
 """
-include "./square_root_ridge.elisa"
+include "./ridge_factor.elisa"
 include "../control/cancellation.elisa"
 
 error LearnerError:
@@ -16,17 +17,19 @@ error LearnerError:
     # The coefficients do not include every observation. Solve first.
     Unsolved
     Cancelled
+    # One of two learners keeps what rounding takes, and the other drops it.
+    Rounding
 
 struct RidgeLearner:
     # Width, outputs, observations, revision, and whether the coefficients are current.
+    # Together with the length of the cells they say whether the learner keeps what rounding takes.
     counts: mutable view[u64]
-    # The packed factor, its transformed targets and the coefficients.
+    # The packed factor, its transformed targets and the coefficients, then the low parts of the first two where they are kept.
     cells: mutable view[f64]
 
 module RidgeLearners:
     private:
-        # A multiple of the kernel's own tile, so that the arithmetic does not
-        # depend on where the rows are divided.
+        # So many rows are added before anybody may cancel the rest.
         const ChunkRows: usize = 256
         const LargestCells: u64 = 0x1fffffffffffff
 
@@ -40,13 +43,26 @@ module RidgeLearners:
         def triangle(width: usize) -> usize:
             width * (width + 1) / 2
 
-        def checked(learner: RidgeLearner) -> void error[LearnerError] can[Abort.Panic]:
-            raise LearnerError.Shape if learner.counts.len != Counts
-            raise LearnerError.Shape if learner.cells.len != try cells(learner.counts[0], learner.counts[1])
+        def targets_end(learner: RidgeLearner) -> usize can[Abort.Panic]:
+            triangle(width(learner)) + width(learner) * outputs(learner)
 
-        def committed(learner: RidgeLearner, upper: view[f64], targets: view[f64], added: u64) -> void can[Abort.Panic]:
-            learner.cells[0:upper.len] <- upper
-            learner.cells[upper.len:upper.len + targets.len] <- targets
+        def factor(learner: RidgeLearner) -> RidgeFactor can[Abort.Panic]:
+            size, block = (triangle(width(learner)), width(learner) * outputs(learner))
+            low = size + 2 * block
+            numbers = RidgeFactor{upper: learner.cells[0:size], targets: learner.cells[size:size + block], upper_low: learner.cells[low:low], targets_low: learner.cells[low:low]}
+            return numbers if rounding(learner) == Rounding.Dropped
+            RidgeFactor{..numbers, upper_low: learner.cells[low:low + size], targets_low: learner.cells[low + size:]}
+
+        # A learner of its own memory, to work on where something may still fail.
+        def copied(cells: mutable view[f64], learner: RidgeLearner) -> RidgeLearner can[Abort.Panic]:
+            cells[:] <- learner.cells
+            RidgeLearner{counts: learner.counts, cells: cells}
+
+        def committed(learner: RidgeLearner, cells: view[f64], added: u64) -> void can[Abort.Panic]:
+            learner.cells[:] <- cells
+            counted(learner, added)
+
+        def counted(learner: RidgeLearner, added: u64) -> void can[Abort.Panic]:
             learner.counts[2] <- learner.counts[2] + added
             learner.counts[3] <- learner.counts[3] + 1
             learner.counts[4] <- 0
@@ -54,22 +70,52 @@ module RidgeLearners:
         def tile(rows: view[f64], columns: usize, first: usize, last: usize) -> view[f64] can[Abort.Panic]:
             rows[first * columns:last * columns]
 
-        def appended(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64]) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+        def appended(learner: RidgeLearner, features: view[f64], responses: view[f64]) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
             rows: mutable darray[f64] = darray[f64](features)
             answers: mutable darray[f64] = darray[f64](responses)
-            catch SquareRootRidge::update(upper, targets, width, rows[:], answers[:]):
+            catch RidgeFactors::add(factor(learner), width(learner), rows[:], answers[:]):
                 _:
                     pass
                 error reason:
                     raise translated(reason)
 
+        def solution(learner: RidgeLearner) -> darray[f64] error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            solved: mutable darray[f64] = darray[f64](weights(learner))
+            catch SquareRootRidge::coefficients(upper(learner), targets(learner), width(learner), solved[:]):
+                _: solved
+                error reason: raise translated(reason)
+
+        # More rows than are added at once may still be cancelled, or fail, in between.
+        def many_observed(learner: RidgeLearner, features: view[f64], responses: view[f64], rows: usize) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate, Cancellation]:
+            cells: mutable darray[f64] = [0.0 for _ in learner.cells]
+            _ = |cells|
+                working = copied(cells[:], learner)
+                while first < rows |first: mutable usize = 0|:
+                    raise LearnerError.Cancelled if Cancellation.requested()
+                    last = first + ChunkRows if rows - first > ChunkRows else rows
+                    try appended(working, tile(features, width(learner), first, last), tile(responses, outputs(learner), first, last))
+                    first <- last
+            raise LearnerError.Cancelled if Cancellation.requested()
+            committed(learner, cells[:], rows.u64())
+
     public:
         const Counts: usize = 5
 
-        # How many cells a learner of these dimensions needs.
-        def cells(width: u64, outputs: u64) -> usize error[LearnerError]:
-            raise LearnerError.Shape if width == 0 or outputs == 0 or width > 0x3ffffff or outputs > LargestCells / width / 4
-            triangle(width.usize()) + 2 * width.usize() * outputs.usize()
+        # How many cells a learner of these dimensions needs. Those that keep what rounding takes need about twice as many.
+        def cells(width: u64, outputs: u64, rounding: Rounding) -> usize error[LearnerError]:
+            raise LearnerError.Shape if width == 0 or outputs == 0 or width > 0x3ffffff or outputs > LargestCells / width / 8
+            low_parts = 0 if rounding == Rounding.Dropped else triangle(width.usize()) + width.usize() * outputs.usize()
+            triangle(width.usize()) + 2 * width.usize() * outputs.usize() + low_parts
+
+        # Whether the arrays have the lengths that the counts ask for.
+        def checked(learner: RidgeLearner) -> void error[LearnerError] can[Abort.Panic]:
+            raise LearnerError.Shape if learner.counts.len != Counts
+            dropping = try cells(learner.counts[0], learner.counts[1], Rounding.Dropped)
+            raise LearnerError.Shape if learner.cells.len != dropping and learner.cells.len != try cells(learner.counts[0], learner.counts[1], Rounding.Kept)
+
+        # What the learner does with what rounding takes. It is so from the beginning.
+        def rounding(learner: RidgeLearner) -> Rounding can[Abort.Panic]:
+            Rounding.Dropped if learner.cells.len == triangle(width(learner)) + 2 * width(learner) * outputs(learner) else Rounding.Kept
 
         def width(learner: RidgeLearner) -> usize can[Abort.Panic]:
             learner.counts[0].usize()
@@ -84,11 +130,11 @@ module RidgeLearners:
             learner.cells[triangle(width(learner)):triangle(width(learner)) + width(learner) * outputs(learner)]
 
         def weights(learner: RidgeLearner) -> view[f64] can[Abort.Panic]:
-            learner.cells[triangle(width(learner)) + width(learner) * outputs(learner):]
+            learner.cells[targets_end(learner):targets_end(learner) + width(learner) * outputs(learner)]
 
-        # Start from the prior alone: coefficients of nought with this penalty.
-        def begin(learner: RidgeLearner, width: u64, outputs: u64, penalty: f64) -> void error[LearnerError] can[Abort.Panic]:
-            raise LearnerError.Shape if learner.counts.len != Counts or learner.cells.len != try cells(width, outputs)
+        # Start from the prior alone: coefficients of nought with this penalty. The learner treats ROUNDING so from now on.
+        def begin(learner: RidgeLearner, width: u64, outputs: u64, penalty: f64, rounding: Rounding) -> void error[LearnerError] can[Abort.Panic]:
+            raise LearnerError.Shape if learner.counts.len != Counts or learner.cells.len != try cells(width, outputs, rounding)
             raise LearnerError.Diagonal if not (penalty > 0.0 and penalty < 1.0 / 0.0)
             learner.cells[:] <- [0.0 for _ in learner.cells]
             for row in 0..<width.usize() |learner, offset: mutable usize = 0|:
@@ -102,14 +148,18 @@ module RidgeLearners:
         def share(learner: RidgeLearner, shares: u64) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
             try checked(learner)
             raise LearnerError.Shape if shares == 0
-            factor: mutable darray[f64] = darray[f64](upper(learner))
-            projected: mutable darray[f64] = darray[f64](targets(learner))
-            catch SquareRootRidge::share_prior(factor[:], projected[:], width(learner), shares.usize()):
-                _:
-                    pass
-                error reason:
-                    raise translated(reason)
-            committed(learner, factor[:], projected[:], 0)
+            cells: mutable darray[f64] = [0.0 for _ in learner.cells]
+            _ = |cells|
+                share = factor(copied(cells[:], learner))
+                catch SquareRootRidge::share_prior(share.upper, share.targets, width(learner), shares.usize()):
+                    _:
+                        pass
+                    error reason:
+                        raise translated(reason)
+                scale = 1.0 / sqrt(shares.f64())
+                share.upper_low[:] <- [value * scale for value in share.upper_low]
+                share.targets_low[:] <- [value * scale for value in share.targets_low]
+            committed(learner, cells[:], 0)
 
         # Add rows of features and their responses. No rows is no change.
         def observe(learner: RidgeLearner, features: view[f64], responses: view[f64]) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate, Cancellation]:
@@ -117,42 +167,32 @@ module RidgeLearners:
             rows = features.len / width(learner)
             raise LearnerError.Shape if features.len % width(learner) != 0 or responses.len % outputs(learner) != 0 or responses.len / outputs(learner) != rows
             return if rows == 0
-            factor: mutable darray[f64] = darray[f64](upper(learner))
-            projected: mutable darray[f64] = darray[f64](targets(learner))
-            while first < rows |first: mutable usize = 0, factor, projected|:
-                raise LearnerError.Cancelled if Cancellation.requested()
-                last = first + ChunkRows if rows - first > ChunkRows else rows
-                try appended(factor[:], projected[:], width(learner), tile(features, width(learner), first, last), tile(responses, outputs(learner), first, last))
-                first <- last
             raise LearnerError.Cancelled if Cancellation.requested()
-            committed(learner, factor[:], projected[:], rows.u64())
+            if rows <= ChunkRows:
+                try appended(learner, features, responses)
+                counted(learner, rows.u64())
+            else:
+                try many_observed(learner, features, responses, rows)
 
-        # Add everything OTHER has seen, its share of the prior included.
+        # Add everything OTHER has seen, its share of the prior included. Both have to treat rounding alike.
         def merge(learner: RidgeLearner, other: RidgeLearner) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
             try checked(learner)
             try checked(other)
             raise LearnerError.Shape if width(learner) != width(other) or outputs(learner) != outputs(other)
-            factor: mutable darray[f64] = darray[f64](upper(learner))
-            projected: mutable darray[f64] = darray[f64](targets(learner))
-            _ = |factor, projected|
-                responses: mutable darray[f64] = darray[f64](targets(other))
-                catch SquareRootRidge::merge(factor[:], projected[:], width(learner), upper(other), responses[:]):
-                    _:
-                        pass
-                    error reason:
-                        raise translated(reason)
-            committed(learner, factor[:], projected[:], other.counts[2])
-
-        # Work out the coefficients from everything observed so far.
-        def solve(learner: RidgeLearner) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
-            try checked(learner)
-            solved: mutable darray[f64] = darray[f64](weights(learner))
-            catch SquareRootRidge::coefficients(upper(learner), targets(learner), width(learner), solved[:]):
+            raise LearnerError.Rounding if rounding(learner) != rounding(other)
+            cells: mutable darray[f64] = [0.0 for _ in learner.cells]
+            catch RidgeFactors::merge(factor(copied(cells[:], learner)), width(learner), factor(other)):
                 _:
                     pass
                 error reason:
                     raise translated(reason)
-            learner.cells[learner.cells.len - solved.count:learner.cells.len] <- solved
+            committed(learner, cells[:], other.counts[2])
+
+        # Work out the coefficients from everything observed so far.
+        def solve(learner: RidgeLearner) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            solved = try solution(learner)
+            learner.cells[targets_end(learner):targets_end(learner) + solved.count] <- solved[:]
             learner.counts[4] <- 1
 
         # Copy out one row of coefficients per feature.

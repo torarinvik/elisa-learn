@@ -9,6 +9,14 @@ The counts hold the width, the outputs, the observations, the revision and
 whether the coefficients are current. The cells are private to the library.
 Copying both arrays copies the learner, and freeing them ends it.
 
+Rounding. A learner that `elisa_learn_ridge_begin` starts drops what rounding
+takes from its numbers. `elisa_learn_ridge_begin_rounded` lets the caller
+choose: 0 drops it and 1 keeps it, for data whose features nearly repeat each
+other. Such a learner needs the cells that `elisa_learn_ridge_rounded_cells`
+answers for the same choice. The choice holds for the learner's whole life, its
+checkpoints included, and only learners of one kind can be merged.
+`elisa_learn_ridge_rounding` answers which kind a learner is.
+
 Buffers. Every array is a pointer and a length in elements, borrowed for the
 call only. Rows of features and of responses are dense and row major. An array
 that a call writes must not overlap another argument.
@@ -46,6 +54,14 @@ module LearnInterface:
         const Cancelled: i32 = 5
         const Storage: i32 = 6
         const Format: i32 = 7
+        const Unlike: i32 = 44
+
+        # The choice behind a number of the C interface, or null.
+        def rounding_of(number: u32) -> Rounding?:
+            match number:
+                0: Rounding.Dropped
+                1: Rounding.Kept
+                _: null
 
         def learning(reason: LearnerError) -> i32:
             match reason:
@@ -54,6 +70,7 @@ module LearnInterface:
                 LearnerError.Diagonal: Diagonal
                 LearnerError.Unsolved: Unsolved
                 LearnerError.Cancelled: Cancelled
+                LearnerError.Rounding: Unlike
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -98,6 +115,7 @@ module LearnInterface:
                 41: "an estimator cannot have these settings"
                 42: "no solution was found: a value is infinite or not a number"
                 43: "nothing allows what was observed, or a covariance is not one"
+                44: "one learner keeps what rounding takes from its numbers and the other drops it: begin both alike"
                 50: "fewer experts are awake than answer a row"
                 51: "gradients still wait for a step: take it first"
                 52: "there is no memory for another network or learner"
@@ -106,14 +124,32 @@ module LearnInterface:
 
         # Nought where no learner can have these dimensions.
         def cells(width: u64, outputs: u64) -> u64:
-            catch RidgeLearners::cells(width, outputs):
+            rounded_cells(width, outputs, 0)
+
+        # The same for a learner that treats rounding so.
+        def rounded_cells(width: u64, outputs: u64, rounding: u32) -> u64:
+            chosen = get rounding_of(rounding) else return 0
+            catch RidgeLearners::cells(width, outputs, chosen):
                 count: count.u64()
                 error _: 0
 
         def begin(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64) -> i32 can[Abort.Panic]:
-            catch RidgeLearners::begin(RidgeLearner{counts: counts, cells: cells}, width, outputs, penalty):
+            begin_rounded(counts, cells, width, outputs, penalty, 0)
+
+        def begin_rounded(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64, rounding: u32) -> i32 can[Abort.Panic]:
+            chosen = get rounding_of(rounding) else return Shape
+            catch RidgeLearners::begin(RidgeLearner{counts: counts, cells: cells}, width, outputs, penalty, chosen):
                 _: Success
                 error reason: learning(reason)
+
+        def rounding(counts: mutable view[u64], cells: mutable view[f64], kind: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if kind.len != 1
+            catch RidgeLearners::checked(RidgeLearner{counts: counts, cells: cells}):
+                _:
+                    kind[0] <- (1 if RidgeLearners::rounding(RidgeLearner{counts: counts, cells: cells}) == Rounding.Kept else 0)
+                    Success
+                error reason:
+                    learning(reason)
 
         def share(counts: mutable view[u64], cells: mutable view[f64], shares: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch RidgeLearners::share(RidgeLearner{counts: counts, cells: cells}, shares):
@@ -178,6 +214,9 @@ export fn elisa_learn_abi_version() -> u32 = LearnInterface::version
 export fn elisa_learn_status_text(status: i32) -> cstr = LearnInterface::text
 export fn elisa_learn_ridge_cells(width: u64, outputs: u64) -> u64 = LearnInterface::cells
 export fn elisa_learn_ridge_begin(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64) -> i32 = LearnInterface::begin
+export fn elisa_learn_ridge_rounded_cells(width: u64, outputs: u64, rounding: u32) -> u64 = LearnInterface::rounded_cells
+export fn elisa_learn_ridge_begin_rounded(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64, rounding: u32) -> i32 = LearnInterface::begin_rounded
+export fn elisa_learn_ridge_rounding(counts: mutable view[u64], cells: mutable view[f64], kind: mutable view[u32]) -> i32 = LearnInterface::rounding
 export fn elisa_learn_ridge_share(counts: mutable view[u64], cells: mutable view[f64], shares: u64) -> i32 = LearnInterface::share
 export fn elisa_learn_ridge_observe(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], responses: view[f64], cancelled: u32&?) -> i32 = LearnInterface::observe
 export fn elisa_learn_ridge_merge(counts: mutable view[u64], cells: mutable view[f64], other_counts: mutable view[u64], other_cells: mutable view[f64]) -> i32 = LearnInterface::merge

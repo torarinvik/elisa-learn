@@ -13,11 +13,11 @@ from ._estimators import Belief, CategoricalFilter, Estimator, ExtendedKalmanFil
 from ._least_squares import least_squares
 from ._noise import NoiseEstimate
 from ._particles import ParticleFilter, ParticleWalk
-from ._ridge_learner import Cancellation, RidgeCancelled, RidgeError, RidgeLearner
+from ._ridge_learner import Cancellation, RidgeCancelled, RidgeError, RidgeLearner, Rounding
 from ._uncertainty import Calibration, UncertaintyReport, disagreement
 
 __all__ = [
     "Belief", "Calibration", "Cancellation", "CategoricalFilter", "Change", "ChangeDetector", "Estimator", "ExtendedKalmanFilter",
     "KalmanFilter", "MixtureEstimator", "NoiseEstimate", "ParticleFilter", "ParticleWalk", "RidgeCancelled",
-    "RidgeError", "RidgeLearner", "UncertaintyReport", "disagreement", "least_squares",
+    "RidgeError", "RidgeLearner", "Rounding", "UncertaintyReport", "disagreement", "least_squares",
 ]

@@ -67,6 +67,27 @@ static void refusals(Learner *learner) {
     free(before);
 }
 
+/* A learner that keeps what rounding takes needs more cells, and is not merged with one that drops it. */
+static void kinds(void) {
+    Learner dropping = fresh(), keeping = {{0}, NULL, (size_t)elisa_learn_ridge_rounded_cells(WIDTH, OUTPUTS, 1)};
+    uint32_t kind = 9;
+    REQUIRE(elisa_learn_ridge_rounded_cells(WIDTH, OUTPUTS, 0) == dropping.size);
+    REQUIRE(elisa_learn_ridge_rounded_cells(WIDTH, OUTPUTS, 2) == 0);
+    REQUIRE(keeping.size == dropping.size + WIDTH * (WIDTH + 1) / 2 + WIDTH * OUTPUTS);
+    keeping.cells = malloc(keeping.size * sizeof(double));
+    REQUIRE(keeping.cells != NULL);
+    REQUIRE(elisa_learn_ridge_begin_rounded(keeping.counts, COUNTS, keeping.cells, keeping.size, WIDTH, OUTPUTS, 0.5, 2) == 1);
+    REQUIRE(elisa_learn_ridge_begin_rounded(keeping.counts, COUNTS, keeping.cells, keeping.size, WIDTH, OUTPUTS, 0.5, 0) == 1);
+    REQUIRE(elisa_learn_ridge_begin_rounded(keeping.counts, COUNTS, keeping.cells, keeping.size, WIDTH, OUTPUTS, 0.5, 1) == 0);
+    REQUIRE(elisa_learn_ridge_rounding(keeping.counts, COUNTS, keeping.cells, keeping.size, &kind, 1) == 0 && kind == 1);
+    REQUIRE(elisa_learn_ridge_rounding(dropping.counts, COUNTS, dropping.cells, dropping.size, &kind, 1) == 0 && kind == 0);
+    REQUIRE(taught(&keeping, 0, ROWS, NULL) == 0);
+    REQUIRE(elisa_learn_ridge_merge(keeping.counts, COUNTS, keeping.cells, keeping.size, dropping.counts, COUNTS,
+                                    dropping.cells, dropping.size) == 44);
+    free(keeping.cells);
+    free(dropping.cells);
+}
+
 /* Each thread trains a learner of its own. */
 static void *independent(void *result) {
     Learner learner = fresh();
@@ -94,6 +115,7 @@ int main(int count, char **values) {
     REQUIRE(elisa_learn_ridge_saved_cells(values[1], &needed, 1) == 0 && needed == learner.size);
     REQUIRE(elisa_learn_ridge_load(learner.counts, COUNTS, learner.cells, learner.size, values[1]) == 0);
     refusals(&learner);
+    kinds();
     REQUIRE(taught(&learner, FIRST, ROWS, NULL) == 0);
     REQUIRE(learner.counts[2] == ROWS);
     REQUIRE(elisa_learn_ridge_solve(learner.counts, COUNTS, learner.cells, learner.size) == 0);

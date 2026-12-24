@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from array import array
+from base64 import b85decode
 from collections.abc import Iterable
+from hashlib import sha256
 import json
 from math import sqrt
 from pathlib import Path
 from random import Random
+from struct import Struct
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
+from zlib import decompress
 
 from elisa_learn import _cpu
 from elisa_learn import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
@@ -22,6 +26,13 @@ if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
 
 TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
+# A checkpoint that the library wrote before the heads of a correction had low parts, compressed. The test that reads it
+# says what the correction had learned.
+OLDER_CHECKPOINT = (
+    "c-nLIarO@iay4XTfB+^2RDdpyPK)5s$B085JNRH<Ewax2VO5Jgj1MFp1dDG4(GA7(kM74MzGzRhUDaZHhb`w`r7~Y-ad`4(8e4g^=m8UfNcp"
+    "?GAMABKwZ-2i^z7H4_sV0M<p+CttCn3NoZ1fRpFaQiBpQ6+OVNg9X5SXtmsZrCvW_{q-{oUTg{0)B{pW9eu&eF8Y0p3+Ak{s&ySHl}yszi*;"
+    "lSCnr7yw`IHfYRh%_&;ue;`QWnIC!{Y<HW(XUr++0W<FCva}{J(At?&@epv!TY7h4Hi6`-+BD|IqjWXzB)%!_dm}Om)QPrx*Y)H%Y$$"
+)
 
 
 def dot(left: Sequence[float], right: Sequence[float]) -> float:
@@ -283,7 +294,7 @@ class SuccessorAdaptation(unittest.TestCase):
         adapter = SuccessorAdapter(predictor, hidden_indices=())
         snapshot = adapter.capture()
         state = adapter.state_dict()
-        state["factors"] = ((0, (.5,), (1.7e308,)), (1, (1.,), (.5,)))
+        state["factors"] = ((0, (.5, 0.), (1.7e308, 0.)), (1, (1., 0.), (.5, 0.)))
         adapter.load_state_dict(state)
         expected = adapter.predict(snapshot, actions=(1, 1))
         for _ in range(2):
@@ -298,7 +309,7 @@ class SuccessorAdaptation(unittest.TestCase):
         adapter = SuccessorAdapter(predictor, hidden_indices=(), observation_variance=1.0)
         snapshot = adapter.capture()._replace(rates=(0.0, 0.0))
         state = adapter.state_dict()
-        state["factors"] = ((0, (1.0,), (1.7e308,)),)
+        state["factors"] = ((0, (1.0, 0.0), (1.7e308, 0.0)),)
         adapter.load_state_dict(state)
         expected, revision = adapter.predict(snapshot), adapter.revision
         with self.assertRaises(FloatingPointError):
@@ -358,6 +369,69 @@ class SuccessorAdaptation(unittest.TestCase):
                                  {"hidden_indices": (2, 0), "prior_precision": 2.0}):
                     with self.assertRaises(ValueError):
                         SuccessorAdapter(predictor, **settings).load(path)
+
+    def test_what_was_kept_without_low_parts_still_loads(self) -> None:
+        for descriptors in (None, ((1.,), (-1.,), (.5,))):
+            predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, action_descriptors=descriptors, **TIMING)
+            predictor.observe([(.25, -.5)])
+            adapter, stated, filed = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(3))
+            snapshot = adapter.capture()
+            for step in range(20):
+                adapter.update(snapshot, step % 2, (1. / (step + 1), -.3 * step))
+            adapter.predict(snapshot)
+            state = adapter.state_dict()
+            halves = tuple((group, upper[:len(upper) // 2], targets[:len(targets) // 2])
+                           for group, upper, targets in state["factors"])
+            stated.load_state_dict({**state, "version": 1, "factors": halves})
+            with TemporaryDirectory() as folder:
+                path = Path(folder) / "correction"
+                adapter.save(path)
+                path.write_bytes(self.without_low_parts(path.read_bytes()))
+                filed.load(path)
+            for each in (stated, filed):
+                self.assertEqual(each.predict(snapshot), adapter.predict(snapshot))
+                nought = tuple((group, (*upper, *bytes(len(upper))), (*targets, *bytes(len(targets))))
+                               for group, upper, targets in halves)
+                self.assertEqual(each.state_dict()["factors"], nought)
+
+    def test_a_file_from_before_low_parts_goes_on(self) -> None:
+        predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, **TIMING)
+        predictor.observe([(.25, -.5)])
+        adapter, older = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(2))
+        snapshot = adapter.capture()
+        for step in range(20):
+            adapter.update(snapshot, step % 2, (1. / (step + 1), -.3 * step))
+        contents = decompress(b85decode(OLDER_CHECKPOINT))
+        self.assertEqual(contents[:8], b"ELCORRE1")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "correction"
+            path.write_bytes(contents)
+            older.load(path)
+            for _ in range(2):
+                for one, other in zip(older.predict(snapshot), adapter.predict(snapshot)):
+                    for found, expected in zip(one.features, other.features):
+                        self.assertAlmostEqual(found, expected, places=12)
+                for each in (older, adapter):
+                    each.update(snapshot, 2, (.5, .25))
+            older.save(path)
+            self.assertEqual(path.read_bytes()[:8], b"ELCORRE2")
+
+    @staticmethod
+    def without_low_parts(whole: bytes) -> bytes:
+        """A correction's checkpoint as files were before its heads had low parts."""
+        fixed = Struct("<8Q").unpack_from(whole, 8)
+        _, selected, groups, actions, features, room, _, _ = fixed
+        counts = 8 + selected + (1 if groups else actions) + room
+        design = (selected + 1) * max(groups, 1)
+        ahead = 2 + actions * groups + selected + 1 + groups * features + design
+        factor, block = design * (design + 1) // 2, design * features
+        first = 8 + 8 * (counts + ahead)
+        kept = [whole[8:first]]
+        for head in range(first, len(whole) - 32, 8 * (2 * factor + 3 * block)):
+            kept += (whole[head + 8 * begin:head + 8 * end] for begin, end in (
+                (0, factor), (2 * factor, 2 * factor + block), (2 * factor + 2 * block, 2 * factor + 3 * block)))
+        body = b"ELCORRE1" + b"".join(kept)
+        return body + sha256(body).digest()
 
     def test_composed_readout_cancellation_and_bounds(self) -> None:
         predictor = SuccessorPredictor(1, 1, (1,), 2, 1, action_descriptors=((1, 1), (1, 1)), **TIMING)

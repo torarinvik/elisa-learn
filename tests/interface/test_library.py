@@ -8,17 +8,22 @@ import tempfile
 import threading
 import unittest
 from array import array
+from fractions import Fraction
+from hashlib import sha256
 from pathlib import Path
+from random import Random
 
 from elisa_learn import _schedules as schedules
 from elisa_learn.estimation import _ridge_learner as binding
-from elisa_learn.estimation import Cancellation, RidgeCancelled, RidgeError, RidgeLearner
+from elisa_learn.estimation import Cancellation, RidgeCancelled, RidgeError, RidgeLearner, Rounding
 
 BUILD = Path(__file__).resolve().parents[2] / "build"
 WIDTH, OUTPUTS, FIRST, ROWS = 24, 3, 300, 633
+# A learner that drops what rounding takes ends at twice this and more.
+LARGEST_ERROR = 1.6e-11
 KINDS = {
     "uint32_t *": "LP_c_uint", "const uint32_t *": "LP_c_uint", "uint64_t": "c_ulong", "uint64_t *": "LP_c_ulong",
-    "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong",
+    "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "uint32_t": "c_uint",
     "double": "c_double", "double *": "LP_c_double", "const double *": "LP_c_double", "const char *": "c_char_p",
 }
 
@@ -116,7 +121,7 @@ class LibraryTest(unittest.TestCase):
         path = self.folder / "damaged"
         flipped = bytearray(whole)
         flipped[100] ^= 1
-        for contents in (b"", whole[:-1], whole + b"\0", bytes(flipped), b"ELRIDGE2" + whole[8:]):
+        for contents in (b"", whole[:-1], whole + b"\0", bytes(flipped), b"ELRIDGE3" + whole[8:]):
             path.write_bytes(contents)
             with self.assertRaises(RidgeError) as raised:
                 RidgeLearner.load(path)
@@ -124,6 +129,90 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(RidgeError) as raised:
             RidgeLearner.load(self.folder / "missing")
         self.assertEqual(raised.exception.status, 6)
+
+    def test_a_checkpoint_holds_the_choice(self) -> None:
+        numbers = WIDTH * (WIDTH + 1) // 2 + 2 * WIDTH * OUTPUTS
+        low_parts = WIDTH * (WIDTH + 1) // 2 + WIDTH * OUTPUTS
+        for rounding, magic, cells in ((Rounding.DROPPED, b"ELRIDGE1", numbers), (Rounding.KEPT, b"ELRIDGE2", numbers + low_parts)):
+            with self.subTest(rounding=rounding):
+                learner = RidgeLearner(WIDTH, OUTPUTS, 0.5, rounding)
+                self.taught(learner, 0, FIRST)
+                learner.save(self.folder / "half")
+                contents = (self.folder / "half").read_bytes()
+                self.assertEqual((contents[:8], len(contents)), (magic, 8 * (6 + cells) + 32))
+                resumed = RidgeLearner.load(self.folder / "half")
+                self.assertEqual((learner.rounding, resumed.rounding), (rounding, rounding))
+                for each in (learner, resumed):
+                    self.taught(each, FIRST, ROWS)
+                self.assertEqual(resumed._cells, learner._cells)
+                # The bytes of one kind are not taken for the other.
+                body = {b"ELRIDGE1": b"ELRIDGE2", b"ELRIDGE2": b"ELRIDGE1"}[magic] + contents[8:-32]
+                (self.folder / "half").write_bytes(body + sha256(body).digest())
+                with self.assertRaises(RidgeError) as raised:
+                    RidgeLearner.load(self.folder / "half")
+                self.assertEqual(raised.exception.status, 7)
+
+    def test_how_rows_are_divided_changes_no_bit(self) -> None:
+        for rounding in Rounding:
+            found = set()
+            for count in (1, 7, 8, 32, 40, 257, ROWS):
+                learner = RidgeLearner(WIDTH, OUTPUTS, 0.5, rounding)
+                for first in range(0, ROWS, count):
+                    self.taught(learner, first, min(first + count, ROWS))
+                learner.solve()
+                found.add(learner._cells.tobytes())
+            self.assertEqual(len(found), 1, rounding)
+
+    def test_learners_of_different_kinds_are_not_merged(self) -> None:
+        learners = [RidgeLearner(WIDTH, OUTPUTS, 0.5, rounding) for rounding in Rounding]
+        for learner, other in (learners, learners[::-1]):
+            before = learner._cells.tobytes()
+            with self.assertRaisesRegex(RidgeError, "keeps what rounding takes") as raised:
+                learner.merge(other)
+            self.assertEqual((raised.exception.status, learner._cells.tobytes()), (44, before))
+
+    def test_keeping_what_rounding_takes_keeps_the_accuracy(self) -> None:
+        random, width, rows, penalty = Random(7), 6, 2400, 2.0**-20
+        shared = [random.gauss(0, 1) for _ in range(rows)]
+        features = array("d", (base + random.gauss(0, 1) / 1024 for base in shared for _ in range(width)))
+        responses = array("d", (random.gauss(0, 1) for _ in range(rows)))
+        exact = self.solved(features, responses, width, penalty)
+
+        def error(shares: int, calls: tuple[int, ...]) -> float:
+            learners = []
+            for share in range(shares):
+                learner, place, last = RidgeLearner(width, 1, penalty, Rounding.KEPT), share * rows // shares, (share + 1) * rows // shares
+                learner.share(shares)
+                for part, count in enumerate(calls, 1):
+                    stop = last if part == len(calls) else place + (last - place) // 2
+                    while place < stop:
+                        following = min(place + count, stop)
+                        learner.observe(memoryview(features)[place * width:following * width],
+                                        memoryview(responses)[place:following])
+                        place = following
+                learners.append(learner)
+            for other in learners[1:]:
+                learners[0].merge(other)
+            learners[0].solve()
+            return max(abs(found - weight) for found, weight in zip(learners[0].coefficients(), exact))
+
+        for shares, calls in ((1, (1,)), (1, (8,)), (1, (40,)), (1, (512,)), (1, (512, 1, 40)), (3, (512, 1, 40))):
+            with self.subTest(shares=shares, calls=calls):
+                self.assertLess(error(shares, calls), LARGEST_ERROR)
+
+    @staticmethod
+    def solved(features: array, responses: array, width: int, penalty: float) -> list[float]:
+        """The coefficients in exact arithmetic."""
+        lines = [[*map(Fraction, features[first:first + width]), Fraction(response)]
+                 for first, response in zip(range(0, len(features), width), responses)]
+        system = [[sum(line[row] * line[column] for line in lines) + (Fraction(penalty) if row == column else 0)
+                   for column in range(width + 1)] for row in range(width)]
+        for pivot in range(width):
+            system[pivot] = [value / system[pivot][pivot] for value in system[pivot]]
+            for row in range(width):
+                if row != pivot:
+                    system[row] = [value - system[row][pivot] * other for value, other in zip(system[row], system[pivot])]
+        return [float(row[width]) for row in system]
 
     def test_another_thread_can_cancel(self) -> None:
         learner = RidgeLearner(256, 1, 1.0)

@@ -149,7 +149,7 @@ class _Correction:
         return lengths
 
     def factors(self) -> tuple[tuple[int, tuple[float, ...], tuple[float, ...]], ...]:
-        """Each group that has learned, with its packed factor and its targets."""
+        """Each group that has learned, with its packed factor and its targets, each followed by its low parts."""
         learned, (factor, block) = self.counts[_HEADS], self._lengths("rows")
         groups = array("Q", bytes(8 * learned))
         factors, targets = array("d", bytes(8 * learned * factor)), array("d", bytes(8 * learned * block))
@@ -159,7 +159,9 @@ class _Correction:
     def fill(self, heads: Sequence[tuple[SupportsIndex, Sequence[float], Sequence[float]]]) -> None:
         """Take over what `factors` answered. The correction has learned nothing yet."""
         owners, uppers, rows = zip(*heads) if heads else ((), (), ())
-        if {*zip(map(len, uppers), map(len, rows))} - {tuple(self._lengths("rows"))}:
+        factor, block = self._lengths("rows")
+        # States from before there were low parts have the first halves alone.
+        if {*zip(map(len, uppers), map(len, rows))} - {(factor, block)} - {(factor // 2, block // 2)}:
             raise ValueError("invalid successor adaptation factor")
         groups = _indices(owners)
         factors, targets = array("d", chain.from_iterable(uppers)), array("d", chain.from_iterable(rows))
@@ -381,7 +383,7 @@ class SuccessorAdapter:
             return self._saved(self._correction)
 
     def _saved(self, correction: _Correction) -> dict[str, Any]:
-        return {"version": 1, "identity": self._identity, "factors": correction.factors()}
+        return {"version": 2, "identity": self._identity, "factors": correction.factors()}
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Atomically replace the correction with a compatible stored context."""
@@ -393,7 +395,7 @@ class SuccessorAdapter:
             self._correction = correction
 
     def _restored(self, state: Mapping[str, Any]) -> _Correction:
-        if state["version"] != 1 or state["identity"] != self._identity:
+        if state["version"] not in (1, 2) or state["identity"] != self._identity:
             raise ValueError("successor adaptation state is incompatible with this predictor or prior")
         groups = 1 if self._catalog is not None else self._actions
         factors = tuple(state["factors"])

@@ -1,0 +1,215 @@
+"""
+How rows are added to the factor of a ridge regression, for every learner that
+keeps one. R and Z are those of `square_root_ridge.elisa`.
+
+`Rounding` says what becomes of what rounding takes from their numbers at every
+row. Kept, it stays beside each number as its low part and is added again with
+the next row. The numbers themselves are correctly rounded either way, so
+whoever only reads the factor needs no low parts. Rows meet the factor in their
+order, so how they are divided into calls does not change a bit.
+"""
+include "./square_root_ridge.elisa"
+
+# What a learner does with what rounding takes from its numbers at every row.
+enum Rounding:
+    # It is lost. This is the fastest, and exact enough for ordinary data.
+    Dropped
+    # It is kept, for up to 1.7 times the time and twice the memory. Choose it where features nearly repeat each other
+    # or the penalty is very small. With features alike to one part in a million the largest error of a weight was
+    # 3e-8, and 5e-7 without it.
+    Kept
+
+struct RidgeFactor:
+    # The packed upper triangle R, and Z with a row for every feature.
+    upper: mutable view[f64]
+    targets: mutable view[f64]
+    # What rounding took from each of their numbers, or nothing where it is dropped.
+    upper_low: mutable view[f64]
+    targets_low: mutable view[f64]
+
+# The cosine and the sine by which a new row is turned into a row of the factor.
+struct RidgeTurn:
+    cosine: f64
+    sine: f64
+
+module RidgeFactors:
+    private:
+        # So many rows go through the factor together, so that its rows stay close to the processor.
+        const TileRows: usize = 32
+        # No sum of squares of fewer rows than there can be overflows below this.
+        const Moderate: f64 = 2.582249878086909e+120
+        # The square of a number above this has all its digits.
+        const Ordinary: f64 = 3.872591914849318e-121
+
+        def size(value: f64) -> f64:
+            -value if value < 0.0 else value
+
+        # Counting them all is faster than stopping at the first that is not.
+        def moderate(values: view[f64]) -> bool:
+            (count value in values where value < Moderate and value > -Moderate) == values.len
+
+        def finite(values: view[f64]) -> bool:
+            all value in values where value > -1.0 / 0.0 and value < 1.0 / 0.0
+
+        def triangle(width: usize) -> usize:
+            width * (width + 1) / 2
+
+        def keeps(factor: RidgeFactor) -> bool:
+            factor.upper_low.len != 0
+
+        def shaped(factor: RidgeFactor, width: usize) -> void error[RidgeError]:
+            raise RidgeError.Shape if:
+                width == 0 or width > factor.upper.len or factor.upper.len != triangle(width)
+                factor.targets.len == 0 or factor.targets.len % width != 0
+                factor.upper_low.len != (factor.upper.len if keeps(factor) else 0) or factor.targets_low.len != (factor.targets.len if keeps(factor) else 0)
+            for row in 0..<width |offset: mutable usize = 0|:
+                raise RidgeError.Diagonal if not (factor.upper[offset] > 0.0)
+                offset <- offset + (width - row)
+
+        def turn_of(diagonal: f64, value: f64) -> RidgeTurn:
+            whole =
+                ordinary = diagonal > Ordinary and diagonal < Moderate and size(value) < Moderate
+                sqrt(diagonal * diagonal + value * value) if ordinary else hypot(diagonal, value)
+            RidgeTurn{cosine: diagonal / whole, sine: value / whole}
+
+        # How much of itself a row of the factor loses in a turn.
+        def taken(turn: RidgeTurn) -> f64:
+            turn.sine * turn.sine / (1.0 + turn.cosine)
+
+        # HIGH and its low part after adding CHANGE. The new low part is exact unless the change is larger than HIGH, as only the first rows' are.
+        def settled(high: f64, low: f64, change: f64) -> (high: f64, low: f64):
+            wanted = change + low
+            sum = high + wanted
+            (high: sum, low: wanted - (sum - high))
+
+        # Turn a row into the factor's row PRIOR. Only what the turn changes is added to PRIOR.
+        def turned(prior: mutable view[f64], low: mutable view[f64], incoming: mutable view[f64], turn: RidgeTurn) -> void:
+            cosine, sine, share = (turn.cosine, turn.sine, taken(turn))
+            for column, former in prior.enumerate() |prior, low, incoming|:
+                now = |incoming|
+                    value = incoming[column]
+                    incoming[column] <- cosine * value - sine * former
+                    settled(former, low[column], sine * value - share * former)
+                prior[column] <- now.high
+                low[column] <- now.low
+
+        # Two rows one after the other, in one pass and with the same result. The second begins DISTANCE behind the first.
+        def both_turned(prior: mutable view[f64], low: mutable view[f64], rows: mutable view[f64], distance: usize, first: RidgeTurn, second: RidgeTurn) -> void:
+            cosine, sine, share = (first.cosine, first.sine, taken(first))
+            next_cosine, next_sine, next_share = (second.cosine, second.sine, taken(second))
+            for column, former in prior.enumerate() |prior, low, rows|:
+                now = |rows|
+                    one, two = (rows[column], rows[distance + column])
+                    rows[column] <- cosine * one - sine * former
+                    between = settled(former, low[column], sine * one - share * former)
+                    rows[distance + column] <- next_cosine * two - next_sine * between.high
+                    settled(between.high, between.low, next_sine * two - next_share * between.high)
+                prior[column] <- now.high
+                low[column] <- now.low
+
+        # Turn the row at PLACE, which has a number in column COLUMN, into the factor's row for that column, which begins at OFFSET.
+        def row_met(factor: RidgeFactor, offset: usize, column: usize, width: usize, outputs: usize, features: mutable view[f64], responses: mutable view[f64], place: usize) -> void:
+            turn = turn_of(factor.upper[offset], features[place * width + column])
+            _ = |features|
+                stop = offset + (width - column)
+                turned(factor.upper[offset:stop], factor.upper_low[offset:stop], features[place * width + column:(place + 1) * width], turn)
+            turned(factor.targets[column * outputs:(column + 1) * outputs], factor.targets_low[column * outputs:(column + 1) * outputs], responses[place * outputs:(place + 1) * outputs], turn)
+
+        # The rows at ONE and TWO in turn. The second meets the diagonal that the first leaves.
+        def rows_met(factor: RidgeFactor, offset: usize, column: usize, width: usize, outputs: usize, features: mutable view[f64], responses: mutable view[f64], one: usize, two: usize) -> void:
+            first, second =
+                diagonal, value = (factor.upper[offset], features[one * width + column])
+                turn = turn_of(diagonal, value)
+                between = settled(diagonal, factor.upper_low[offset], turn.sine * value - taken(turn) * diagonal)
+                (turn, turn_of(between.high, features[two * width + column]))
+            _ = |features|
+                stop = offset + (width - column)
+                both_turned(factor.upper[offset:stop], factor.upper_low[offset:stop], features[one * width + column:(two + 1) * width], (two - one) * width, first, second)
+            both_turned(factor.targets[column * outputs:(column + 1) * outputs], factor.targets_low[column * outputs:(column + 1) * outputs], responses[one * outputs:(two + 1) * outputs], (two - one) * outputs, first, second)
+
+        # The next of the rows from PLACE on that has a number in column COLUMN, or how many rows there are.
+        def next_met(features: view[f64], width: usize, column: usize, place: usize) -> usize:
+            while place * width < features.len and features[place * width + column] == 0.0 |place: mutable usize = place| -> place:
+                place += 1
+
+        def tile_added(factor: RidgeFactor, width: usize, outputs: usize, features: mutable view[f64], responses: mutable view[f64]) -> void:
+            count = features.len / width
+            for column in 0..<width |offset: mutable usize = 0, factor, features, responses|:
+                while one < count |one: mutable usize = next_met(features, width, column, 0), factor, features, responses|:
+                    two = next_met(features, width, column, one + 1)
+                    if two < count:
+                        rows_met(factor, offset, column, width, outputs, features, responses, one, two)
+                    else:
+                        row_met(factor, offset, column, width, outputs, features, responses, one)
+                    one <- next_met(features, width, column, two + 1) if two < count else count
+                offset <- offset + (width - column)
+
+        def rows_added(factor: RidgeFactor, width: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError]:
+            outputs = factor.targets.len / width
+            return try SquareRootRidge::append_rows(factor.upper, factor.targets, width, outputs, features, responses) if not keeps(factor)
+            count = features.len / width
+            while first < count |first: mutable usize = 0, factor, features, responses|:
+                last = first + TileRows if count - first > TileRows else count
+                tile_added(factor, width, outputs, features[first * width:last * width], responses[first * outputs:last * outputs])
+                first <- last
+
+        # Work on copies, and keep them only if every number stayed finite.
+        def carefully_added(factor: RidgeFactor, width: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError] can[Abort.Panic, Memory.Allocate]:
+            raise RidgeError.Nonfinite if not finite(features) or not finite(responses)
+            upper: mutable darray[f64] = darray[f64](factor.upper)
+            targets: mutable darray[f64] = darray[f64](factor.targets)
+            upper_low: mutable darray[f64] = darray[f64](factor.upper_low)
+            targets_low: mutable darray[f64] = darray[f64](factor.targets_low)
+            try rows_added(RidgeFactor{upper: upper[:], targets: targets[:], upper_low: upper_low[:], targets_low: targets_low[:]}, width, features, responses)
+            raise RidgeError.Nonfinite if not finite(upper[:]) or not finite(targets[:]) or not finite(upper_low[:]) or not finite(targets_low[:])
+            factor.upper[:] <- upper[:]
+            factor.targets[:] <- targets[:]
+            factor.upper_low[:] <- upper_low[:]
+            factor.targets_low[:] <- targets_low[:]
+
+        # Rows FIRST to LAST of the triangle UPPER, from their column FIRST on. OFFSET is where row FIRST begins.
+        def unpacked(upper: view[f64], width: usize, first: usize, last: usize, offset: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            remaining = width - first
+            rows: mutable darray[f64] = [0.0 for _ in 0..<(last - first) * remaining]
+            for row in 0..<last - first |start: usize = offset, rows| -> rows:
+                rows[row * remaining + row:(row + 1) * remaining] <- upper[start:start + remaining - row]
+                start <- start + (remaining - row)
+
+        # The rows of the other factor are rows like any others, only that each begins with zeros.
+        def triangle_added(factor: RidgeFactor, width: usize, other: RidgeFactor) -> void error[RidgeError] can[Abort.Panic, Memory.Allocate]:
+            outputs = factor.targets.len / width
+            while first < width |first: mutable usize = 0, offset: mutable usize = 0, factor|:
+                last = first + TileRows if width - first > TileRows else width
+                _ = |factor|
+                    features: mutable darray[f64] = unpacked(other.upper, width, first, last, offset)
+                    responses: mutable darray[f64] = darray[f64](other.targets[first * outputs:last * outputs])
+                    rest = RidgeFactor{upper: factor.upper[offset:], targets: factor.targets[first * outputs:], upper_low: factor.upper_low[offset:], targets_low: factor.targets_low[first * outputs:]}
+                    try add(rest, width - first, features[:], responses[:])
+                offset <- factor.upper.len - triangle(width - last)
+                first <- last
+
+    public:
+        # Add rows of features and their responses, in which this works. A refused call leaves the factor as it was.
+        def add(factor: RidgeFactor, width: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError] can[Abort.Panic, Memory.Allocate]:
+            try shaped(factor, width)
+            _ =
+                outputs = factor.targets.len / width
+                raise RidgeError.Shape if features.len == 0 or features.len % width != 0 or responses.len % outputs != 0 or responses.len / outputs != features.len / width
+            # Numbers of moderate size cannot overflow here, so that nothing can fail any more and no copy is needed.
+            if moderate(factor.upper) and moderate(factor.targets) and moderate(factor.upper_low) and moderate(factor.targets_low) and moderate(features) and moderate(responses):
+                try rows_added(factor, width, features, responses)
+            else:
+                try carefully_added(factor, width, features, responses)
+
+        # Add everything OTHER has seen, which treats rounding alike. After a refusal the factor is of no more use, so lend a copy.
+        def merge(factor: RidgeFactor, width: usize, other: RidgeFactor) -> void error[RidgeError] can[Abort.Panic, Memory.Allocate]:
+            try shaped(factor, width)
+            try shaped(other, width)
+            raise RidgeError.Shape if factor.targets.len != other.targets.len or keeps(factor) != keeps(other)
+            raise RidgeError.Nonfinite if not finite(other.upper) or not finite(other.targets)
+            if keeps(factor):
+                # The low parts of OTHER are less than what its rows lose here anyway.
+                try triangle_added(factor, width, other)
+            else:
+                responses: mutable darray[f64] = darray[f64](other.targets)
+                try SquareRootRidge::merge(factor.upper, factor.targets, width, other.upper, responses[:])

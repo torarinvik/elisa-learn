@@ -43,12 +43,15 @@ first, and status 23 does not come.
 
 `shown` copies the factors and targets of every action that has learned, a row
 for each, and which actions they are: count 6 says how many there are, and
-`rows` how long a factor and an action's targets are. `filled` gives them to a correction that has learned
-nothing. `alike` answers status 0 where two corrections differ at most in what
+`rows` how long a factor and an action's targets are. The second half of each is
+its low parts: what rounding took from the numbers in the first half. `filled`
+gives them to a correction that has learned nothing. It also takes first halves
+alone, as from before there were low parts, but the correction then goes on with
+other last digits. `alike` answers status 0 where two corrections differ at most in what
 they have learned and in their room, and 11 where they differ in more. `place` receives where the factor
 an action has learned begins among the values, how long it is, and the same for
 its targets, or four zeros, and `restore` gives them back to an action that has
-learned nothing.
+learned nothing. Both have the same second halves.
 """
 include "../prediction/correction_checkpoint.elisa"
 
