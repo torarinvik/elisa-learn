@@ -31,6 +31,8 @@ struct HeldNetwork:
     follower: mutable u64
     # Whether the copy has learned what the cells lack.
     ahead: mutable bool
+    # Whether the copy is learning now. It then stays ahead, whatever somebody reads meanwhile.
+    learning: mutable bool
 
 module NetworkHandles:
     public:
@@ -50,7 +52,7 @@ module NetworkHandles:
             held = held_at(handle)
             if held.ahead:
                 raise NetworkHandleError.Copy if not NetworkCopies.bring_back(held.follower)
-                held.ahead <- false
+                mark(handle, false)
             &held.network
 
         # From now on the copy of this number, which is not 0, follows the network, which has no other.
@@ -70,13 +72,21 @@ module NetworkHandles:
         # Say whether the copy has learned what the cells lack.
         def mark(handle: u64, ahead: bool) -> void can[Unsafe.PointerCast]:
             held = held_at(handle)
-            held.ahead <- ahead and held.follower != 0
+            held.ahead <- (ahead or held.learning) and held.follower != 0
+
+        # Say whether the copy is learning now. From the beginning on it is ahead.
+        def learns(handle: u64, learning: bool) -> void can[Unsafe.PointerCast]:
+            _ =
+                held = held_at(handle)
+                held.learning <- learning and held.follower != 0
+            mark(handle, true)
 
         # The copy goes, with whatever `current` has not brought back.
         def leave(handle: u64) -> void can[Unsafe.PointerCast]:
             held = held_at(handle)
             held.follower <- 0
             held.ahead <- false
+            held.learning <- false
 
         # Let SUCCESSOR take the network's place, and answer a number for what was there before: its cells stay where they are for
         # whoever still reads them, until `release`.
@@ -106,7 +116,7 @@ module NetworkHandles:
             former
 
         def fill(held: mutable HeldNetwork&, owned: OwnedNetwork) -> void:
-            held[0] <- HeldNetwork{network: move owned, follower: 0, ahead: false}
+            held[0] <- HeldNetwork{network: move owned, follower: 0, ahead: false, learning: false}
 
         def taken_out(held: mutable HeldNetwork&) -> OwnedNetwork:
             move held.network

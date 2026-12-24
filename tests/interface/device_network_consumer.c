@@ -191,6 +191,11 @@ typedef struct {
     float scale;
 } Seen;
 
+typedef struct {
+    uint64_t network;
+    float weight;
+} Reader;
+
 /* Scales every gradient, and gives the training up at call `last`. */
 static int32_t looked(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
     Seen *seen = context;
@@ -272,6 +277,30 @@ static void refuses_files(const char *path) {
     REQUIRE(file != NULL && fputs("nothing of the kind", file) >= 0 && fclose(file) == 0);
     REQUIRE(elisa_learn_device_network_load(path, device, numbers, 2, message, sizeof message) == FORMAT && numbers[1] == 0);
     REQUIRE(elisa_learn_device_network_save(0, path, message, sizeof message) == SHAPE);
+}
+
+/* Reads the network between the blocks, which finds what each has learned. */
+static int32_t read(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
+    Reader *reader = context;
+    (void)kind, (void)steps, (void)losses, (void)count;
+    const float weight = lent(reader->network).cells[0];
+    REQUIRE(block == 0 || weight != reader->weight);
+    reader->weight = weight;
+    return 0;
+}
+
+/* Whoever reads the network while it learns, and after that, gets the latest weights. */
+static void is_read(void) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    ElisaLearnBlockPlan plan = planned(0, 0);
+    Reader reader = {.network = network};
+    ElisaLearnBlockWatcher watcher = {.context = &reader, .paused = read, .watches = 1};
+    double loss, expected;
+    REQUIRE(taught(copy, &plan, 0.02, &loss, &watcher) == 0 && taught(plain, &plan, 0.02, &expected, &nobody) == 0);
+    REQUIRE(fabs(loss - expected) < 1e-5 && lent(network).cells[0] != reader.weight);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    close_both(copy, network);
+    close_both(plain, other);
 }
 
 /* A gradient made twice as long moves the weights as twice the rate does, and a training given up says so. */
@@ -536,6 +565,7 @@ int main(int count, char **values) {
     goes_on_from(values[3], 1, 0.0001);
     refuses_files(values[3]);
     is_watched();
+    is_read();
     takes_each_sequence(0);
     takes_each_sequence(1);
     picks_examples(0);
