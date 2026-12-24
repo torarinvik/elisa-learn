@@ -200,7 +200,7 @@ module RouteSearches:
                     try answered(network, read[:], proposals.parents.count, models.threads)
                 RouteModel.Told:
                     later: mutable darray[f32] = [0.0 for _ in 0..<proposals.parents.count * models.width]
-                    _ =
+                    _ = |later|
                         codes = codes_of(reached, proposals.parents[:], models.width)
                         raise GuidanceError.GivenUp if not RouteGuidance.foresee(codes[:], proposals.choices[:], proposals.vectors[:], later[:])
                     later

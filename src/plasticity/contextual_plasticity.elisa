@@ -120,7 +120,7 @@ module PlasticityRegulators:
         def lesson_by(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32]) -> f64 error[JudgementError] can[CourseJudgement, Abort.Panic, Memory.Allocate]:
             ContextProgress::observe(progress, context, errors)
             own = ContextProgress::visited(progress, context)
-            _ = |regulator|
+            _ = |regulator, progress|
                 course = try ContextProgress::judged_of(ContextProgress::tracker(progress, own).track, progress.rule, context)
                 keep(regulator, own, moved_by(regulator.rule, course, share_at(regulator, own)))
             share_at(regulator, own)
