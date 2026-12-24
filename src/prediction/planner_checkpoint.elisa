@@ -28,7 +28,7 @@ module PlannerCheckpoints:
     public:
         def save(planner: WorldPlanner&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words =
-                ruled =
+                ruled: mutable darray[u64] =
                     numbers: f64[4] = [planner.rule.discount, planner.rule.caution, planner.rule.curiosity, planner.rule.switching]
                     WordFiles::with_numbers([1 if planner.rule.valued else 0], numbers[:])
                 WordFiles::with_counted(WordFiles::with_counted(ruled, planner.trust[:]), planner.random[:])
