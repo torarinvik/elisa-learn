@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Final
 from .. import _library_binding
 from .._arguments import _step_parameters, _thread_count
 from .._layers import _sequence_buffer
-from .._library_calls import choice, in_pieces, lend, quick
+from .._library_calls import choice, lend, quick
 from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
 from ..networks._native_fit import _extras, dense_network_of
@@ -333,20 +333,14 @@ class BatchActorCritic:
         if turns < 1:
             raise ValueError("turns must be positive")
         gained, taken = array("d", bytes(8 * turns * self._rows)), array("Q", (0,))
-        rewards = memoryview(gained)
-
-        def piece(done: int, asked: int) -> int:
-            part = rewards[done * self._rows:(done + asked) * self._rows]
-            status = _functions()["practise"](*self._policy, environment.address, self._threads,
-                                              *_borrowed(self._pending), *_borrowed(part), *_borrowed(taken), None)
-            self._ran()
-            environment.raise_failure()
-            if status not in (0, _CANCELLED):
-                raise ValueError("the environments must match the agent and give finite rewards, and the action "
-                                 f"probabilities must be finite: {_library_binding.explained(status)}")
-            return taken[0]
-
-        return turns_taken(gained, in_pieces(turns, piece), self._rows)
+        status = _functions()["practise"](*self._policy, environment.address, self._threads,
+                                          *_borrowed(self._pending), *_borrowed(gained), *_borrowed(taken), None)
+        self._ran()
+        environment.raise_failure()
+        if status not in (0, _CANCELLED):
+            raise ValueError("the environments must match the agent and give finite rewards, and the action "
+                             f"probabilities must be finite: {_library_binding.explained(status)}")
+        return turns_taken(gained, taken[0], self._rows)
 
     def _run(self, name: str, observations: NetworkFrames, *outcome: object) -> None:
         if observations is self._seen:

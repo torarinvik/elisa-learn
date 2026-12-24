@@ -183,6 +183,11 @@ static void practised(void) {
     released(&other);
 }
 
+/* Gives a call up when it has been asked as often as CONTEXT says. */
+static int32_t impatient(void *context) {
+    return --*(int *)context == 0;
+}
+
 /* Two frames that take turns, and what each action would have earned at them. */
 static void recorded(void) {
     enum { FRAMES = 2 };
@@ -207,6 +212,21 @@ static void recorded(void) {
     REQUIRE(turns == TURNS && recording.position == TURNS % FRAMES);
     for (int place = 0; place < 20 * ROWS; place++) paid += gained[(TURNS - 20) * ROWS + place];
     REQUIRE(paid > 18 * ROWS);
+    /* A listener is asked before each turn, and the turn that it ends does not count. */
+    int asks = 4;
+    ElisaLearnHeardEnvironment heard = {.environment = environment, .context = &asks, .cancelled = impatient};
+    ElisaLearnEnvironment listening;
+    recording.position = 0;
+    REQUIRE(elisa_learn_environment_heard(&heard, &listening) == 0);
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &listening, 0, actions, ROWS, gained, TURNS * ROWS, &turns, 1, NULL) == CANCELLED);
+    REQUIRE(asks == 0 && turns == 3 && recording.position == 3 % FRAMES);
+    asks = 1000000;
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &listening, 0, actions, ROWS, gained, 5 * ROWS, &turns, 1, NULL) == 0);
+    REQUIRE(turns == 5 && recording.position == (3 + 5) % FRAMES);
+    /* With an hour between the questions it is asked once. */
+    heard.pause = 3600000000, heard.asked = 0, asks = 2;
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &listening, 0, actions, ROWS, gained, 5 * ROWS, &turns, 1, NULL) == 0);
+    REQUIRE(turns == 5 && asks == 1 && heard.asked != 0);
     /* A recording of other environments answers nothing. */
     recording.environments = ROWS + 1;
     REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &environment, 0, actions, ROWS, gained, ROWS, &turns, 1, NULL) == CANCELLED);

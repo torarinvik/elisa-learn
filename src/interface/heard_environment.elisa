@@ -1,0 +1,50 @@
+"""Environments whose caller learns only when asked that a long call is no longer wanted: a listener is asked before a turn."""
+include "std:elisacore_runtime_clock.elisa"
+include "../reward/environment.elisa"
+
+# An environment and who is asked before its turns. It must stay where it is as long as it is used.
+struct ElisaLearnHeardEnvironment layout(c):
+    environment: ElisaLearnEnvironment
+    # Handed to `cancelled` as it is.
+    context: mutable void&?
+    # The listener: answers 0 to go on, or anything else to end the call.
+    cancelled: fn(mutable void&?) -> i32
+    # At least how many microseconds pass between two questions, or 0 to ask before every turn. Asking may take longer than a turn does.
+    pause: u64
+    # When the listener was asked last, by a clock of the library's. Begin with 0.
+    asked: mutable u64
+
+module HeardEnvironments:
+    private:
+        const Success: i32 = 0
+        const GivenUp: i32 = 1
+
+        # Whether the pause since the last question is over at NOW, which then is the time of the next.
+        def due(heard: mutable ElisaLearnHeardEnvironment&, now: u64) -> bool:
+            return false if heard.asked != 0 and now - heard.asked < heard.pause
+            heard.asked <- now
+            true
+
+        # Whether the listener ends the call, if it is time to ask it again.
+        def ended(heard: mutable ElisaLearnHeardEnvironment&) -> bool:
+            return false if heard.pause != 0 and not due(heard, monotonic_microseconds() can Time.Read)
+            heard.cancelled(heard.context) != 0
+
+        # Pass a turn on to the environment that CONTEXT points to, unless its listener ends the call. Only `begin` hands
+        # this function out, together with an environment that its caller keeps in place, so what is read here is there.
+        def answer(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32 can[Abort.Panic]:
+            trusted Unsafe.PointerCast:
+                heard: mutable ElisaLearnHeardEnvironment& =
+                    place: mutable void& = get context else return GivenUp
+                    place.cast[mutable ElisaLearnHeardEnvironment&]
+                return GivenUp if ended(heard)
+                heard.environment.answer(heard.environment.context, turn)
+
+    public:
+        # Have ENVIRONMENT answer as the one in HEARD does, once the listener has agreed to the turn.
+        def begin(heard: mutable ElisaLearnHeardEnvironment&, environment: mutable ElisaLearnEnvironment&) -> i32 can[Unsafe.PointerCast]:
+            environment.context <- heard.cast[mutable void&]
+            environment.answer <- answer
+            Success
+
+export fn elisa_learn_environment_heard(heard: mutable ElisaLearnHeardEnvironment&, environment: mutable ElisaLearnEnvironment&) -> i32 = HeardEnvironments::begin

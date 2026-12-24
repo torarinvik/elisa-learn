@@ -129,7 +129,7 @@ module WorldPlanners:
 
         # The best plan of ROUNDS rounds. Every round draws new plans like the best before them. The models stay where they stand.
         # FEATURES is how many numbers an observation has, and needed only where every model is the caller's own.
-        def plan(planner: mutable WorldPlanner&, models: darray[PlanningModel]&, search: PlanRule, rounds: usize, features: usize = 0) -> BestPlan error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+        def plan(planner: mutable WorldPlanner&, models: darray[PlanningModel]&, search: PlanRule, rounds: usize, features: usize = 0) -> BestPlan error[WorldError] can[PlanJudgement, Cancellation, Abort.Panic, Memory.Allocate]:
             raise WorldError.Setting if rounds == 0
             width = try width_of(models, features)
             state: mutable darray[f64] = [0.0 for _ in 0..<PlanSearches::cells(search)]
@@ -138,7 +138,7 @@ module WorldPlanners:
             try best_of(models, state[:], search, width)
 
         # How good each plan of ROUND looks, which are as PLANS says. FEATURES is as for `plan`.
-        def scores(planner: WorldPlanner&, models: darray[PlanningModel]&, plans: PlanRule, round: PlanRound, features: usize = 0) -> darray[f64] error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:
+        def scores(planner: WorldPlanner&, models: darray[PlanningModel]&, plans: PlanRule, round: PlanRound, features: usize = 0) -> darray[f64] error[WorldError] can[PlanJudgement, Cancellation, Abort.Panic, Memory.Allocate]:
             totals: mutable darray[f64] = [0.0 for _ in 0..<plans.candidates]
             try WorldPlanning::score(models, planner.trust[:], plans, round, aim_of(planner.rule, try width_of(models, features)), totals[:])
             totals

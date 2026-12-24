@@ -83,10 +83,9 @@ def controls(size: Size) -> dict[str, Control]:
         "contexts, one probe": Control("context_probe", lambda: known.probe_scores(moment, actions=range(ACTIONS))),
         "world, learning a block": Control("world_learn", lambda: model.learn(shown, taken, rewards=rewards, eta=1e-4)),
         "world, following a stretch": Control("world_follow", lambda: model.follow(stretch, taken)),
-        "world, planning four rounds": Control("worlds_plan", lambda: planner.plan(8, candidates=candidates, rounds=4), crossings={
-            "plans_cells": 1, "plans_begin": 1, "worlds_plan": 1}),
+        "world, planning four rounds": Control("planner_plan", lambda: planner.plan(8, candidates=candidates, rounds=4)),
         "world, one prediction": Control("world_predict", lambda: model.predict(1)),
-        "world, scores of listed plans": Control("worlds_score", lambda: planner.scores_into(plans, scores)),
+        "world, scores of listed plans": Control("planner_score", lambda: planner.scores_into(plans, scores)),
     }
 
 

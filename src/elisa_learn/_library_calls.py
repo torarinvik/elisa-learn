@@ -10,7 +10,6 @@ from array import array
 from ctypes import byref, c_char, c_char_p, c_double, c_size_t, c_uint32, c_uint64
 from functools import lru_cache
 from struct import calcsize
-from time import perf_counter
 from typing import TYPE_CHECKING, Any, Final, SupportsIndex
 
 from ._library_binding import library
@@ -26,9 +25,6 @@ _NOTHING: Final[tuple[Any, Any]] = None, count(0)
 # The formats of buffers that are lent without a conversion: both precisions, and integers of 64 bits.
 _LENDABLE: Final = ("f", "d", "Q", "q", *(("L", "l") if calcsize("L") == 8 else ()))
 _first: Final[Any] = c_char.from_buffer
-# How long a native call may keep Ctrl-C waiting, in seconds, and how many turns the first one takes.
-_BRIEF: Final = 0.1
-_FIRST_PIECE: Final = 16
 
 
 @lru_cache(maxsize=None)
@@ -102,20 +98,3 @@ def lend_indices(values: Iterable[SupportsIndex]) -> tuple[Any, Any]:
         return lend(array("Q", values))  # type: ignore[arg-type]  # an array takes what has an index
     except OverflowError as error:
         raise ValueError("an index is out of range") from error
-
-
-def in_pieces(turns: int, taken: Callable[[int, int], int], first: int = _FIRST_PIECE) -> int:
-    """Take many turns in native calls so brief that Python can act on Ctrl-C between them, and return how many it took.
-
-    `taken` gets how many turns there were before and how many to take, and answers how many it did take: fewer where
-    the environment ended the call. The first call takes `first`, few where one turn may be long.
-    """
-    done, piece = 0, first
-    while done < turns:
-        started, asked = perf_counter(), min(piece, turns - done)
-        made = taken(done, asked)
-        done += made
-        if made < asked:
-            break
-        piece = max(1, int(asked * min(_BRIEF / max(perf_counter() - started, 1e-9), 64.0)))
-    return done

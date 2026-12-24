@@ -74,6 +74,11 @@ static void planned(void *context, const ElisaLearnContingentPlan *plan) {
     }
 }
 
+/* Gives a call up when it has been asked as often as CONTEXT says. */
+static int32_t impatient(void *context) {
+    return --*(int *)context == 0;
+}
+
 int main(void) {
     const uint64_t states[HYPOTHESES] = {0, 0};
     const double prior[HYPOTHESES] = {3, 3}, nothing[HYPOTHESES] = {0, 0};
@@ -89,6 +94,17 @@ int main(void) {
     REQUIRE(fabs(doors.first.expected - (-1 + 0.9 * (0.95 * 10 - 0.05 * 100))) < 1e-12);
     /* Two hypotheses times three actions at depth one, and again with six more after each growl at depth two. */
     REQUIRE(doors.evaluations == 6 + 6 + 12 && doors.forecasts == 12 && doors.moves == 2);
+
+    /* A listener is asked before each callback and before the plan is handed over: twelve forecasts, two moves, three menus and the plan. */
+    const int evaluations = (int)doors.evaluations;
+    int asks = 100;
+    const ElisaLearnListener listener = {.context = &asks, .cancelled = impatient};
+#define HEARD() elisa_learn_contingent_plan_heard(&rule, &foresight, START, states, HYPOTHESES, prior, HYPOTHESES, &listener)
+    REQUIRE(HEARD() == SUCCESS && doors.plans == 2 && doors.evaluations == (uint64_t)evaluations && asks == 100 - 18);
+    for (int patience = 1; patience <= 18; patience += 17) {
+        asks = patience;
+        REQUIRE(HEARD() == CANCELLED && doors.plans == 2 && asks == 0);
+    }
 
     /* Ears that tell too little are not worth a listen, but better than a door. */
     doors = (Doors){.heard = 0.6};

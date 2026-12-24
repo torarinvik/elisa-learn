@@ -6,6 +6,8 @@ import ctypes
 import unittest
 from array import array
 from random import Random
+from signal import SIGINT, raise_signal
+from threading import Timer
 from typing import TYPE_CHECKING, Any
 
 from elisa_learn import (
@@ -22,6 +24,7 @@ from elisa_learn import (
 from elisa_learn.networks import DenseNetwork, RolloutLearner
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from tests.interruptions import interrupt_in, needs_signals
 
 if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
@@ -176,6 +179,30 @@ class PractiseTest(unittest.TestCase):
         kind = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(EnvironmentTurn))
         self.assertEqual(len(agent.practise(NativeEnvironment(kind(lambda _context, _turn: 1)), TURNS)), 0)
         self.assertEqual(held(agent), held(single))
+
+    @needs_signals
+    def test_ctrl_c_right_before_a_turn_ends_the_call(self) -> None:
+        agent, environment = batch(), PythonEnvironment(World().answer)
+        inner = environment._heard.environment
+        answer = inner.answer
+        interrupt_in(inner, "answer")
+        with self.assertRaises(KeyboardInterrupt):
+            agent.practise(environment, TURNS)
+        inner.context, inner.answer = None, answer
+        self.assertEqual(len(agent.practise(environment, 5)), 5)
+
+    def test_ctrl_c_ends_long_practice_in_a_recording(self) -> None:
+        turns, agent = 5_000_000, batch()
+        recording = RecordedEnvironment(array("f", bytes(4 * ROWS * INPUTS)), [0.0] * ROWS * ACTIONS, turns=1, environments=ROWS)
+        pressed = Timer(0.2, raise_signal, (SIGINT,))
+        pressed.start()
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                agent.practise(recording, turns)
+        finally:
+            pressed.join()
+        self.assertLess(agent.network._steps, turns)
+        self.assertEqual(len(agent.practise(recording, 5)), 5)
 
     def test_a_recording_teaches_what_would_have_paid(self) -> None:
         # Environment and turn say which of two lights is on, and its action pays.

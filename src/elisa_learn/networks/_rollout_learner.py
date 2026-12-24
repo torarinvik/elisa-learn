@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .. import _library_binding
 from .._arguments import _thread_count
-from .._library_calls import in_pieces, lend, quick
+from .._library_calls import lend, quick
 from ._dense_network import _CANCELLED, NetworkError
 from .._live import as_view
 
@@ -242,17 +242,13 @@ class RolloutLearner:
         if self._room != steps + 1 and self._counts[_FRAMES] <= steps + 1:
             self._move(steps + 1)
         rule, completed, reports = self._rule(eta, **settings), c_uint64(), array("d", bytes(32 * rollouts))
-
-        def piece(done: int, asked: int) -> int:
-            found = (c_double * (4 * asked)).from_buffer(reports, 32 * done)
-            status = _functions()["practise"](*self.network._network, *self._record, byref(rule), environment.address, steps,
-                                              passes, found, len(found), byref(completed), 1, None)
-            environment.raise_failure()
-            if status not in (0, _CANCELLED):
-                raise NetworkError(status, _library_binding.explained(status))
-            return completed.value
-
-        return tuple(RolloutReport(*reports[4 * turn:4 * turn + 4]) for turn in range(in_pieces(rollouts, piece)))
+        found = (c_double * len(reports)).from_buffer(reports)
+        status = _functions()["practise"](*self.network._network, *self._record, byref(rule), environment.address, steps,
+                                          passes, found, len(found), byref(completed), 1, None)
+        environment.raise_failure()
+        if status not in (0, _CANCELLED):
+            raise NetworkError(status, _library_binding.explained(status))
+        return tuple(RolloutReport(*reports[4 * turn:4 * turn + 4]) for turn in range(completed.value))
 
     def save(self, path: str | os.PathLike[str]) -> None:
         """Replace the file at `path` in one step with a checkpoint of the rollout. Save the network beside it."""

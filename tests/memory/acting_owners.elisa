@@ -103,8 +103,9 @@ module ActingOwnerTests:
                 _ = try WorldPlanners::correct(planner, worlds, seen[:])
             _ = |planner|
                 models = try WorldPlanners::standing(worlds)
-                can PlanJudgement with Unjudged:
-                    _ = try WorldPlanners::plan(planner, &models, Search, 1)
+                can Cancellation with Uncancelled:
+                    can PlanJudgement with Unjudged:
+                        _ = try WorldPlanners::plan(planner, &models, Search, 1)
 
         def planner_steps(rounds: usize) -> void error[NetworkError, WorldError] can[Abort.Panic, Memory.Allocate]:
             own: mutable OwnedNetwork = try network_made(Rows, WorldFrames::reads(Shape), WorldFrames::says(Shape), 0)

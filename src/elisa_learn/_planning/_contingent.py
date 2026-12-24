@@ -24,6 +24,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
 
 from .._library_binding import explained, functions, lent
+from .._listener import LISTENER, Listener
 from ._rollout import _RolloutBatch
 
 # A plan branch without a decision, and more steps or forecasts than any search takes.
@@ -295,10 +296,10 @@ class ContingentSuccessorPlanner:
             states = array("Q", [0 if state is None else foresight.states[state] for state in started])
             rule = _Rule(self._actions, self._limit, min(depth, _MOST), min(budget, _MOST), discount)
             first = foresight.observations[_finite_vector(observation)]
-            status = _library()["plan"](byref(rule), byref(foresight.callbacks), first, *lent(states, c_uint64, "Q"),
-                                        *lent(array("d", prior), c_double, "d"))
-            if foresight.error is not None:
-                raise foresight.error
+            listener = Listener()
+            status = _library()["plan_heard"](byref(rule), byref(foresight.callbacks), first, *lent(states, c_uint64, "Q"),
+                                              *lent(array("d", prior), c_double, "d"), listener.lent())
+            listener.raise_failure(foresight.error)
             if status:
                 raise ValueError(_REFUSALS.get(status) or explained(status))
             return foresight.plan
@@ -319,7 +320,7 @@ _REFUSALS = {2: "outcomes require finite rewards and probabilities in [0, 1]",
 @lru_cache(maxsize=1)
 def _library() -> dict[str, Callable[..., int]]:
     views = POINTER(c_uint64), c_uint64, POINTER(c_double), c_uint64
-    return functions("contingent_", {"plan": (POINTER(_Rule), POINTER(_Callbacks), c_uint64, *views)}, c_int32)
+    return functions("contingent_", {"plan_heard": (POINTER(_Rule), POINTER(_Callbacks), c_uint64, *views, LISTENER)}, c_int32)
 
 
 def _finite_vector(observation: Iterable[float]) -> tuple[float, ...]:
