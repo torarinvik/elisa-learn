@@ -276,6 +276,20 @@ class LearningTests(unittest.TestCase):
         experts[1]._models = experts[0]._models
         self.assertIsNone(ExpertTeam(experts, learner(3, 2, seed=3))._members(0))
 
+    def test_a_method_put_on_one_learner_is_asked(self) -> None:
+        experts = [learner(3, 2, seed=seed) for seed in (1, 2)]
+        team, asked = ExpertTeam(experts, learner(3, 2, seed=3)), []
+        self.assertIsNotNone(team._members(0))
+        plain = experts[0].select_action
+
+        def watched(*arguments: Any, **options: Any) -> Any:  # noqa: ANN401 - as the learner takes them
+            asked.append(arguments)
+            return plain(*arguments, **options)
+
+        experts[0].select_action = experts[1].select_action = watched  # type: ignore[method-assign]
+        team.select_action(frame(1, 0, 0))
+        self.assertEqual(len(asked), 1)
+
     def test_learners_whose_critics_read_other_streams_are_asked(self) -> None:
         experts = [learner(3, 2, seed=seed, critics={"far": Critic(0.9, 0.1, stream)}) for seed, stream in ((1, "reward"), (2, "far"))]
         self.assertIsNone(ExpertTeam(experts, learner(3, 2, seed=3, critics={"far": Critic(0.9, 0.1)}))._members(0))

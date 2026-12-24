@@ -6,6 +6,7 @@ from array import array
 from ctypes import c_double
 from typing import TYPE_CHECKING
 
+from .._callers import Closed, ShownArray
 from .._credit._buffers import flat
 from .._library_calls import choice, lend, quick
 from ._saved import named, room_for, settled
@@ -16,12 +17,14 @@ if TYPE_CHECKING:
     from .._types import FilePath, Numbers
 
 
-class NoiseEstimate:
+class NoiseEstimate(Closed):
     """Running means and variances of what reaches each feature, such as its prediction errors.
 
     It averages what it has seen so far and, once that is enough, forgets
     the oldest at `rate`. A value that is not a number is missing.
     """
+
+    rate: float
 
     def __init__(self, features: int, *, rate: float = 0.01) -> None:
         if int(features) < 1 or not 0.0 < rate <= 1.0:
@@ -31,7 +34,7 @@ class NoiseEstimate:
 
     def _part(self, number: int) -> array[float]:
         features = len(self._cells) // 3
-        return self._cells[number * features:(number + 1) * features]
+        return ShownArray(self._cells[number * features:(number + 1) * features], "copy it with [:] first")
 
     @property
     def mean(self) -> array[float]:

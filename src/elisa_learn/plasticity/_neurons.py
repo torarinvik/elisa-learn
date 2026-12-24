@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING
 
+from .._callers import Closed
 from .._credit._buffers import zeros
 from .._handles import Handle, done
 from .._library_calls import lend, quick, real, sizing, whole
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from .._types import FilePath, Floats
 
 
-class NeuronPlasticity:
+class NeuronPlasticity(Closed):
     """Let neurons learn as freely as what they are asked for agrees from step to step.
 
     Where it does, the neuron has something left to learn; where it points
@@ -80,7 +81,7 @@ class NeuronPlasticity:
         return own.plasticity[own.inputs * own.outputs:]
 
 
-class TraceTimescales:
+class TraceTimescales(Closed):
     """Let each neuron's traces fade as slowly as its activity goes on to matter.
 
     For a trainer whose credit is by traces. Each neuron follows how well

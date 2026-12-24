@@ -37,7 +37,7 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 
 | Before | Now |
 | --- | --- |
-| `NoiseEstimate.mean`, `.variance`, `.count` and `ChangeDetector.usual` went on changing with later values | They are copies. Read them again after `observe`. |
+| `NoiseEstimate.mean`, `.variance`, `.count` and `ChangeDetector.usual` went on changing with later values, and could be written | They are copies, which refuse to be written. Read them again after `observe`. |
 | `Calibration.scale`, `.coverage`, `.count` and `.rate` could be assigned | They can only be read. Make a new `Calibration`, or `load` a saved one. |
 
 ## Experts
@@ -53,7 +53,9 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `with retain_route_parameters(experts):` | Gone. Delete the line and keep its body: nothing is packed for a call. |
 | `split(...)` and `SpecialisingExperts` drew a copy's weights with Python's `random` | They draw with the library's generator, just as wide around the old weights, but a seed gives other numbers. Save a team rather than making it again from its seeds. |
 | `mixture.experts` was a list | It is a tuple. Use `split`, `remove` or a new `ExpertNetwork` to change the experts. |
-| `ExpertTeam.usage` was a live list that could be set | It is a new list each time. Ask for it again after a step. |
+| `ExpertTeam.usage` was a live list that could be set | It is a new list each time, which refuses to be written. Ask for it again after a step. |
+| `mixture.usage[0] = 0`, and the same for `shares` and `errors` of `SpecialisingExperts` | Refused. Assign the whole list: `mixture.usage = [0, 0]`. |
+| `SpecialisingExperts`, or an `ExpertNetwork` around another, called `rows()`, `backward()`, `reward()` and `step()` of a class of your own | Refused when it is made: the library does them in one call. `learn()` of such a class still calls them. |
 | Several experts that `wake` calls for came to the router in the order of the dict | They come in the order of the experts. |
 | An `ExpertTeam` that was pickled before | Not readable. Make it again around its experts and router. |
 | An `ExpertTeam` asked each learner from Python | Where the experts and the router are all `ActorCritic`s on the CPU, with networks of their own and the same critics, the library takes the turn in one call: about 85 µs for two small experts. It asks other learners, such as teams within teams, through callbacks into Python, which takes about 115 µs for the same team. Give a team learners of the first kind where the time counts. |
@@ -63,7 +65,7 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 
 | Before | Now |
 | --- | --- |
-| `Protection.importance` was a live array that could be written | It is a new array each time. Give `consolidate` the numbers you want. |
+| `Protection.importance` was a live array that could be written | It is a new array each time, which refuses to be written. Give `consolidate` the numbers you want. |
 | `consolidate` took importance below zero | Refused, as is a negative `keep`. Pass zero for a weight that may move freely. |
 | `Controls.trial()` shared the importance of its `Protection` with the original | Each has its own from then on. |
 | `copy` and `pickle` took a `Protection`, a `PathImportance`, an `Importance`, `ContextAdapters` or an `AdaptiveCapacity` | Refused. Use `save(path)` and `load(path, trainer)`. |
@@ -80,7 +82,7 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `Decorrelation(group=...)` and `Consequences` drew with Python's `random` | They draw with the library's generator, so the same seed gives other groups and pairs, just as evenly spread. Compare averages with older runs, not single numbers. |
 | One `Decorrelation` under two names in `Objectives` drew twice | Both names get the same groups. Make two objectives with seeds of their own. |
 | `Objectives.native_batch` | Gone. Delete the check: every collection is one native call, with your own objectives in it. |
-| `objectives.losses["a"] = value` | `losses` and `sizes` report the latest `add()` in a new dict each time. Keep a dict of your own to write to. |
+| `objectives.losses["a"] = value` | Refused: `losses` and `sizes` report the latest `add()` in a new dict each time. Write to `dict(objectives.losses)`. |
 | `teach()` took a network on a GPU by some methods | It takes CPU networks. On a GPU use `SignalTrainer`. |
 | An objective that raised inside `teach()` left the network after the block | The network is as it was before the call. |
 | An objective of your own that returns NaN | `add()` raises `ValueError`. Return a finite loss. |
@@ -95,3 +97,25 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | An observation after an action without chances of its own raised `KeyError` in `smooth()` | It raises `IndexError`. Give `chances` a table for the action, or one under `None` for all others. |
 | After an observation that every estimator held impossible, the trust in a `MixtureEstimator` became minus infinity for each | The trust stays as it was, and `correct()` still returns a number that is none. |
 | `BeliefPlanner.gamma`, `.caution` and `.curiosity` took any number | One that is not finite raises `ValueError` at once. |
+| `CategoricalFilter.smooth()` called `predict()` and `correct()` of a class of your own | Refused. Put what they do into the tables, or override `smooth()` too. |
+
+## Methods and settings of your own
+
+The library no longer goes through every method of a Python class. Where it would pass
+over one that you have overridden, it says so with a `TypeError`.
+
+| Before | Now |
+| --- | --- |
+| `PlasticityRegulator`, `LearnedPlasticity` and `IntrinsicReward` asked a `progress` with methods of its own | Refused, also when `progress` is assigned later. Give them a `LearningProgress` as it is, and do your own work before `observe()`. |
+| `LearningProgress.verdict()` went by an overridden `progress()`, `error()` or `count()`, and `PlasticityRegulator` by an overridden `verdict()` | Refused. Override `verdict()` of the record, or work out the share yourself. |
+| A bandit overrode `_score()` | Refused when the class is made. Override `choose()`. `best()` refuses an overridden `mean()`: override it too. |
+| `HorizonChooser(bandit=...)` asked a bandit with a `choose()` or `learn()` of its own | Refused, as it copies what the bandit knows. Use a `Tuner`, which asks your bandit, and `set_critic_mix()`. |
+| `HorizonChooser.tuner` and `LearnedPlasticity.tuner` | Gone, and they cannot be set. Use a `Tuner` for a bandit of your own. |
+| `Controls.trial()` copied a `Protection` of a class of your own | It still does, with your attributes, and what the library keeps of it is apart from the original. |
+| `BeliefPlanner.plan()` went by an overridden `scores()` | Refused. Give the planner a `score(imagined)`. |
+| `GoalController` asked `predict()` and `infer()` of the encoder | It runs the encoder's networks. An encoder that overrides them is refused. |
+| `QuantileCritic.learn()` went through methods put on `critic.trainer`, and `ActorCritic.critic_values()` through an overridden `decision_features()` | Refused. |
+| `estimate.no_such_name = 1` made an attribute that nothing read | The classes whose state the library keeps refuse an attribute that they do not have. A class of your own under them takes any. |
+| `curious.weights["novelty"] = 0.0` | Refused. Write `curious.weigh(novelty=0.0)`. `latest` and `totals` are copies too, which refuse to be written. |
+| `OutcomeSuccessor` called an overridden `train_blocks()` or `keep_replay()` of its predictor, and `teach()` an overridden `run()` or `reset_state()` of the network | Refused. Override the `OutcomeSuccessor`'s, or do your own work around `teach()`. |
+| `WorldModel.network` and `.timed` could be assigned | They can only be read. Load weights with `model.network.load_state_dict(...)`. `floor` and `withhold` can still be changed, and are checked. |

@@ -10,6 +10,7 @@ from operator import index
 from struct import iter_unpack
 from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
 
+from .._callers import Closed, refuse_own
 from .._layers import _cpu_backend
 from .._library_calls import lend, quick
 from ._pooling import pooled
@@ -87,7 +88,7 @@ def _diagonal(values: Covariance) -> Iterable[Iterable[float]]:
     return rows
 
 
-class CategoricalFilter(Estimator):
+class CategoricalFilter(Closed, Estimator):
     """Which of a few situations one is in, by Bayes' rule.
 
     transition[i][j] is the probability of going from situation i to j, or a
@@ -181,7 +182,7 @@ class CategoricalFilter(Estimator):
         actions = [None] * len(observations) if actions is None else list(actions)
         if len(actions) != len(observations):
             raise ValueError("provide one action per observation")
-        self.reset()
+        self._start_smoothing()
         if not observations:
             return []
         model = self._model()
@@ -194,6 +195,11 @@ class CategoricalFilter(Estimator):
             raise ValueError("no situation allows this observation")
         return list(iter_unpack(f"{len(self._belief)}d", rows))
 
+    def _start_smoothing(self) -> None:
+        refuse_own(self, CategoricalFilter, ("reset", "predict", "correct", "weigh"),
+                   "smoothing takes the tables that the filter was made with, so say it there, or override smooth() too")
+        self.reset()
+
     def smooth_into(self, codes: array[int] | memoryview[int], rows: Floats, *, action: Hashable = None) -> None:
         """Smooth a fixed-action sequence into a flat float64 output buffer.
 
@@ -203,7 +209,7 @@ class CategoricalFilter(Estimator):
         """
         if len(rows) != len(codes) * len(self._prior):
             raise ValueError("provide one probability per state and step")
-        self.reset()
+        self._start_smoothing()
         if not len(codes):
             return
         own = _of(self._moves, action), _of(self._sights, action)

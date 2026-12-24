@@ -6,6 +6,7 @@ from array import array
 from random import Random
 from typing import TYPE_CHECKING
 
+from .._callers import Closed
 from .._credit._buffers import flat, zeros
 from .._handles import Handle, done
 from .._layers import DenseGLE
@@ -70,7 +71,7 @@ def _lent(network: MultilayerGLE, moments: int = 0) -> tuple[object, ...]:
     return *lend(own._counts), *lend(own._cells)
 
 
-class AdaptiveCapacity:
+class AdaptiveCapacity(Closed):
     """Give a hidden layer more neurons where its network cannot learn on, and take away those that do nothing.
 
     trainer is a SignalTrainer or RowTrainer on the CPU. After each of its

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .. import _library_binding
 from .._arguments import _thread_count
+from .._callers import Closed
 from .._library_calls import lend, quick
 from ._dense_network import _CANCELLED, NetworkError
 from .._live import as_view
@@ -120,7 +121,7 @@ class RolloutReport(NamedTuple):
     held: float
 
 
-class RolloutLearner:
+class RolloutLearner(Closed):
     """Teach a `DenseNetwork` to act, from rollouts of as many environments as its batch.
 
     The network's last layer is linear, with one output for each action and
@@ -133,6 +134,8 @@ class RolloutLearner:
     The record is three arrays this object owns, and it grows with the
     rollout. Observations and rewards are contiguous float32 buffers.
     """
+
+    network: DenseNetwork
 
     def __init__(self, network: DenseNetwork, *, dt: float, tau_m: float, tau_r: float, gamma: float = 0.99,
                  lambda_: float = 0.95, entropy: float = 0.01, value_weight: float = 0.5, clip: float | None = None,

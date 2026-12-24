@@ -5,10 +5,11 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING
 
+from .._callers import Closed, Gone, refuse_own
 from .._credit._buffers import flat
 from .._handles import Handle, done
 from .._library_calls import choice, lend, measuring, quick, real, whole
-from ..exploration._progress import SETTLE, VERDICTS, LearningProgress
+from ..exploration._progress import SETTLE, VERDICTS, LearningProgress, SharedProgress
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from ..exploration._progress import Verdict
 
 
-class PlasticityRegulator:
+class PlasticityRegulator(Closed):
     """Learn freely what is getting better, preserve what is known, and be wary of the rest.
 
     observe() takes the errors of a context, such as a task, and returns the
@@ -29,13 +30,16 @@ class PlasticityRegulator:
     share goes a part `speed` of the way there each time.
     """
 
+    progress = SharedProgress()
+
     def __init__(self, *, low: float, preserve: float = 0.05, doubt: float = 0.3, speed: float = 0.2,
                  progress: LearningProgress | None = None) -> None:
+        refuse_own(self, PlasticityRegulator, ("verdict",), "work out shares of your own and step by those")
         try:
             self._handle = Handle("regulator", real(low), real(preserve), real(doubt), real(speed), whole(SETTLE))
         except ValueError as error:
             raise ValueError("preserve and doubt must be in [0, 1] and speed in (0, 1]") from error
-        self.progress: LearningProgress = LearningProgress() if progress is None else progress
+        self.progress = LearningProgress() if progress is None else progress
 
     @classmethod
     def load(cls, path: FilePath, *, progress: LearningProgress) -> Self:
@@ -97,7 +101,7 @@ class ShareDecision:
         done(quick("share_chooser_report")(chooser.number, choice(self._option), *lend(self._situation), real(score)))
 
 
-class LearnedPlasticity:
+class LearnedPlasticity(Closed):
     """Find out which share of a step to take, for each way that learning can go.
 
     choose() looks at a context's errors, progress and noise and picks one
@@ -106,9 +110,12 @@ class LearnedPlasticity:
     is being learned less how far they rose on what was known.
     """
 
+    progress = SharedProgress()
+    tuner = Gone("the library chooses the shares; for a bandit of your own, use a Tuner over them, or SettingChoice in Elisa")
+
     def __init__(self, shares: Sequence[float] = (0.0, 0.1, 0.3, 1.0), *, progress: LearningProgress | None = None,
                  confidence: float = 1.0, seed: int = 0) -> None:
-        self.progress: LearningProgress = LearningProgress() if progress is None else progress
+        self.progress = LearningProgress() if progress is None else progress
         self._handle = Handle("share_chooser", *lend(array("d", shares)), real(confidence), whole(seed))
         self._decision: ShareDecision | None = None
 

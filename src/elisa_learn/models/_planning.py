@@ -7,6 +7,7 @@ from ctypes import CFUNCTYPE, Structure, addressof, byref, c_char, c_double, c_i
 from itertools import chain
 from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex
 
+from .._callers import Closed, refuse_own
 from .._credit._buffers import flat, frames_view
 from .._handles import Handle, done
 from .._library_calls import fields, lend, quick, whole
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from .._types import FilePath, Numbers, Seed
+    from ._buffers import Actions
     from ._world_model import PlanSteps
 
 # What the search answers where a plan's score is not a number, and where the models do not fit each other.
@@ -68,7 +70,7 @@ def _own(model: object) -> bool:
     return getattr(getattr(model, "imagine", None), "__func__", None) is WorldModel.imagine
 
 
-class BeliefPlanner:
+class BeliefPlanner(Closed):
     """Plan with one or several world models, each trusted by how well it has expected what came.
 
     A plan's score is the reward it is expected to bring, each step's
@@ -87,6 +89,9 @@ class BeliefPlanner:
     The library keeps the planner: how far it trusts each model, the state of
     its random numbers and the settings, which save() writes to a file.
     """
+
+    models: list[WorldModel]
+    belief: MixtureEstimator
 
     def __init__(self, models: Iterable[WorldModel], *, gamma: float = 0.95, caution: float = 0.0,
                  curiosity: float = 0.0, score: Callable[[Imagined], Iterable[float]] | None = None,
@@ -177,9 +182,14 @@ class BeliefPlanner:
         """Tell every model what was observed, and trust each by how far it expected that."""
         return self.belief.correct(observation)
 
+    def _known_actions(self) -> Actions:
+        """What the models take for actions, as a search by the library's own scores needs to know."""
+        refuse_own(self, BeliefPlanner, ("scores", "scores_into"), "give the planner a score(imagined) when you make it, or handle PlanJudgement in Elisa")
+        return self.models[0].actions
+
     def plan(self, steps: int, *, candidates: int = 64, rounds: int = 3, keep: float = 0.15) -> Plan:
         """The best plan of so many steps that was found. Ctrl-C ends the search between two rounds."""
-        kind = self.models[0].actions
+        kind = self._known_actions()
         if min(steps, candidates, rounds) < 1:
             raise ValueError("a plan needs at least one step, one candidate and one round")
         rule = _Rule(steps, kind.width, candidates, max(1, round(candidates * keep)), kind.discrete)

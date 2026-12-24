@@ -70,6 +70,11 @@ module ContextualCuriosities:
             visits: mutable darray[f64] @memory = []
             ContextualCuriosity{memory: move memory, weights: weights, failures: move failures, visits: move visits, latest: Nothing, totals: Nothing}
 
+        # Let the sources count by these WEIGHTS from now on.
+        def weigh(curiosity: mutable ContextualCuriosity&, weights: Progress::Contributions) -> void error[CuriosityError]:
+            raise CuriosityError.Setting if total(weights) - total(weights) != 0.0
+            curiosity.weights <- weights
+
         # Curiosity that goes on where another was. VISITS has `ContextCell::Count` numbers for each context of FAILURES.
         def restored(weights: Progress::Contributions, failures: ContextualProgress, visits: view[f64], latest: Progress::Contributions, totals: Progress::Contributions) -> ContextualCuriosity error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
             raise CuriosityError.Setting if total(weights) - total(weights) != 0.0 or visits.len != ContextProgress::count(&failures) * ContextCell::Count

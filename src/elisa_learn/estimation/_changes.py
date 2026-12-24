@@ -6,6 +6,7 @@ from array import array
 from ctypes import Structure, byref, c_double, c_uint64
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
+from .._callers import Closed, ShownArray
 from .._credit._buffers import flat
 from .._library_calls import count, lend, quick
 from ._saved import named, room_for, settled
@@ -36,7 +37,7 @@ class Change(NamedTuple):
     features: dict[int, str]
 
 
-class ChangeDetector:
+class ChangeDetector(Closed):
     """Notice when errors, or any other numbers, have changed for good.
 
     It learns what is usual for each feature and sums up how far values run
@@ -58,7 +59,7 @@ class ChangeDetector:
     @property
     def usual(self) -> array[float]:
         """What each feature's values usually are."""
-        return self._cells[:len(self._cells) // 8]
+        return ShownArray(self._cells[:len(self._cells) // 8], "copy it with [:] first")
 
     def observe(self, values: Numbers) -> Change | None:
         """Take in rows of values, up to the first row that settles a change, and return that change if any."""

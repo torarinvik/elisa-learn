@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Final
 
 from .. import _library_binding
+from .._callers import Closed
 from .._library_binding import Cancellation
 
 if TYPE_CHECKING:
@@ -72,7 +73,7 @@ def _reals(values: Buffer) -> tuple[Borrowed, int]:
     return _library_binding.lent(values, c_double, "d")
 
 
-class RidgeLearner:
+class RidgeLearner(Closed):
     """Fit a linear map to rows of features and responses, a few rows at a time.
 
     The state is two arrays this object owns. Everything else happens in the library, which releases the

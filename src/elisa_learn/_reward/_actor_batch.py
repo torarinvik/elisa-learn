@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .. import _library_binding
 from .._arguments import _step_parameters, _thread_count
+from .._callers import Closed
 from .._layers import _sequence_buffer
 from .._library_calls import choice, lend, quick
 from .._network import MultilayerGLE
@@ -112,7 +113,7 @@ def _lent(values: Numbers, code: str) -> array[Any] | memoryview[Any] | None:
     return view if view.format == code and view.ndim == 1 and view.c_contiguous and len(view) else None
 
 
-class BatchActorCritic:
+class BatchActorCritic(Closed):
     """Learn discrete actions in many environments at once from a CPU MultilayerGLE.
 
     The network is copied to one row per environment. All rows share two

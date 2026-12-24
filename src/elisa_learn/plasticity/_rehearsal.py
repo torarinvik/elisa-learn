@@ -6,6 +6,7 @@ from array import array
 from itertools import accumulate
 from typing import TYPE_CHECKING
 
+from .._callers import Closed
 from .._credit._buffers import flat, zeros
 from .._handles import Handle, done
 from .._library_calls import choice, lend, quick, sizing, whole
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
     from .._types import FilePath, Numbers
 
 
-class Rehearsal:
+class Rehearsal(Closed):
     """Keep a fair sample of all examples seen, to learn from again beside new ones.
 
     The keywords name an example's parts and say how many numbers each has,

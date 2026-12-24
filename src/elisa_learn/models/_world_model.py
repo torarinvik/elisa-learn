@@ -18,6 +18,7 @@ from ..estimation._estimators import Belief, Estimator
 from ..networks._resident import Resident, finished
 from ..objectives import MixtureLikelihood
 from ._buffers import Actions, rows_of
+from .._callers import Closed
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -33,6 +34,8 @@ _LOSSES: Final = ("observation", "reward", "ended")
 _NOT_A_NUMBER: Final = 2
 # The memory holds numbers as doubles, which keep every whole number up to this one.
 _LARGEST_SEED: Final = 2**53 - 1
+# Where the memory says these, as `WorldCell` in the library.
+_TIMED, _FLOOR, _WITHHOLD = 4, 5, 6
 
 
 class Imagined(NamedTuple):
@@ -73,7 +76,7 @@ class _Rule(Structure):
                 *fields(c_uint32, "nesterov", "adam", "threads", "reserved")]
 
 
-class WorldModel(Estimator):
+class WorldModel(Closed, Estimator):
     """Learn how a world goes on, from what is seen of it and what is done.
 
     A network reads the observation and the action, with a state of its own
@@ -90,6 +93,10 @@ class WorldModel(Estimator):
     futures above one lets it expect several different outcomes of one step.
     """
 
+    actions: Actions
+    observation_width: int
+    state: int
+
     def __init__(self, observation_width: int, *, actions: SupportsIndex | None = None,
                  action_width: SupportsIndex | None = None, state: int = 16, hidden: Iterable[int] = (64,),
                  batch: int = 16, futures: int = 1, floor: float = 1e-3, withhold: float = 0.2, timed: bool = False,
@@ -102,17 +109,16 @@ class WorldModel(Estimator):
             raise ValueError("WorldModel needs features and a state, futures of at least one, and withhold in [0, 1)")
         if not 0 <= seed <= _LARGEST_SEED:
             raise ValueError(f"seed must be from 0 to {_LARGEST_SEED}")
-        self.floor, self.withhold, self.timed = floor, withhold, bool(timed)
         _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
         momentum, ahead, adam = _descent(optimizer, momentum, nesterov, betas, epsilon, 0)
         self._rule = _Rule(dt, tau_m, tau_r, 0.0, weight_decay, momentum, adam["second_decay"], adam["epsilon"], ahead,
                            adam["stepping"], _thread_count(threads), 0)
         parts = 0 if futures == 1 else MixtureLikelihood(futures, floor=floor).parts
-        shape = _Shape(self.observation_width, self.state, self.actions.width, parts, seed, floor, withhold, self.timed, 0)
+        shape = _Shape(self.observation_width, self.state, self.actions.width, parts, seed, floor, withhold, bool(timed), 0)
         ends = array("Q", bytes(16))
         finished(quick("world_widths")(byref(shape), *lend(ends)))
-        self.network: MultilayerGLE = MultilayerGLE.from_widths(batch, [ends[0], *hidden, ends[1]], seed=seed)
-        self._resident = Resident(self.network, len(_wanted_moments(momentum, adam)))
+        network = MultilayerGLE.from_widths(batch, [ends[0], *hidden, ends[1]], seed=seed)
+        self._resident = Resident(network, len(_wanted_moments(momentum, adam)))
         self._memory = array("d", bytes(8 * sizing("world_memory")(*self._resident.lent()[:2], byref(shape))))
         finished(quick("world_begin")(*self._resident.lent(), *lend(self._memory), byref(shape)))
         self._lend()
@@ -126,6 +132,38 @@ class WorldModel(Estimator):
         self._stands, self._runs = lend(self._memory), byref(self._rule)
         self._action = *lend(self._done["choices"]), *lend(self._done["vectors"])
         self._expects, self._likely = (*lend(self._means), *lend(self._variances)), lend(self._held)
+
+    @property
+    def network(self) -> MultilayerGLE:
+        """The network, which is the model's for good. Load another's weights into it with its load_state_dict()."""
+        return self._resident.network
+
+    @property
+    def timed(self) -> bool:
+        """Whether the network is told how long each step lasted."""
+        return bool(self._memory[_TIMED])
+
+    @property
+    def floor(self) -> float:
+        """The least variance that the model expects of a feature."""
+        return self._memory[_FLOOR]
+
+    @floor.setter
+    def floor(self, value: float) -> None:
+        self._change(value, self.withhold)
+
+    @property
+    def withhold(self) -> float:
+        """How large a share of the observations lessons hide from the model."""
+        return self._memory[_WITHHOLD]
+
+    @withhold.setter
+    def withhold(self, value: float) -> None:
+        self._change(self.floor, value)
+
+    def _change(self, floor: float, withhold: float) -> None:
+        if quick("world_change")(*self._resident.lent(), *self._stands, c_double(floor), c_double(withhold)):
+            raise ValueError("floor must be positive and finite, and withhold in [0, 1)")
 
     def __getstate__(self) -> dict[str, Any]:
         lent = ("_stands", "_runs", "_action", "_expects", "_likely", "_rule")

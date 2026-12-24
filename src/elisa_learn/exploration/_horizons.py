@@ -5,8 +5,10 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING, Final
 
+from .._callers import Closed, Gone, refuse_own
 from .._handles import Handle, done
 from .._library_calls import lend, quick, real, sizing, whole
+from ._bandits import Bandit
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -15,12 +17,11 @@ if TYPE_CHECKING:
 
     from .._reward._actor_critic import ActorCritic
     from .._types import FilePath
-    from ._bandits import Bandit
 
 _TURN: Final = 33
 
 
-class HorizonChooser:
+class HorizonChooser(Closed):
     """Learn which of a learner's critics should teach its policy now.
 
     The critics look ahead by different discounts. Whichever teaches, every
@@ -32,12 +33,17 @@ class HorizonChooser:
     `seed`, or by a copy of a `bandit` of your own that takes no context.
     """
 
+    names: tuple[str, ...]
+    tuner = Gone("the library keeps the choices; episodes and returns tell of them")
+
     def __init__(self, learner: ActorCritic, names: Iterable[str] | None = None, *, gamma: float = 0.99,
                  bandit: Bandit | None = None, seed: int = 0) -> None:
         self._name(learner, names)
         if bandit is None:
             self._handle = Handle("horizon", whole(len(self.names)), real(gamma), whole(seed))
         else:
+            refuse_own(bandit, Bandit, ("choose", "learn", "mean", "best"),
+                       "the chooser copies what the bandit knows; for a rule of your own, use a Tuner, or SettingChoice in Elisa, and set_critic_mix()")
             if bandit.arms != len(self.names):
                 raise ValueError("the bandit needs an arm for each critic")
             self._handle = Handle("horizon", *lend(bandit.cells()), real(gamma), how="over")

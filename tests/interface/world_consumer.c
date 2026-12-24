@@ -92,6 +92,10 @@ static void followed(World world) {
     REQUIRE(elisa_learn_world_reset(WHOLE(world)) == 0);
     REQUIRE(elisa_learn_world_belief(WHOLE(world), &mean, 1, &variance, 1) == 0 && mean == 0 && isinf(variance));
     REQUIRE(elisa_learn_world_correct(WHOLE(world), &place, 1, &held, 1) == 0 && held == 0);
+    /* What was observed is certain but for the floor, which may be changed. */
+    REQUIRE(elisa_learn_world_change(WHOLE(world), 0.25, shape.withhold) == 0);
+    REQUIRE(elisa_learn_world_belief(WHOLE(world), &mean, 1, &variance, 1) == 0 && variance == 0.25);
+    REQUIRE(elisa_learn_world_change(WHOLE(world), shape.floor, shape.withhold) == 0);
     for (uint32_t step = 0; step < 4; ++step) {
         const uint32_t choice = step % 3 == 0 ? 2 : 1;
         const float unseen = NAN;
@@ -444,6 +448,7 @@ static void refused(World world) {
     still.dt = 0;
     none.floor = 0;
     REQUIRE(elisa_learn_world_begin(WHOLE(world), &none) == SETTING);
+    REQUIRE(elisa_learn_world_change(WHOLE(world), 0, 0.5) == SETTING && elisa_learn_world_change(WHOLE(world), 0.1, 1) == SETTING);
     REQUIRE(elisa_learn_world_predict(WHOLE(world), &rule, &choice, 1, NOTHING, 1.0) == SHAPE);
     REQUIRE(elisa_learn_world_predict(WHOLE(world), &still, &choice, 1, NOTHING, 1.0) == SETTING);
     REQUIRE(elisa_learn_world_predict(WHOLE(world), &rule, &choice, 1, NOTHING, 0.0) == SETTING);

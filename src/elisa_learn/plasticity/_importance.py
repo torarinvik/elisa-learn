@@ -7,6 +7,7 @@ from ctypes import Structure, byref, c_double, c_uint32, c_uint64
 from typing import TYPE_CHECKING, Any, Literal
 
 from .._arguments import _finite_fp32
+from .._callers import Closed, ShownArray
 from .._credit._buffers import copied, zeros
 from .._handles import Handle, done
 from .._library_calls import choice, fields, lend, measuring, quick, real, sizing, whole
@@ -47,7 +48,7 @@ def _latest(trainer: SignalTrainer) -> tuple[Any, ...]:
     return byref(shape), *lend(trainer._frames), *lend(block["elapsed"]), *lend(trainer._rates)
 
 
-class Importance:
+class Importance(Closed):
     """How much every weight and bias matters, from blocks that a SignalTrainer ran.
 
     Call observe() after the trainer's forward(), as often as there are
@@ -121,7 +122,7 @@ def lent_network(trainer: SignalTrainer) -> tuple[Any, ...]:
     return *lend(own._counts), *lend(own._cells)
 
 
-class PathImportance:
+class PathImportance(Closed):
     """How much every weight and bias matters, from what its moves gained while it learned.
 
     Let its step() take the trainer's. A weight whose moves lowered the loss
@@ -175,7 +176,7 @@ class PathImportance:
         return values
 
 
-class Protection:
+class Protection(Closed):
     """Keep a network's important weights near what they were when it had learned something.
 
     After consolidate(), pull() draws each weight back toward that value as
@@ -210,7 +211,8 @@ class Protection:
 
     def _for(self, trainer: SignalTrainer) -> Protection:
         """The same protection for a copy of the network, which goes its own way from here."""
-        other = Protection.__new__(Protection)
+        other = type(self).__new__(type(self))
+        other.__dict__.update(self.__dict__)
         other._on(trainer, self.keep)
         other._handle = Handle("guard", self._handle.number, how="copy")
         return other
@@ -231,7 +233,7 @@ class Protection:
         """How important each weight and bias is by now, each layer's weights and then its biases."""
         values = zeros(parameter_count(self._trainer.network))
         done(quick("guard_importance")(self._handle.number, *lend(values)))
-        return values
+        return ShownArray(values, "give consolidate() the numbers you want")
 
     def consolidate(self, importance: Importance | PathImportance | Iterable[float]) -> None:
         """Hold on to what the network knows now. importance has a number for every weight and bias, none of them negative."""

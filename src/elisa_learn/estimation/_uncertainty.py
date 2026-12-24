@@ -6,6 +6,7 @@ from array import array
 from ctypes import c_double
 from typing import TYPE_CHECKING
 
+from .._callers import Closed
 from .._credit._buffers import flat
 from .._library_calls import lend, quick
 from ._saved import named, settled
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 KINDS = ("state", "model", "sensor", "context", "forecast")
 
 
-class Calibration:
+class Calibration(Closed):
     """Learns how far to believe a variance, from the errors that follow.
 
     A predicted variance should be the mean square of the errors to come.

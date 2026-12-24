@@ -9,6 +9,7 @@ from math import isfinite
 from threading import RLock
 from typing import Any, NamedTuple, SupportsIndex
 
+from .._callers import Closed
 from .._library_binding import explained
 from .._library_calls import lend, lend_indices, lend_rows, quick, sizing, whole
 from ._successor_adaptation import SuccessorAdapter, SuccessorSnapshot
@@ -43,7 +44,7 @@ class ContextBelief(NamedTuple):
         return None
 
 
-class SuccessorContextFilter:
+class SuccessorContextFilter(Closed):
     """Infer which stored correction is active from action-conditioned outcomes.
 
     All hypotheses share the same observed EVLE activity. A switch probability

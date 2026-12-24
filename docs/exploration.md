@@ -45,7 +45,8 @@ agent.select_action([[1.0, 0.0]])
 agent.report_reward(0.0, [[0.0, 1.0]], streams={"curiosity": curious.reward("room one", error=0.3)})
 ```
 
-`curious.latest` shows what each source contributed.
+`curious.latest` shows what each source contributed, and
+`curious.weigh(novelty=0.0)` changes how much one counts from then on.
 [Several critics](delayed_rewards.md#look-ahead-by-several-distances)
 explains the rest.
 

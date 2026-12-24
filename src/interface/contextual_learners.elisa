@@ -19,7 +19,7 @@ as `elisa_learn_curiosity_begin` describes. `failures` are the two rates and the
 confidence for failures. `reward` rewards steps in one context and takes their errors
 into the record `progress`, from which it also learns how others gain. `parts` writes
 what each source gave last, the 6 numbers after them what it gave in all, and the last 6
-the weights.
+the weights, which `weigh` changes from then on.
 
 `elisa_learn_regulator_open` begins a rule for how large a share of a step to take:
 `preserve` where the error is at most `low`, `doubt` where it stays above that, and 1
@@ -147,6 +147,12 @@ module ContextualLearnerInterface:
             written(found[Sources:2 * Sources], Handles::at[ContextualCuriosity](curiosity).totals)
             written(found[2 * Sources:3 * Sources], Handles::at[ContextualCuriosity](curiosity).weights)
             Success
+
+        def weigh(curiosity: u64, weights: view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if curiosity == 0 or weights.len != Sources
+            catch ContextualCuriosities::weigh(Handles::at[ContextualCuriosity](curiosity), weights_of(weights)):
+                _: Success
+                error _: Setting
 
         def close_curious(curiosity: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
             OwnedLearners::close[ContextualCuriosity](curiosity)
@@ -323,6 +329,7 @@ export fn elisa_learn_progress_close(progress: u64) -> i32 = ContextualLearnerIn
 export fn elisa_learn_curious_open(weights: view[f64], failures: view[f64], handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_curious
 export fn elisa_learn_curious_reward(curiosity: u64, progress: u64, context: u64, errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], rewards: mutable view[f64]) -> i32 = ContextualLearnerInterface::reward
 export fn elisa_learn_curious_parts(curiosity: u64, found: mutable view[f64]) -> i32 = ContextualLearnerInterface::parts
+export fn elisa_learn_curious_weigh(curiosity: u64, weights: view[f64]) -> i32 = ContextualLearnerInterface::weigh
 export fn elisa_learn_curious_close(curiosity: u64) -> i32 = ContextualLearnerInterface::close_curious
 export fn elisa_learn_regulator_open(low: f64, preserve: f64, doubt: f64, speed: f64, settle: u64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_regulator
 export fn elisa_learn_regulator_observe(regulator: u64, progress: u64, context: u64, errors: view[f32], shares: mutable view[f64]) -> i32 = ContextualLearnerInterface::observe

@@ -1,6 +1,7 @@
 # loops, statements of the functions that hold them, file: see test_python_loops.py
 8 80 src/elisa_learn/_arguments.py
 4 14 src/elisa_learn/_build.py
+1 5 src/elisa_learn/_callers.py
 2 10 src/elisa_learn/_credit/_buffers.py
 1 11 src/elisa_learn/_credit/_loop_trainer.py
 1 2 src/elisa_learn/_credit/_row_trainer.py

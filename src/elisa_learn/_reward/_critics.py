@@ -7,6 +7,7 @@ from itertools import accumulate
 from math import isfinite
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+from .._callers import Closed
 from .._handles import Handle
 from .._library_calls import lend, quick
 
@@ -49,9 +50,12 @@ class Critic(NamedTuple):
     lambda_critic: float | None = None
 
 
-class CriticSet:
+class CriticSet(Closed):
     """A learner's critics, which the library keeps, in the order of their numbers there: its own, "reward", comes first."""
 
+    names: tuple[str, ...]
+    streams: tuple[str, ...]
+    settings: memoryview[float]
     OWN = "reward"
 
     def __init__(self, own: Critic, others: Mapping[str, Critic] | None) -> None:

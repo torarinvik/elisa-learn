@@ -9,6 +9,7 @@ from random import Random
 from typing import TYPE_CHECKING, Any, Final, SupportsIndex, overload
 
 from .._arguments import _finite_fp32
+from .._callers import Closed, ShownList, own_methods, refuse_own
 from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
 from .._descent import _wanted_moments
@@ -37,10 +38,20 @@ if TYPE_CHECKING:
 _KEPT, _ANSWERS, _FIXED, _STEPS, _CHOSEN = 2, 4, 9, 3, 7
 # How many counts stand for an expert that is a mixture itself.
 _NESTED = 6
+# The steps of an answer and a lesson, which the library takes together where it can.
+_CALLED: Final = ("rows", "backward", "reward", "step")
 _NONE: Final = lend(array("f"))
 
 
-class ExpertNetwork(MixtureCalls):
+def _taught(expert: MultilayerGLE | ExpertNetwork, options: RowOptions) -> RowTrainer | ExpertNetwork:
+    """An expert as a mixture keeps it."""
+    if not isinstance(expert, ExpertNetwork):
+        return RowTrainer(expert, **options)
+    refuse_own(expert, ExpertNetwork, _CALLED, "the library runs the mixtures among a mixture's experts by itself, so do it in the outer one")
+    return expert
+
+
+class ExpertNetwork(Closed, MixtureCalls):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     router scores every expert, and for each row the `keep` best answer.
@@ -66,8 +77,7 @@ class ExpertNetwork(MixtureCalls):
     def __init__(self, experts: Iterable[MultilayerGLE | ExpertNetwork], router: MultilayerGLE, *, keep: int = 1,
                  price: float = 0.0, costs: Sequence[float] | None = None, entropy: float = 0.0, seed: int = 0,
                  **options: Unpack[RowOptions]) -> None:
-        self.experts = tuple(expert if isinstance(expert, ExpertNetwork) else RowTrainer(expert, **options)
-                             for expert in experts)
+        self.experts = tuple(_taught(expert, options) for expert in experts)
         self.router = RowTrainer(router, **options)
         count = len(self.experts)
         self._inputs, self._outputs = self.router._inputs, self.experts[0]._outputs if count else 0
@@ -227,7 +237,7 @@ class ExpertNetwork(MixtureCalls):
     @property
     def usage(self) -> list[int]:
         """How many rows each expert has answered."""
-        return [int(rows) for rows in self._part(0)]
+        return ShownList(map(int, self._part(0)), "assign a whole list, as in usage = [0, 0]")
 
     @usage.setter
     def usage(self, counts: Iterable[int]) -> None:
@@ -347,6 +357,12 @@ class ExpertNetwork(MixtureCalls):
 
     def learn(self, eta: float, signals: Numbers | None = None, *, rewards: Numbers | None = None) -> None:
         """Learn from the signals at the latest answers and, if given, the rows' rewards."""
+        if own_methods(self, ExpertNetwork, ("backward", "reward", "step")):
+            self.backward(signals)
+            if rewards is not None:
+                self.reward(rewards)
+            self.step(eta)
+            return
         given = self.signals if signals is None else flat(signals, "signals")
         finished(quick("mixtures_learn")(*self._ready(), *self._paced(eta), *lend(given),
                                          *(_NONE if rewards is None else lend(flat(rewards, "rewards")))))

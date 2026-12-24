@@ -11,6 +11,7 @@ from random import Random
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .._arguments import _step_parameters, _thread_count
+from .._callers import Closed, refuse_own
 from .._handles import Handle, done
 from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
 from .._library_binding import explained
@@ -74,7 +75,7 @@ def _lends_layers(model: object) -> TypeGuard[MultilayerGLE]:
             and "run" not in vars(model) and "reset_state" not in vars(model))
 
 
-class ActorCritic:
+class ActorCritic(Closed):
     """Learn discrete actions from rewards using the rates of a MultilayerGLE.
 
     Each environment has independent network activity and eligibility traces.
@@ -309,6 +310,7 @@ class ActorCritic:
 
     def critic_values(self, *, environment: SupportsIndex = 0) -> dict[str, float]:
         """What each critic, by name, predicts from the pending decision's hidden activity."""
+        refuse_own(self, ActorCritic, ("decision_features",), "override critic_values() too")
         environment = self._pending(environment)
         values = array("d", bytes(8 * len(self._critics)))
         self._checked(_cpu_backend().actor_predict(*self._actor, environment, values))

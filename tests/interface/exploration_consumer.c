@@ -145,6 +145,13 @@ static void contextual(const char *path) {
     REQUIRE(elisa_learn_curious_reward(curious, progress, 7, steps, 2, NULL, 0, NULL, 0, NULL, 0, NULL, 0, rewards, 3) == SHAPE);
     REQUIRE(elisa_learn_curious_parts(curious, parts, 18) == 0 && parts[3] == rewards[2] && parts[15] == 1);
     REQUIRE(fabs(parts[9] - rewards[0] - rewards[1] - rewards[2]) < 1e-12);
+    weights[3] = 0;
+    REQUIRE(elisa_learn_curious_weigh(curious, weights, 6) == 0 && elisa_learn_curious_weigh(curious, weights, 5) == SHAPE);
+    REQUIRE(elisa_learn_curious_reward(curious, progress, 7, steps, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, rewards, 1) == 0 && rewards[0] == 0);
+    weights[3] = INFINITY;
+    REQUIRE(elisa_learn_curious_weigh(curious, weights, 6) == SETTING);
+    weights[3] = 1;
+    REQUIRE(elisa_learn_curious_weigh(curious, weights, 6) == 0);
     float low = 0.05f;
     for (int step = 0; step < 300; step++)
         REQUIRE(elisa_learn_regulator_observe(regulator, progress, 9, &low, 1, share, 1) == 0);
@@ -180,7 +187,7 @@ static void contextual(const char *path) {
     REQUIRE(elisa_learn_progress_save(progress, path) == 0 && elisa_learn_progress_load(path, &kept, 1) == 0);
     REQUIRE(elisa_learn_progress_seen(kept) == 2 && elisa_learn_progress_close(kept) == 0);
     REQUIRE(elisa_learn_curious_save(curious, path) == 0 && elisa_learn_curious_load(path, &kept, 1) == 0);
-    REQUIRE(elisa_learn_curious_reward(kept, progress, 7, steps, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, again, 1) == 0 && again[0] == 0.5);
+    REQUIRE(elisa_learn_curious_reward(kept, progress, 7, steps, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, again, 1) == 0 && fabs(again[0] - 1 / sqrt(5)) < 1e-12);
     REQUIRE(elisa_learn_curious_close(kept) == 0);
     REQUIRE(elisa_learn_share_chooser_close(chooser) == 0 && elisa_learn_regulator_close(regulator) == 0);
     REQUIRE(elisa_learn_curious_close(curious) == 0 && elisa_learn_progress_close(progress) == 0);

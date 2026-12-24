@@ -295,6 +295,9 @@ module WorldModels:
             raise WorldError.Shape if not WorldFrames::fill(shape, observations, actions, lengths, WorldWithholding{share: 0.0, spared: observations.len, seed: 0, lesson: 0}, frames[:])
             frames
 
+        def floored(shape: WorldShape, floor: f64) -> WorldShape:
+            WorldShape{..shape, floor: floor}
+
     public:
         # How a network that learns by this rule runs.
         def pace_of(rule: NetworkRule) -> WorldPace:
@@ -324,6 +327,13 @@ module WorldModels:
             model.memory[WorldCell::Floor] <- rule.shape.floor
             model.memory[WorldCell::Withhold] <- rule.withhold
             model.memory[WorldCell::Seed] <- rule.seed.f64()
+
+        # Expect at least the variance FLOOR of every feature from now on, and hide the share WITHHOLD of the observations from lessons.
+        def change(model: WorldModel, floor: f64, withhold: f64) -> void error[WorldError] can[Abort.Panic]:
+            raise WorldError.Shape if model.memory.len <= WorldCell::Fixed
+            raise WorldError.Setting if not valid(floored(shape_of(model.memory), floor)) or not (withhold >= 0.0 and withhold < 1.0)
+            model.memory[WorldCell::Floor] <- floor
+            model.memory[WorldCell::Withhold] <- withhold
 
         # Learn from one block, and put the loss of each kind in LOSSES. The model stands where it did in the world it follows.
         def learn(model: WorldModel, rule: NetworkRule, lesson: WorldLesson, losses: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:

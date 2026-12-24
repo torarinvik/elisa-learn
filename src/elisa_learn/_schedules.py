@@ -12,6 +12,7 @@ from operator import index
 from typing import TYPE_CHECKING, Final
 
 from . import _library_binding
+from ._callers import Closed
 from ._history import _min_delta
 
 if TYPE_CHECKING:
@@ -33,6 +34,8 @@ PLATEAUS: Final = {
     "observe": (POINTER(c_double), c_size_t, c_double),
 }
 _PLACES: Final = 8
+# The first of them are the settings: the rate, the factor, the floor, the margin and the patience.
+_SETTINGS: Final = 5
 
 
 @lru_cache(maxsize=1)
@@ -132,7 +135,7 @@ def warmup(schedule: Callable[[int], float], epochs: SupportsIndex) -> Callable[
     return _Warmup(schedule, _count(epochs, "epochs"))
 
 
-class PlateauSchedule:
+class PlateauSchedule(Closed):
     """eta, multiplied by factor whenever the observed loss stops improving for `patience` passes.
 
     `fit` calls observe(loss) after each pass with the validation loss
@@ -166,13 +169,61 @@ class PlateauSchedule:
         self._state = (c_double * _PLACES).from_buffer_copy(state)
 
     def __repr__(self) -> str:
-        return (f"PlateauSchedule(eta={self.eta!r}, factor={self._state[1]!r}, patience={int(self._state[4])}, "
-                f"floor={self._state[2]!r}, min_delta={self._state[3]!r})")
+        return (f"PlateauSchedule(eta={self.eta!r}, factor={self.factor!r}, patience={self.patience}, "
+                f"floor={self.floor!r}, min_delta={self.min_delta!r})")
+
+    def _change(self, place: int, value: float) -> None:
+        """Set one of the settings, which the library checks with the others. What was seen so far stays."""
+        settings = list(self._state[:_SETTINGS])
+        settings[place] = value
+        eta, factor, floor, margin, patience = settings
+        changed = PlateauSchedule(eta, factor, int(patience), floor, margin)
+        self._state[:_SETTINGS] = changed._state[:_SETTINGS]
 
     @property
     def eta(self) -> float:
         """The rate of the next pass."""
         return self._state[0]
+
+    @eta.setter
+    def eta(self, value: float) -> None:
+        self._change(0, value)
+
+    @property
+    def factor(self) -> float:
+        """What eta is multiplied by."""
+        return self._state[1]
+
+    @factor.setter
+    def factor(self, value: float) -> None:
+        self._change(1, value)
+
+    @property
+    def floor(self) -> float:
+        """What eta never falls below."""
+        return self._state[2]
+
+    @floor.setter
+    def floor(self, value: float) -> None:
+        self._change(2, value)
+
+    @property
+    def min_delta(self) -> float:
+        """How far below the best a loss must fall to count as better."""
+        return self._state[3]
+
+    @min_delta.setter
+    def min_delta(self, value: float) -> None:
+        self._change(3, value)
+
+    @property
+    def patience(self) -> int:
+        """How many passes without improvement lower eta."""
+        return int(self._state[4])
+
+    @patience.setter
+    def patience(self, value: SupportsIndex) -> None:
+        self._change(4, _count(value, "patience"))
 
     @property
     def best(self) -> float | None:

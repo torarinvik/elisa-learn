@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING
 
+from .._callers import Closed
 from .._credit._buffers import copied, zeros
 from .._handles import Handle, done
 from .._library_calls import lend, measuring, quick, real, whole
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from .._types import FilePath, Numbers
 
 
-class FeatureGates:
+class FeatureGates(Closed):
     """Learn which of a layer's inputs are worth reading, and shut out the rest.
 
     Every gate that is likely to be open costs `price`, so one stays open

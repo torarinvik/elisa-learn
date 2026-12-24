@@ -7,6 +7,7 @@ from operator import index
 from random import Random
 from typing import TYPE_CHECKING, Final
 
+from .._callers import refuse_own
 from .._credit import RowTrainer, SlowCopy
 from .._credit._buffers import flat, frames_view, zeros
 from .._credit._signal_trainer import named_pace
@@ -120,6 +121,10 @@ class QuantileCritic:
         self._ran(network, lent[-1])
         return chosen
 
+    def _plain_trainer(self) -> RowTrainer:
+        refuse_own(self.trainer, RowTrainer, ("rows", "backward", "step"), "learn() runs its network in one call of the library's")
+        return self.trainer
+
     def learn(self, eta: float, observations: Numbers, taken: Iterable[int], rewards: Numbers, following: Numbers, *,
               ended: Iterable[int] | None = None, elapsed: Iterable[float] | None = None,
               then: Iterable[int] | None = None, batches: SupportsIndex = 1) -> float:
@@ -132,7 +137,7 @@ class QuantileCritic:
         rows can be several equal batches, one after another. One native call
         then learns from each in turn, and the answer is their mean.
         """
-        trainer = self.trainer
+        trainer = self._plain_trainer()
         network, slow = trainer.network, self._slow.network
         happened: LentRecord = {"observations": self._rows(observations, "observations")[0], "taken": _choices(taken),
                     "rewards": flat(rewards, "rewards"), "following": self._rows(following, "following")[0],

@@ -7,6 +7,7 @@ from ctypes import addressof
 from math import nan
 from typing import TYPE_CHECKING, Final, NoReturn
 
+from .._callers import ShownDict
 from .._credit._buffers import flat
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
@@ -86,7 +87,7 @@ class _Table:
 
     def told(self, names: Iterable[str], numbers: array[float]) -> dict[str, float]:
         """The library's latest numbers by the names of the objectives, or none before the first."""
-        return {} if self._call is None else dict(zip(names, numbers))
+        return ShownDict(() if self._call is None else zip(names, numbers), "keep a dict of your own")
 
     def add(self, rates: Buffer, signals: Floats, inputs: Mapping[str, Numbers]) -> float:
         """Let the library add up the signals of all objectives that have a weight."""

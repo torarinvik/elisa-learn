@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .. import _library_binding
 from .._arguments import _thread_count
+from .._callers import Closed
 from .._library_binding import Cancellation, flag
 from .._library_calls import choice, lend, quick
 from .._history import _min_delta, _patience
@@ -136,7 +137,7 @@ class MixtureCalls:
         return losses[:completed[0]]
 
 
-class MixtureLearner(MixtureCalls):
+class MixtureLearner(Closed, MixtureCalls):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     `router` is a `DenseNetwork` that scores every expert, and `experts` a

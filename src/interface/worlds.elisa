@@ -130,6 +130,11 @@ module WorldInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def change(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], floor: f64, withhold: f64) -> i32 can[Abort.Panic]:
+            catch WorldModels::change(model_of(counts, cells, memory), floor, withhold):
+                _: Success
+                error reason: refused(reason)
+
         def learn(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, observations: view[f32], choices: view[u32], vectors: view[f32], lengths: view[f64], rewards: view[f32], ended: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch WorldModels::learn(model_of(counts, cells, memory), ruled(rule), WorldLesson{observations: observations, actions: WorldActions{choices: choices, vectors: vectors}, lengths: lengths, rewards: rewards, ended: ended}, losses):
                 _: Success
@@ -199,6 +204,7 @@ module WorldInterface:
 export fn elisa_learn_world_widths(shape: ElisaLearnWorldShape&, found: mutable view[u64]) -> i32 = WorldInterface::widths
 export fn elisa_learn_world_memory(counts: view[u64], shape: ElisaLearnWorldShape&) -> u64 = WorldInterface::memory
 export fn elisa_learn_world_begin(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], shape: ElisaLearnWorldShape&) -> i32 = WorldInterface::begin
+export fn elisa_learn_world_change(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], floor: f64, withhold: f64) -> i32 = WorldInterface::change
 export fn elisa_learn_world_learn(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, observations: view[f32], choices: view[u32], vectors: view[f32], lengths: view[f64], rewards: view[f32], ended: view[f32], losses: mutable view[f64]) -> i32 = WorldInterface::learn
 export fn elisa_learn_world_reset(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64]) -> i32 = WorldInterface::reset
 export fn elisa_learn_world_predict(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, choices: view[u32], vectors: view[f32], length: f64) -> i32 = WorldInterface::predict

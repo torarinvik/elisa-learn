@@ -7,11 +7,13 @@ from operator import index
 from struct import Struct
 from typing import TYPE_CHECKING, NamedTuple, SupportsIndex
 
+from .._callers import refuse_own
 from .._credit import RowTrainer
 from .._credit._buffers import Workspace, copied, frames_view, zeros
 from .._layers import _cpu_backend
 from ..objectives import ChoiceLikelihood, MixtureLikelihood
 from ._buffers import Actions, beside, leading, rows_of
+from ._predictive_encoder import PredictiveEncoder
 
 if TYPE_CHECKING:
     from typing_extensions import Unpack
@@ -19,7 +21,6 @@ if TYPE_CHECKING:
     from .._network import MultilayerGLE
     from .._types import Codes, Floats, LentRecord, Numbers, RowOptions
     from ._buffers import ActionRows
-    from ._predictive_encoder import PredictiveEncoder
 
 # Why no route was looked for: the library's statuses from 1 on.
 _REFUSED = ((ValueError, "a code and a goal are one row each"),
@@ -49,8 +50,12 @@ class GoalController:
     encoder: PredictiveEncoder
 
     def __init__(self, encoder: PredictiveEncoder, *, proposals: int = 3, width: int = 4) -> None:
+        instead = "the search runs the encoder's networks themselves, so teach those what it should say"
+        refuse_own(encoder, PredictiveEncoder, ("predict", "infer", "propose"), instead)
         if encoder.forward is None or encoder.inverse is None:
             raise ValueError("a GoalController needs an encoder with a forward and an inverse model")
+        refuse_own(encoder.forward, RowTrainer, ("rows",), instead)
+        refuse_own(encoder.inverse, RowTrainer, ("rows",), instead)
         self.encoder, self._proposals, self._width = encoder, proposals, width
 
     def route(self, code: Numbers, goal: Numbers, *, steps: int = 1, close: float = 0.0) -> Route:

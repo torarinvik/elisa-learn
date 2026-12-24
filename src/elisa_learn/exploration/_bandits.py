@@ -9,6 +9,7 @@ from random import Random
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, Union
 
+from .._callers import Closed, refuse_own
 from .._layers import _cpu_backend
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ Name = TypeVar("Name", bound="Hashable")
 Settings = TypeVar("Settings")
 
 
-class Bandit:
+class Bandit(Closed):
     """Chooses one of `arms` options again and again, and learns from what each brought.
 
     discount below one forgets old results, for options that change. With
@@ -52,6 +53,12 @@ class Bandit:
 
     def __init__(self, arms: int, *, discount: float = 1.0, cost_limit: float | None = None, seed: int = 0) -> None:
         self._begin(arms, 0, discount, cost_limit, seed)
+
+    def __init_subclass__(cls, **options: object) -> None:
+        super().__init_subclass__(**options)
+        own = sorted(vars(cls).keys() & {"_score", "_affordable", "_noise"})
+        if own:
+            raise TypeError(f"the library would not call {cls.__name__}'s own {', '.join(own)}: override choose(), or handle Bandits::Ranking in Elisa")
 
     def _begin(self, arms: int, features: int, discount: float, cost_limit: float | None, seed: int,
                confidence: float = 0.0, noise: float = 0.0, prior: float = 0.0, drift: float = 0.0) -> None:
@@ -84,7 +91,7 @@ class Bandit:
             arm = _cpu_backend().bandit_choose(self._cells, self._row(context), allowed)
         if arm < 0:
             if not self._KIND:
-                raise NotImplementedError
+                raise NotImplementedError("a Bandit has no rule to choose by: take UCB or ThompsonSampling, or override choose()")
             raise ValueError("the options must exist, and their results be finite")
         return arm
 
@@ -164,6 +171,7 @@ class Bandit:
         """The option that has brought the most on average."""
         if self._shown is not None:
             self._take_counts(self._shown)
+        refuse_own(self, Bandit, ("mean",), "override best() too")
         return _cpu_backend().bandit_best(self._cells)
 
 

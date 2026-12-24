@@ -5,9 +5,10 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING, Any, Final
 
+from .._callers import Closed, ShownDict
 from .._handles import Handle, done
 from .._library_calls import lend, quick
-from ._progress import LearningProgress
+from ._progress import LearningProgress, SharedProgress
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
@@ -36,7 +37,7 @@ def _stream(values: Sequence[float] | Buffer, output: memoryview[Any]) -> array[
     return view if view.format == "d" and view.c_contiguous and view.ndim == 1 else array("d", view)
 
 
-class IntrinsicReward:
+class IntrinsicReward(Closed):
     """What exploring was worth, apart from any reward of the task's.
 
     The keywords weigh its sources; a source without a weight is off.
@@ -57,13 +58,12 @@ class IntrinsicReward:
         learner.report_reward(reward, next_inputs, streams={"curiosity": curious.reward(room, error=error)})
     """
 
+    progress = SharedProgress()
     SOURCES = ("learning", "competence", "information", "novelty", "controllability", "transfer")
 
     def __init__(self, *, progress: LearningProgress | None = None, **weights: float) -> None:
-        unknown = [name for name in weights if name not in self.SOURCES]
-        if unknown or not weights:
-            raise ValueError(f"weigh some of the sources {', '.join(self.SOURCES)}")
-        self.progress: LearningProgress = LearningProgress() if progress is None else progress
+        self._check(weights)
+        self.progress = LearningProgress() if progress is None else progress
         self._handle = Handle("curious", *lend(array("d", (weights.get(name, 0.0) for name in self.SOURCES))),
                               *lend(array("d", _FAILURES)))
         self._one = array("d", (0.0,))
@@ -79,26 +79,35 @@ class IntrinsicReward:
         """Keep the rewards in a file, for load(). Save `progress` too."""
         self._handle.save(path)
 
-    def _parts(self, number: int) -> dict[str, float]:
+    def _check(self, weights: dict[str, float]) -> None:
+        if not weights or not weights.keys() <= {*self.SOURCES}:
+            raise ValueError(f"weigh some of the sources {', '.join(self.SOURCES)}")
+
+    def weigh(self, **weights: float) -> None:
+        """Change how much the named sources count from now on, such as novelty=0.0 to turn one off."""
+        self._check(weights)
+        done(quick("curious_weigh")(self._handle.number, *lend(array("d", ({**self.weights, **weights}).values()))))
+
+    def _parts(self, number: int, instead: str) -> dict[str, float]:
         size = len(self.SOURCES)
         found = array("d", bytes(8 * 3 * size))
         done(quick("curious_parts")(self._handle.number, *lend(found)))
-        return dict(zip(self.SOURCES, found[number * size:]))
+        return ShownDict(zip(self.SOURCES, found[number * size:]), instead)
 
     @property
     def weights(self) -> dict[str, float]:
         """How much each source counts."""
-        return self._parts(2)
+        return self._parts(2, "call weigh(), as in weigh(novelty=0.0)")
 
     @property
     def latest(self) -> dict[str, float]:
         """What each source gave last."""
-        return self._parts(0)
+        return self._parts(0, "keep a dict of your own")
 
     @property
     def totals(self) -> dict[str, float]:
         """What each source gave in all."""
-        return self._parts(1)
+        return self._parts(1, "keep a dict of your own, and take the difference")
 
     def reward(self, context: Hashable = None, *, error: float | None = None, success: float | None = None,
                entropy: tuple[float, float] | None = None, blind_error: float | None = None) -> float:

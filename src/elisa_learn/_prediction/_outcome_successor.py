@@ -9,6 +9,7 @@ from itertools import chain, zip_longest
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, SupportsIndex, Union
 
+from .._callers import refuse_own
 from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay, keep_replay
 from .._layers import _cpu_backend
 from .._library_binding import explained
@@ -133,6 +134,13 @@ class _Schema:
         return found
 
 
+def _plain(predictor: SuccessorPredictor) -> SuccessorPredictor:
+    """The predictor, whose training on events is the library's own."""
+    refuse_own(predictor, SuccessorPredictor, ("train_blocks", "keep_replay"),
+               "events have a way of their own into the network, so do it in train_blocks() or keep_replay() of an OutcomeSuccessor")
+    return predictor
+
+
 class OutcomeSuccessor:
     """Train EVLE on individual draws from finite action outcome sets.
 
@@ -148,7 +156,7 @@ class OutcomeSuccessor:
             raise ValueError("supply a nonempty set of distinct events for every action")
         if schema.distinct != predictor._feature_width:
             raise ValueError("the predictor feature width must equal the number of distinct events")
-        self._predictor = predictor
+        self._predictor = _plain(predictor)
         self._events = events
         self._schema, self._offsets, self._allowed = schema, schema.offsets, schema.allowed
         self._packed_columns = tuple(schema.columns[first:end] for first, end in zip(schema.offsets, schema.offsets[1:]))

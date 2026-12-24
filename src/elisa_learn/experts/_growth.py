@@ -8,23 +8,24 @@ from ctypes import byref, c_uint64
 from typing import TYPE_CHECKING, Any, SupportsIndex
 
 from .._arguments import _finite_fp32
+from .._callers import Closed, ShownList, refuse_own
 from .._credit._buffers import flat
 from .._library_calls import lend, quick
 from ..networks._competing_mixture import Contest, SpecialistRule
 from ..networks._resident import finished
+from ._network import _CALLED, ExpertNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
     from .._types import Numbers
-    from ._network import ExpertNetwork
 
 # How many numbers the library keeps before those of each expert.
 _FIXED = 20
 _REMOVE, _SPLIT = 2, 3
 
 
-class SpecialisingExperts:
+class SpecialisingExperts(Closed):
     """Teach an ExpertNetwork by letting its experts compete for each row, and give it more where it needs them.
 
     `candidates` experts answer each row, all of them unless given. Each
@@ -42,8 +43,11 @@ class SpecialisingExperts:
     only lets the experts there are compete.
     """
 
+    experts: ExpertNetwork
+
     def __init__(self, experts: ExpertNetwork, *, candidates: int | None = None, good: float = 0.0, most: int = 8,
                  gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
+        refuse_own(experts, ExpertNetwork, _CALLED, "the experts compete in one call of the library's")
         if experts._inner:
             raise ValueError("an ExpertNetwork cannot compete as one of the experts")
         if candidates is not None and candidates < 1 or settle < 1:
@@ -65,7 +69,7 @@ class SpecialisingExperts:
     @property
     def shares(self) -> list[float]:
         """The recent share of the rows won by each expert."""
-        return list(self._followed("shares"))
+        return ShownList(self._followed("shares"), "assign a whole list to shares")
 
     @shares.setter
     def shares(self, values: Iterable[float]) -> None:
@@ -74,7 +78,7 @@ class SpecialisingExperts:
     @property
     def errors(self) -> list[float]:
         """Each expert's contribution to the recent error."""
-        return list(self._followed("errors"))
+        return ShownList(self._followed("errors"), "assign a whole list to errors")
 
     @errors.setter
     def errors(self, values: Iterable[float]) -> None:

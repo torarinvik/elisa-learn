@@ -8,15 +8,16 @@ from math import nan
 from typing import TYPE_CHECKING, Final, Literal
 
 from .._arguments import _step_parameters, _thread_count
+from .._callers import refuse_own
 from .._credit._buffers import frames_view, zeros
 from .._credit._signal_trainer import _frames_of
 from .._gpu_training._live_signals import _Block, _Rule
 from .._library_binding import explained
 from .._library_calls import choice, lend, quick
+from .._network import MultilayerGLE
 from .._owned import at_home
 
 if TYPE_CHECKING:
-    from .._network import MultilayerGLE
     from .._types import NetworkFrames, Numbers
     from ._collection import Objectives
     from ._objective import Objective
@@ -52,6 +53,7 @@ def teach(network: MultilayerGLE, inputs: NetworkFrames, objectives: Objectives 
         raise ValueError(f"method must be one of {', '.join(METHODS)}")
     if network.device != "cpu":
         raise ValueError("teach() takes a CPU network")
+    refuse_own(network, MultilayerGLE, ("run", "reset_state"), "the library runs the layers itself, so do your own work around teach()")
     _, dt, tau_m, tau_r, eta = _step_parameters(1, dt, tau_m, tau_r, eta)
     own, first, last = at_home(network).arrays(), network._layers[0], network._layers[-1]
     frames = _frames_of(inputs, first.batch, first.inputs, "inputs")

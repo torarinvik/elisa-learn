@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, overload
 
+from .._callers import Closed, refuse_own
 from .._credit._buffers import flat
 from .._handles import Handle, done
 from .._library_calls import lend, quick, real, sizing, whole
@@ -29,7 +30,7 @@ class _Measures(NamedTuple):
     count: float
 
 
-class LearningProgress:
+class LearningProgress(Closed):
     """How fast each kind of error is falling.
 
     For every key, such as a context or an objective, it keeps a quick
@@ -115,6 +116,25 @@ class LearningProgress:
         "preserve" where the error is at most `low`, and "doubt" where it is
         higher and not falling: it may be noise, or more than the learner can hold.
         """
+        refuse_own(self, LearningProgress, ("progress", "error", "count"), "override verdict() too")
         found = array("I", (0,))
         done(quick("progress_judge")(self._handle.number, self._context(key), real(low), whole(settle), *lend(found)))
         return VERDICTS[found[0]]
+
+
+class SharedProgress:
+    """The attribute `progress` of what learns from a record: a LearningProgress, which the library reads by itself."""
+
+    @overload
+    def __get__(self, holder: None, owner: type) -> SharedProgress: ...
+
+    @overload
+    def __get__(self, holder: object, owner: type) -> LearningProgress: ...
+
+    def __get__(self, holder: object, owner: type) -> SharedProgress | LearningProgress:
+        return self if holder is None else holder._progress  # type: ignore[attr-defined]  # __set__ has put it there
+
+    def __set__(self, holder: object, progress: LearningProgress) -> None:
+        refuse_own(progress, LearningProgress, ("observe", "progress", "error", "noise", "count", "verdict"),
+                   "give it a LearningProgress as it is, and do your own work before observe()")
+        holder._progress = progress  # type: ignore[attr-defined]  # each holder has room for it

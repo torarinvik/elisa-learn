@@ -8,6 +8,7 @@ from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_double, c_int32, c_ui
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, SupportsIndex, Union
 
+from .._callers import Closed, ShownList, own_methods
 from .._layers import _sequence_buffer
 from .._library_calls import lend, quick, sizing, whole
 from .._reward._actor_critic import ActionDecision, ActorCritic, refusal
@@ -26,9 +27,11 @@ if TYPE_CHECKING:
 _FIXED: Final = 4
 _UNSTARTED: Final = 30
 _REFUSED: Final = 5
+# What a team asks of a learner that the library does not run by itself.
+_TURNS: Final = ("select_action", "report_reward", "learn_from", "watch", "rest", "keep_activity")
 
 
-class ExpertTeam:
+class ExpertTeam(Closed):
     """Let a router decide, step by step, which of several learners acts.
 
     experts choose among the same actions, and router among the experts, by
@@ -81,7 +84,7 @@ class ExpertTeam:
     def usage(self) -> list[int]:
         """How many steps each expert has acted for."""
         count = len(self.experts)
-        return [int(steps) for steps in self._cells[_FIXED + count:_FIXED + 2 * count]]
+        return ShownList(map(int, self._cells[_FIXED + count:_FIXED + 2 * count]), "take the difference from an earlier list")
 
     def save(self, path: FilePath) -> None:
         """Write who acts and how long the others have slept to `path`, replacing the file only once it is complete.
@@ -167,7 +170,8 @@ class ExpertTeam:
         actors: list[Any] = [*self.experts, self.router]
         numbers = array("Q")
         for actor in actors:
-            lent = actor._lent(place) if type(actor) is ActorCritic and place < len(actor._models) else None
+            plain = type(actor) is ActorCritic and not own_methods(actor, ActorCritic, _TURNS)
+            lent = actor._lent(place) if plain and place < len(actor._models) else None
             if lent is None or actor._critics.streams != actors[0]._critics.streams or actor._critics.names != actors[0]._critics.names or not set(lent).isdisjoint(numbers):
                 return None
             numbers.extend(lent)

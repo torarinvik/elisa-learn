@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING, Final
 
+from .._callers import Closed
 from .._layers import _cpu_backend
 
 if TYPE_CHECKING:
@@ -19,7 +20,7 @@ _RATE: Final = 5
 _MISFIT: Final = "expected matching exploration inputs and one output row per step"
 
 
-class ExplorationRate:
+class ExplorationRate(Closed):
     """Explore more where there is something to find out, and less once there is not.
 
     update() takes how unsure one is, from zero to one; how much progress is

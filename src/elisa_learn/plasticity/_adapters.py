@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, SupportsIndex
 
 from .._arguments import _finite_fp32
+from .._callers import Closed
 from .._credit._buffers import _PackedGates, flat, zeros
 from .._credit._row_trainer import RowTrainer
 from .._handles import Handle, done
@@ -35,7 +36,7 @@ def _aim(goal: Goal) -> _Goal:
     return _Goal(goal["aim"], goal["any_right"], goal["parts"], goal["weight"], goal["floor"], goal["even"])
 
 
-class ContextAdapters:
+class ContextAdapters(Closed):
     """Fit a network to each of several contexts by gates of that context's own.
 
     trainer is a SignalTrainer or RowTrainer. Every context has a gate for
