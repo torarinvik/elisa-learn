@@ -84,12 +84,16 @@ static int learned(Network *network, Record *record, double *report) {
 typedef struct {
     uint32_t draw, sides[ROWS], stops;
     double pays[ROWS];
+    /* A network to read at every turn, or 0. */
+    uint64_t read;
 } World;
 
 /* A light on one of two sides at the start of a rollout. Choosing its side pays with the last of the ROOM - 1 steps. */
 static int32_t lit(void *context, ElisaLearnTurn *turn) {
     World *world = context;
+    uint64_t found[4];
     if (world->stops && --world->stops == 0) return 1;
+    REQUIRE(world->read == 0 || elisa_learn_network_lend(world->read, found, 4) == 0);
     memset(turn->observations, 0, ROWS * INPUTS * sizeof *turn->observations);
     for (int row = 0; row < ROWS; row++) {
         if (turn->number == 0) {
@@ -218,6 +222,8 @@ static void practised_on_a_copy(const char *kind, const char *folder) {
     REQUIRE(PRACTISE_THERE(copy) == CANCELLED && completed == 0 && furthest(&network, owned) == 0);
     cancelled = 0;
     world = same;
+    /* Whoever reads the network meanwhile does not keep others from its latest weights. */
+    world.read = owned;
     released(&record);
     record = recorded(&network, ROOM);
     REQUIRE(PRACTISE_THERE(copy) == 0 && completed == ROLLOUTS && message[0] == 0);
