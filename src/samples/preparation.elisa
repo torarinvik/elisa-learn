@@ -53,14 +53,14 @@ module Samples:
         # Every column less its centre, divided by its scale.
         def scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> bool can[Abort.Panic]:
             return false if not whole(samples.len, centres.len) or scales.len != centres.len
-            for index in 0..<samples.len |samples| -> true:
-                samples[index] <- (samples[index] - centres[index % centres.len]) / scales[index % centres.len]
+            samples[:] <- [(sample - centres[index % centres.len]) / scales[index % centres.len] for index, sample in samples.enumerate()]
+            true
 
         # Every column times its scale, plus its centre.
         def unscale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> bool can[Abort.Panic]:
             return false if not whole(samples.len, centres.len) or scales.len != centres.len
-            for index in 0..<samples.len |samples| -> true:
-                samples[index] <- samples[index] * scales[index % centres.len] + centres[index % centres.len]
+            samples[:] <- [sample * scales[index % centres.len] + centres[index % centres.len] for index, sample in samples.enumerate()]
+            true
 
         # Fill frames of BATCH rows with the samples in turn, each batch for STEPS frames, starting over past the last.
         def present(samples: view[f32], width: usize, batch: usize, steps: usize, frames: mutable view[f32]) -> bool can[Abort.Panic]:
@@ -90,5 +90,5 @@ module Samples:
         # Each number of a frame averaged over all frames.
         def averages(frames: view[f64], means: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
             return false if not whole(frames.len, means.len)
-            for place in 0..<means.len |means| -> true:
-                means[place] <- ExactSum::of(column(frames, means.len, place)[:]) / (frames.len / means.len).f64()
+            means[:] <- [ExactSum::of(column(frames, means.len, place)[:]) / (frames.len / means.len).f64() for place in 0..<means.len]
+            true

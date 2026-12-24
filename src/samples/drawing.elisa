@@ -89,8 +89,8 @@ module Drawing:
                     entries.push(Placed{share: (ranks[group].f64() + 0.5) / sizes[group].f64(), sample: sample})
                     ranks[group] <- ranks[group] + 1
             sort[Placed](&entries, placed_lower)
-            for index, entry in entries.enumerate() |order| -> true:
-                order[index] <- entry.sample
+            order[0:entries.len] <- [entry.sample for entry in entries]
+            true
 
         # Where each part of COUNT places starts, and where the last one ends: one start more than there are parts, which differ by one at most.
         def part_starts(count: usize, starts: mutable view[u64]) -> bool:
