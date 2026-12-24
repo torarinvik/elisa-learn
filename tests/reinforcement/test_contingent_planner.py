@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
 import unittest
+from unittest.mock import patch
 
 from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
+from elisa_learn._planning import _contingent
+from tests.interruptions import interrupt_in, needs_signals
 
 BEGIN = (-1.0,)
 INSPECT = 2
@@ -83,6 +87,18 @@ class ContingentPlanning(unittest.TestCase):
         self.assertAlmostEqual(terminal.posterior[1], 0.75)
         self.assertIsNone(terminal.decision)
         self.assertAlmostEqual(result.decision.expected_reward, 0.75 * (0.3 * 2.0 + 0.7))
+
+    @needs_signals
+    def test_ctrl_c_right_before_a_callback_ends_the_search(self) -> None:
+        class Interrupted(_contingent._Foresight):
+            def __init__(self, *arguments: Any) -> None:
+                super().__init__(*arguments)
+                interrupt_in(self.callbacks, "advance")
+
+        planner = ContingentSuccessorPlanner(predictors())
+        with patch.object(_contingent, "_Foresight", Interrupted), self.assertRaises(KeyboardInterrupt):
+            planner.plan(BEGIN, (1, 1), ACTIONS, outcomes, horizon=2, max_evaluations=100)
+        self.assertEqual(planner.plan(BEGIN, (1, 1), ACTIONS, outcomes, horizon=2, max_evaluations=100).completed_depth, 2)
 
     def test_partial_depth_and_exact_cache_keep_budget_accounting(self) -> None:
         models = predictors()

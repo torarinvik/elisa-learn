@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from array import array
 from itertools import product
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import unittest
+from unittest.mock import patch
 
 from elisa_learn import SuccessorPlanner, SuccessorPredictor
+from elisa_learn import _planning
+from tests.interruptions import interrupt_in, needs_signals
 
 if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
@@ -82,6 +85,21 @@ class SuccessorSearch(unittest.TestCase):
             (1.0, 0.0), candidates, lambda f, path: f[1], horizon=4, max_evaluations=2)
         self.assertEqual(result.actions, (1, 0))
         self.assertEqual(visited, [((1.0, 0.0), ()), ((0.0, 1.0), (1,))])
+
+    @needs_signals
+    def test_ctrl_c_right_before_a_callback_ends_the_search(self) -> None:
+        source = predictor()
+        source.encode([(0.9, -0.4)])
+
+        class Interrupted(_planning.Judge):
+            def __init__(self, *arguments: Any, **options: Any) -> None:
+                super().__init__(*arguments, **options)
+                interrupt_in(self.callbacks, "look")
+
+        planner = SuccessorPlanner(source, beam_width=4)
+        with patch.object(_planning, "Judge", Interrupted), self.assertRaises(KeyboardInterrupt):
+            planner.plan((0.9, -0.4), (0, 1), lambda features, path: features[0], horizon=4)
+        self.assertEqual(len(planner.plan((0.9, -0.4), (0, 1), lambda features, path: features[0], horizon=4).actions), 4)
 
     def test_empty_menu_and_callback_failure_can_be_retried(self) -> None:
         model = predictor()

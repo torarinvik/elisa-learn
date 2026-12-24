@@ -22,6 +22,7 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .._library_binding import explained, functions, lent
+from .._listener import LISTENER, Listener
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Iterable
@@ -154,8 +155,8 @@ class Judge:
 @lru_cache(maxsize=1)
 def _library() -> dict[str, Callable[..., int]]:
     counts, cells, reals = (_NUMBERS, c_uint64), (POINTER(c_float), c_uint64), (_REALS, c_uint64)
-    return functions("successor_", {"plan": (*counts, *cells, POINTER(_Rule), POINTER(_Aim), *reals, *counts, *reals, *reals,
-                                             POINTER(_Callbacks))}, c_int32)
+    return functions("successor_", {"plan_heard": (*counts, *cells, POINTER(_Rule), POINTER(_Aim), *reals, *counts, *reals, *reals,
+                                             POINTER(_Callbacks), LISTENER)}, c_int32)
 
 
 def best_path(network: DenseNetwork, timing: Dynamics, judge: Judge, observation: array[float], *, features: int,
@@ -164,11 +165,11 @@ def best_path(network: DenseNetwork, timing: Dynamics, judge: Judge, observation
     """The best path that a search finds, or None where nothing can be done."""
     rule = _Rule(timing["dt"], timing["tau_m"], timing["tau_r"], 0.0, 0.0, 0.999, 1e-8, 0, 1)
     aim = _Aim(features, actions, width, horizon, budget, queueing, meeting)
-    status = _library()["plan"](*network._network, byref(rule), byref(aim), *lent(catalog, c_double, "d"),
-                                *lent(correction[0], c_uint64, "Q"), *lent(correction[1], c_double, "d"),
-                                *lent(observation, c_double, "d"), byref(judge.callbacks))
-    if judge.error is not None:
-        raise judge.error
+    listener = Listener()
+    status = _library()["plan_heard"](*network._network, byref(rule), byref(aim), *lent(catalog, c_double, "d"),
+                                      *lent(correction[0], c_uint64, "Q"), *lent(correction[1], c_double, "d"),
+                                      *lent(observation, c_double, "d"), byref(judge.callbacks), listener.lent())
+    listener.raise_failure(judge.error)
     if status == _NONFINITE:
         raise FloatingPointError("predictor produced nonfinite features during planning")
     if status:

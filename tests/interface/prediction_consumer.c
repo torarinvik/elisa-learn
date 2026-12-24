@@ -153,6 +153,11 @@ static void planned(void *context, const ElisaLearnSuccessorPath *path) {
     wish->count = path->count, wish->evaluations = path->evaluations, wish->score = path->score;
 }
 
+/* Gives a call up when it has been asked as often as CONTEXT says. */
+static int32_t impatient(void *context) {
+    return --*(int *)context == 0;
+}
+
 /* The first feature grows by the first action, so the best path takes it every time. */
 static void looks_ahead(Network network, const double *catalog, size_t coefficients) {
     const double seen[INPUTS] = {0.3, -0.6};
@@ -167,7 +172,19 @@ static void looks_ahead(Network network, const double *catalog, size_t coefficie
     REQUIRE(wish.actions[0] == 0 && wish.actions[1] == 0 && wish.actions[2] == 0);
     REQUIRE(wish.score == wish.predictions[2 * FEATURES] && wish.score > wish.predictions[0]);
     REQUIRE(memcmp(before, network.cells, network.size * sizeof *before) == 0);
-    wish.asked = 1000;
+    /* A listener is asked before each callback, and once more before the path is handed over. */
+    int asks = 1000;
+    const ElisaLearnListener listener = {.context = &asks, .cancelled = impatient};
+#define HEARD() elisa_learn_successor_plan_heard(NET(network), &rule, &aim, catalog, coefficients * ACTIONS, NULL, 0, NULL, 0, seen, \
+                                                 INPUTS, &calls, &listener)
+    REQUIRE(HEARD() == 0 && wish.count == 3 && wish.judged == 20 && wish.asked == 10);
+    const int asked = 1000 - asks;
+    REQUIRE(asked > 10 + 5);
+    wish.count = 0, asks = asked;
+    REQUIRE(HEARD() == CANCELLED && wish.count == 0 && wish.judged == 30);
+    asks = 1;
+    REQUIRE(HEARD() == CANCELLED && wish.asked == 15);
+    wish.judged = 0, wish.asked = 1000;
     REQUIRE(PLAN() == CANCELLED);
     aim.meeting = 1, wish.asked = 0;
     REQUIRE(PLAN() == CANCELLED);

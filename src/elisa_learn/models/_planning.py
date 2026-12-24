@@ -248,9 +248,7 @@ class _Judge:
         self.asked = None if self._callbacks is None else byref(self._callbacks), self._listener.lent()
 
     def answered(self, status: int) -> None:
-        if self._error is not None:
-            raise self._error
-        self._listener.raise_failure()
+        self._listener.raise_failure(self._error)
         if status in (_NOT_A_NUMBER, _UNFIT):
             raise ValueError("a plan's score is not a number" if status == _NOT_A_NUMBER
                              else "models must agree on forecast dimensions")

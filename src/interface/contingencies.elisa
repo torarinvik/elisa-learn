@@ -8,7 +8,11 @@ The caller numbers the states of its hypotheses and the observations, and equal
 ones have to have the same number. A search calls back to learn what may follow,
 never twice for the same, and hands over the plan in a last call. A callback that
 answers less than zero gives the search up, which is status 5.
+
+`elisa_learn_contingent_plan_heard` also asks a listener, right before every callback. An
+answer other than 0 gives the search up too.
 """
+include "./listener.elisa"
 include "../prediction/contingent_search.elisa"
 
 # A visible way for an action to turn out under one hypothesis.
@@ -91,15 +95,16 @@ module ContingencyInterface:
             return -1 if foresight.advance(foresight.context, hypothesis, state, &observations[0], observations.len.u64(), &states[0]) != 0
             states.len.i64()
 
-        handler static Calling(foresight: ElisaLearnForesight&) for Foresight:
+        # Calls back, unless the listener has given the search up.
+        handler static Calling(foresight: ElisaLearnForesight&, listener: ElisaLearnListener&?) for Foresight:
             def menu(observation: u64, actions: mutable view[u64]) -> i64:
-                foresight.menu(foresight.context, observation, &actions[0])
+                -1 if Listeners::ended(listener) else foresight.menu(foresight.context, observation, &actions[0])
 
             def outcomes(hypothesis: usize, state: u64, action: u64, found: mutable view[ForeseenOutcome]) -> i64:
-                foresight.outcomes(foresight.context, hypothesis.u64(), state, action, (&found[0]).cast[mutable ElisaLearnOutcome&]) can Unsafe.PointerCast
+                -1 if Listeners::ended(listener) else (foresight.outcomes(foresight.context, hypothesis.u64(), state, action, (&found[0]).cast[mutable ElisaLearnOutcome&]) can Unsafe.PointerCast)
 
             def advance(hypothesis: usize, state: u64, observations: view[u64], states: mutable view[u64]) -> i64:
-                advanced(foresight, hypothesis.u64(), state, observations, states)
+                -1 if Listeners::ended(listener) else advanced(foresight, hypothesis.u64(), state, observations, states)
 
         def handed_over(foresight: ElisaLearnForesight&, tree: ContingentTree&, end: ContingentEnd) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return if end.decision == ContingentSearches::Nothing
@@ -109,15 +114,20 @@ module ContingencyInterface:
             foresight.planned(foresight.context, &plan)
 
     public:
-        def plan(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def plan_heard(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64], listener: ElisaLearnListener&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Setting if rule.actions > Largest or rule.outcomes > Largest
             tree: mutable ContingentTree = ContingentSearches::empty_tree()
-            can Foresight with Calling(foresight):
+            can Foresight with Calling(foresight, listener):
                 catch ContingentSearches::plan(&tree, ContingentRule{actions: rule.actions.usize(), outcomes: rule.outcomes.usize(), horizon: rule.horizon.usize(), budget: rule.budget.usize(), discount: rule.discount}, observation, states, prior):
                     end:
+                        return Cancelled if Listeners::ended(listener)
                         handed_over(foresight, &tree, end)
                         return Success
                     error reason:
                         return refused(reason)
 
+        def plan(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            plan_heard(rule, foresight, observation, states, prior, null)
+
 export fn elisa_learn_contingent_plan(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64]) -> i32 = ContingencyInterface::plan
+export fn elisa_learn_contingent_plan_heard(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64], listener: ElisaLearnListener&?) -> i32 = ContingencyInterface::plan_heard

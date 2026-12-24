@@ -9,8 +9,13 @@ struct ElisaLearnListener layout(c):
     # Answers 0 to go on, or anything else to give the call up.
     cancelled: fn(mutable void&?) -> i32
 
-# Goes on where nobody listens.
+module Listeners:
+    public:
+        # Whether the listener gives the call up. Nobody does where nobody listens.
+        def ended(listener: ElisaLearnListener&?) -> bool:
+            asked: ElisaLearnListener& = get listener else return false
+            asked.cancelled(asked.context) != 0
+
 handler static Listening(listener: ElisaLearnListener&?) for Cancellation:
     def requested() -> bool:
-        asked: ElisaLearnListener& = get listener else return false
-        asked.cancelled(asked.context) != 0
+        Listeners::ended(listener)

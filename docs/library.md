@@ -489,6 +489,10 @@ hypotheses holds, as
 does: the plan goes on differently after each thing that may be seen. It asks
 functions of yours what each hypothesis foresees.
 
+Both searches have a second function whose name ends in `_heard`. It also asks a listener
+of yours, right before every function that it calls and before it hands over what it found,
+and gives up where that says so.
+
 A [`PredictiveHierarchy`](world_models.md#explain-what-is-seen) is an array of
 counts and one of floats here. `elisa_learn_hierarchy_see` finds what lies behind
 the rows it is given, `_learn` makes its predictions miss less, and `_complete`

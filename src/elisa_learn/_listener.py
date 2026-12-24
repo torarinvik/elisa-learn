@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ctypes import CFUNCTYPE, Structure, byref, c_int32, c_void_p
+from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_int32, c_void_p
 from itertools import repeat
 from typing import TYPE_CHECKING, Any, Final
 
@@ -17,6 +17,10 @@ class _Listener(Structure):
     """`ElisaLearnListener`."""
 
     _fields_ = [("context", c_void_p), ("cancelled", _ASKED)]
+
+
+# What a function that declares its parameters takes for a listener.
+LISTENER: Final = POINTER(_Listener)
 
 
 def _answers(errors: list[BaseException]) -> Generator[int, None, None]:
@@ -49,7 +53,8 @@ class Listener:
     def lent(self) -> Any:  # noqa: ANN401 - what ctypes passes as it is
         return byref(self._listener)
 
-    def raise_failure(self) -> None:
-        """Raise what ended the call, if anything did."""
-        if self._errors:
-            raise self._errors[0]
+    def raise_failure(self, earlier: BaseException | None = None) -> None:
+        """Raise what ended the call, if anything did: `earlier`, which a callback raised, or what came between callbacks."""
+        errors = self._errors if earlier is None else [earlier]
+        if errors:
+            raise errors[0]

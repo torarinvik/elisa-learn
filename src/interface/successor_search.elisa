@@ -14,7 +14,11 @@ The search calls back to learn what is possible and what it is worth. A callback
 that answers less than zero gives it up, which is status 5. Status 2 says that a
 prediction or a score is not a finite number, and 24 that a menu names no action or
 one twice.
+
+`elisa_learn_successor_plan_heard` also asks a listener, right before every callback and
+once more before it hands the path over. An answer other than 0 gives the search up too.
 """
+include "./listener.elisa"
 include "../prediction/successor_search.elisa"
 include "./successors.elisa"
 
@@ -69,18 +73,19 @@ extend SuccessorInterface:
         def start(values: view[u64]) -> u64&? can[Abort.Panic]:
             null if values.len == 0 else &values[0]
 
-        handler static Calling(judge: ElisaLearnSuccessorJudge&) for Judgement:
+        # Calls back, unless the listener has given the search up.
+        handler static Calling(judge: ElisaLearnSuccessorJudge&, listener: ElisaLearnListener&?) for Judgement:
             def menu(observation: view[f64], path: view[u64], actions: mutable view[u64]) -> i64:
-                judge.menu(judge.context, &observation[0], start(path), path.len.u64(), &actions[0])
+                -1 if Listeners::ended(listener) else judge.menu(judge.context, &observation[0], start(path), path.len.u64(), &actions[0])
 
             def judge(features: view[f64], path: view[u64], worth: mutable view[f64]) -> i64:
-                judge.judge(judge.context, &features[0], start(path), path.len.u64(), &worth[0])
+                -1 if Listeners::ended(listener) else judge.judge(judge.context, &features[0], start(path), path.len.u64(), &worth[0])
 
             def state(features: view[f64]) -> i64:
-                judge.state(judge.context, &features[0])
+                -1 if Listeners::ended(listener) else judge.state(judge.context, &features[0])
 
             def look(features: view[f64], observation: mutable view[f64]) -> i64:
-                judge.look(judge.context, &features[0], &observation[0])
+                -1 if Listeners::ended(listener) else judge.look(judge.context, &features[0], &observation[0])
 
         def handed_over(judge: ElisaLearnSuccessorJudge&, found: SuccessorPathFound&) -> void can[Abort.Panic]:
             return if found.path.actions.count == 0
@@ -88,14 +93,19 @@ extend SuccessorInterface:
             judge.planned(judge.context, &path)
 
     public:
-        def plan(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def plan_heard(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&, listener: ElisaLearnListener&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             model = SuccessorModel{network: DenseNetwork{counts: counts, cells: cells}, rule: ruled(rule), features: aim.features.usize(), actions: aim.actions.usize(), catalog: catalog, correction: Correction{counts: correction_counts, values: correction_values}}
-            can Judgement with Calling(judge):
+            can Judgement with Calling(judge, listener):
                 catch SuccessorSearches::plan(model, SuccessorAim{queueing: aim.queueing != 0, meeting: aim.meeting != 0, width: aim.width, horizon: aim.horizon, budget: aim.budget}, observation):
                     found:
+                        return Cancelled if Listeners::ended(listener)
                         handed_over(judge, &found)
                         return Success
                     error reason:
                         return abandoned(reason)
 
+        def plan(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            plan_heard(counts, cells, rule, aim, catalog, correction_counts, correction_values, observation, judge, null)
+
 export fn elisa_learn_successor_plan(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&) -> i32 = SuccessorInterface::plan
+export fn elisa_learn_successor_plan_heard(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&, listener: ElisaLearnListener&?) -> i32 = SuccessorInterface::plan_heard
