@@ -76,13 +76,13 @@ def count_step(network: DenseNetwork) -> void can[Abort.Panic]:
     network.counts[2] <- network.counts[2] + 1
     network.counts[3] <- network.counts[3] + 1
 
-def lesson_of(chunk: Chunk, heard: view[f32], losses: mutable view[f64]) -> Lesson:
-    return Lesson.Targets(heard, losses) if chunk.supervised
-    Lesson.Signals(heard)
+def lesson_of(chunk: Chunk, heard: view[f32], losses: mutable view[f64]) -> DenseNetworks::Lesson:
+    return DenseNetworks::Lesson.Targets(heard, losses) if chunk.supervised
+    DenseNetworks::Lesson.Signals(heard)
 
-def recording_of(chunk: Chunk, rates: mutable view[f32]) -> Recording:
-    return Recording.Layer(chunk.layer, rates) if chunk.recorded
-    Recording.Nothing
+def recording_of(chunk: Chunk, rates: mutable view[f32]) -> DenseNetworks::Recording:
+    return DenseNetworks::Recording.Layer(chunk.layer, rates) if chunk.recorded
+    DenseNetworks::Recording.Nothing
 
 def population() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
     layers: LayerPlan[2] = [LayerPlan{outputs: HIDDEN.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: OUTPUTS.u64()}]
@@ -135,7 +135,7 @@ def came_to(chunk: Chunk, together: bool) -> darray[f64] error[NetworkError] can
     _ =
         inputs = frames(STEPS * ROWS * INPUTS, 5)
         heard = frames(STEPS * ROWS * OUTPUTS, 6)
-        try DenseNetworks::run(both[0], rule(1), inputs[:], Lesson.Signals(heard[:]))
+        try DenseNetworks::run(both[0], rule(1), inputs[:], DenseNetworks::Lesson.Signals(heard[:]))
     try through(both[:], chunk, together, rates[:], losses[:])
     steps: darray[f64] = [count.f64() for one in both[:] for count in one.counts[2:4]]
     [number for numbers in [losses[:], steps[:], wide(rates[:])[:], wide(both[0].cells)[:], wide(both[1].cells)[:]] for number in numbers]
@@ -169,7 +169,7 @@ def not_together() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.
     try require(same(before[:], own.cells[:]) and own.counts[2] == 0, 52)
 
 def refused(group: view[DenseNetwork], rule: NetworkRule, inputs: view[f32], signals: view[f32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-    catch DenseNetworks::run_together(group, rule, inputs, Lesson.Signals(signals)):
+    catch DenseNetworks::run_together(group, rule, inputs, DenseNetworks::Lesson.Signals(signals)):
         _: false
         error _: true
 
@@ -185,17 +185,17 @@ def misfits(network: DenseNetwork) -> void error[Failure] can[Abort.Panic, Memor
     heard = frames(STEPS * ROWS * OUTPUTS, 2)
     _ =
         losses: mutable f64[2] = []
-        try require(fails(network, rule(1), inputs[:], Lesson.Targets(heard[:], losses[:]), Recording.Nothing), 60)
+        try require(fails(network, rule(1), inputs[:], DenseNetworks::Lesson.Targets(heard[:], losses[:]), DenseNetworks::Recording.Nothing), 60)
     _ =
         rates: mutable darray[f32] = [0.0 for _ in 0..<STEPS * ROWS * OUTPUTS]
-        try require(fails(network, rule(1), inputs[:], Lesson.Signals(heard[:]), Recording.Layer(0, rates[:])), 61)
-        try require(fails(network, rule(1), inputs[:], Lesson.Signals(heard[:]), Recording.Layer(2, rates[:])), 62)
-    try require(fails(network, rule(1), inputs[:], Lesson.Signals(heard[1:]), Recording.Nothing), 63)
-    try require(fails(network, rule(1), inputs[1:], Lesson.Signals(heard[:]), Recording.Nothing), 64)
-    try require(fails(network, rule(1), inputs[0:0], Lesson.Signals(heard[0:0]), Recording.Nothing), 65)
-    try require(fails(network, timeless(), inputs[:], Lesson.Signals(heard[:]), Recording.Nothing), 66)
+        try require(fails(network, rule(1), inputs[:], DenseNetworks::Lesson.Signals(heard[:]), DenseNetworks::Recording.Layer(0, rates[:])), 61)
+        try require(fails(network, rule(1), inputs[:], DenseNetworks::Lesson.Signals(heard[:]), DenseNetworks::Recording.Layer(2, rates[:])), 62)
+    try require(fails(network, rule(1), inputs[:], DenseNetworks::Lesson.Signals(heard[1:]), DenseNetworks::Recording.Nothing), 63)
+    try require(fails(network, rule(1), inputs[1:], DenseNetworks::Lesson.Signals(heard[:]), DenseNetworks::Recording.Nothing), 64)
+    try require(fails(network, rule(1), inputs[0:0], DenseNetworks::Lesson.Signals(heard[0:0]), DenseNetworks::Recording.Nothing), 65)
+    try require(fails(network, timeless(), inputs[:], DenseNetworks::Lesson.Signals(heard[:]), DenseNetworks::Recording.Nothing), 66)
 
-def fails(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def fails(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], lesson: DenseNetworks::Lesson, recording: DenseNetworks::Recording) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     catch DenseNetworks::run(network, rule, inputs, lesson, recording):
         _: false
         error _: true

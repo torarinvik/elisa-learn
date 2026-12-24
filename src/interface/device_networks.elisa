@@ -137,9 +137,9 @@ module DeviceNetworkInterface:
         const Device: i32 = 21
         const Memory: i32 = 52
 
-        def recording_of(chunk: ElisaLearnDeviceChunk&, rates: mutable view[f32]) -> Recording:
-            return Recording.Nothing if chunk.recorded == 0
-            Recording.Layer(chunk.recorded.usize() - 1, rates)
+        def recording_of(chunk: ElisaLearnDeviceChunk&, rates: mutable view[f32]) -> DenseNetworks::Recording:
+            return DenseNetworks::Recording.Nothing if chunk.recorded == 0
+            DenseNetworks::Recording.Layer(chunk.recorded.usize() - 1, rates)
 
         def examples_at(inputs: u64, targets: u64) -> ExamplePlace can[Unsafe.PointerCast]:
             return ExamplePlace.Nowhere if inputs == 0

@@ -64,13 +64,13 @@ others: a population of new networks or of copies, one network of it by itself, 
 same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
 `DenseNetworks::run` takes a network or a population through a chunk of steps, on
-`Lesson.Targets`, whose errors it works out, or on `Lesson.Signals`, the last layer's
-errors as the program has them. `Recording.Layer` also keeps the rates of one layer at
+`DenseNetworks::Lesson.Targets`, whose errors it works out, or on `DenseNetworks::Lesson.Signals`, the last layer's
+errors as the program has them. `DenseNetworks::Recording.Layer` also keeps the rates of one layer at
 every step:
 
 ```elisa
 network = DenseNetworks::views(&owned)
-try DenseNetworks::run(network, rule, inputs[:], Lesson.Signals(errors[:]), Recording.Layer(0, rates[:]))
+try DenseNetworks::run(network, rule, inputs[:], DenseNetworks::Lesson.Signals(errors[:]), DenseNetworks::Recording.Layer(0, rates[:]))
 ```
 
 `DenseNetworks::run_together` of `src/networks/together.elisa` does the same with

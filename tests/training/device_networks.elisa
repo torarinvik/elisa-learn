@@ -73,7 +73,7 @@ def learns_by_chunks(device: uintptr, descent: Descent, message: mutable view[u8
     expected: mutable OwnedNetwork = try network(descent)
     lent = try held(descent)
     copy = try copied(lent, device, message)
-    chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: Recording.Nothing, pace: Pace.Fastest}
+    chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Fastest}
     for _ in 0..<3 |losses: mutable f32[1] = [], means: mutable f64[1] = []|:
         catch DeviceNetworks::ran(DeviceNetworks::lying_at(copy), rule, &chunk, losses[:], message):
             _: pass
