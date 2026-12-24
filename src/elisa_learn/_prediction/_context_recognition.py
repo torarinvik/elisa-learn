@@ -9,7 +9,7 @@ from math import isfinite
 from threading import RLock
 from typing import Any, NamedTuple, SupportsIndex
 
-from .._callers import Closed
+from .._callers import Closed, Uncopied
 from .._library_binding import explained
 from .._library_calls import lend, lend_indices, lend_rows, quick, sizing, whole
 from ._successor_adaptation import SuccessorAdapter, SuccessorSnapshot
@@ -44,7 +44,7 @@ class ContextBelief(NamedTuple):
         return None
 
 
-class SuccessorContextFilter(Closed):
+class SuccessorContextFilter(Uncopied, Closed):
     """Infer which stored correction is active from action-conditioned outcomes.
 
     All hypotheses share the same observed EVLE activity. A switch probability
@@ -52,6 +52,8 @@ class SuccessorContextFilter(Closed):
     broad predictive distribution reserves probability for an unknown context.
     The filter reads stored factors without learning into them.
     """
+
+    _own_copy = "another made from the same contexts"
 
     def __init__(
         self, adapter: SuccessorAdapter, contexts: Mapping[Hashable, Mapping[str, object]], *,

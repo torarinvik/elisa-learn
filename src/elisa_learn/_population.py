@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, SupportsIndex, overload
 
+from ._callers import Uncopied
 from ._layers import (_MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
                       _sequence_buffer, _templates)
 from ._network import MultilayerGLE, _adam_count
@@ -49,7 +50,7 @@ def _kind(layer: DenseGLE) -> tuple[object, ...]:
     return (layer.activation, layer.eta_scale, *(_model_part(layer, name) is None for name in _MODEL_PARTS))
 
 
-class GLEPopulation(PopulationFitting):
+class GLEPopulation(Uncopied, PopulationFitting):
     """Independent networks of one shape, each trained on its own data.
 
     On a GPU every network trains in the same kernel launches, so many
@@ -58,6 +59,8 @@ class GLEPopulation(PopulationFitting):
     Alignment Learning noise, picked by the first network's step count, and
     take the same Adam bias corrections, set by its count of Adam steps.
     """
+
+    _own_copy = "its copy()"
 
     def __init__(self, networks: Iterable[MultilayerGLE], *, device: Device = "cpu") -> None:
         members = tuple(networks)

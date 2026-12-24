@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from array import array
-from copy import copy
 from operator import index
 from typing import TYPE_CHECKING, Any
 
+from .._callers import Uncopied, sharing
 from .._arguments import _finite_fp32, _step_parameters, _thread_count, _weight_keep
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change, _sequence_buffer
@@ -55,7 +55,7 @@ def named_pace(eta: float, weight_keep: float, momentum: float, nesterov: bool, 
     return {"eta": eta, "weight_keep": weight_keep, "momentum": momentum, "nesterov": nesterov, "adam": adam}
 
 
-class SignalTrainer:
+class SignalTrainer(Uncopied):
     """Teach a network from any signals at its output, a block of steps at a time.
 
     forward() runs the network over a block and returns the rates of its last
@@ -73,6 +73,8 @@ class SignalTrainer:
     threads is how many CPU threads large blocks may share, as many as
     DenseGLE.train() takes by default. It never changes the results.
     """
+
+    _own_copy = "its on(network.copy())"
 
     _gateable = True
     # What the native loop takes as its partners: this trainer's network reads none of its outputs.
@@ -136,7 +138,7 @@ class SignalTrainer:
         """A trainer set up as this one is, of another network on the same kind of device."""
         if (network.device == "cpu") != (self.network.device == "cpu"):
             raise ValueError("the other network must run on the same kind of device")
-        trainer = copy(self)
+        trainer = sharing(self)
         trainer.network = network
         trainer.refit()
         return trainer

@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
 Key = TypeVar("Key")
 Value = TypeVar("Value")
+Kept = TypeVar("Kept")
 
 
 def own_methods(value: object, kind: type, names: Iterable[str]) -> list[str]:
@@ -49,6 +50,29 @@ class Closed:
         if name[0] != "_" and known is not None and name not in known and not hasattr(type(self), name):
             raise AttributeError(f"a {type(self).__name__} has no {name} to set, and would not heed it")
         object.__setattr__(self, name, value)
+
+
+class Uncopied:
+    """What `copy.copy` would tear apart: the copy would share this one's numbers, yet count, grow or remember on its own.
+
+    Either would then go on from numbers that the other has changed. A class says in `_own_copy` how to get one that
+    is independent.
+    """
+
+    __slots__ = ()
+    _own_copy: ClassVar[str]
+
+    def __copy__(self) -> NoReturn:
+        kind = type(self).__name__
+        raise TypeError(f"copy.copy of a {kind} would share its numbers but not what it keeps about them: "
+                        f"use the {kind} itself, or {self._own_copy} for an independent one")
+
+
+def sharing(value: Kept) -> Kept:
+    """Another object with the same attributes, for a caller that at once gives it numbers of its own."""
+    other = type(value).__new__(type(value))
+    other.__dict__.update(value.__dict__)
+    return other
 
 
 class Gone:

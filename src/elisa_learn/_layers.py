@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, SupportsIndex, overload
 from weakref import ref
 
+from ._callers import Uncopied
 from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
 from ._initialization import InitializedLayer
@@ -59,7 +60,7 @@ def _shuffle_words(magnitude: int) -> array[int]:
 _CHANGES, _latest_change = count(1), [0]
 
 
-class DenseGLE(InitializedLayer):
+class DenseGLE(Uncopied, InitializedLayer):
     """One GLE layer with persistent FP32 state.
 
     Weights have shape (outputs, inputs) and bias has length outputs.
@@ -90,6 +91,8 @@ class DenseGLE(InitializedLayer):
     biases take, as MultilayerGLE.set_plasticity() describes; empty where
     all of them take whole steps.
     """
+
+    _own_copy = "copy.deepcopy"
 
     batch: int
     inputs: int
@@ -209,8 +212,8 @@ class DenseGLE(InitializedLayer):
     def _slot_values(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in DenseGLE.__slots__ if hasattr(self, name)}
 
-    def __copy__(self) -> Self:
-        """A layer that shares this one's buffers."""
+    def _sharing(self) -> Self:
+        """A layer that shares this one's buffers until it gets a network's own."""
         layer = type(self).__new__(type(self))
         layer.__dict__.update(self.__dict__)
         if "_packed_views" in layer.__dict__:

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .. import _library_binding
 from .._arguments import _thread_count
-from .._callers import Closed
+from .._callers import Closed, Uncopied
 from .._library_calls import lend, quick
 from ._dense_network import _CANCELLED, NetworkError
 from .._live import as_view
@@ -121,7 +121,7 @@ class RolloutReport(NamedTuple):
     held: float
 
 
-class RolloutLearner(Closed):
+class RolloutLearner(Uncopied, Closed):
     """Teach a `DenseNetwork` to act, from rollouts of as many environments as its batch.
 
     The network's last layer is linear, with one output for each action and
@@ -134,6 +134,8 @@ class RolloutLearner(Closed):
     The record is three arrays this object owns, and it grows with the
     rollout. Observations and rewards are contiguous float32 buffers.
     """
+
+    _own_copy = "another that load()s what its save() wrote"
 
     network: DenseNetwork
 

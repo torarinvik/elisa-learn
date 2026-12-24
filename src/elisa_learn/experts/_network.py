@@ -9,7 +9,7 @@ from random import Random
 from typing import TYPE_CHECKING, Any, Final, SupportsIndex, overload
 
 from .._arguments import _finite_fp32
-from .._callers import Closed, ShownList, own_methods, refuse_own
+from .._callers import Closed, ShownList, Uncopied, own_methods, refuse_own
 from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
 from .._descent import _wanted_moments
@@ -51,7 +51,7 @@ def _taught(expert: MultilayerGLE | ExpertNetwork, options: RowOptions) -> RowTr
     return expert
 
 
-class ExpertNetwork(Closed, MixtureCalls):
+class ExpertNetwork(Uncopied, Closed, MixtureCalls):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     router scores every expert, and for each row the `keep` best answer.
@@ -69,6 +69,8 @@ class ExpertNetwork(Closed, MixtureCalls):
     The mixture keeps what its networks learn side by side in arrays of its
     own, and their layers' buffers become live views there.
     """
+
+    _own_copy = "an ExpertNetwork of copies of its networks"
     experts: tuple[RowTrainer | ExpertNetwork, ...]
     router: RowTrainer
     signals: array[float]

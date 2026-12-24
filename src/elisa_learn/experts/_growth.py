@@ -8,7 +8,7 @@ from ctypes import byref, c_uint64
 from typing import TYPE_CHECKING, Any, SupportsIndex
 
 from .._arguments import _finite_fp32
-from .._callers import Closed, ShownList, refuse_own
+from .._callers import Closed, ShownList, Uncopied, refuse_own
 from .._credit._buffers import flat
 from .._library_calls import lend, quick
 from ..networks._competing_mixture import Contest, SpecialistRule
@@ -25,7 +25,7 @@ _FIXED = 20
 _REMOVE, _SPLIT = 2, 3
 
 
-class SpecialisingExperts(Closed):
+class SpecialisingExperts(Uncopied, Closed):
     """Teach an ExpertNetwork by letting its experts compete for each row, and give it more where it needs them.
 
     `candidates` experts answer each row, all of them unless given. Each
@@ -42,6 +42,8 @@ class SpecialisingExperts(Closed):
     something had to be taken out, until the error rises by half. most=0
     only lets the experts there are compete.
     """
+
+    _own_copy = "one made over another ExpertNetwork"
 
     experts: ExpertNetwork
 

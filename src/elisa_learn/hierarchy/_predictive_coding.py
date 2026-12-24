@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from .._callers import Uncopied
 from .._credit._buffers import copied, flat, frames_view, zeros
 from .._layers import _cpu_backend
 from .._random_state import random_state
@@ -38,7 +39,7 @@ class _Level(TypedDict):
     misses: Lent
 
 
-class PredictiveHierarchy:
+class PredictiveHierarchy(Uncopied):
     """See by explaining: each level's activity predicts the level beneath it, down to what is observed.
 
     widths has the size of every level from the lowest up, or maps its name
@@ -51,6 +52,8 @@ class PredictiveHierarchy:
     prior says how precisely the topmost activities are known to be zero,
     and `rounds` how often see() goes through the levels.
     """
+
+    _own_copy = "copy.deepcopy"
 
     def __init__(self, widths: Mapping[str, int] | Sequence[int], *, prior: float = 1.0, rounds: int = 50,
                  variance: float = 1.0, floor: float = 1e-3, seed: Seed = 0) -> None:

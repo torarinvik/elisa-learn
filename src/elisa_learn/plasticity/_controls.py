@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from array import array
-from copy import copy
 from math import inf
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
+from .._callers import Uncopied, sharing
 from .._handles import done
 from .._library_calls import lend, quick, real
 from ._importance import lent_network, read_parameters
@@ -31,7 +31,7 @@ class Stepping(Protocol):
     def step(self, eta: float) -> object: ...
 
 
-class Controls:
+class Controls(Uncopied):
     """What another program, such as an agent, may set about how a trainer learns.
 
     Give it a SignalTrainer, or an object with its step(), and any
@@ -45,6 +45,8 @@ class Controls:
     records what was set. trial() gives controls of a copy of the network, to
     try settings on, and adopt() takes over what a trial learned.
     """
+
+    _own_copy = "its trial()"
     trainer: SignalTrainer
     protection: Protection | None
 
@@ -120,7 +122,7 @@ class Controls:
 
     def trial(self) -> Controls:
         """The same controls of a copy of the network, which learns apart from this one."""
-        trainer, trial = self.trainer.on(self.trainer.network.copy()), copy(self)
+        trainer, trial = self.trainer.on(self.trainer.network.copy()), sharing(self)
         trial.trainer = trial._steps = trainer
         trial.changes = list(self.changes)
         if self.protection is not None:
