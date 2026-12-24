@@ -1,0 +1,10 @@
+name = "ElisaLearn"
+defaultTargets = ["ElisaLearn"]
+
+[[lean_lib]]
+name = "ElisaLearn"
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.33.1"
