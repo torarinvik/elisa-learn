@@ -7,9 +7,14 @@ the networks. Nobody else uses the copy in between.
 LAYERS receives one `Layout::LayerLayout` for each layer, `lent_words` says of how
 many numbers, and RANGES pairs of a first number and a count for each layer of each
 network: which parts of the state a trajectory keeps between steps. BLOCKS is other
-than 0 for a borrower that runs blocks. What those keep on the device besides the
-networks is the borrower's to remember, and the copy's next block follows none. The
-statuses are those of `device_networks.elisa`.
+than 0 for a borrower that runs blocks.
+
+Such blocks may follow the copy's and the copy's may follow them. `progress` answers
+how far the copy's have come, in PROGRESS as `elisa_learn_blocks_train` counts it and in
+DAMPINGS one number for each network, and `go_on` takes the same numbers back.
+`settle` says by which plan the borrower's blocks go: it begins a curvature where the
+plan asks for one and the copy has none, and puts into the plan what the first plan
+with a curvature settled. The statuses are those of `device_networks.elisa`.
 """
 include "./device_networks.elisa"
 include "../blocks/lent_copy.elisa"
@@ -33,11 +38,13 @@ extend DeviceNetworkInterface:
     private:
         # Write down where the networks lie. False where RANGES has other room than they take.
         def described(held: mutable DeviceNetwork&, layers: mutable view[u32], ranges: mutable view[u32]) -> bool error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            found: darray[u32] = try DeviceNetworks::ranges_there(held)
-            return false if found.count != ranges.len
-            ranges[:] <- found[:]
-            own: darray[Layout::LayerLayout] = DeviceNetworks::layers_there(held)
-            _ = memcpy((&layers[0]).cast[mutable void&], (&own[0]).cast[void&], 4 * layers.len)
+            _ = |ranges|
+                found: darray[u32] = try DeviceNetworks::ranges_there(held)
+                return false if found.count != ranges.len
+                ranges[:] <- found[:]
+            _ =
+                own: darray[Layout::LayerLayout] = DeviceNetworks::layers_there(held)
+                memcpy((&layers[0]).cast[mutable void&], (&own[0]).cast[void&], 4 * layers.len)
             true
 
     public:
@@ -47,11 +54,12 @@ extend DeviceNetworkInterface:
 
         def lend_trainer(copy: u64, blocks: u32, lent: mutable ElisaLearnLentTrainer&, layers: mutable view[u32], ranges: mutable view[u32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0 or layers.len.u64() != lent_words(copy)
-            fits =
-                catch described(DeviceNetworks::lying_at(copy), layers, ranges):
-                    fits: fits
-                    error reason: return BlockInterface::refused(reason)
-            return Shape if not fits
+            _ =
+                fits =
+                    catch described(DeviceNetworks::lying_at(copy), layers, ranges):
+                        fits: fits
+                        error reason: return BlockInterface::refused(reason)
+                return Shape if not fits
             catch DeviceNetworks::lent_out(DeviceNetworks::lying_at(copy), blocks != 0, message):
                 found:
                     lent[0] <- ElisaLearnLentTrainer{library: found.library.u64(), trainer: found.trainer.u64(), state: found.state.u64()}
@@ -64,6 +72,33 @@ extend DeviceNetworkInterface:
             DeviceNetworks::worked(DeviceNetworks::lying_at(copy), OutsideWork{steps: work.steps, adam_steps: work.adam_steps, failed: work.failed != 0})
             Success
 
+        def settle(copy: u64, plan: mutable ElisaLearnBlockPlan&, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::settled_for(DeviceNetworks::lying_at(copy), BlockInterface::rule_of(plan, 1.0), message):
+                rule:
+                    given, settled = (plan[0], rule.curvature)
+                    plan[0] <- ElisaLearnBlockPlan{..given, damping: settled.damping, damping_floor: settled.floor, curvature_decay: settled.decay, step_bound: settled.bound, invert_every: settled.invert_every, curvature_block: settled.block}
+                    Success
+                error reason:
+                    BlockInterface::refused(reason)
+
+        def progress(copy: u64, counts: mutable view[u64], values: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if copy == 0
+            _ = |counts|
+                own = DeviceNetworks::progress(DeviceNetworks::lying_at(copy))
+                return Shape if counts.len != own.len
+                counts[:] <- own
+            dampings(copy, values)
+
+        def go_on(copy: u64, counts: view[u64], values: view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if copy == 0
+            catch DeviceNetworks::went_on(DeviceNetworks::lying_at(copy), counts, values):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+export fn elisa_learn_device_network_settle(copy: u64, plan: mutable ElisaLearnBlockPlan&, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::settle
+export fn elisa_learn_device_network_progress(copy: u64, progress: mutable view[u64], dampings: mutable view[f64]) -> i32 = DeviceNetworkInterface::progress
+export fn elisa_learn_device_network_go_on(copy: u64, progress: view[u64], dampings: view[f64]) -> i32 = DeviceNetworkInterface::go_on
 export fn elisa_learn_device_network_lent_words(copy: u64) -> u64 = DeviceNetworkInterface::lent_words
 export fn elisa_learn_device_network_lend(copy: u64, blocks: u32, lent: mutable ElisaLearnLentTrainer&, layers: mutable view[u32], ranges: mutable view[u32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::lend_trainer
 export fn elisa_learn_device_network_return(copy: u64, work: ElisaLearnOutsideWork&) -> i32 = DeviceNetworkInterface::take_back

@@ -460,6 +460,36 @@ static void is_written_to(void) {
     close_both(copy, network);
 }
 
+/* A borrower's blocks can follow the copy's: what the copy counts can be taken out, changed and put back. */
+static void hands_over(uint32_t curvature, double floor) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    ElisaLearnBlockPlan plan = planned(curvature, floor), later = planned(curvature, floor);
+    uint64_t progress[PROGRESS];
+    double damping = 0, loss, expected;
+    REQUIRE(elisa_learn_device_network_settle(copy, &plan, message, sizeof message) == 0);
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0 && taught(plain, &later, 0.05, &expected, &nobody) == 0 && loss == expected);
+    REQUIRE(elisa_learn_device_network_progress(copy, progress, PROGRESS - 1, &damping, 1) == SHAPE);
+    REQUIRE(elisa_learn_device_network_progress(copy, progress, PROGRESS, &damping, 1) == 0 && progress[4] == 1);
+    REQUIRE(elisa_learn_device_network_go_on(copy, progress, PROGRESS, &damping, 1) == 0);
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0 && taught(plain, &later, 0.05, &expected, &nobody) == 0 && loss == expected);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) == 0);
+    if (curvature != 0) {
+        /* The first plan settled these. */
+        later.damping_floor = 2 * floor;
+        later.invert_every = 7;
+        REQUIRE(elisa_learn_device_network_settle(copy, &later, message, sizeof message) == 0);
+        REQUIRE(later.damping_floor == floor && later.invert_every == 1);
+        progress[0] = 40;
+        damping = 0.5;
+        REQUIRE(elisa_learn_device_network_go_on(copy, progress, PROGRESS, &damping, 1) == 0);
+        REQUIRE(elisa_learn_device_network_dampings(copy, &loss, 1) == 0 && loss == 0.5);
+    }
+    progress[6] ^= 1;
+    REQUIRE(elisa_learn_device_network_go_on(copy, progress, PROGRESS, &damping, 1) == SETTING);
+    close_both(copy, network);
+    close_both(plain, other);
+}
+
 int main(int count, char **values) {
     if (count < 4) return 0;
     for (size_t step = 0; step < NETWORKS * STEPS; step++)
@@ -498,6 +528,9 @@ int main(int count, char **values) {
     is_written_to();
     is_lent(1);
     is_lent(NETWORKS);
+    hands_over(0, 0);
+    hands_over(1, 0.01);
+    hands_over(1, 0.0001);
     elisa_learn_device_close(device);
     return 0;
 }
