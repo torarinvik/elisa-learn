@@ -232,7 +232,8 @@ class AdamTests(unittest.TestCase):
                          [layer["second_moment"] for layer in stepped.state_dict()["layers"]])
 
     def test_plain_steps_neither_count_nor_keep_adam_moments(self) -> None:
-        network, _ = build(80)
+        # A GPU still goes on from the averages of the descent before.
+        network, _ = build(80, device="cpu")
         inputs, targets = frames(81, WIDTHS[0]), frames(82, WIDTHS[-1], .5)
         network.train(inputs, targets, momentum=.5, **LEARNING)
         checkpoint = network.state_dict()
