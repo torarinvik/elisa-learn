@@ -1,7 +1,12 @@
 """Whether the process needs more memory the longer it goes on with the same things."""
 
-# What the system says of this process: `struct rusage`, whose fifth number is the most memory it ever had.
-extern getrusage(whose: i32, usage: mutable i64&) -> i32
+static if ELISA_TARGET_OS_MACOS:
+    # What the allocator says of all its zones: `malloc_statistics_t`, whose second number is the bytes in use.
+    extern malloc_zone_statistics(zone: uintptr, statistics: mutable u64&) -> void
+    extern usleep(microseconds: u32) -> i32
+static else:
+    # What the system says of this process: `struct rusage`, whose fifth number is the most memory it ever had.
+    extern getrusage(whose: i32, usage: mutable i64&) -> i32
 
 # The things that a program keeps while it learns or acts, by number.
 effect Lasting:
@@ -12,25 +17,43 @@ module MemoryGrowth:
     private:
         const Few: usize = 100
         const Many: usize = 10000
-        const MostMemory: usize = 4
 
-        # Half a MiB, or some fifty bytes a round. A Mac counts in bytes, and other systems in KiB.
+        # How many more bytes many rounds may take than few: some fifty for each of many rounds.
+        const Allowed: i64 = 524288
+
+        """
+        The bytes that this process needs. On a Mac everything comes from the
+        allocator, which knows what is in use now. A GPU's driver gives back
+        what it has finished with a little later, and later still on a busy
+        machine, so the least of several looks counts: what is lost never
+        comes back. On other systems regions come from the system itself,
+        which counts the most memory the process ever had, in KiB.
+        """
         static if ELISA_TARGET_OS_MACOS:
-            const Allowed: i64 = 524288
-        static else:
-            const Allowed: i64 = 512
+            const Looks: usize = 20
+            const Pause: u32 = 10000
 
-        # The most memory that this process ever had, in the system's own unit.
-        def most_memory() -> i64 can[Abort.Panic]:
-            usage: mutable i64[36] = []
-            _ = getrusage(0, &usage[0])
-            usage[MostMemory]
+            def in_use() -> i64 can[Abort.Panic]:
+                statistics: mutable u64[4] = []
+                malloc_zone_statistics(0, &statistics[0])
+                statistics[1].i64()
+
+            def needed() -> i64 can[Abort.Panic]:
+                for _ in 0..<Looks |least: i64 = in_use()| -> least:
+                    _ = usleep(Pause)
+                    now = in_use()
+                    least <- now if now < least
+        static else:
+            def needed() -> i64 can[Abort.Panic]:
+                usage: mutable i64[36] = []
+                _ = getrusage(0, &usage[0])
+                usage[4] * 1024
 
     public:
         # The number of the first, counted from 1, that fails or needs more memory for many rounds than for few, or 0.
         def first_to_grow(owners: usize) -> i32 can[Lasting, Abort.Panic]:
             for owner in 0..<owners:
                 return owner.i32() + 1 if not Lasting.lasts(owner, Few)
-                before = most_memory()
-                return owner.i32() + 1 if not Lasting.lasts(owner, Many) or most_memory() - before > Allowed
+                before = needed()
+                return owner.i32() + 1 if not Lasting.lasts(owner, Many) or needed() - before > Allowed
             0
