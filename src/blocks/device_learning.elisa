@@ -88,8 +88,7 @@ extend DeviceNetworks:
         def resuming(learner: BlockLearner, count: usize, rule: CurvatureRule, apart: bool) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
             learning: mutable DeviceLearning = curving(learner.network, count, rule, apart) if BlockLearners::curved(learner) else beginning(count)
             learning.calibrated <- true
-            for place in 0..<BlockProgress::Curved |learning|:
-                learning.progress[place] <- learner.progress[place]
+            learning.progress[0:BlockProgress::Curved] <- learner.progress[0:BlockProgress::Curved]
             for index in 0..<count |learning|:
                 own = BlockLearners::member(learner, index)
                 width = learning.values.count / count
@@ -240,5 +239,4 @@ extend DeviceNetworks:
             else:
                 read: mutable darray[f32] = silence(values.len)
                 try copied(held, "elisa_gpu_read_curvature", read[:], index * GpuBlocks::curvature_stride(learner.network.counts), message)
-                for place, value in read.enumerate() |values|:
-                    values[place] <- value.f64()
+                values[:] <- [value.f64() for value in read]

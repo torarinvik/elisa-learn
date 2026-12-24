@@ -132,8 +132,8 @@ module Hierarchies:
         # What was seen, and where nothing was, what the hierarchy expects.
         def complete(seen: view[f32], expected: view[f32], completed: mutable view[f32]) -> bool can[Abort.Panic]:
             return false if expected.len != seen.len or completed.len != seen.len
-            for place, value in seen.enumerate() |completed| -> true:
-                completed[place] <- value if value == value else expected[place]
+            completed[:] <- [(value if value == value else expected[place]) for place, value in seen.enumerate()]
+            true
 
         # Start a hierarchy that has learned nothing, whose units all miss by VARIANCE.
         def begin(hierarchy: Hierarchy, variance: f64, seed: u64) -> bool can[Abort.Panic, Memory.Allocate]:

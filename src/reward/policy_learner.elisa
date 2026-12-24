@@ -141,8 +141,7 @@ module PolicyLearners:
         # Credit what came of the pending actions, if there are any, then show the environments and choose for each of them.
         def moved(learner: PolicyLearner, outcome: PolicyOutcome, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             steps = try steps_of(learner, observations)
-            for index, action in pending(learner).enumerate() |chosen|:
-                chosen[index] <- action.u32()
+            chosen[:] <- [action.u32() for action in pending(learner)]
             raise PolicyError.Diverged if not stepped(learner, outcome, observations, threads, chosen)
             for index, action in chosen.enumerate() |waits: mutable view[u64] = pending(learner)|:
                 waits[index] <- action.u64()
@@ -289,8 +288,7 @@ module PolicyLearners:
             raise PolicyError.Shape if chosen.len != rows or gained.len % rows != 0 or turns.len != 1
             turns[0] <- 0
             critics = learner.counts[PolicyCount::Critics].usize()
-            for index, action in pending(learner).enumerate() |chosen|:
-                chosen[index] <- action.u32()
+            chosen[:] <- [action.u32() for action in pending(learner)]
             rewards: mutable darray[f64] = [0.0 for _ in 0..<rows * critics]
             elapsed: mutable darray[f64] = [1.0 for _ in 0..<rows]
             ended: mutable darray[u32] = [0 for _ in 0..<rows]

@@ -174,8 +174,7 @@ module HostBlocks:
         def finish(work: HostWork) -> void can[Abort.Panic]:
             for index in 0..<work.networks:
                 kept = kept_of(work, index)
-                for place, value in boundary_of(work, index).enumerate():
-                    kept[place] <- value.f64()
+                kept[:] <- [value.f64() for value in boundary_of(work, index)]
 
         def rest(work: HostWork) -> void can[Abort.Panic]:
             for layer in work.layers:

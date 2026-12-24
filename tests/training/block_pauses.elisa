@@ -55,8 +55,8 @@ def numbered(pause: BlockPause) -> usize:
     100 * kind + 10 * pause.block + pause.steps
 
 def scaled(gradient: mutable view[f32], factor: f32) -> bool can[Abort.Panic]:
-    for index in 0..<gradient.len |gradient| -> true:
-        gradient[index] <- gradient[index] * factor
+    gradient[:] <- [slope * factor for slope in gradient]
+    true
 
 # The numbers are what the learner has, and so many of them as the pause's kind says.
 def handed(work: HostWork, pause: BlockPause, factor: f32) -> bool can[Abort.Panic]:
@@ -74,8 +74,8 @@ def paced(work: HostWork, layer: usize, scale: f64) -> bool can[Abort.Panic, Mem
         error _: false
 
 def reported(losses: mutable view[f64], loss: f64) -> bool can[Abort.Panic]:
-    for index in 0..<losses.len |losses| -> true:
-        losses[index] <- loss
+    losses[:] <- [loss for _ in losses]
+    true
 
 struct Trained:
     cells: darray[f32]

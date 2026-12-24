@@ -68,8 +68,7 @@ extend RolloutLearners:
             try recorded_of(work.learner.network.counts, learner)
             raise RolloutError.Shape if report.len != 4
             raise RolloutError.Unstarted if learner.counts[RolloutCount::Frames] < 2
-            for index in 0..<report.len |report|:
-                report[index] <- 0.0
+            report[:] <- [0.0 for _ in report]
             _ = |report|
                 room: mutable DeviceRoom = device_room(learner, RolloutLayout::number(learner, RolloutCount::Frames))
                 advantages: mutable darray[f32] = unjudged(learner)

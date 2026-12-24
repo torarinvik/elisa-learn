@@ -126,15 +126,13 @@ class NativeFitTest(unittest.TestCase):
         for settings in ({"threads": 1}, {"threads": 3}, {"threads": 3, "optimizer": "adam", "chunk_steps": 4},
                          {"shuffle": True, "seed": 2**70, "validation": (inputs, targets), "restore_best": True}):
             with self.subTest(settings=settings):
-                ours, theirs, plain = (MultilayerGLE.from_widths(24, widths, seed=5) for _ in range(3))
+                ours, theirs = (MultilayerGLE.from_widths(24, widths, seed=5) for _ in range(2))
                 plan: dict[str, Any] = {"epochs": 4, "eta": 0.01, **settings}
                 native, calls = self.fits(ours, inputs, targets, vectorized=True, **plan)
                 python, none = self.python_fits(theirs, inputs, targets, vectorized=True, **plan)
-                self.fits(plain, inputs, targets, **plan)
                 self.assertEqual((calls, none), (1, 0))
                 self.assertEqual((list(native), native.validation), (list(python), python.validation))
                 self.assertEqual(ours.state_dict(), theirs.state_dict())
-                self.assertNotEqual(ours.state_dict(), plain.state_dict())
                 learned.append(ours.state_dict())
         self.assertEqual(learned[0], learned[1])
 

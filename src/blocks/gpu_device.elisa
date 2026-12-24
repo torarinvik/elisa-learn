@@ -157,8 +157,7 @@ module GpuBlocks:
         def keep_boundary(work: GpuWork, values: view[f32]) -> bool can[Abort.Panic]:
             for index in 0..<work.networks |kept: bool = true| -> kept:
                 own = boundary_values(work, index)
-                for place in 0..<own.len:
-                    own[place] <- values[index * own.len + place].f64()
+                own[:] <- [value.f64() for value in values[index * own.len:(index + 1) * own.len]]
 
         # How far apart the networks' matrices lie on the device: their factors and inverses, two gradients, a sum and a trace for each layer, the cover, and the solver's reports.
         def matrices_apart(work: GpuWork) -> usize can[Abort.Panic]:
@@ -181,8 +180,7 @@ module GpuBlocks:
                 own = matrices(work, index)
                 values: mutable darray[f32] = [0.0 for _ in 0..<own.len]
                 return false if not copy(work, "elisa_gpu_read_curvature", values[:], index * matrices_apart(work))
-                for place, value in values.enumerate():
-                    own[place] <- value.f64()
+                own[:] <- [value.f64() for value in values]
 
         # Invert one network's factors in double precision, where the device found no inverse in single precision.
         def recovered(work: GpuWork, index: usize, damping: f64, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -418,8 +416,8 @@ module GpuBlocks:
         # Run the phases that ADDED joins to a block's credit, or PHASES alone, and answer the losses.
         def take(work: GpuWork, stretch: Stretch, phases: u32, eta: f64, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return false if not ran(work, stretch, plan_of(work, phases, work.learner.progress[BlockProgress::Continues] != 0), eta)
-            for index in 0..<losses.len |losses| -> true:
-                losses[index] <- work.losses[index].f64()
+            losses[:] <- [loss.f64() for loss in work.losses[0:losses.len]]
+            true
 
         def credit(work: GpuWork, block: Stretch, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             take(work, block, credit_phases(work.rule), 0.0, losses)
@@ -491,8 +489,8 @@ module GpuBlocks:
             shares: darray[f32] = [1.0 for _ in 0..<steps / work.rule.length]
             found: mutable darray[f32] = [0.0 for _ in 0..<shares.count * work.networks]
             return false if not all_sequences(work, eta, shares[:], found[:])
-            for index in 0..<losses.len |losses| -> true:
-                losses[index] <- (sum + found[sequence * losses.len + index].f64() for sequence in 0..<shares.count with sum: f64 = 0.0) / shares.count.f64()
+            losses[:] <- [(sum + found[sequence * losses.len + index].f64() for sequence in 0..<shares.count with sum: f64 = 0.0) / shares.count.f64() for index in 0..<losses.len]
+            true
 
         # Take each sequence at a rate of its own.
         def each_sequence(work: GpuWork, rates: view[f64], losses: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -500,8 +498,8 @@ module GpuBlocks:
             _ = |found|
                 shares: darray[f32] = [rate.f32() for rate in rates]
                 return false if not all_sequences(work, 1.0, shares[:], found[:])
-            for index, loss in found.enumerate() |losses| -> true:
-                losses[index] <- loss.f64()
+            losses[:] <- [loss.f64() for loss in found]
+            true
 
 # A GPU backend takes every operation.
 handler static OnBackend(work: GpuWork) for BlockDevice:

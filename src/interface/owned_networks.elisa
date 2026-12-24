@@ -167,8 +167,7 @@ module OwnedNetworkInterface:
             catch DeviceNetworks::up_to_date(handle, untold[0:0]):
                 owned:
                     place: u64[4] = [address_of(owned.counts[:]), owned.counts.count.u64(), address_of(owned.cells[:]), owned.cells.count.u64()]
-                    for index, number in place[:].enumerate() |found_at|:
-                        found_at[index] <- number
+                    found_at[:] <- place[:]
                     Success
                 error reason:
                     withheld(reason)
