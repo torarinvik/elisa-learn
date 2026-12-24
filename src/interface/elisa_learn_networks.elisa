@@ -40,8 +40,9 @@ population. Its networks learn side by side, each from frames of its own, and
 share only the counts of steps. Where they have taken steps apart, the counts go
 on with two more for each network, its steps and its Adam steps, of which the first
 two repeat the shared ones. `run`, `train`, `fit`, `evaluate`, `predict`, `answer`,
-`judge`, `rest`, `gather` and `scatter` then go by each network's own; whatever else takes a
-population refuses it, a GPU too. Every call takes a population in place of a
+`judge`, `rest`, `gather`, `scatter`, `save` and `load` then go by each network's own;
+whatever else takes a population refuses it, a GPU too. `saved_sizes` says how many counts
+and cells such a file needs, or any other. Every call takes a population in place of a
 network. The first network's frames come first, then the second's, and losses
 hold one number for each. `begin` draws every network from seeds of its own.
 In `fit`, each pass has one loss for each network, and their mean picks the
@@ -245,6 +246,17 @@ module NetworkInterface:
                 error reason:
                     keeping(reason)
 
+        # The number of counts and of cells that the arrays for what is saved at PATH need.
+        def saved_sizes(path: cstr, counts: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if counts.len != 1 or cells.len != 1
+            catch NetworkCheckpoints::sizes(path):
+                sizes:
+                    counts[0] <- sizes.counts.u64()
+                    cells[0] <- sizes.cells
+                    Success
+                error reason:
+                    keeping(reason)
+
         def resume(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch NetworkCheckpoints::resume(DenseNetwork{counts: counts, cells: cells}, path):
                 _: Success
@@ -272,4 +284,5 @@ export fn elisa_learn_network_judge(counts: mutable view[u64], cells: mutable vi
 export fn elisa_learn_network_table(counts: view[u64], text: mutable view[u8], length: mutable view[u64]) -> i32 = NetworkInterface::table
 export fn elisa_learn_network_save(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = NetworkInterface::save
 export fn elisa_learn_network_saved(path: cstr, layers: mutable view[u64], cells: mutable view[u64]) -> i32 = NetworkInterface::saved
+export fn elisa_learn_network_saved_sizes(path: cstr, counts: mutable view[u64], cells: mutable view[u64]) -> i32 = NetworkInterface::saved_sizes
 export fn elisa_learn_network_load(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = NetworkInterface::resume

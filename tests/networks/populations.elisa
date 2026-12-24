@@ -56,14 +56,20 @@ def taken_apart(population: DenseNetwork) -> void error[Failure, NetworkError] c
     try require(same(one[:], (try DenseNetworks::nth(population, 1)).cells) and same(two[:], population.cells[0:two.count]), 3)
 
 # Two networks that have learned for a while by themselves, one of them longer, and how far another 5 steps take them.
-def learned_apart(population: DenseNetwork) -> void error[Failure, NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def learned_apart(population: DenseNetwork) -> void error[Failure, NetworkError, FitError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     first: mutable OwnedNetwork = try DenseNetworks::cloned(try DenseNetworks::nth(population, 0))
     second: mutable OwnedNetwork = try DenseNetworks::cloned(try DenseNetworks::nth(population, 1))
     _ = try taught(DenseNetworks::views(&second), 7)
     both: mutable OwnedNetwork = |first, second|
         apart: DenseNetwork[2] = [DenseNetworks::views(&first), DenseNetworks::views(&second)]
         try DenseNetworks::gathered(apart[:])
+    # They go on from a file as they would without it.
+    try NetworkCheckpoints::save(DenseNetworks::views(&both), PATH)
+    again: mutable OwnedNetwork = try NetworkCheckpoints::loaded(PATH)
+    try fitted_apart(DenseNetworks::views(&again), 5)
     try fitted_apart(DenseNetworks::views(&both), 5)
+    try require(same(again.cells[:], both.cells[:]) and again.counts.count == both.counts.count, 24)
+    try require((try DenseNetworks::taken_by(DenseNetworks::views(&again), 1)).adam_steps == (try DenseNetworks::taken_by(DenseNetworks::views(&both), 1)).adam_steps, 25)
     _ = try taught(DenseNetworks::views(&first), 5)
     _ = try taught(DenseNetworks::views(&second), 5)
     try require(same(first.cells[:], both.cells[0:first.cells.count]) and same(second.cells[:], both.cells[first.cells.count:]), 21)

@@ -133,6 +133,26 @@ int main(int count, char **values) {
                                       STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &alone, 1) == 0);
     REQUIRE(losses[0] == alone && losses[1] != alone);
     REQUIRE(memcmp(cells_of_all, fitted.cells, fitted.size * sizeof *fitted.cells) == 0);
+    /* Networks that have taken steps of their own say so after the counts that they share, in a file too. */
+    uint64_t each[64], read[64], needed = 0, held = 0;
+    float *cells_read = calloc(NETWORKS * network.size, sizeof *cells_read);
+    const uint64_t all = fitted.length + 2 * NETWORKS;
+    REQUIRE(cells_read != NULL && all <= 64);
+    memcpy(each, fitted.counts, fitted.length * sizeof *each);
+    for (int one = 0; one < NETWORKS; one++) each[fitted.length + 2 * one] = each[2] + 5 * one, each[fitted.length + 2 * one + 1] = each[3] + 4 * one;
+    REQUIRE(elisa_learn_network_save(each, all, cells_of_all, NETWORKS * network.size, values[1]) == 0);
+    REQUIRE(elisa_learn_network_saved_sizes(values[1], &needed, 1, &held, 1) == 0 && needed == all && held == NETWORKS * network.size);
+    REQUIRE(elisa_learn_network_load(read, fitted.length, cells_read, held, values[1]) == 7);
+    REQUIRE(elisa_learn_network_load(read, needed, cells_read, held, values[1]) == 0);
+    REQUIRE(memcmp(read, each, all * sizeof *read) == 0 && memcmp(cells_read, cells_of_all, held * sizeof *cells_read) == 0);
+    double losses_read[NETWORKS];
+    REQUIRE(elisa_learn_network_train(each, all, cells_of_all, held, &rule, all_inputs, NETWORKS * STEPS * BATCH * INPUTS, all_targets,
+                                      NETWORKS * STEPS * BATCH, losses, NETWORKS) == 0);
+    REQUIRE(elisa_learn_network_train(read, all, cells_read, held, &rule, all_inputs, NETWORKS * STEPS * BATCH * INPUTS, all_targets,
+                                      NETWORKS * STEPS * BATCH, losses_read, NETWORKS) == 0);
+    REQUIRE(memcmp(losses_read, losses, sizeof losses) == 0 && memcmp(cells_read, cells_of_all, held * sizeof *cells_read) == 0);
+    REQUIRE(memcmp(read, each, all * sizeof *read) == 0 && read[fitted.length + 2] == read[2] + 5);
+    free(cells_read);
     free(cells_of_all);
     released(&fitted);
 
