@@ -13,7 +13,7 @@ from .._callers import own_methods
 from .._credit import RowTrainer
 from .._credit._buffers import Workspace, copied, frames_view, zeros
 from .._layers import _cpu_backend
-from .._library_calls import fields, lend, quick
+from .._library_calls import _NOTHING, fields, lend, quick
 from .._listener import Listener
 from .._owned import at_home
 from ..objectives import ChoiceLikelihood, MixtureLikelihood
@@ -28,13 +28,11 @@ if TYPE_CHECKING:
     from .._types import Codes, Floats, LentRecord, Numbers, RowOptions
     from ._buffers import ActionRows
 
-# Why no route was looked for: the library's statuses from 1 on.
-_REFUSED = ((ValueError, "a code and a goal are one row each"),
-            (RuntimeError, "what the encoder's models say of some code is not a number"),
-            (RuntimeError, "a route tries at least one action from at least one code at a time"))
-_UNTRIED, _LONGER, _GIVEN_UP = 3, 4, 5
-# The same reasons, as the C interface numbers them.
-_AS_NUMBERED = {0: 0, 1: 1, 2: 2, 5: _GIVEN_UP, 11: _UNTRIED, 23: _LONGER}
+# What the library's statuses mean here: why no route was looked for, or that it has more steps than there is room for.
+_UNTRIED, _LONGER = 11, 23
+_REFUSED = {1: (ValueError, "a code and a goal are one row each"),
+            2: (RuntimeError, "what the encoder's models say of some code is not a number"),
+            _UNTRIED: (RuntimeError, "a route tries at least one action from at least one code at a time")}
 # How many steps there is room for at first, and more than any search takes, tries or follows.
 _ROOM, _MOST = 64, 0xffffff
 
@@ -96,21 +94,20 @@ class GoalController:
         steps = 0 if steps < 1 else min(index(steps), _MOST)
         # Where no step is taken, nothing is tried either.
         proposals, width = (index(self._proposals), index(self._width)) if steps else (1, 1)
-        aim: LentRecord = {"steps": steps, "close": close, "proposals": min(max(proposals, 0), _MOST), "width": min(max(width, 0), _MOST)}
         size = self.encoder.width
         given = rows_of(code, size, "a code"), rows_of(goal, size, "a goal")
-        look = partial(self._guided, asked) if any(asked := self._asked()) else self._found
-        found, room = look(aim, given, min(steps, _ROOM))
-        while found["status"] == _LONGER:
-            found, room = look(aim, given, found["steps"])
-        if found["status"] == _UNTRIED and min(proposals, width) < 0:
+        look = partial(self._found, self._asked(), given, steps, min(max(proposals, 0), _MOST), min(max(width, 0), _MOST), close)
+        found, room = look(min(steps, _ROOM))
+        while found.status == _LONGER:
+            found, room = look(found.steps)
+        if found.status == _UNTRIED and min(proposals, width) < 0:
             raise OverflowError("proposals and width are not negative")
-        if found["status"]:
-            kind, reason = _REFUSED[found["status"] - 1]
+        if found.status:
+            kind, reason = _REFUSED[found.status]
             raise kind(reason)
-        taken, actions = found["steps"], self.encoder.actions
+        taken, actions = found.steps, self.encoder.actions
         return Route(room["choices"][:taken].tolist() if actions.discrete else _tuples(room["vectors"], actions.width, taken),
-                     _tuples(room["codes"], size, taken), found["distance"])
+                     _tuples(room["codes"], size, taken), found.distance)
 
     def _room(self, steps: int) -> LentRecord:
         """Room for a route of so many steps."""
@@ -118,37 +115,37 @@ class GoalController:
         return {"choices": array("I", bytes(4 * steps if kind.discrete else 0)),
                 "vectors": zeros(0 if kind.discrete else steps * kind.width), "codes": zeros(steps * self.encoder.width)}
 
-    def _guided(self, asked: tuple[bool, bool], aim: LentRecord, given: tuple[Floats, Floats], steps: int) -> tuple[LentRecord, LentRecord]:
-        """The same as _found() where the encoder's own methods answer for one of its models, or for both."""
-        encoder, room, guide = self.encoder, self._room(steps), _Guide(self.encoder)
+    def _found(self, asked: tuple[bool, bool], given: tuple[Floats, Floats], steps: int, proposals: int, width: int, close: float,
+               most: int) -> tuple[_Found, LentRecord]:
+        """What the library finds, and where it wrote a route of at most so many steps.
+
+        The encoder's own methods answer for one of its models, or for both, where they are `asked`."""
+        encoder, room = self.encoder, self._room(most)
         assert encoder.forward is not None and encoder.inverse is not None  # as this controller was made with both
-        parts = 0 if encoder.actions.discrete else aim["proposals"] if asked[1] else encoder._action_error.parts  # type: ignore[union-attr]
-        settings = _Aim(encoder.actions.width, parts, aim["steps"], aim["proposals"], aim["width"], aim["close"], encoder.forward._threads)
+        parts = 0 if encoder.actions.discrete else proposals if asked[1] else encoder._action_error.parts  # type: ignore[union-attr]
+        aim = _Aim(encoder.actions.width, parts, steps, proposals, width, close, encoder.forward._threads)
+        guide = _Guide(encoder) if any(asked) else None
+        told = (None, None) if guide is None else (byref(guide.callbacks), guide.listener.lent())
         taken, distance = c_uint64(), c_double()
         status = quick("goal_route_guided")(
-            *_network(encoder.forward, asked[0]), *_network(encoder.inverse, asked[1]), byref(settings), *lend(given[0]), *lend(given[1]), byref(guide.callbacks), guide.listener.lent(),
-            *lend(room["choices"]), *lend(room["vectors"]), *lend(room["codes"]), byref(taken), byref(distance))
-        guide.listener.raise_failure()
-        return {"status": _AS_NUMBERED[status], "steps": taken.value, "distance": distance.value}, room
+            *_network(encoder.forward, asked[0]), *_network(encoder.inverse, asked[1]), byref(aim), *lend(given[0]), *lend(given[1]),
+            *told, *lend(room["choices"]), *lend(room["vectors"]), *lend(room["codes"]), byref(taken), byref(distance))
+        if guide is not None:
+            guide.listener.raise_failure()
+        return _Found(status, taken.value, distance.value), room
 
-    def _found(self, aim: LentRecord, given: tuple[Floats, Floats], steps: int) -> tuple[LentRecord, LentRecord]:
-        """What the library finds, and where it wrote a route of at most so many steps."""
-        encoder, kind, room = self.encoder, self.encoder.actions, self._room(steps)
-        error, forward, inverse = encoder._action_error, encoder.forward, encoder.inverse
-        assert forward is not None and inverse is not None  # as this controller was made with both
-        parts = error.parts if isinstance(error, MixtureLikelihood) else 0
-        found = _cpu_backend().find_route(
-            *forward.network._cpu_bindings(1.0), *inverse.network._cpu_bindings(1.0), encoder.width,
-            kind.width, parts, forward._threads, aim, *given, room)
-        return found, room
+
+class _Found(NamedTuple):
+    """How a search ended, how many steps its route has, and how far from the goal that ends."""
+
+    status: int
+    steps: int
+    distance: float
 
 
 def _network(model: RowTrainer, own: bool) -> tuple[Any, ...]:
     """A model's network as the library takes it, or none where the caller answers for it."""
-    if own:
-        return *lend(array("Q")), *lend(array("f"))
-    lent = at_home(model.network).arrays()
-    return *lend(lent._counts), *lend(lent._cells)
+    return (*_NOTHING, *_NOTHING) if own else at_home(model.network).lent()
 
 
 class _Guide:
