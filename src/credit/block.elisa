@@ -65,6 +65,7 @@ extend DenseLayer:
                     base: Rule = block_rule(1.0, 1.0, 1.0, eta, momentum, adam, gradients[0:0])
                     Rule{..base, weight_keep: weight_keep, nesterov: nesterov}
                 return false if not prediction_moments_valid(layers, rule)
+                begin_averages(layers, adam)
                 for position in 0..<layers.count |first: usize = 0|:
                     first <- first + descend_layer(layers[position], gradients[first:gradients.len], rule, true, count)
             Matrices::fill(gradients, 0.0)

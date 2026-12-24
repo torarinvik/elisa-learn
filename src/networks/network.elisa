@@ -21,8 +21,10 @@ error NetworkError:
 
 struct DenseNetwork:
     """
-    Rows in a batch, layers, steps taken, Adam steps taken, and the moments
-    kept for descent: 0 for none, 1 for momentum, 2 for Adam. Then the width of
+    Rows in a batch, layers, steps taken, the Adam steps that the moments hold,
+    and the moments kept for descent: 0 for none, 1 for momentum, 2 for Adam. The
+    moments are Adam's where there are such steps, and else momentum's; whichever
+    goes on from the other's begins with empty ones. Then the width of
     the inputs and of each layer, each layer's activation, and what each layer
     has besides its weights (`NetworkExtra`).
 
@@ -188,8 +190,8 @@ module DenseNetworks:
             network.counts[0].usize() * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
 
         def adam_of(network: DenseNetwork, rule: NetworkRule) -> DenseLayer::AdamRule can[Abort.Panic]:
-            return DenseLayer::AdamRule{stepping: false, second_decay: 0.0, epsilon: 0.0, first_step: 0} if not rule.adam
             taken = network.counts[3] if network.counts[3] < AdamStepLimit else AdamStepLimit
+            return DenseLayer::AdamRule{stepping: false, second_decay: 0.0, epsilon: 0.0, first_step: taken.u32()} if not rule.adam
             DenseLayer::AdamRule{stepping: true, second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32(), first_step: taken.u32()}
 
         # The noise depends on the steps taken, counted in 32 bits.
@@ -273,7 +275,7 @@ module DenseNetworks:
 
         def counted(network: DenseNetwork, rule: NetworkRule, steps: usize) -> void can[Abort.Panic]:
             network.counts[2] <- network.counts[2] + steps.u64()
-            network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
+            network.counts[3] <- adam_steps_after(network, rule, steps.u64()) if rule.adam or rule.eta.f32() != 0.0
 
         # The number of cells of each of these networks, once they are known to be able to follow the rule.
         def checked_size(network: DenseNetwork, rule: NetworkRule) -> usize error[NetworkError] can[Abort.Panic, Memory.Allocate]:
@@ -300,12 +302,14 @@ module DenseNetworks:
 
         # `advanced` for a population whose networks learn by steps of their own, which EACH holds.
         def advanced_apart(population: DenseNetwork, each: mutable view[u64], size: usize, rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            steps =
+            _ = |each|
                 counts: mutable darray[u64] = [each[2 * index + place - 2] if place == 2 or place == 3 else count for index in 0..<each.len / 2 for place, count in population.counts.enumerate()]
-                group: darray[DenseNetwork] = [DenseNetwork{counts: counts[index * population.counts.len:(index + 1) * population.counts.len], cells: member(population, size, index).cells} for index in 0..<each.len / 2]
-                try taken(group[:], false, rule, inputs, lesson, recording)
-            counted(population, rule, steps)
-            each[:] += [steps.u64() if index % 2 == 0 or rule.adam else 0 for index in 0..<each.len]
+                _ =
+                    group: darray[DenseNetwork] = [DenseNetwork{counts: counts[index * population.counts.len:(index + 1) * population.counts.len], cells: member(population, size, index).cells} for index in 0..<each.len / 2]
+                    for one in group |steps: usize = try taken(group[:], false, rule, inputs, lesson, recording)|:
+                        counted(one, rule, steps)
+                each[:] <- [counts[index / 2 * population.counts.len + 2 + index % 2] for index in 0..<each.len]
+            population.counts[2:4] <- each[0:2]
 
         # A copy that starts from rest and keeps no moments, for running without learning.
         def rested_counts(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
@@ -366,6 +370,17 @@ module DenseNetworks:
         # RULE for networks that learn nothing.
         def without_learning(rule: NetworkRule) -> NetworkRule:
             NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0}
+
+        # How many Adam steps the network's moments hold after STEPS more by RULE. Any other descent writes velocities of its own.
+        def adam_steps_after(network: DenseNetwork, rule: NetworkRule, steps: u64) -> u64 can[Abort.Panic]:
+            return network.counts[3] + steps if rule.adam
+            0 if network.counts[4] != 0 else network.counts[3]
+
+        # Empty the moments of every network where a step by RULE would go on from those of another descent. All else is checked.
+        def begin_averages(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            for one in (try members(network)) |places: darray[LayerPlace] = NetworkLayout::places(network.counts)|:
+                DenseLayer::begin_averages([buffers(one, place) for place in places], adam_of(network, rule))
+            network.counts[3] <- adam_steps_after(network, rule, 0)
 
         # Whether the kernels can take the shorter way that they have for plain layers.
         def all_plain(counts: view[u64]) -> bool can[Abort.Panic]:

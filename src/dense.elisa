@@ -437,6 +437,10 @@ module DenseLayer:
             memory: StepMemory = StepMemory{transposed: transposed, drives: drive_memory[0:drive_memory.count], backward: backward_scratch_in(backward_memory[0:backward_memory.count]), squared_errors: sample_errors[0:sample_errors.count], sweeps: sweeps}
             frames_on_workers(layers, models, memory, chunk, thread_count) + total if thread_count > 1 else frames_alone(layers, models, memory, chunk, total)
 
+        # A chunk that teaches nothing leaves the velocities of any descent as they are.
+        def begin_chunk(layers: darray[LayerBuffers], rule: Rule) -> void:
+            begin_averages(layers, rule.adam) if rule.adam.stepping or rule.eta != 0.0
+
         """
         Runs one chunk and returns its mean squared error when supervised,
         zero when not, and -1 where the buffers do not fit the layers.
@@ -444,6 +448,7 @@ module DenseLayer:
         def sequence(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], signals: view[f32], trajectory: mutable view[f32], record_layer: usize, batch: usize, steps: usize, rule: Rule, threads: usize) -> f64 can[Unsafe.PointerCast]:
             return -1.0 if batch == 0 or steps == 0 or layers.count == 0
             return -1.0 if not chunk_shape_valid(layers, models, inputs, signals, trajectory, record_layer, batch, steps)
+            begin_chunk(layers, rule)
             squared_error: f64 =
                 thread_count: usize = chunk_threads(layers, models, rule, batch, threads)
                 run_frames(layers, models, Chunk{inputs: inputs, signals: signals, trajectory: trajectory, record_layer: record_layer, batch: batch, steps: steps, rule: rule}, thread_count, thread_count > 1 and sweeps_network(layers, models, rule), 0.0)

@@ -105,6 +105,7 @@ extend DenseLayer:
         def piece_total(work: PieceWork&, network: usize, first: usize, total: f64) -> f64 can[Unsafe.PointerCast]:
             run: PopulationRun& = work.run.cast[PopulationRun&] can Unsafe.PointerCast
             layers: darray[LayerBuffers] = network_layers(run, network)
+            begin_chunk(layers, run.rules[rule_place(run, network)]) if first == 0
             chunk: Chunk =
                 batch: usize = run.batch
                 steps: usize = run.steps

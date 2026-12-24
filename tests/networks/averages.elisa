@@ -1,0 +1,164 @@
+"""
+Networks that go on by another kind of descent. The averages of the one before mean
+nothing to it, so they learn to the bit as networks whose averages were emptied by hand.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/lending.elisa"
+include "../../src/networks/fitting.elisa"
+
+const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
+const TARGETS: f32[3] = [1.0, -1.0, 0.5]
+const NETWORKS: usize = 3
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same[Number](left: view[Number], right: view[Number]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+enum Way:
+    Plain
+    Momentum
+    Adam
+
+# Threads share out a population in another way than one thread does.
+def rule(way: Way, eta: f64 = 0.05) -> NetworkRule:
+    alone = rule_of(way, eta)
+    NetworkRule{..alone, threads: 2}
+
+def rule_of(way: Way, eta: f64) -> NetworkRule:
+    match way:
+        Way.Plain: DenseNetworks::rule_for_rows(eta, Descent.Plain)
+        Way.Momentum: DenseNetworks::rule_for_rows(eta, Descent.Momentum(0.9, false))
+        Way.Adam: DenseNetworks::rule_for_rows(eta, Descent.Adam(0.9, 0.999, 1e-8))
+
+# How the networks get their lessons.
+enum Lessons:
+    Chunks
+    Fit
+    Steps
+
+# Take a network or a population through so many steps.
+def taught(network: DenseNetwork, lessons: Lessons, way: Way, steps: usize) -> void error[NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    match lessons:
+        Lessons.Chunks: try in_chunks(network, rule(way), steps)
+        Lessons.Fit: try fitted(network, rule(way), steps)
+        Lessons.Steps: try stepped(network, rule(way), steps)
+
+def in_chunks(network: DenseNetwork, given: NetworkRule, steps: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<try DenseNetworks::networks_together(network)]
+    inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<losses.count * 6]
+    targets: darray[f32] = [TARGETS[place % 3] for place in 0..<losses.count * 3]
+    for _ in 0..<steps |losses|:
+        try DenseNetworks::train(network, given, inputs[:], targets[:], losses[:])
+
+def fitted(network: DenseNetwork, given: NetworkRule, passes: usize) -> void error[NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<(try DenseNetworks::networks_together(network)) * passes]
+    seconds: mutable darray[f64] = [0.0 for _ in 0..<passes]
+    taken: mutable u64[2] = []
+    rates: darray[f64] = [given.eta for _ in 0..<passes]
+    plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 0, copies: 1, shuffled: false, hold: 1, seed: 0, below: false, rested: false, patience: 0, margin: 0.0, restored: false}
+    inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<losses.count / passes * 6]
+    targets: darray[f32] = [TARGETS[place % 3] for place in 0..<losses.count / passes * 3]
+    can Cancellation with Uncancelled():
+        can Companions with Alone():
+            try NetworkFitting::fit(network, given, plan, NetworkFitting::Lessons{inputs: inputs[:], targets: targets[:]}, NetworkFitting::Lessons{inputs: inputs[0:0], targets: targets[0:0]}, NetworkFitting::FitRecord{losses: losses[:], validation: losses[0:0], seconds: seconds[:], passes: taken[:]})
+
+# Steps along gradients that somebody else has worked out, for one network.
+def stepped(network: DenseNetwork, given: NetworkRule, steps: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    for step in 0..<steps:
+        gradients: mutable darray[f32] = [INPUTS[(place + step) % 6] for place in 0..<parameters(network)]
+        try DenseNetworks::descend(network, given, gradients[:], 3)
+
+def parameters(network: DenseNetwork) -> usize can[Abort.Panic]:
+    (total + NetworkLayout::width(network.counts, layer + 1) * (NetworkLayout::width(network.counts, layer) + 1) for layer in 0..<NetworkLayout::layers(network.counts) with total: u64 = 0).usize()
+
+def made(networks: usize) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    try DenseNetworks::made_together(networks, 3, 2, layers[:], Descent.Adam(0.9, 0.999, 1e-8), 7)
+
+# Empty the averages by hand, in every network, and count no Adam step.
+def emptied(network: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    for index in 0..<try DenseNetworks::networks_together(network):
+        for layer in 0..<2:
+            for part in NetworkPart::Velocity..=NetworkPart::SecondMoment:
+                values = try DenseNetworks::values(network, index, layer, part)
+                values[:] <- [0.0 for _ in values]
+    network.counts[3] <- 0
+
+# Whether a network that goes from one way to another and a third learns with each as one that has forgotten the way before.
+def forgets(networks: usize, lessons: Lessons, first: Way, second: Way, third: Way) -> bool error[NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try made(networks)
+    other: mutable OwnedNetwork = try made(networks)
+    for way in ways[:] |owned, other, ways: Way[3] = [first, second, third]| -> true:
+        try emptied(DenseNetworks::views(&other))
+        try taught(DenseNetworks::views(&owned), lessons, way, 4)
+        try taught(DenseNetworks::views(&other), lessons, way, 4)
+        return false if not same(owned.cells[:], other.cells[:]) or not same(owned.counts[:], other.counts[:])
+        return false if owned.counts[3] != (4 if way is Way.Adam else 0)
+
+def switches(networks: usize, lessons: Lessons, number: i32) -> void error[Failure, NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try require(try forgets(networks, lessons, Way.Momentum, Way.Adam, Way.Momentum), number)
+    try require(try forgets(networks, lessons, Way.Adam, Way.Momentum, Way.Adam), number + 1)
+    try require(try forgets(networks, lessons, Way.Adam, Way.Plain, Way.Adam), number + 2)
+
+# Each network of a population goes by what it did itself: here the first knows momentum and the second Adam.
+def each_by_itself(way: Way, number: i32) -> void error[Failure, NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: mutable OwnedNetwork = try made(1)
+    second: mutable OwnedNetwork = try made(1)
+    try taught(DenseNetworks::views(&first), Lessons.Chunks, Way.Momentum, 3)
+    try taught(DenseNetworks::views(&second), Lessons.Chunks, Way.Adam, 5)
+    both: mutable OwnedNetwork = |first, second|
+        apart: DenseNetwork[2] = [DenseNetworks::views(&first), DenseNetworks::views(&second)]
+        try DenseNetworks::gathered(apart[:])
+    try taught(DenseNetworks::views(&both), Lessons.Chunks, way, 3)
+    try taught(DenseNetworks::views(&first), Lessons.Chunks, way, 3)
+    try taught(DenseNetworks::views(&second), Lessons.Chunks, way, 3)
+    try require(same(both.cells[0:first.cells.count], first.cells[:]) and same(both.cells[first.cells.count:], second.cells[:]), number)
+    try require((try DenseNetworks::taken_by(DenseNetworks::views(&both), 0)).adam_steps == first.counts[3], number + 1)
+    try require((try DenseNetworks::taken_by(DenseNetworks::views(&both), 1)).adam_steps == second.counts[3], number + 2)
+
+# A chunk that teaches nothing, and one that is refused, leave everything as it is but the steps.
+def left_alone() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try made(1)
+    network = DenseNetworks::views(&owned)
+    try in_chunks(network, rule(Way.Adam), 3)
+    before = moments(network)
+    try in_chunks(network, rule(Way.Momentum, 0.0), 2)
+    try require(same(before[:], moments(network)[:]) and network.counts[3] == 3, 60)
+    try require(refused(network), 61)
+    try require(same(before[:], moments(network)[:]) and network.counts[3] == 3, 62)
+
+def moments(network: DenseNetwork) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+    kept: mutable darray[f32] = []
+    for place in NetworkLayout::places(network.counts) |kept| -> kept:
+        kept <- kept.extend(network.cells[place.starts[NetworkPart::Velocity]:place.starts[NetworkPart::Count]])
+
+def refused(network: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
+    gradients: mutable darray[f32] = [1.0 for _ in 0..<parameters(network) - 1]
+    catch DenseNetworks::descend(network, rule(Way.Momentum), gradients[:], 3):
+        _: false
+        error _: true
+
+def run() -> void error[Failure, NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try switches(1, Lessons.Chunks, 1)
+    try switches(NETWORKS, Lessons.Chunks, 10)
+    try switches(1, Lessons.Fit, 20)
+    try switches(NETWORKS, Lessons.Fit, 30)
+    try switches(1, Lessons.Steps, 40)
+    try each_by_itself(Way.Adam, 50)
+    try each_by_itself(Way.Momentum, 53)
+    try each_by_itself(Way.Plain, 56)
+    try left_alone()
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 99

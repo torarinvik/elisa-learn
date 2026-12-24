@@ -101,9 +101,8 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         # What an expert costs follows from the experts there are, unless it was given.
         self._price = price if costs is None else None
         self.signals, self._answers = array("f"), memoryview(array("f"))
-        self._move_in(keep)
-        finished(quick("mixture_begin")(*self._mixture, c_uint64(keep), byref(Rule(price, entropy, seed & 0xffffffff)),
-                                        *lend(array("d", () if costs is None else costs))))
+        self._move_in(keep, begin=(c_uint64(keep), byref(Rule(price, entropy, seed & 0xffffffff)),
+                                   *lend(array("d", () if costs is None else costs))))
         self._set_prices()
 
     # The arrays, and the networks in them.
@@ -163,16 +162,18 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         # Each one learns by the rule it was made with.
         self._rules = (Step * len(self._everyone))(*(mixture._step for mixture in self._everyone))
 
-    def _move_in(self, keep: int, state: array[float] | None = None) -> None:
-        """Take the networks' parameters into arrays of the mixture's own."""
+    def _move_in(self, keep: int, state: array[float] | None = None, begin: tuple[Any, ...] | None = None) -> None:
+        """Take the networks' parameters, and the Adam steps they have taken, into arrays of the mixture's own."""
         networks = self._networks(self.experts)
         layers = [layer for network in networks for layer in network._layers]
         if len(set(map(id, layers))) != len(layers) or len(set(map(id, self.experts))) != len(self.experts):
             raise ValueError("a mixture takes experts and a router that are networks of their own")
         router, natives, counts, cells = self._describe(self.experts)
-        rows = max(self._arrays.room[0] if state is not None else 1, router.batch)
         self._natives = router, natives
-        self._keep_arrays(MixtureArrays(router, (counts, cells), keep, rows, state))
+        self._keep_arrays(MixtureArrays(router, (counts, cells), keep,
+                                        max(self._arrays.room[0] if state is not None else 1, router.batch), state))
+        if begin is not None:
+            finished(quick("mixture_begin")(*self._mixture, *begin))
         self._watch()
         for network, native, clock in self._seats:
             move_in(network, native, clock)

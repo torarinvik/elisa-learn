@@ -387,9 +387,8 @@ class SignalTrainer(Uncopied):
         weight, the momentum, Nesterov's flag and Adam's settings."""
         eta, (momentum, nesterov, adam) = _finite_fp32(eta, "eta"), self._rule
         self.network._start_moments(_wanted_moments(momentum, adam))
-        if adam["stepping"]:
-            adam["first_step"] = min(self.network._adam_steps, _ADAM_STEP_LIMIT)
-        return eta, _weight_keep(eta, self._weight_decay) if self._weight_decay else 1.0, momentum, nesterov, adam
+        return (eta, _weight_keep(eta, self._weight_decay) if self._weight_decay else 1.0, momentum, nesterov,
+                {**adam, "first_step": min(self.network._adam_steps, _ADAM_STEP_LIMIT)})
 
     def fit(self, inputs: NetworkFrames, targets: NetworkFrames, objective: Objective, *,
             eta: float, block: SupportsIndex, epochs: SupportsIndex = 1, fresh: bool = True,

@@ -61,7 +61,10 @@ extend DenseLayer:
         How a chunk runs Adam, where `stepping` says it does. Each parameter's first
         moment decays by the rule's momentum and its second moment by
         `second_decay`; `epsilon` keeps a step finite where the second moment is
-        zero; and the network took `first_step` Adam steps before the chunk.
+        zero; and the network took `first_step` Adam steps before the chunk. Averages
+        belong to the kind of descent that made them: they are Adam's where
+        `first_step` is not zero, also for a chunk that does not run Adam, and a
+        network that goes on by another kind begins with empty ones.
         """
         struct AdamRule:
             stepping: bool

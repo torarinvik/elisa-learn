@@ -61,7 +61,8 @@ extend ExpertMixtures:
             for expert, rows in tally.usage.enumerate() |usage: mutable view[f64] = MixtureLayout::part(mixture.state, MixturePart::Usage)|:
                 usage[expert] <- usage[expert] + rows.f64()
             for expert, steps in choice(mixture, shape, MixtureChoice::Steps).enumerate() |taken: mutable view[f64] = MixtureLayout::part(mixture.state, MixturePart::Steps)|:
-                taken[expert] <- taken[expert] + (steps - tally.before[expert]).f64()
+                # A count that fell was set back to zero by a descent that is not Adam's.
+                taken[expert] <- taken[expert] + (steps - tally.before[expert]).f64() if steps >= tally.before[expert] else steps.f64()
 
         # Go through the routes, and count the experts' rows and steps, also where they end early.
         def tallied(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule, schedule: MixtureSchedule, answers: mutable view[f32], below: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -85,5 +86,5 @@ extend ExpertMixtures:
             raise MixtureError.Shape if not tallied(mixture, shape, rule, schedule, answers, below)
             filled(space(mixture, shape, MixtureSpace::Asked), 0.0)
             mixture.state[MixtureCell::Answers] <- mixture.state[MixtureCell::Answers] + schedule.flags.len.f64()
-            if rule.adam and shape.kept > 1:
-                mixture.router.counts[3] <- mixture.router.counts[3] + (total + (1 if flags & RouteFlag::Update != 0 else 0) for flags in schedule.flags with total: u64 = 0)
+            if shape.kept > 1:
+                mixture.router.counts[3] <- DenseNetworks::adam_steps_after(mixture.router, rule, (total + (1 if flags & RouteFlag::Update != 0 else 0) for flags in schedule.flags with total: u64 = 0))

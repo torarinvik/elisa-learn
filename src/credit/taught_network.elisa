@@ -41,10 +41,14 @@ module TaughtNetworks:
             no_gates: mutable darray[f32] = []
             DenseLayer::reverse_block(network.layers, network.models, inputs, rates, signals, gradients, nothing[:], no_gates[:], timing)
 
-        # Move every weight along the gradient of COUNT rows, clear the gradient, and count Adam's step.
+        # Move every weight along the gradient of COUNT rows, clear the gradient, and count Adam's step. Another descent that
+        # writes velocities leaves no averages of Adam's to count for.
         def descend(network: TaughtNetwork, pace: DenseLayer::Pace, gradients: mutable view[f32], count: usize) -> bool can[Abort.Panic]:
             return false if not DenseLayer::step_block(network.layers, gradients, count, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, corrected(pace.adam, network.taken[1]))
-            network.taken[1] <- network.taken[1] + 1 if pace.adam.stepping
+            if pace.adam.stepping:
+                network.taken[1] <- network.taken[1] + 1
+            elif network.layers[0].velocity.len != 0:
+                network.taken[1] <- 0
             true
 
         # Move every weight and bias of SLOW a share of the way to those of NETWORK.

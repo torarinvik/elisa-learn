@@ -128,6 +128,15 @@ extend DenseLayer:
             for epoch in 0..<plan.passes |loss: f64 = 0.0| -> loss:
                 loss <- loss + indexed_pass(layers, models, inputs, targets, plan, scratch, steps, rule, epoch)
 
+        # The settings of BLOCK in a pass of COUNT. A descent that is not Adam's has emptied Adam's averages after the first.
+        def later_block(adam: AdamRule, epoch: usize, count: Dimension, block: usize) -> AdamRule:
+            return (adam if epoch == 0 and block == 0 else AdamRule{..adam, first_step: 0}) if not adam.stepping
+            cap: usize = 2147483648
+            step: usize =
+                epoch_steps: usize = cap if epoch > cap / count else epoch * count
+                adam.first_step.usize() + epoch_steps + block
+            AdamRule{..adam, first_step: (cap if step > cap else step).u32()}
+
         def indexed_pass(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, scratch: IndexedScratch, steps: Dimension, rule: Rule, epoch: usize) -> f64:
             count: usize = 1 + (steps - 1) / plan.block
             for block in 0..<count |loss: f64 = 0.0| -> loss:
@@ -135,14 +144,7 @@ extend DenseLayer:
                 length = prediction_span(steps, first, plan.block)
                 if plan.reset_each_block or (plan.start and block == 0):
                     reset_indexed_state(layers)
-                learned: Rule =
-                    adam: AdamRule =
-                        cap: usize = 2147483648
-                        adam_step: usize =
-                            epoch_steps: usize = cap if epoch > cap / count else epoch * count
-                            rule.adam.first_step.usize() + epoch_steps + block
-                        AdamRule{..rule.adam, first_step: (cap if adam_step > cap else adam_step).u32()}
-                    Rule{..rule, adam: adam}
+                learned = Rule{..rule, adam: later_block(rule.adam, epoch, count, block)}
                 loss <- loss + indexed_block(layers, models, inputs[first * (inputs.len / steps):(first + length) * (inputs.len / steps)], targets, plan, scratch, first * plan.batch, length, learned)
 
         def indexed_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, scratch: IndexedScratch, first: usize, steps: Dimension, rule: Rule) -> f64:
