@@ -1,0 +1,44 @@
+"""
+Checkpoints of a fit's history by itself, in the format of `checkpoints/words.elisa`. To
+take a fit up again, keep the network with it: `FitCheckpoints::save` writes the two into
+one file, from what `FitHistories::record` and `FitHistories::memory` lend.
+"""
+include "../checkpoints/words.elisa"
+include "./fit_history.elisa"
+
+module HistoryCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELHISTRY"
+
+        def taken(left: mutable WordsLeft&) -> FitHistory error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            networks = try WordFiles::one(left)
+            passes: mutable darray[u64] = (try WordFiles::take(left, 2)).clone()
+            losses: mutable darray[f64] = try WordFiles::counted(left)
+            validation: mutable darray[f64] = try WordFiles::counted(left)
+            scores = try WordFiles::counted(left)
+            seconds: mutable darray[f64] = try WordFiles::counted(left)
+            best_counts: mutable darray[u64] = (try WordFiles::take(left, try WordFiles::one(left))).clone()
+            best_cells: mutable darray[f32] = try WordFiles::singles(left)
+            catch FitHistories::restored(networks.usize(), NetworkFitting::FitRecord{losses: losses[:], validation: validation[:], seconds: seconds[:], passes: passes[:]}, scores[:], DenseNetwork{counts: best_counts[:], cells: best_cells[:]}):
+                history: return move history
+                error _: raise CheckpointError.Format
+
+        def words_of(history: FitHistory&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            times =
+                measures =
+                    known: darray[u64] = [history.networks.u64(), history.passes[0], history.passes[1]]
+                    WordFiles::with_counted(WordFiles::with_counted(known, history.losses[:]), history.validation[:])
+                WordFiles::with_counted(WordFiles::with_counted(measures, history.scores[:]), history.seconds[:])
+            WordFiles::with_singles(WordFiles::with_words(times, history.best_counts[:]), history.best_cells[:])
+
+    public:
+        def save(history: FitHistory&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words = words_of(history)
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> FitHistory error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            history = try taken(&left)
+            try WordFiles::finish(&left)
+            move history

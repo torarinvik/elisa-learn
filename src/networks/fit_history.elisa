@@ -1,0 +1,128 @@
+"""
+What a fit leaves behind, as a value of its own: each pass's loss, how it did on held-out
+lessons, how long it took, which pass was the best, and the network as it was then. A fit
+writes into it as it goes, and one that stopped goes on from it.
+"""
+include "./fitting.elisa"
+include "./owned_network.elisa"
+
+# What a history is to hold.
+struct HistoryPlan:
+    # How many passes the fit may take.
+    passes: usize
+    # Whether held-out lessons are answered after every pass, and whether something scores the networks.
+    validated: bool
+    scored: bool
+    # Whether the network of the best pass is kept.
+    keeps_best: bool
+
+# Its memory goes with it, so it can be moved but not copied. A pass has a number for each network that learned in it.
+struct FitHistory:
+    memory: owned region
+    # How many networks learn together.
+    networks: usize
+    losses: mutable darray[f64] @memory
+    validation: mutable darray[f64] @memory
+    scores: mutable darray[f64] @memory
+    seconds: mutable darray[f64] @memory
+    # How many passes were taken, and how many it took to reach the best one, or zero for none.
+    passes: mutable darray[u64] @memory
+    best_counts: mutable darray[u64] @memory
+    best_cells: mutable darray[f32] @memory
+
+module FitHistories:
+    private:
+        def held(network: DenseNetwork) -> usize error[FitError] can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                count: count
+                error _: raise FitError.Shape
+
+        # The numbers that the passes taken have filled in.
+        def filled(values: view[f64], history: FitHistory&) -> view[f64] can[Abort.Panic]:
+            values[:values.len / history.seconds.count * taken(history)]
+
+        # KNOWN, and zeros up to so many numbers.
+        def lengthened(known: view[f64], count: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            [known[place] if place < known.len else 0.0 for place in 0..<count]
+
+    public:
+        # An empty history of a fit of this network.
+        def begin(network: DenseNetwork, plan: HistoryPlan) -> FitHistory error[FitError] can[Abort.Panic, Memory.Allocate]:
+            raise FitError.Shape if plan.passes == 0
+            networks = try held(network)
+            region memory(4096)
+            losses: mutable darray[f64] @memory = [0.0 for _ in 0..<plan.passes * networks]
+            validation: mutable darray[f64] @memory = [0.0 for _ in 0..<(plan.passes * networks if plan.validated else 0)]
+            scores: mutable darray[f64] @memory = [0.0 for _ in 0..<(plan.passes * networks if plan.scored else 0)]
+            seconds: mutable darray[f64] @memory = [0.0 for _ in 0..<plan.passes]
+            passes: mutable darray[u64] @memory = [0, 0]
+            best_counts: mutable darray[u64] @memory = [0 for _ in 0..<(network.counts.len if plan.keeps_best else 0)]
+            best_cells: mutable darray[f32] @memory = [0.0 for _ in 0..<(network.cells.len if plan.keeps_best else 0)]
+            FitHistory{memory: move memory, networks: networks, losses: move losses, validation: move validation, scores: move scores, seconds: move seconds, passes: move passes, best_counts: move best_counts, best_cells: move best_cells}
+
+        # How many passes were taken.
+        def taken(history: FitHistory&) -> usize can[Abort.Panic]:
+            history.passes[0].usize()
+
+        # The best pass, counted from zero, where the fit could tell.
+        def best(history: FitHistory&) -> usize? can[Abort.Panic]:
+            return null if history.passes[1] == 0
+            history.passes[1].usize() - 1
+
+        # Each pass's losses in turn, and so on: a number for each network, and none where the fit found no such numbers.
+        def losses(history: FitHistory&) -> view[f64] can[Abort.Panic]:
+            filled(history.losses[:], history)
+
+        def validation(history: FitHistory&) -> view[f64] can[Abort.Panic]:
+            filled(history.validation[:], history)
+
+        def scores(history: FitHistory&) -> view[f64] can[Abort.Panic]:
+            filled(history.scores[:], history)
+
+        def seconds(history: FitHistory&) -> view[f64] can[Abort.Panic]:
+            filled(history.seconds[:], history)
+
+        # Where a fit writes, for those who call `NetworkFitting` themselves.
+        def record(history: mutable FitHistory&) -> NetworkFitting::FitRecord can[Abort.Panic]:
+            NetworkFitting::FitRecord{losses: history.losses[:], validation: history.validation[:], seconds: history.seconds[:], passes: history.passes[:]}
+
+        def memory(history: mutable FitHistory&, examination: NetworkFitting::Examination) -> NetworkFitting::FitMemory can[Abort.Panic]:
+            NetworkFitting::FitMemory{scores: history.scores[:], best: DenseNetwork{counts: history.best_counts[:], cells: history.best_cells[:]}, examination: examination, resumed: taken(history) > 0}
+
+        # Room for so many passes, of which those taken are known.
+        def prolonged(history: mutable FitHistory&, passes: usize) -> FitHistory error[FitError] can[Abort.Panic, Memory.Allocate]:
+            raise FitError.Shape if passes < taken(history)
+            width = history.networks
+            own_losses: mutable darray[f64] = lengthened(losses(history), passes * width)
+            own_validation: mutable darray[f64] = lengthened(validation(history), passes * width if history.validation.count > 0 else 0)
+            own_scores: darray[f64] = lengthened(scores(history), passes * width if history.scores.count > 0 else 0)
+            own_seconds: mutable darray[f64] = lengthened(seconds(history), passes)
+            try restored(width, NetworkFitting::FitRecord{losses: own_losses[:], validation: own_validation[:], seconds: own_seconds[:], passes: history.passes[:]}, own_scores[:], DenseNetwork{counts: history.best_counts[:], cells: history.best_cells[:]})
+
+        """
+        Take the plan's passes, of which there is room for as many as the plan has rates. A
+        history that has passes already goes on after them, with the network that they left.
+        HELD_OUT is empty for a history without validation.
+        """
+        def fit(history: mutable FitHistory&, network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions]:
+            can Observation with Unobserved():
+                try observed(history, network, rule, plan, lessons, held_out, NetworkFitting::Examination{inputs: lessons.inputs[0:0], hold: 1})
+
+        # `fit` with an observer between the passes, which scores what the networks answer to the frames of EXAMINATION.
+        def observed(history: mutable FitHistory&, network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, examination: NetworkFitting::Examination) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation]:
+            try NetworkFitting::observed(network, rule, plan, lessons, held_out, record(history), memory(history, examination))
+
+        # The one that remembers this, where no numbers are lent for what the fit does not find.
+        def restored(networks: usize, record: NetworkFitting::FitRecord, scores: view[f64], best: DenseNetwork) -> FitHistory error[FitError] can[Abort.Panic, Memory.Allocate]:
+            raise FitError.Shape if networks == 0 or record.seconds.len == 0 or record.losses.len / networks != record.seconds.len or record.losses.len % networks != 0
+            raise FitError.Shape if record.validation.len not in [0, record.losses.len] or scores.len not in [0, record.losses.len] or record.passes.len != 2
+            raise FitError.Setting if record.passes[0] > record.seconds.len.u64() or record.passes[1] > record.passes[0]
+            region memory(4096)
+            losses: mutable darray[f64] @memory = record.losses.clone()
+            validation: mutable darray[f64] @memory = record.validation.clone()
+            own_scores: mutable darray[f64] @memory = scores.clone()
+            seconds: mutable darray[f64] @memory = record.seconds.clone()
+            passes: mutable darray[u64] @memory = record.passes.clone()
+            best_counts: mutable darray[u64] @memory = best.counts.clone()
+            best_cells: mutable darray[f32] @memory = best.cells.clone()
+            FitHistory{memory: move memory, networks: networks, losses: move losses, validation: move validation, scores: move own_scores, seconds: move seconds, passes: move passes, best_counts: move best_counts, best_cells: move best_cells}

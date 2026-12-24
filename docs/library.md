@@ -516,6 +516,12 @@ saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.
+`FitHistories` of `src/networks/fit_history.elisa` holds all that a fit writes: losses,
+validation, scores, times, the best pass and its network. It goes on after passes taken
+before, and `HistoryCheckpoints` keeps it, as
+[`fit_history.elisa`](../tests/networks/fit_history.elisa) shows. From C it is
+`elisa_learn_fit_history_*`, which
+[`fit_history_consumer.c`](../tests/interface/fit_history_consumer.c) uses.
 What learns need not be a network of these: answer the effect `FitLearner` of
 `src/networks/learner_fitting.elisa`, as [`learner_fit.elisa`](../tests/networks/learner_fit.elisa)
 does for a line through points, and `LearnerFitting::fit` takes the passes with the
