@@ -187,12 +187,12 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
 
     def reset_state(self) -> None:
         """Start a new trajectory with the current weights and biases."""
-        self._block_learner.continues = False
         if self._gpu is not None:
             self._gpu.reset()
         else:
             for layer in self._layers:
                 layer.reset_state()
+        self._block_learner.continues = False
 
     def _cpu_records(self) -> list[LayerRecord]:
         """The buffers of the layers, all of them in memory whose size no program can change."""

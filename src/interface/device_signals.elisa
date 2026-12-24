@@ -33,6 +33,7 @@ extend CreditInterface:
                 BlockError.Setting: Setting
                 BlockError.Cancelled: Cancelled
                 BlockError.Diverged: Diverged
+                BlockError.Running: 56
                 _: Device
 
         def timed_rule(rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&) -> NetworkRule:

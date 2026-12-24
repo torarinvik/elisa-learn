@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from copy import copy, deepcopy
 from ctypes import c_float
+from functools import partial
 from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
@@ -165,6 +166,31 @@ class BlockPauses(unittest.TestCase):
         self.assertEqual(seen[0], weights_of(network().state_dict()))
         for earlier, later in zip(seen, [*seen[1:], weights_of(checkpoint)]):
             self.assertNotEqual(earlier, later)
+
+    def test_a_pause_cannot_change_the_networks_that_are_learning(self) -> None:
+        model, refused = network(), []
+
+        def meddle(_: BlockPause) -> None:
+            for change in (partial(model.train_blocks, INPUTS, TARGETS, block=BLOCK, eta=.05, **INTEGRATION), model.reset_state):
+                with self.assertRaisesRegex(RuntimeError, "device_network_train is still running"):
+                    change()
+                refused.append(change)
+
+        loss = model.train_blocks(INPUTS, TARGETS, block=BLOCK, eta=.05, before_step=meddle, **INTEGRATION)
+        expected, checkpoint = trained(lambda _: None)
+        self.assertEqual((loss, weights_of(model.state_dict())), (expected, weights_of(checkpoint)))
+        self.assertEqual(len(refused), 6)
+
+    def test_networks_learn_on_after_a_pause_that_raised(self) -> None:
+        model = network()
+
+        def fail(_: BlockPause) -> None:
+            raise LookupError("enough")
+
+        with self.assertRaisesRegex(LookupError, "enough"):
+            model.train_blocks(INPUTS, TARGETS, block=BLOCK, eta=.05, before_step=fail, **INTEGRATION)
+        model.reset_state()
+        self.assertGreater(model.train_blocks(INPUTS, TARGETS, block=BLOCK, eta=.05, **INTEGRATION), 0)
 
     def test_previous_pause_cannot_change_the_next_block(self) -> None:
         saved = []

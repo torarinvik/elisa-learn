@@ -158,12 +158,12 @@ class GLEPopulation(Uncopied, PopulationFitting):
 
     def reset_state(self) -> None:
         """Start a new trajectory on every network, keeping the weights and biases."""
-        self._block_learner.continues = False
         if self._gpu is not None:
             self._gpu.reset()
         else:
             for member in self._members:
                 member.reset_state()
+        self._block_learner.continues = False
 
     def train(self, inputs: PopulationFrames | DeviceChunk, targets: PopulationFrames | DeviceChunk, *, dt: float,
               tau_m: float, tau_r: float, eta: float, eta_backward: float = 0.0, weight_decay: float = 0.0,

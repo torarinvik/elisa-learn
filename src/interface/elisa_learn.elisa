@@ -27,6 +27,13 @@ that fails leaves the learner as it was, except that a failed `begin` or
 `load` leaves no usable learner. A failed `predict` may have written to
 `means`. Running out of memory ends the process, as everywhere in Elisa.
 
+Functions of yours that a call runs may ask the library for anything, except to
+change or give back the learner that the call works with. That is refused with
+status 56 and changes nothing, and `elisa_learn_running_call` says which call is in
+the way: its name, or nothing where none is running, for the number of anything that
+the library owns except a network, a device and what it keeps there. Reading the
+learner stays allowed.
+
 Threads. Calls on different learners may run at the same time on any threads.
 Calls on one learner may do so only if none of them changes it. Any thread may
 store a nonzero value where `cancelled` points, which makes the running
@@ -43,6 +50,7 @@ include "./schedules.elisa"
 include "./samples.elisa"
 include "./tables.elisa"
 include "./sample_sets.elisa"
+include "../handles/handles.elisa"
 
 module LearnInterface:
     private:
@@ -120,7 +128,11 @@ module LearnInterface:
                 51: "gradients still wait for a step: take it first"
                 52: "there is no memory for another network or learner"
                 53: "a device still has a copy of the network: release the copy first"
+                56: "a call on the same learner or copy has not come back, such as the one whose function is asking"
                 _: "unknown status"
+
+        def running_call(handle: u64) -> cstr can[Unsafe.PointerCast]:
+            "" if handle == 0 else Handles::call(handle)
 
         # Nought where no learner can have these dimensions.
         def cells(width: u64, outputs: u64) -> u64:
@@ -212,6 +224,7 @@ module LearnInterface:
 
 export fn elisa_learn_abi_version() -> u32 = LearnInterface::version
 export fn elisa_learn_status_text(status: i32) -> cstr = LearnInterface::text
+export fn elisa_learn_running_call(handle: u64) -> cstr = LearnInterface::running_call
 export fn elisa_learn_ridge_cells(width: u64, outputs: u64) -> u64 = LearnInterface::cells
 export fn elisa_learn_ridge_begin(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64) -> i32 = LearnInterface::begin
 export fn elisa_learn_ridge_rounded_cells(width: u64, outputs: u64, rounding: u32) -> u64 = LearnInterface::rounded_cells

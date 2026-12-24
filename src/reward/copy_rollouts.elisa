@@ -11,6 +11,7 @@ extend DeviceNetworks:
             match reason:
                 BlockError.Shape: RolloutError.Shape
                 BlockError.Setting: RolloutError.Setting
+                BlockError.Running: RolloutError.Running
                 _: RolloutError.Device
 
         def rollout_ready(held: mutable DeviceNetwork&, network_rule: NetworkRule, length: usize, message: mutable view[u8]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -43,6 +44,9 @@ extend DeviceNetworks:
         def practised_rollouts_by(held: mutable DeviceNetwork&, network_rule: NetworkRule, learner: RolloutLearner, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8]) -> bool error[RolloutError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
             raise RolloutError.Shape if steps >= 0xffffffff
             try rollout_ready(held, network_rule, steps.usize() + 1, message)
+            begun(held, "elisa_learn_device_network_rollout_practise")
+            defer block:
+                ended(held)
             rates: f64[1] = [network_rule.eta]
             seconds: mutable f64[2] = []
             room: mutable GpuRoom = judged_room(held, steps.usize() + 1)

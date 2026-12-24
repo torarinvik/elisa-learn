@@ -34,7 +34,7 @@ extend DeviceNetworks:
     public:
         # Lend the trainer. BLOCKS says whether the borrower runs blocks, whose kernels some backends load apart.
         def lent_out(held: mutable DeviceNetwork&, blocks: bool, message: mutable view[u8]) -> LentTrainer error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            try usable(held, message)
+            try between_blocks(held, message)
             if blocks:
                 try blocks_ready(held, message)
             library = library_of(device_of(held))
@@ -65,6 +65,7 @@ extend DeviceNetworks:
 
         # Take over how far a borrower's blocks came: PROGRESS as `progress` has it, and each network's damping.
         def went_on(held: mutable DeviceNetwork&, progress: view[u64], dampings: view[f64]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            raise BlockError.Running if NetworkHandles::learning(held.network)
             _ =
                 count = try count_of(network_of(held))
                 raise BlockError.Shape if progress.len != held.learning.progress.count or dampings.len != count

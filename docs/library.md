@@ -74,6 +74,36 @@ same time, how to cancel an update, and what a new version may change.
 [`ridge_consumer.c`](../tests/interface/ridge_consumer.c) is a complete
 program.
 
+### While a call runs your functions
+
+Some calls ask functions of yours before they are done: a watcher, a judge, a listener
+or an environment. Such a function may use the library, also through the number that
+the call around it works with, as far as this table goes.
+
+| While this runs | your function may | and may not, status 56 |
+|---|---|---|
+| training in blocks on a device (`elisa_learn_device_network_train`, `_train_each`, `_train_examples`) | read the network, answer and judge with the copy, save it, read and replace the gradient and the boundary, scale a layer's rate | train, fit or run the copy, let it rest, send to it, have it remember moments |
+| practice on a device's copy (`elisa_learn_device_network_rollout_practise`) | read the network | the same |
+| a fit on a device's copy (`elisa_learn_device_network_fit`) | also run, train and rest the copy, and change the network | have the copy remember moments |
+| `elisa_learn_curious_reward_by`, `elisa_learn_regulator_observe_by`, `_lesson_by` and `_judge_by`, `elisa_learn_share_chooser_choose_by`, `elisa_learn_progress_judge_by` | read the learner and the record of progress | teach, weigh or close either of them |
+| `elisa_learn_planner_plan`, `elisa_learn_planner_score` | read the planner's rule and trust | plan with it, change, weigh or close it |
+
+What is refused changes nothing. `elisa_learn_running_call` names the call that is in the
+way, as `message` does for a copy. `elisa_learn_device_network_close` cannot refuse: it
+closes the copy once the outermost call is over. In a fit, what the copy itself learned
+between two passes counts after `elisa_learn_device_network_bring_back`.
+
+A call that takes arrays knows no number to guard. While `elisa_learn_network_fit_observed`,
+`elisa_learn_successor_plan_heard` or `elisa_learn_outcome_plan` works on the cells that
+`elisa_learn_network_lend` answered, do not call `elisa_learn_network_remember` or
+`elisa_learn_network_disown` for that network: they move or free those cells. What
+`elisa_learn_networks_run` or `elisa_learn_successor_learn` teaches the network between
+two passes of a fit counts for the passes that follow.
+
+In Elisa the compiler sees to this for whoever holds the value itself. A static handler
+that borrows the owner of the running call is refused, unless the program says
+`can Unsafe.Alias`. In Python the refusal is a `RuntimeError` that names the call.
+
 ## Networks from C
 
 [Networks](native_networks.md) are described, trained, scored, saved and run with

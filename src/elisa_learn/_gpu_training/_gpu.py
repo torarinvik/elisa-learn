@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .._callers import ShownArray
 from .._devices import _device_kind, _device_number
+from .._handles import RUNNING
 from .._layers import _MODEL_PARTS, _STATE_FIELDS
 from .._library_binding import explained
 from .._library_calls import choice, lend, quick, whole
@@ -119,6 +120,8 @@ def _done(status: int, message: array[int] | None = None) -> None:
         words = _words(status, message)
         if status in (_INVALID, _SETTING):
             raise NetworkError(status, words)
+        if status == RUNNING and message is not None:
+            raise RuntimeError(f"{words} is still running on these networks")
         raise MemoryError(words) if status == _NO_MEMORY else RuntimeError(words)
 
 

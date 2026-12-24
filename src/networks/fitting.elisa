@@ -26,6 +26,8 @@ error FitError:
     Refused
     # The device refused or failed.
     Device
+    # A call on the same copy has not come back.
+    Running
 
 # Where the networks of a fit learn. Between two operations the fit's own arrays hold all that the networks have.
 effect FitDevice:

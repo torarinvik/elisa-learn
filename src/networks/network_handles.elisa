@@ -74,6 +74,9 @@ module NetworkHandles:
             held = held_at(handle)
             held.ahead <- (ahead or held.learning) and held.follower != 0
 
+        def learning(handle: u64) -> bool can[Unsafe.PointerCast]:
+            held_at(handle).learning
+
         # Say whether the copy is learning now. From the beginning on it is ahead.
         def learns(handle: u64, learning: bool) -> void can[Unsafe.PointerCast]:
             _ =

@@ -21,6 +21,7 @@ module RolloutCalls:
                 RolloutError.Unstarted: 30
                 RolloutError.Full: 32
                 RolloutError.Device: 21
+                RolloutError.Running: 56
 
         # `RolloutLearners::sizes`, for a network with the dimensions that `RolloutCount` begins with.
         def sizes(shape: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic]:

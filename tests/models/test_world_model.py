@@ -6,10 +6,12 @@ from array import array
 from copy import deepcopy
 from functools import partial
 from math import exp, isfinite, log, sin
+from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING, Any
 import pickle
 import signal
+import tempfile
 import time
 import unittest
 
@@ -18,6 +20,8 @@ from elisa_learn.models import BeliefPlanner, WorldModel
 
 if TYPE_CHECKING:
     from types import FrameType
+
+    from elisa_learn.models._world_model import Imagined
 
 BATCH = 16
 MISSING = float("nan")
@@ -239,6 +243,28 @@ class ChoosingTests(unittest.TestCase):
             self.assertEqual(found[:2], found[2:])
         with self.assertRaises(ValueError):
             BeliefPlanner([WorldModel(1, actions=2), WorldModel(2, actions=2)]).plan(2)
+
+    def test_a_score_cannot_change_the_planner_that_asks_it(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path, asked = Path(folder) / "planner", []
+
+            def scored(imagined: Imagined) -> list[float]:
+                asked.append(imagined)
+                if len(asked) == 1:
+                    with self.assertRaisesRegex(RuntimeError, "elisa_learn_planner_plan is still running"):
+                        planner.gamma = 0.5
+                    with self.assertRaisesRegex(RuntimeError, "elisa_learn_planner_plan is still running"):
+                        planner.plan(1)
+                    # Another planner may take its place, and the one that is asking goes once its search is over.
+                    planner.load(path)
+                return [0.0] * imagined.rewards.shape[1]  # type: ignore[misc]  # every view has a shape
+
+            planner = BeliefPlanner(self.models, gamma=0.9, score=scored, seed=2)
+            planner.save(path)
+            self.assertEqual(len(planner.plan(2).actions), 2)
+            self.assertGreater(len(asked), 1)
+            planner.gamma = 0.5
+            self.assertEqual(planner.gamma, 0.5)
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "needs a timer that sends signals")
     def test_a_signal_ends_a_search_between_its_rounds(self) -> None:

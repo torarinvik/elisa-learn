@@ -9,7 +9,7 @@
 #include "elisa_learn_policies.h"
 
 enum { ROWS = 16, INPUTS = 3, HIDDEN = 16, ACTIONS = 2, LAYERS = 2, COUNTS = 13, ROOM = 4, ROLLOUTS = 60 };
-enum { SHAPE = 1, CANCELLED = 5, SETTING = 11, UNSTARTED = 30, FULL = 32 };
+enum { SHAPE = 1, CANCELLED = 5, SETTING = 11, UNSTARTED = 30, FULL = 32, RUNNING = 56 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -84,8 +84,8 @@ static int learned(Network *network, Record *record, double *report) {
 typedef struct {
     uint32_t draw, sides[ROWS], stops;
     double pays[ROWS];
-    /* A network to read at every turn, or 0. */
-    uint64_t read;
+    /* A network to read at every turn, and its copy, which nobody may use meanwhile, or 0. */
+    uint64_t read, copy;
 } World;
 
 /* A light on one of two sides at the start of a rollout. Choosing its side pays with the last of the ROOM - 1 steps. */
@@ -94,6 +94,7 @@ static int32_t lit(void *context, ElisaLearnTurn *turn) {
     uint64_t found[4];
     if (world->stops && --world->stops == 0) return 1;
     REQUIRE(world->read == 0 || elisa_learn_network_lend(world->read, found, 4) == 0);
+    REQUIRE(world->copy == 0 || elisa_learn_device_network_rest(world->copy, NULL, 0) == RUNNING);
     memset(turn->observations, 0, ROWS * INPUTS * sizeof *turn->observations);
     for (int row = 0; row < ROWS; row++) {
         if (turn->number == 0) {
@@ -259,7 +260,7 @@ static void practised_on_a_copy(const char *kind, const char *folder) {
     cancelled = 0;
     world = same;
     /* Whoever reads the network meanwhile does not keep others from its latest weights. */
-    world.read = owned;
+    world.read = owned, world.copy = copy;
     released(&record);
     record = recorded(&network, ROOM);
     REQUIRE(PRACTISE_THERE(copy) == 0 && completed == ROLLOUTS && message[0] == 0);

@@ -6,11 +6,13 @@ import os
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
+from .._handles import RUNNING
 from .._owned import MOMENTS
 from ..networks._dense_network import (
     DenseNetwork,
     DensePopulation,
     Elsewhere,
+    NetworkError,
 )
 from ..networks._native_fit import LibraryFit, settled
 
@@ -66,8 +68,13 @@ class DeviceFit(LibraryFit):
         gpu = self._gpu
         with gpu._lock, nullcontext() if observation is None else observation.outside(gpu._lock):
             gpu._check_state()
+            place = Elsewhere(gpu._copy_number)
             try:
-                return self._native.fit(**arguments, observation=observation, elsewhere=Elsewhere(gpu._copy_number))
+                return self._native.fit(**arguments, observation=observation, elsewhere=place)
+            except NetworkError as error:
+                if error.status != RUNNING:
+                    raise
+                raise RuntimeError(f"{place.message.value.decode()} is still running on these networks") from error
             finally:
                 gpu.seconds, gpu.phase_seconds = gpu._report().seconds, None
 
