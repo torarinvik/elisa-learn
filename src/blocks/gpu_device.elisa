@@ -23,7 +23,7 @@ module GpuBlocks:
         def device_of(work: GpuWork) -> GpuDevice& can[Unsafe.PointerCast]:
             work.device.cast[GpuDevice&] can Unsafe.PointerCast
 
-        def counts(work: GpuWork) -> view[u64]:
+        def counts(work: GpuWork) -> mutable view[u64]:
             work.learner.network.counts
 
         def batch(work: GpuWork) -> u32 can[Abort.Panic]:
@@ -62,12 +62,15 @@ module GpuBlocks:
         def plan_of(work: GpuWork, phases: u32, continues: bool) -> BlockHost::Plan can[Abort.Panic]:
             BlockHost::Plan{..work.settings, phases: phases, continues: 1 if continues else 0}
 
-        # Give every layer the descent of a call whose first block makes Adam's step number FIRST_STEP, counted from zero.
-        def set_descent(work: GpuWork, first_step: u64) -> void can[Abort.Panic]:
+        # Give every layer the descent of a call that AHEAD blocks of the pass come before, and note each network's own steps by then.
+        def set_descent(work: GpuWork, ahead: u64) -> void can[Abort.Panic]:
+            if apart(work):
+                taken: darray[Layout::StepsTaken] = DeviceLayouts::taken(counts(work), ahead)
+                work.taken[:] <- taken[:]
             for index in 0..<work.layout.len:
                 layer = work.layout[index]
                 descent = layer.descent
-                work.layout[index] <- Layout::LayerLayout{..layer, descent: DeviceLayouts::descent_of(work.network_rule, descent.velocity, descent.second_moment, descent.eta_scale, first_step)}
+                work.layout[index] <- Layout::LayerLayout{..layer, descent: DeviceLayouts::descent_of(work.network_rule, descent.velocity, descent.second_moment, descent.eta_scale, counts(work)[3] + ahead)}
 
         def frame(work: GpuWork, values: view[f32], per_step: usize, stretch: Stretch, room: mutable view[f32]) -> view[f32] can[Abort.Panic]:
             width = stretch.steps * per_step
@@ -88,6 +91,14 @@ module GpuBlocks:
         def weight_keep(work: GpuWork, eta: f64) -> f32:
             HostDescent::weight_keep(eta, work.network_rule.weight_decay)
 
+        # Whether the networks go by steps of their own.
+        def apart(work: GpuWork) -> bool:
+            work.taken.len != 0
+
+        # Whether the backend has the entry NAME, which one that was built before networks could go by their own steps lacks.
+        def known(work: GpuWork, name: cstr) -> bool can[Unsafe.PointerCast]:
+            GpuLibrary::knows(device_of(work), name, work.message)
+
         # Run PLAN over a stretch. PASSES receives how the backend took it.
         def run(work: GpuWork, stretch: Stretch, plan: BlockHost::Plan, eta: f64, passes: mutable BlockHost::Passes&) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             started = now()
@@ -95,7 +106,8 @@ module GpuBlocks:
             targets = frame(work, work.lessons.targets, target_frame(work), stretch, work.targets)
             asked: mutable BlockHost::Plan = plan
             can Unsafe.PointerCast:
-                noted(work, started, GpuLibrary::entry(device_of(work), "elisa_gpu_run_blocks").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), Views::address(inputs), Views::address(targets), batch(work), stretch.steps.u32(), work.network_rule.dt.f32(), work.network_rule.tau_m.f32(), work.network_rule.tau_r.f32(), eta.f32(), weight_keep(work, eta), (&asked).cast[uintptr], (&work.losses[0]).cast[uintptr], 0, passes.cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
+                return noted(work, started, GpuLibrary::entry(device_of(work), "elisa_gpu_run_blocks").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), Views::address(inputs), Views::address(targets), batch(work), stretch.steps.u32(), work.network_rule.dt.f32(), work.network_rule.tau_m.f32(), work.network_rule.tau_r.f32(), eta.f32(), weight_keep(work, eta), (&asked).cast[uintptr], (&work.losses[0]).cast[uintptr], 0, passes.cast[uintptr], GpuLibrary::text_address(work.message), work.message.len)) if not apart(work)
+                known(work, "elisa_gpu_run_blocks_apart") and noted(work, started, GpuLibrary::entry(device_of(work), "elisa_gpu_run_blocks_apart").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, usize, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), Views::address(inputs), Views::address(targets), batch(work), stretch.steps.u32(), work.network_rule.dt.f32(), work.network_rule.tau_m.f32(), work.network_rule.tau_r.f32(), eta.f32(), weight_keep(work, eta), (&asked).cast[uintptr], Views::address(work.taken), work.taken.len, (&work.losses[0]).cast[uintptr], 0, passes.cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
 
         def ran(work: GpuWork, stretch: Stretch, plan: BlockHost::Plan, eta: f64) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             run(work, stretch, plan, eta, (&work.settled[0]).cast[mutable BlockHost::Passes&]) can Unsafe.PointerCast
@@ -253,7 +265,11 @@ module GpuBlocks:
             succeeded =
                 match work.examples.targets if gathers(work) else KeptTargets.Rows:
                     KeptTargets.Taken(features): noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_prediction_replay").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, u32, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], features, GpuLibrary::text_address(work.message), work.message.len))
-                    _: noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_sequences").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
+                    _:
+                        if apart(work):
+                            known(work, "elisa_gpu_train_sequences_apart") and noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_sequences_apart").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], Views::address(work.taken), work.taken.len, GpuLibrary::text_address(work.message), work.message.len))
+                        else:
+                            noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_train_sequences").call_as[fn(uintptr, uintptr, u32, u32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), batch(work), steps.u32(), (&time).cast[uintptr], (&plan).cast[uintptr], (&given).cast[uintptr], (&asked).cast[uintptr], (&found).cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
             outcome[0] <- found.outcome
             succeeded
 
@@ -296,7 +312,7 @@ module GpuBlocks:
 
         # Take every sequence from rest, each at its SHARE of the rate ETA. LOSSES receives what every network lost on the first, then on the second.
         def all_sequences(work: GpuWork, eta: f64, shares: view[f32], losses: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            set_descent(work, counts(work)[3])
+            set_descent(work, 0)
             while taken < shares.len |taken: mutable usize = 0, resumed: mutable u32 = 0, losses| -> true:
                 outcome: mutable Sequences::Outcome = Sequences::Outcome{blocks: 0, probes: 0, refused: 0}
                 return false if not sequences_from(work, eta, shares[taken:shares.len], resumed, losses[taken * work.networks:losses.len], &outcome)
@@ -319,6 +335,7 @@ module GpuBlocks:
             GpuRoom{
                 shapes: HostFactors::shapes(counts),
                 layout: DeviceLayouts::of(learner.network),
+                taken: DeviceLayouts::taken(counts, 0),
                 ranges: DeviceLayouts::trajectory(learner.network, networks),
                 losses: [0.0 for _ in 0..<networks],
                 inputs: [0.0 for _ in 0..<block * NetworkLayout::width(counts, 0).usize()],
@@ -338,7 +355,7 @@ module GpuBlocks:
 
         # SECONDS counts those in calls to the device, and then the device's own.
         def over(room: mutable GpuRoom&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize, handle: uintptr, trainer: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> GpuWork can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, examples: no_examples(room.ranges[:]), networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
+            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, examples: no_examples(room.ranges[:]), networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], taken: room.taken[:] if network_rule.adam else room.taken[0:0], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
 
         # The same work on sequences that the device gathers from EXAMPLES, or on targets that are laid out as those are.
         def picking(work: GpuWork, examples: PickedExamples) -> GpuWork:
@@ -423,7 +440,7 @@ module GpuBlocks:
             take(work, block, credit_phases(work.rule), 0.0, losses)
 
         def descend(work: GpuWork, stretch: Stretch, eta: f64, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            set_descent(work, counts(work)[3] + BlockRules::blocks_before(work.rule, stretch.first).u64())
+            set_descent(work, BlockRules::blocks_before(work.rule, stretch.first).u64())
             take(work, stretch, credit_phases(work.rule) | BlockPhases::STEP, eta, losses)
 
         # Give every layer the learning scale that its network has now, for work whose learner has the cells of its networks here.
@@ -436,7 +453,7 @@ module GpuBlocks:
                 first <- place.starts[NetworkPart::Count]
 
         def step(work: GpuWork, block: Stretch, eta: f64) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            set_descent(work, counts(work)[3] + BlockRules::blocks_before(work.rule, block.first).u64()) if descends(work.rule)
+            set_descent(work, BlockRules::blocks_before(work.rule, block.first).u64()) if descends(work.rule)
             ran(work, block, plan_of(work, BlockPhases::STEP, true), eta)
 
         def replay(work: GpuWork, block: Stretch, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:

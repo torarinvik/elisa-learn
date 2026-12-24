@@ -313,6 +313,7 @@ module SequenceRun:
             _ = memcpy(Objc::call(trainer.chunk, "contents"), Views::address(given.inputs), given.inputs.len * size_of(f32))
             _ = memcpy(Objc::call(trainer.chunk, "contents") + shape.signal_offset.usize() * size_of(f32), Views::address(given.signals), given.signals.len * size_of(f32))
             SequenceTable::fill((Objc::call(trainer.schedule, "contents").cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, turn.chunk, turn.plan, shape.square_offset, given.shares)
+            BlockTable::count_apart((Objc::call(trainer.schedule, "contents").cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, turn.chunk, turn.plan, shape.rule.taken)
             _ = memcpy(Objc::call(trainer.newton.table, "contents"), Objc::call(trainer.schedule, "contents"), Blocks::table_bytes(shape, turn.plan))
             for network in 0..<turn.sizes.networks:
                 _ = memset(Objc::call(trainer.blocks, "contents") + BlockBuffer::losses(turn.sizes, network).usize() * size_of(f32), 0, turn.sizes.batch.usize() * size_of(f32))

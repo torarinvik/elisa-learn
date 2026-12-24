@@ -288,8 +288,7 @@ module BlockTraining:
                     width = losses.len / rates.len
                     losses[number * width:(number + 1) * width]
                 try one_pass(learner, rule, steps, rate, found)
-                learner.network.counts[2] <- learner.network.counts[2] + steps.u64()
-                learner.network.counts[3] <- learner.network.counts[3] + blocks_in(rule, steps).u64() if adam
+                DenseNetworks::count_on(learner.network, steps.u64(), blocks_in(rule, steps).u64() if adam else 0)
                 raise BlockError.Diverged if any loss in found where loss - loss != 0.0
 
         # Take each sequence once, at its own rate. LOSSES receives what every network lost on the first, then on the second.
@@ -300,6 +299,5 @@ module BlockTraining:
                 1: pass
                 _: raise BlockError.Device
             learner.progress[BlockProgress::Continues] <- 1
-            learner.network.counts[2] <- learner.network.counts[2] + (rates.len * rule.sequence).u64()
-            learner.network.counts[3] <- learner.network.counts[3] + blocks_in(rule, rates.len * rule.sequence).u64() if adam
+            DenseNetworks::count_on(learner.network, (rates.len * rule.sequence).u64(), blocks_in(rule, rates.len * rule.sequence).u64() if adam else 0)
             raise BlockError.Diverged if any loss in losses where loss - loss != 0.0

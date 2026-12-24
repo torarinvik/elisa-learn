@@ -2,7 +2,8 @@
 A block learner's checkpoint: its network's counts, its progress and how many
 networks it has, then the network's cells and the learner's values, in the format of
 `checkpoints/files.elisa`. Training carries on from it as if it had never
-stopped.
+stopped. Networks that have taken steps of their own get a magic of its own, and the
+steps and the Adam steps of each stand before the cells.
 """
 include "../checkpoints/files.elisa"
 include "./block_learner.elisa"
@@ -11,6 +12,9 @@ module BlockCheckpoints:
     private:
         def magic() -> sview:
             "ELBLOCK1"
+
+        def magic_apart() -> sview:
+            "ELBLOCK2"
 
         # How many bytes the cells and the values take. The values start at a multiple of eight.
         def cell_bytes(cells: usize) -> usize:
@@ -28,17 +32,24 @@ module BlockCheckpoints:
 
         # How many counts the network has, once the bytes are known to be whole. The second is the number of layers.
         def network_counts(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:
-            raise CheckpointError.Format if bytes.len < CheckpointFiles::MagicBytes + 16 + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            raise CheckpointError.Format if bytes.len < CheckpointFiles::MagicBytes + 16 + CheckpointFiles::DigestBytes or not (CheckpointFiles::intact(bytes, magic()) or CheckpointFiles::intact(bytes, magic_apart()))
             count =
                 layers = CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8)
                 raise CheckpointError.Format if layers == 0 or layers > (bytes.len / 24).u64()
                 DenseNetworks::counts(layers.usize())
-            raise CheckpointError.Format if bytes.len < header(count) + CheckpointFiles::DigestBytes
+            raise CheckpointError.Format if bytes.len < header(count, 0) + CheckpointFiles::DigestBytes
             count
 
-        # Where the cells start in a checkpoint whose network has COUNT counts.
-        def header(count: usize) -> usize:
-            CheckpointFiles::MagicBytes + 8 * (count + BlockProgress::Count + 1)
+        # Where the cells start in a checkpoint whose networks share COUNT counts, and of which so many count steps of their own.
+        def header(count: usize, apart: usize) -> usize:
+            CheckpointFiles::MagicBytes + 8 * (count + BlockProgress::Count + 1 + 2 * apart)
+
+        # How many networks in whole BYTES count steps of their own, after the COUNT counts that all share.
+        def apart_in(bytes: view[u8], count: usize) -> usize error[CheckpointError] can[Abort.Panic]:
+            return 0 if bytes[7] == magic()[7]
+            networks = later(bytes, count, BlockProgress::Count)
+            raise CheckpointError.Format if networks == 0 or networks > (bytes.len / 16).u64() or header(count, networks.usize()) + CheckpointFiles::DigestBytes > bytes.len
+            networks.usize()
 
         # Number INDEX of those that follow a network's COUNT counts.
         def later(bytes: view[u8], count: usize, index: usize) -> u64 can[Abort.Panic]:
@@ -61,31 +72,43 @@ module BlockCheckpoints:
             _ = memcpy((&bytes[cell_bytes(learner.network.cells.len) / 8]).cast[mutable void&], (&learner.values[0]).cast[void&], 8 * learner.values.len)
             bytes
 
+        # Copy what whole BYTES hold to a learner of the same sizes.
+        def filled(bytes: view[u8], learner: BlockLearner) -> void error[CheckpointError] can[Abort.Panic, Unsafe.PointerCast]:
+            cells =
+                count = try network_counts(bytes)
+                apart = try apart_in(bytes, count)
+                raise CheckpointError.Format if learner.network.counts.len != count + 2 * apart or learner.progress.len != BlockProgress::Count or learner.network.cells.len == 0 or learner.values.len == 0
+                header(count, apart)
+            raise CheckpointError.Format if bytes.len != cells + cell_bytes(learner.network.cells.len) + 8 * learner.values.len + CheckpointFiles::DigestBytes
+            counted(bytes, learner.network.counts, learner.progress)
+            _ = memcpy((&learner.network.cells[0]).cast[mutable void&], (&bytes[cells]).cast[void&], 4 * learner.network.cells.len)
+            _ = memcpy((&learner.values[0]).cast[mutable void&], (&bytes[cells + cell_bytes(learner.network.cells.len)]).cast[void&], 8 * learner.values.len)
+
+        # Read the counts that all networks share, the progress, and behind the number of networks the counts of each.
+        def counted(bytes: view[u8], counts: mutable view[u64], progress: mutable view[u64]) -> void can[Abort.Panic]:
+            shared = DenseNetworks::counts(later(bytes, 0, 1).usize())
+            progress[:] <- [later(bytes, shared, index) for index in 0..<progress.len]
+            counts[:] <- [later(bytes, 0, index if index < shared else index + BlockProgress::Count + 1) for index in 0..<counts.len]
+
     public:
         # Whether the file at PATH says that it is a block learner's checkpoint, whole or not.
         def named(path: cstr) -> bool error[CheckpointError] can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
-            try CheckpointFiles::named(path, magic())
+            (try CheckpointFiles::named(path, magic())) or (try CheckpointFiles::named(path, magic_apart()))
 
-        # How many layers a checkpoint's networks have, and how many cells and values it holds.
-        def sizes(path: cstr) -> (layers: u64, cells: u64, values: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        # How many layers a checkpoint's networks have, how many counts it holds, those of each network included, and how many cells and values.
+        def sizes(path: cstr) -> (layers: u64, counts: usize, cells: u64, values: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             bytes = try CheckpointFiles::read(path)
             count = try network_counts(bytes[:])
             counts: darray[u64] = [CheckpointFiles::word(bytes[:], CheckpointFiles::MagicBytes + 8 * index) for index in 0..<count]
             networks = later(bytes[:], count, BlockProgress::Count)
             raise CheckpointError.Format if networks == 0 or networks > bytes.count.u64()
-            (counts[1], networks * (try cells_of(counts[:])).u64(), networks * BlockLearners::stride(counts[:], later(bytes[:], count, BlockProgress::Curved) != 0).u64())
+            (layers: counts[1], counts: count + 2 * (try apart_in(bytes[:], count)), cells: networks * (try cells_of(counts[:])).u64(), values: networks * BlockLearners::stride(counts[:], later(bytes[:], count, BlockProgress::Curved) != 0).u64())
 
         # Fill a learner whose arrays have the checkpoint's sizes. On failure its contents are not a learner.
         def resume(learner: BlockLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             _ =
                 bytes = try CheckpointFiles::read(path)
-                count = try network_counts(bytes[:])
-                raise CheckpointError.Format if learner.network.counts.len != count or learner.progress.len != BlockProgress::Count or learner.network.cells.len == 0 or learner.values.len == 0
-                raise CheckpointError.Format if bytes.count != header(count) + cell_bytes(learner.network.cells.len) + 8 * learner.values.len + CheckpointFiles::DigestBytes
-                _ = memcpy((&learner.network.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * count)
-                _ = memcpy((&learner.progress[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes + 8 * count]).cast[void&], 8 * BlockProgress::Count)
-                _ = memcpy((&learner.network.cells[0]).cast[mutable void&], (&bytes[header(count)]).cast[void&], 4 * learner.network.cells.len)
-                _ = memcpy((&learner.values[0]).cast[mutable void&], (&bytes[header(count) + cell_bytes(learner.network.cells.len)]).cast[void&], 8 * learner.values.len)
+                try filled(bytes[:], learner)
             _ = try networks_of(learner)
             raise CheckpointError.Format if not finite(learner)
 
@@ -93,10 +116,10 @@ module BlockCheckpoints:
             raise CheckpointError.Format if not finite(learner)
             _ =
                 bytes =
-                    counts: mutable darray[u64] = learner.network.counts.clone()
-                    for count in learner.progress |counts|:
-                        counts <- counts.push(count)
-                    counts <- counts.push((try networks_of(learner)).u64())
+                    each = DenseNetworks::each_taken(learner.network.counts)
+                    counts: darray[u64] =
+                        shared: mutable darray[u64] = learner.network.counts[0:learner.network.counts.len - each.len].clone()
+                        shared.extend(learner.progress).push((try networks_of(learner)).u64()).extend(each)
                     words: darray[u64] = body(learner)
-                    CheckpointFiles::sealed[u64](magic(), counts[:], words[:])
+                    CheckpointFiles::sealed[u64](magic() if each.len == 0 else magic_apart(), counts[:], words[:])
                 try CheckpointFiles::replace(bytes[:], path)

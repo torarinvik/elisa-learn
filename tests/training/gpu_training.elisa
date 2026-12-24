@@ -88,7 +88,7 @@ def same(left: OwnedNetwork&, right: OwnedNetwork&) -> bool can[Abort.Panic]:
 
 def sizes_at(path: cstr) -> (layers: u64, cells: u64, values: u64) error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch BlockCheckpoints::sizes(path):
-        sizes: sizes
+        sizes: (layers: sizes.layers, cells: sizes.cells, values: sizes.values)
         error _: raise Mishap.Refused
 
 # What the processor loses on the second pass from the file at PATH on.

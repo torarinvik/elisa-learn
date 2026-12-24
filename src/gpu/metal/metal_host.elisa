@@ -39,6 +39,8 @@ const module ArgumentSlots:
     SETTINGS: usize = 2
     SCHEDULE: usize = 3
     BLOCKS: usize = 4
+    # The kernel of networks that have taken different numbers of steps reads no blocks, and finds what those change of each step here.
+    OWN_STEPS: usize = 4
     # A span's kernels take the block buffer again, as halves, where CUDA and ROCm may keep a span's rates; Metal keeps them in single precision.
     RATES: usize = 5
     SCALES: usize = 6
@@ -151,9 +153,10 @@ module Host:
 
         """
         One pipeline for each kind of work, for a slot with a single segment,
-        `mixed` for a slot with several, and `sweep` for a slot that sweeps. A
-        sweep's `width` is the width of each of its threadgroups. `blocks` holds
-        the pipelines of block learning.
+        `mixed` for a slot with several, `sweep` for a slot that sweeps, and
+        `apart` for every slot of networks that have taken different numbers of
+        steps. A sweep's `width` is the width of each of its threadgroups.
+        `blocks` holds the pipelines of block learning.
         """
         struct Pipelines:
             forward: mutable Pipeline
@@ -165,6 +168,7 @@ module Host:
             reduce: mutable Pipeline
             mixed: mutable Pipeline
             sweep: mutable Pipeline
+            apart: mutable Pipeline
             blocks: mutable BlockPipelines
 
         # The selectors every dispatch sends, looked up once.
@@ -319,6 +323,8 @@ module Shape:
             # What each update multiplies the weights by first: one less eta times the weight decay.
             weight_keep: f32
             alignment: Layout::AlignmentPlan
+            # The steps that each network had taken before the chunk, or nothing where the layers and `alignment` say them for all.
+            taken: view[Layout::StepsTaken]
 
         """
         One chunk's size, and where its parts start in the chunk buffer, counted
@@ -416,6 +422,19 @@ module Shape:
                     capture: shape.steps * shape.capture_stride
                 }
             }
+
+        # Whether networks have taken steps of their own, by which they differ in what the chunk does to them.
+        def apart(shape: ChunkShape) -> bool:
+            shape.rule.taken.len != 0
+
+        # The number of layer `index`'s turn at step `step`: every layer has one in the first step, then every layer in the second, and so on.
+        def turn(shape: ChunkShape, index: u32, step: u32) -> u32:
+            step * shape.layer_count + index
+
+        # What the steps that network `network` has taken change of layer `index`'s work at step `step`.
+        def own_step(layers: Layout::LayerLayout&, shape: ChunkShape, index: u32, step: u32, network: u32) -> Segments::OwnStep:
+            requires network.usize() < shape.rule.taken.len
+            Segments::own_step(Layout::counted(dispatch_for(layers, shape, index, step).call, layers, shape.layer_count, shape.rule.alignment, index, step, shape.rule.taken[network.usize()]))
 
         # Sums one step's squared errors into that step's loss, for each network.
         def step_reduction(shape: ChunkShape, step: u32) -> Segments::LossReduction:

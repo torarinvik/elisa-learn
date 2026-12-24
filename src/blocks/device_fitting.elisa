@@ -63,7 +63,7 @@ extend DeviceNetworks:
             seconds: mutable f64[1] = [held.report.seconds]
             defer block:
                 held.report <- DeviceReport{..held.report, seconds: seconds[0], phases: [0.0, 0.0, 0.0]}
-            catch passes(held, network_of(held), count, rule, plan, lessons, held_out, record, memory, seconds[:], message, cancelled):
+            catch passes(held, counting(held), count, rule, plan, lessons, held_out, record, memory, seconds[:], message, cancelled):
                 _:
                     try settled(held, message)
                 error reason:

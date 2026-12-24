@@ -398,6 +398,14 @@ module BlockTable:
             for entry in 0..<entry_count(chunk, plan) |table|:
                 table[entry] <- layer_in(layers, chunk, plan, sizes, TableEntry{block: entry / per_block, network: entry % per_block / chunk.layer_count, index: entry % chunk.layer_count, squares: squares})
 
+        # Has each network's layers in `table`, which `fill` wrote, step by the Adam steps that it has `taken` itself, where that says any.
+        def count_apart(table: mutable BlockLayout::Layer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, taken: view[Layout::StepsTaken]) -> void:
+            requires taken.len == 0 or taken.len == chunk.network_count.usize()
+            per_block: u32 = chunk.network_count * chunk.layer_count
+            for entry in 0..<(entry_count(chunk, plan) if taken.len != 0 else 0) |table|:
+                descent: Layout::DescentLayout = Layout::descent_after(layers[entry % chunk.layer_count].descent, taken[(entry % per_block / chunk.layer_count).usize()].adam_steps)
+                table[entry].adam <- Layout::adam_for(descent, entry / per_block)
+
         # What the kernels are told of block `block`.
         def call_for(chunk: Layout::ChunkPlan, plan: BlockHost::Plan, sizes: BlockHost::Sizes, block: u32) -> BlockLayout::Call:
             BlockLayout::Call{

@@ -118,7 +118,14 @@ module GpuFits:
             asked: mutable Passes::Course = course
             room: mutable Passes::Room = Passes::Room{inputs: inputs[:], targets: targets[:], losses: found[:], rates: rates}
             account: mutable Passes::Account = Passes::Account{losses: losses, steps: 0, seconds: 0.0, memory: 0}
-            status = GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], GpuLibrary::text_address(fit.message), fit.message.len)
+            status = |losses, rates, account|
+                taken: mutable darray[Layout::StepsTaken] = DeviceLayouts::taken(network.counts, 0)
+                if taken.count == 0:
+                    GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], GpuLibrary::text_address(fit.message), fit.message.len)
+                elif GpuLibrary::knows(device_of(fit), "elisa_gpu_train_pass_apart", fit.message):
+                    GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass_apart").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], Views::address(taken[:]), taken.count, GpuLibrary::text_address(fit.message), fit.message.len)
+                else:
+                    Passes::Failed
             fit.places.seconds[0] <- account.seconds if fit.places.seconds.len > 0 and account.seconds > 0.0
             (status: status, steps: account.steps)
 
@@ -130,8 +137,7 @@ module GpuFits:
                 own: darray[Passes::Lesson] = lessons_of(lessons, losses.len)
                 ran(fit, network, rule, Passes::Course{length: (plan.chunk if plan.chunk > 0 else steps).u64(), repeat: plan.copies.u64(), hold: plan.hold.u64(), block: fit.places.block, supervised: 1, order: order, lessons: own[:]}, steps, losses, network.cells[0:0])
             raise FitError.Device if taken.status == Passes::Failed or not read(fit, network.cells)
-            network.counts[2] <- network.counts[2] + taken.steps
-            network.counts[3] <- network.counts[3] + taken.steps if rule.adam
+            DenseNetworks::count_on(network, taken.steps, taken.steps if rule.adam else 0)
             raise FitError.Cancelled if taken.status == Passes::Cancelled
 
         """
@@ -170,7 +176,7 @@ module GpuFits:
         def settled(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, copies: usize, inputs: view[f32], hold: usize) -> darray[f32] error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             every =
                 networks =
-                    catch DenseNetworks::networks(network):
+                    catch DenseNetworks::networks_together(network):
                         count: count
                         error _: raise FitError.Shape
                 raise FitError.Shape if copies == 0 or hold == 0 or inputs.len == 0 or inputs.len % (networks * hold * input_width(network)) != 0
@@ -184,7 +190,7 @@ module GpuFits:
     public:
         # Whether a fit of a network, or of a population, can go to DEVICE. MESSAGE receives why not.
         def offered(device: GpuDevice&, network: DenseNetwork, message: mutable view[u8]) -> void error[FitError] can[Abort.Panic]:
-            catch DenseNetworks::networks(network):
+            catch DenseNetworks::networks_together(network):
                 _: pass
                 error _: raise FitError.Shape
             if not GpuLibrary::offers(device, "elisa_gpu_train_pass"):
@@ -196,10 +202,9 @@ module GpuFits:
         def block_on(device: GpuDevice&) -> u64:
             ForwardBlock if device.compiled != 0 else 0
 
-        # Whether PLACES give each of a trainer's layers and every run a place in the networks and in its state. A trainer
-        # counts the same steps for all networks.
+        # Whether PLACES give each of a trainer's layers and every run a place in the networks and in its state.
         def places_fit(places: GpuPlaces, network: DenseNetwork) -> bool can[Abort.Panic]:
-            network.counts.len == NetworkLayout::count(NetworkLayout::layers(network.counts)) and places.layers.len == NetworkLayout::layers(network.counts) and runs_fit(places.runs, network.cells.len, places.state.len)
+            places.layers.len == NetworkLayout::layers(network.counts) and runs_fit(places.runs, network.cells.len, places.state.len)
 
         # Whether the state that a trainer had before the fit is in FIT's places.
         def looked_up(fit: GpuFit) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:

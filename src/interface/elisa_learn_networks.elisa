@@ -50,8 +50,8 @@ population. Its networks learn side by side, each from frames of its own, and
 share only the counts of steps. Where they have taken steps apart, the counts go
 on with two more for each network, its steps and its Adam steps, of which the first
 two repeat the shared ones. `run`, `train`, `fit`, `evaluate`, `predict`, `answer`,
-`judge`, `rest`, `gather`, `scatter`, `save` and `load` then go by each network's own;
-whatever else takes a population refuses it, a GPU too. `saved_sizes` says how many counts
+`judge`, `rest`, `gather`, `scatter`, `save` and `load`, the blocks and a network's copy on
+a GPU then go by each network's own; whatever else takes a population refuses it. `saved_sizes` says how many counts
 and cells such a file needs, or any other. Every call takes a population in place of a
 network. The first network's frames come first, then the second's, and losses
 hold one number for each. `begin` draws every network from seeds of its own.

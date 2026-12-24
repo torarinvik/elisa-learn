@@ -26,23 +26,23 @@ module GpuTrainings:
                     raise reason
 
         # How large the networks at PATH are, and what their block learning kept.
-        def sizes_at(path: cstr) -> (layers: u64, cells: u64, values: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def sizes_at(path: cstr) -> (layers: u64, counts: usize, cells: u64, values: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return try BlockCheckpoints::sizes(path) if try BlockCheckpoints::named(path)
             plain = try NetworkCheckpoints::sizes(path)
-            (layers: plain.layers, cells: plain.cells, values: 0)
+            (layers: plain.layers, counts: plain.counts, cells: plain.cells, values: 0)
 
         # The networks at PATH. PROGRESS and WAITING receive what their block learning goes on from, if they learned in blocks.
         def read_back(path: cstr, progress: mutable view[u64], waiting: mutable darray[f64]&) -> OwnedNetwork error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             owned: mutable OwnedNetwork = |waiting|
                 sizes = try sizes_at(path)
                 waiting <- [0.0 for _ in 0..<sizes.values]
-                room_for(sizes.layers.usize(), sizes.cells.usize())
+                room_for(sizes.counts, sizes.cells.usize())
             try DeviceNetworks::reloaded(path, DenseNetworks::views(&owned), progress, waiting[:])
             move owned
 
-        # Networks of so many LAYERS, still to be filled.
-        def room_for(layers: usize, cells: usize) -> OwnedNetwork can[Abort.Panic, Memory.Allocate]:
-            counts: darray[u64] = [0.u64() for _ in 0..<DenseNetworks::counts(layers)]
+        # Networks of so many COUNTS and CELLS, still to be filled.
+        def room_for(length: usize, cells: usize) -> OwnedNetwork can[Abort.Panic, Memory.Allocate]:
+            counts: darray[u64] = [0.u64() for _ in 0..<length]
             DenseNetworks::holding(counts[:], cells)
 
         # Free a network without a copy.

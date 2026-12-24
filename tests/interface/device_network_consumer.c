@@ -79,6 +79,49 @@ static int32_t ran(uint64_t copy, ElisaLearnNetworkRule *asked, ElisaLearnDevice
                                           count, rates, recorded, message, sizeof message);
 }
 
+/* The networks of a copy that have taken different numbers of Adam steps learn as each does on a copy of its own. */
+static void goes_by_its_own_steps(void) {
+    const uint64_t steps[NETWORKS][2] = {{4, 3}, {60, 50}};
+    const uint64_t whole = owned(NETWORKS);
+    const Lent both = lent(whole);
+    const size_t size = both.size / NETWORKS;
+    ElisaLearnNetworkRule asked = rule;
+    float losses[NETWORKS], loss;
+    uint64_t counts[LENGTH + 2 * NETWORKS], network = 0, former, found[4];
+    asked.eta = 0.002, asked.momentum = 0.9, asked.second_decay = 0.999, asked.epsilon = 1e-8, asked.adam = 1;
+    memcpy(counts, both.counts, LENGTH * sizeof *counts);
+    memcpy(counts + 2, steps[0], sizeof steps[0]);
+    memcpy(counts + LENGTH, steps, sizeof steps);
+    REQUIRE(elisa_learn_network_own(counts, LENGTH + 2, both.cells, both.size, &network, 1) == SHAPE);
+    REQUIRE(elisa_learn_network_own(counts, LENGTH + 2 * NETWORKS, both.cells, both.size, &network, 1) == 0);
+    const uint64_t copy = copied(network);
+    REQUIRE(elisa_learn_device_network_remember(copy, 2, &former, 1, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_network_disown(former) == 0);
+    for (int chunk = 0; chunk < 2; chunk++)
+        REQUIRE(ran(copy, &asked, (ElisaLearnDeviceChunk){.supervised = 1}, NETWORKS, losses, NULL, 0) == 0);
+    REQUIRE(elisa_learn_network_lend(network, found, 4) == 0 && found[1] == LENGTH + 2 * NETWORKS);
+    const uint64_t *learned = (uint64_t *)(uintptr_t)found[0];
+    const float *cells = (float *)(uintptr_t)found[2];
+    for (size_t one = 0; one < NETWORKS; one++) {
+        uint64_t alone = 0;
+        memcpy(counts + 2, steps[one], sizeof steps[one]);
+        REQUIRE(elisa_learn_network_own(counts, LENGTH, both.cells + one * size, size, &alone, 1) == 0);
+        const uint64_t plain = copied(alone);
+        REQUIRE(elisa_learn_device_network_remember(plain, 2, &former, 1, message, sizeof message) == 0);
+        REQUIRE(elisa_learn_network_disown(former) == 0);
+        ElisaLearnDeviceChunk chunk = {.supervised = 1};
+        for (int turn = 0; turn < 2; turn++)
+            REQUIRE(elisa_learn_device_network_run(plain, &asked, &chunk, inputs + one * FRAMES * INPUTS, FRAMES * INPUTS,
+                                                   targets + one * FRAMES, FRAMES, &loss, 1, NULL, 0, message, sizeof message) == 0);
+        const Lent own = lent(alone);
+        REQUIRE(loss == losses[one] && memcmp(own.cells, cells + one * own.size, own.size * sizeof *cells) == 0);
+        REQUIRE(own.counts[3] == steps[one][1] + 2 * STEPS && memcmp(own.counts + 2, learned + LENGTH + 2 * one, 2 * sizeof *learned) == 0);
+        close_both(plain, alone);
+    }
+    close_both(copy, network);
+    REQUIRE(elisa_learn_network_disown(whole) == 0);
+}
+
 /* Chunks a step at a time end as on the processor, and `lend` brings back what the copy learned. */
 static void learns_as_the_processor(size_t count, int adam) {
     const uint64_t network = owned(count), other = owned(count), copy = copied(network);
@@ -632,6 +675,7 @@ int main(int count, char **values) {
     learns_as_the_processor(1, 0);
     learns_as_the_processor(NETWORKS, 0);
     learns_as_the_processor(1, 1);
+    goes_by_its_own_steps();
     answers();
     is_tried(1, 0, 1);
     is_tried(NETWORKS, 1, 2);

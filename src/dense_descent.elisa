@@ -13,6 +13,10 @@ a row of weights take their roots together.
 
 extend DenseLayer:
     public:
+        # Whether averages that hold so many of Adam's steps are not those of the kind of descent that ADAM runs next.
+        def switches(adam: AdamRule) -> bool:
+            adam.stepping == (adam.first_step == 0)
+
         """
         Empty the layers' averages if they are not those of the kind of descent
         that `adam` runs next. What has the network descend calls this after its last
@@ -20,7 +24,7 @@ extend DenseLayer:
         another descent has written velocities.
         """
         def begin_averages(layers: darray[LayerBuffers], adam: AdamRule) -> void:
-            return if adam.stepping != (adam.first_step == 0)
+            return if not switches(adam)
             for layer in layers:
                 Matrices::fill(layer.velocity, 0.0)
                 Matrices::fill(layer.second_moment, 0.0)

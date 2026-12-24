@@ -124,6 +124,14 @@ module Layout:
             first_step: u32
 
         """
+        How many steps a network of a chunk has taken, and how many of them by
+        Adam. Networks that share a chunk may have taken different numbers.
+        """
+        struct StepsTaken:
+            steps: u64
+            adam_steps: u64
+
+        """
         What one layer's step needs of Phaseless Alignment Learning. `scale` is the
         noise one count of a drawn integer is worth, or zero where learning by noise
         is off. The layer's own neurons receive noise from stream `key` when `noisy`
@@ -265,6 +273,34 @@ module Layout:
             return AdamCall{stepping: 0, second_decay: 0.0, epsilon: 0.0, first_correction: 1.0, second_correction: 1.0} if descent.adam.stepping == 0 or descent.velocity == ABSENT or descent.second_moment == ABSENT
             taken: u32 = descent.adam.first_step + step + 1
             AdamCall{stepping: 1, second_decay: descent.adam.second_decay, epsilon: descent.adam.epsilon, first_correction: Adam::correction(descent.momentum, taken), second_correction: Adam::correction(descent.adam.second_decay, taken)}
+
+        # Past this many Adam steps the bias corrections are one in 32-bit numbers.
+        const AdamStepLimit: u64 = 2147483648
+
+        # The Adam steps before a chunk, of which there have been TAKEN, as the layout has them.
+        def adam_step(taken: u64) -> u32:
+            (taken if taken < AdamStepLimit else AdamStepLimit).u32()
+
+        # The step that picks a chunk's noise after TAKEN steps. It counts in 32 bits.
+        def noise_step(taken: u64) -> u32:
+            (taken & 0xFFFFFFFF).u32()
+
+        """
+        `call`, layer `index`'s work at step `step` of a chunk, as the network does
+        it that had taken `own` steps when the chunk began: with its own noise and
+        its own corrections of Adam's moments.
+        """
+        def counted(call: Dispatch, layers: LayerLayout&, layer_count: u32, plan: AlignmentPlan, index: u32, step: u32, own: StepsTaken) -> Dispatch:
+            requires index < layer_count
+            Dispatch{
+                ..call,
+                alignment: alignment_for(layers, layer_count, AlignmentPlan{..plan, first_step: noise_step(own.steps)}, index, step),
+                adam: adam_for(descent_after(call.layer.descent, own.adam_steps), step)
+            }
+
+        # `descent` of a network that has taken ADAM_STEPS Adam steps.
+        def descent_after(descent: DescentLayout, adam_steps: u64) -> DescentLayout:
+            DescentLayout{..descent, adam: AdamLayout{..descent.adam, first_step: adam_step(adam_steps)}}
 
         # Whether a step moves the layer's own time constants.
         def learns_time(layer: LayerLayout) -> bool:

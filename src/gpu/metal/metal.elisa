@@ -181,11 +181,16 @@ module Session:
         success, else zero with `message` describing the failure.
         """
         def train_sequences(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
-            Objc::drained[i32](objc_autoreleasePoolPush(), sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, message))
+            Objc::drained[i32](objc_autoreleasePoolPush(), sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, OwnSteps::together(), message))
+
+        # `train_sequences` for networks of which network `n` has taken `taken[n]` steps, so that each learns as it would alone. The layers count the first network's Adam steps.
+        def train_sequences_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            misfit: sview = OwnSteps::misfit(layers, layer_count, network_count, taken)
+            Message::fail(message, misfit) if misfit.len != 0 else Objc::drained[i32](objc_autoreleasePoolPush(), sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, OwnSteps::apart(layers, layer_count, 0.0, taken), message))
 
         def train_prediction_replay(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Message::fail(message, "predictive replay needs a positive feature width") if features == 0
-            Objc::drained[i32](objc_autoreleasePoolPush(), sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, features, message))
+            Objc::drained[i32](objc_autoreleasePoolPush(), sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, features, OwnSteps::together(), message))
 
         """
         Runs the phases `plan` asks of every block of one chunk of each of
@@ -196,12 +201,12 @@ module Session:
         or not.
         """
         def run_blocks(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
-            pool: uintptr = objc_autoreleasePoolPush()
-            trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
-            shape: Shape::ChunkShape = Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, plan[0].record_layer, plan[0].supervised, Shape::Integration{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: weight_keep, alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}})
-            settled: BlockHost::Plan = BlockRun::settled(trainer, layers, shape, plan[0])
-            passes_taken[0] <- settled.passes
-            Objc::drained[i32](pool, BlockRun::run(trainer, layers, shape, settled, inputs, signals, losses, trajectory, message))
+            blocks_from(handle, layers, layer_count, network_count, inputs, signals, batch, steps, dt, tau_m, tau_r, eta, weight_keep, plan, OwnSteps::together(), losses, trajectory, passes_taken, message)
+
+        # `run_blocks` for networks of which network `n` has taken `taken[n]` steps, so that each learns as it would alone. The layers count the first network's Adam steps.
+        def run_blocks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            misfit: sview = OwnSteps::misfit(layers, layer_count, network_count, taken)
+            Message::fail(message, misfit) if misfit.len != 0 else blocks_from(handle, layers, layer_count, network_count, inputs, signals, batch, steps, dt, tau_m, tau_r, eta, weight_keep, plan, OwnSteps::apart(layers, layer_count, 0.0, taken), losses, trajectory, passes_taken, message)
 
         # The seconds the device has spent on the trainer's command buffers so far, those of a chunk's timed dispatches aside.
         def device_seconds(handle: uintptr) -> f64 can[Unsafe.PointerCast]:
@@ -232,7 +237,7 @@ module Session:
         def run(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             pool: uintptr = objc_autoreleasePoolPush()
             trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
-            Objc::drained[i32](pool, Chunk::run(trainer, layers, Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, record_layer, supervised, Shape::Integration{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, alignment: Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: first_step}}), inputs, signals, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message))
+            Objc::drained[i32](pool, Chunk::run(trainer, layers, Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, record_layer, supervised, Shape::Integration{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, alignment: Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: first_step}, taken: OwnSteps::together()}), inputs, signals, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message))
 
         # `run`, reading the inputs and signals from the buffers `keep` filled, which must hold the whole chunk.
         def run_kept(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -257,19 +262,45 @@ module Session:
             Kept::release(kept)
             objc_autoreleasePoolPop(pool)
 
+        """
+        `run`, or `run_kept` where `kept` is not zero, for networks of which
+        network `n` has taken `taken[n]` steps, so that each learns as it would
+        alone. The layers count the first network's Adam steps.
+        """
+        def run_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, kept: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            pool: uintptr = objc_autoreleasePoolPush()
+            status: i32 = |losses, gpu_seconds, memory_bytes, message|
+                misfit: sview = refusal_apart(layers, layer_count, network_count, inputs, signals, kept, batch * steps, taken)
+                Message::fail(message, misfit) if misfit.len != 0 else Chunk::run((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, Shape::build(layers, layer_count, network_count, (handle.cast[Host::Trainer&] can Unsafe.PointerCast).state_count, batch, steps, record_layer, supervised, Shape::Integration{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, alignment: Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: Layout::noise_step(taken[0].steps)}, taken: OwnSteps::apart(layers, layer_count, deviation, taken)}), Kept::values_of(inputs) if kept != 0 else inputs, Kept::values_of(signals) if kept != 0 else signals, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
+            Objc::drained[i32](pool, status)
+
         # `run` for one network.
         def run_one(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, loss: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             run(handle, layers, layer_count, 1, inputs, signals, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, deviation, alignment_rate, decay, seed, first_step, loss, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
 
     private:
+        # Why `run_apart` cannot take a chunk of `rows` samples for each network; empty where it can.
+        def refusal_apart(layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, kept: u32, rows: u32, taken: view[Layout::StepsTaken]) -> sview can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            requires layer_count > 0
+            holds: bool = kept == 0 or (Kept::holds(inputs, (network_count * rows * layers[0].inputs).usize()) and Kept::holds(signals, (network_count * rows * layers[layer_count - 1].outputs).usize()))
+            "a kept copy holds fewer values than the chunk reads" if not holds else OwnSteps::misfit(layers, layer_count, network_count, taken)
+
         # Trains on sequences as `train_sequences` says, or on replayed predictions of `features` values where that is positive.
-        def sequence_source(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def sequence_source(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
             return Message::fail(message, "a sequence needs at least one step, and the sequences must fill the chunk") if plan[0].length == 0 or steps == 0 or steps % plan[0].length != 0
             return Message::fail(message, "block learning needs the block kernels, which were not compiled") if trainer.pipelines.blocks.per_sample.forward.state == 0
-            shape: Shape::ChunkShape = Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, plan[0].record_layer, plan[0].supervised, Shape::Integration{dt: time[0].dt, tau_m: time[0].tau_m, tau_r: time[0].tau_r, eta: time[0].eta, eta_backward: 0.0, weight_keep: time[0].weight_keep, alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}})
+            shape: Shape::ChunkShape = Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, plan[0].record_layer, plan[0].supervised, Shape::Integration{dt: time[0].dt, tau_m: time[0].tau_m, tau_r: time[0].tau_r, eta: time[0].eta, eta_backward: 0.0, weight_keep: time[0].weight_keep, alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}, taken: taken})
             misfit: sview = SequenceRun::misfit(trainer, given[0], schedule[0], found[0].losses.len, shape, plan[0].length, features)
             Message::fail(message, misfit) if misfit.len != 0 else SequenceRun::run(trainer, layers, shape, BlockRun::settled(trainer, layers, shape, plan[0]), given[0], schedule[0], found, features, message)
+
+        def blocks_from(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            pool: uintptr = objc_autoreleasePoolPush()
+            trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
+            shape: Shape::ChunkShape = Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, plan[0].record_layer, plan[0].supervised, Shape::Integration{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: weight_keep, alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}, taken: taken})
+            settled: BlockHost::Plan = BlockRun::settled(trainer, layers, shape, plan[0])
+            passes_taken[0] <- settled.passes
+            Objc::drained[i32](pool, BlockRun::run(trainer, layers, shape, settled, inputs, signals, losses, trajectory, message))
 
         # The moves of the Gauss-Newton step, named here so that a caller's number converts to its move.
         type Action = NewtonLayout::Action
@@ -433,5 +464,8 @@ export fn elisa_gpu_read(handle: uintptr, destination: mutable view[f32], messag
 export fn elisa_gpu_zero(handle: uintptr, ranges: view[u32], message: mutable view[u8]) -> i32 = Session::zero
 export fn elisa_gpu_run(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, loss: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_one
 export fn elisa_gpu_run_networks(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run
+export fn elisa_gpu_run_blocks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 = Session::run_blocks_apart
+export fn elisa_gpu_train_sequences_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 = Session::train_sequences_apart
+export fn elisa_gpu_run_networks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, kept: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_apart
 export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets
 export fn elisa_gpu_supports_composed_targets() -> i32 = BlockHost::supports_composed_targets

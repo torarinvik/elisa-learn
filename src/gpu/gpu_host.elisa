@@ -113,6 +113,8 @@ module KernelSets:
         struct Chunks:
             loaded: mutable uintptr
             train_chunk: mutable uintptr
+            # The same for networks that have taken different numbers of steps.
+            train_chunk_apart: mutable uintptr
             advance_layer: mutable uintptr
             learn_bias: mutable uintptr
             step_weights: mutable uintptr
@@ -177,6 +179,8 @@ module Host:
             # One layer's summed weight gradients, which the matrix path writes for a layer that keeps moments.
             gradients: mutable Buffers::Device[f32]
             layouts: mutable Buffers::Device[Layout::LayerLayout]
+            # The steps that each network had taken before a chunk, where they differ.
+            taken: mutable Buffers::Device[Layout::StepsTaken]
             # One running sum of squared errors per output element of every network.
             element_sums: mutable Buffers::Device[f64]
             # A chunk's summed squared error per network. The matrix path keeps its one
@@ -434,10 +438,10 @@ module Launch:
             lent: mutable uintptr[6] = arguments
             Driver::launch(kernel, blocks, threads, trainer.stream, (&lent[0]).cast[uintptr])
 
-        # As `start`, for a kernel whose blocks must all be resident at once.
-        def start_cooperative(trainer: Host::Trainer&, kernel: uintptr, blocks: u32, threads: u32, first: uintptr, second: uintptr, third: uintptr, fourth: uintptr, fifth: uintptr, sixth: uintptr, seventh: uintptr) -> i32 can[Unsafe.PointerCast]:
-            arguments: mutable uintptr[7] = [first, second, third, fourth, fifth, sixth, seventh]
-            Driver::launch_cooperative(kernel, blocks, threads, trainer.stream, (&arguments[0]).cast[uintptr])
+        # As `start_six` with eight arguments, for a kernel whose blocks must all be resident at once.
+        def start_cooperative(trainer: Host::Trainer&, kernel: uintptr, blocks: u32, threads: u32, arguments: uintptr[8]) -> i32 can[Unsafe.PointerCast]:
+            lent: mutable uintptr[8] = arguments
+            Driver::launch_cooperative(kernel, blocks, threads, trainer.stream, (&lent[0]).cast[uintptr])
 
         # The number of `KernelThreads::GROUP` blocks that cover `count` elements.
         def groups(count: u32) -> u32:
@@ -446,9 +450,9 @@ module Launch:
 
 module Resident:
     public:
-        # Runs the whole chunk in one cooperative launch.
-        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan) -> i32 can[Unsafe.PointerCast]:
-            run_blocks(trainer, plan, block_count(trainer, layers, plan))
+        # Runs the whole chunk in one cooperative launch, `apart` where the workspace says how many steps each network has taken.
+        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, apart: bool) -> i32 can[Unsafe.PointerCast]:
+            run_blocks(trainer, plan, block_count(trainer, layers, plan), trainer.kernels.train_chunk_apart if apart else trainer.kernels.train_chunk)
 
     private:
         # The widest stage, in elements, that `train_chunk` runs in a single block.
@@ -466,15 +470,15 @@ module Resident:
         def smaller(left: usize, right: usize) -> usize:
             left if left < right else right
 
-        def run_blocks(trainer: mutable Host::Trainer&, plan: Layout::ChunkPlan, blocks: u32) -> i32 can[Unsafe.PointerCast]:
+        def run_blocks(trainer: mutable Host::Trainer&, plan: Layout::ChunkPlan, blocks: u32, kernel: uintptr) -> i32 can[Unsafe.PointerCast]:
             status: mutable i32 = Buffer::reserve[f64](&trainer.workspace.losses, plan.network_count.usize())
             status <- Buffer::reserve[f64](&trainer.workspace.element_sums, plan.network_count.usize() * plan.signal_stride.usize()) if status == 0
             status <- Driver::zero_async(trainer.workspace.element_sums.address, plan.network_count.usize() * plan.signal_stride.usize() * size_of(f64), trainer.stream) if status == 0
             # One block meets at the block barrier alone and never reads the counter.
             status <- Driver::zero_async(trainer.workspace.arrivals.address, size_of(i64), trainer.stream) if status == 0 and blocks > 1
-            status <- launch(trainer, plan, blocks) if status == 0
+            status <- launch(trainer, plan, blocks, kernel) if status == 0
             status
 
-        def launch(trainer: mutable Host::Trainer&, plan: Layout::ChunkPlan, blocks: u32) -> i32 can[Unsafe.PointerCast]:
+        def launch(trainer: mutable Host::Trainer&, plan: Layout::ChunkPlan, blocks: u32, kernel: uintptr) -> i32 can[Unsafe.PointerCast]:
             launch_plan: mutable Layout::ChunkPlan = plan
-            Launch::start_cooperative(trainer, trainer.kernels.train_chunk, blocks, KernelThreads::CHUNK, (&trainer.workspace.state.address).cast[uintptr], (&trainer.workspace.chunk.address).cast[uintptr], (&trainer.workspace.layouts.address).cast[uintptr], (&launch_plan).cast[uintptr], (&trainer.workspace.element_sums.address).cast[uintptr], (&trainer.workspace.losses.address).cast[uintptr], (&trainer.workspace.arrivals.address).cast[uintptr])
+            Launch::start_cooperative(trainer, kernel, blocks, KernelThreads::CHUNK, [(&trainer.workspace.state.address).cast[uintptr], (&trainer.workspace.chunk.address).cast[uintptr], (&trainer.workspace.layouts.address).cast[uintptr], (&launch_plan).cast[uintptr], (&trainer.workspace.element_sums.address).cast[uintptr], (&trainer.workspace.losses.address).cast[uintptr], (&trainer.workspace.arrivals.address).cast[uintptr], (&trainer.workspace.taken.address).cast[uintptr]])

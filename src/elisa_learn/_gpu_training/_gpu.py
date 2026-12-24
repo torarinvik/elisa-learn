@@ -7,6 +7,7 @@ import sys
 from array import array
 from ctypes import Structure, byref, c_double, c_float, c_size_t, c_uint, c_uint32, c_uint64
 from functools import lru_cache
+from itertools import chain
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final
 
@@ -19,7 +20,7 @@ from .._library_calls import choice, lend, quick, whole
 from .._live import as_view
 from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
-from ..networks._dense_network import NetworkError, Rule, Trial
+from ..networks._dense_network import NetworkError, Rule, Trial, taken_by
 from ._curvature import INSTEAD, Curvature, factor_values
 from ._native import _block_kernels, _check_number, _library
 from ._trainer import _ETA_SCALE_FIELD, Trainer, _float_bits
@@ -125,6 +126,15 @@ def _done(status: int, message: array[int] | None = None) -> None:
         raise MemoryError(words) if status == _NO_MEMORY else RuntimeError(words)
 
 
+def _counting(counts: bytes, taken: Sequence[tuple[int, int]]) -> array[int]:
+    """A layout's counts for networks that have taken these steps and Adam steps, with those of each where they differ."""
+    counting = array("Q", counts)
+    counting[STEPS], counting[ADAM_STEPS] = taken[0]
+    if len(set(taken)) > 1:
+        counting.extend(chain.from_iterable(taken))
+    return counting
+
+
 class GPUTraining(Trainer):
     """Networks of one shape that the library has a copy of on a GPU.
 
@@ -136,7 +146,8 @@ class GPUTraining(Trainer):
     phase_seconds: tuple[float, ...] | None = None
     _copy_number = 0
 
-    def __init__(self, device: Device, networks: Sequence[Sequence[DenseGLE]], steps: int = 0, adam_steps: int = 0) -> None:
+    def __init__(self, device: Device, networks: Sequence[Sequence[DenseGLE]],
+                 taken: Sequence[tuple[int, int]] = ((0, 0),)) -> None:
         if any(len(layer.plasticity) for layers in networks for layer in layers):
             raise ValueError("plasticity runs on the CPU; set_eta_scale() slows or freezes a layer on a GPU")
         kind, number = _device_kind(device), _device_number(device)
@@ -159,17 +170,16 @@ class GPUTraining(Trainer):
         self.has_backward_weights = any("backward_weights" in extras for extras in self.shape[3])
         self.parameter_count = sum((layer.inputs + 1) * layer.outputs for layer in first)
         self._block_kept = self.parameter_count + 3 * sum(layer.outputs for layer in first)
-        self._room = self._own(networks, steps, adam_steps)
+        self._room = self._own(networks, taken)
         self._open(device)
 
-    def _own(self, networks: Sequence[Sequence[DenseGLE]], steps: int, adam_steps: int) -> _Room:
-        """Give the library networks with what these layers have."""
+    def _own(self, networks: Sequence[Sequence[DenseGLE]], taken: Sequence[tuple[int, int]]) -> _Room:
+        """Give the library networks with what these layers have, and the steps and the Adam steps that each has taken."""
         moments = max(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0
                       for layers in networks for layer in layers)
         layout = _layout(*self.shape, moments)
         cells: memoryview[float] = memoryview(array("f", [0.0]) * (layout.cells * len(networks)))
-        counts, number = array("Q", layout.counts), array("Q", (0,))
-        counts[STEPS], counts[ADAM_STEPS] = steps, adam_steps
+        counts, number = _counting(layout.counts, taken), array("Q", (0,))
         for network, layers in enumerate(networks):
             fill(cells[network * layout.cells:(network + 1) * layout.cells], layers, layout)
         _done(quick("network_own")(*lend(counts), *lend(cells), *lend(number)))
@@ -338,6 +348,10 @@ class GPUTraining(Trainer):
     def keep_frames(self, values: Floats) -> DeviceFrames:
         """`values` in device memory that `run` reads as its frames or signals, uploaded once."""
         return DeviceFrames(self._device, values)
+
+    def taken_by(self, network: int) -> tuple[int, int]:
+        """The steps and the Adam steps that a network has taken."""
+        return taken_by(self.counts, network)
 
     def keeps(self, moment: str) -> bool:
         """Whether the layers keep `moment`, "velocity" or "second_moment"."""

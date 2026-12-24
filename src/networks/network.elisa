@@ -274,8 +274,8 @@ module DenseNetworks:
             steps
 
         def counted(network: DenseNetwork, rule: NetworkRule, steps: usize) -> void can[Abort.Panic]:
-            network.counts[2] <- network.counts[2] + steps.u64()
-            network.counts[3] <- adam_steps_after(network, rule, steps.u64()) if rule.adam or rule.eta.f32() != 0.0
+            leave_adam(network, rule) if rule.eta.f32() != 0.0
+            count_on(network, steps.u64(), steps.u64() if rule.adam else 0)
 
         # The number of cells of each of these networks, once they are known to be able to follow the rule.
         def checked_size(network: DenseNetwork, rule: NetworkRule) -> usize error[NetworkError] can[Abort.Panic, Memory.Allocate]:
@@ -300,16 +300,33 @@ module DenseNetworks:
             steps = try taken((try members(network))[:], true, rule, inputs, lesson, recording)
             counted(network, rule, steps)
 
-        # `advanced` for a population whose networks learn by steps of their own, which EACH holds.
-        def advanced_apart(population: DenseNetwork, each: mutable view[u64], size: usize, rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            _ = |each|
-                counts: mutable darray[u64] = [each[2 * index + place - 2] if place == 2 or place == 3 else count for index in 0..<each.len / 2 for place, count in population.counts.enumerate()]
-                _ =
-                    group: darray[DenseNetwork] = [DenseNetwork{counts: counts[index * population.counts.len:(index + 1) * population.counts.len], cells: member(population, size, index).cells} for index in 0..<each.len / 2]
-                    for one in group |steps: usize = try taken(group[:], false, rule, inputs, lesson, recording)|:
-                        counted(one, rule, steps)
-                each[:] <- [counts[index / 2 * population.counts.len + 2 + index % 2] for index in 0..<each.len]
-            population.counts[2:4] <- each[0:2]
+        # `carry` between networks that share their counts of steps.
+        def carry_alike(source: DenseNetwork, copy: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if source.counts.len != copy.counts.len or (try networks(source)) != (try networks(copy))
+            raise NetworkError.Shape if source.counts[4] > copy.counts[4]
+            raise NetworkError.Shape if any index in 0..<source.counts.len where (index < 2 or index > 4) and source.counts[index] != copy.counts[index]
+            filled(copy.cells, 0.0)
+            _ =
+                kept = NetworkPart::Velocity + source.counts[4].usize()
+                sources = NetworkLayout::places(source.counts)
+                into: mutable darray[DenseNetwork] = try members(copy)
+                for number, one in (try members(source)).enumerate():
+                    for layer, place in NetworkLayout::places(copy.counts).enumerate():
+                        copied(span(one, sources[layer], NetworkPart::Weights, kept), span(into[number], place, NetworkPart::Weights, kept))
+            copy.counts[2] <- source.counts[2]
+            copy.counts[3] <- source.counts[3]
+
+        # `advanced` for a population whose networks learn by steps of their own. POPULATION is NETWORK without them.
+        def advanced_apart(network: DenseNetwork, population: DenseNetwork, size: usize, rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            steps =
+                counts: mutable darray[u64] =
+                    each = each_taken(network.counts)
+                    [each[2 * index + place - 2] if place == 2 or place == 3 else count for index in 0..<each.len / 2 for place, count in population.counts.enumerate()]
+                group: darray[DenseNetwork] =
+                    width = population.counts.len
+                    [DenseNetwork{counts: counts[index * width:(index + 1) * width], cells: member(population, size, index).cells} for index in 0..<counts.count / width]
+                try taken(group[:], false, rule, inputs, lesson, recording)
+            counted(network, rule, steps)
 
         # A copy that starts from rest and keeps no moments, for running without learning.
         def rested_counts(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
@@ -376,11 +393,30 @@ module DenseNetworks:
             return network.counts[3] + steps if rule.adam
             0 if network.counts[4] != 0 else network.counts[3]
 
+        # `adam_of` for the network at INDEX, which may have taken steps of its own.
+        def adam_at(network: DenseNetwork, rule: NetworkRule, index: usize) -> DenseLayer::AdamRule can[Abort.Panic]:
+            alike = adam_of(network, rule)
+            taken =
+                each = each_taken(network.counts)
+                each[2 * index + 1] if each.len > 0 else network.counts[3]
+            DenseLayer::AdamRule{..alike, first_step: (taken if taken < AdamStepLimit else AdamStepLimit).u32()}
+
+        # Whether a step of the network at INDEX by RULE would go on from the moments of another descent.
+        def switches(network: DenseNetwork, rule: NetworkRule, index: usize) -> bool can[Abort.Panic]:
+            network.counts[4] != 0 and DenseLayer::switches(adam_at(network, rule, index))
+
         # Empty the moments of every network where a step by RULE would go on from those of another descent. All else is checked.
         def begin_averages(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            for one in (try members(network)) |places: darray[LayerPlace] = NetworkLayout::places(network.counts)|:
-                DenseLayer::begin_averages([buffers(one, place) for place in places], adam_of(network, rule))
-            network.counts[3] <- adam_steps_after(network, rule, 0)
+            for index, one in (try members(try shared(network))).enumerate() |places: darray[LayerPlace] = NetworkLayout::places(network.counts)|:
+                DenseLayer::begin_averages([buffers(one, place) for place in places], adam_at(network, rule, index))
+            leave_adam(network, rule)
+
+        # Count no step by Adam any more where one by RULE writes velocities of its own.
+        def leave_adam(network: DenseNetwork, rule: NetworkRule) -> void can[Abort.Panic]:
+            return if rule.adam or network.counts[4] == 0
+            network.counts[3] <- 0
+            each = each_taken(network.counts)
+            each[:] <- [count if index % 2 == 0 else 0 for index, count in each.enumerate()]
 
         # Whether the kernels can take the shorter way that they have for plain layers.
         def all_plain(counts: view[u64]) -> bool can[Abort.Panic]:
@@ -463,6 +499,27 @@ module DenseNetworks:
                 2 if network.counts.len == whole.counts.len else whole.counts.len + 2 * index
             (steps: network.counts[own], adam_steps: network.counts[own + 1])
 
+        # The steps and the Adam steps of every network in turn, where the COUNTS of a population say what each has taken; else nothing.
+        def each_taken(counts: mutable view[u64]) -> mutable view[u64] can[Abort.Panic]:
+            counts[NetworkLayout::count(NetworkLayout::layers(counts)):]
+
+        # Count STEPS more for every network, and so many of them by Adam.
+        def count_on(network: DenseNetwork, steps: u64, adam_steps: u64) -> void can[Abort.Panic]:
+            network.counts[2] <- network.counts[2] + steps
+            network.counts[3] <- network.counts[3] + adam_steps
+            each = each_taken(network.counts)
+            each[:] += [steps if index % 2 == 0 else adam_steps for index in 0..<each.len]
+
+        # The steps and the Adam steps that the networks share, and then those of each where they differ.
+        def all_taken(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            [count for part in ([network.counts[2:4], each_taken(network.counts)])[:] for count in part]
+
+        # Count what every network had taken when `all_taken` answered TAKEN.
+        def count_back(network: DenseNetwork, taken: view[u64]) -> void can[Abort.Panic]:
+            network.counts[2:4] <- taken[0:2]
+            each = each_taken(network.counts)
+            each[:] <- taken[2:]
+
         def checked(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             _ = try checked_size(network, rule)
 
@@ -501,19 +558,10 @@ module DenseNetworks:
         # Give COPY, whose counts may keep more moments than those of SOURCE, all that SOURCE has, and zero for the moments that it
         # has not. Both may be populations. This is how a network comes to descend in a way that needs more moments.
         def carry(source: DenseNetwork, copy: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            raise NetworkError.Shape if source.counts.len != copy.counts.len or (try networks(source)) != (try networks(copy))
-            raise NetworkError.Shape if source.counts[4] > copy.counts[4]
-            raise NetworkError.Shape if any index in 0..<source.counts.len where (index < 2 or index > 4) and source.counts[index] != copy.counts[index]
-            filled(copy.cells, 0.0)
-            _ =
-                kept = NetworkPart::Velocity + source.counts[4].usize()
-                sources = NetworkLayout::places(source.counts)
-                into: mutable darray[DenseNetwork] = try members(copy)
-                for number, one in (try members(source)).enumerate():
-                    for layer, place in NetworkLayout::places(copy.counts).enumerate():
-                        copied(span(one, sources[layer], NetworkPart::Weights, kept), span(into[number], place, NetworkPart::Weights, kept))
-            copy.counts[2] <- source.counts[2]
-            copy.counts[3] <- source.counts[3]
+            raise NetworkError.Shape if source.counts.len != copy.counts.len
+            try carry_alike(try shared(source), try shared(copy))
+            each = each_taken(copy.counts)
+            each[:] <- each_taken(source.counts)
 
         # Take every network through a chunk of frames of its own, during which its last layer hears LESSON and its weights
         # follow the rule. RECORDING receives one layer's rates. A refused chunk changes nothing.
@@ -521,7 +569,7 @@ module DenseNetworks:
             whole = try shared(network)
             size = try checked_size(whole, rule)
             return try advanced(whole, size, rule, inputs, lesson, recording) if whole.counts.len == network.counts.len
-            try advanced_apart(whole, network.counts[whole.counts.len:], size, rule, inputs, lesson, recording)
+            try advanced_apart(network, whole, size, rule, inputs, lesson, recording)
 
         # Learn from frames and their targets. LOSSES receives each network's mean squared error before each step's update.
         def train(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

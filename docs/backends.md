@@ -128,6 +128,13 @@ is the same as running them in order. A chunk with a layer large enough to
 fill the GPU alone gains nothing from sharing, so each of its segments gets a
 dispatch of its own, as does every segment under phase timing.
 
+A dispatch tells all networks of a population the same step. Where they have
+taken different numbers, a kernel of its own takes every dispatch, and reads
+from a table which noise and which of Adam's corrections each network's step
+has. A chunk asks once whether the numbers make a difference, so the kernels
+of all others know nothing of it. On CUDA and ROCm such a chunk also has a
+kernel of its own, which works both out from the numbers of each network.
+
 A lone network of layers of at most 64 neurons, with little work in a
 step, sweeps instead. Each step's forward passes and feedback, through every layer, take
 a single dispatch, in which each threadgroup takes a few samples through

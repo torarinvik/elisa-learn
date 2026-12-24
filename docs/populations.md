@@ -31,11 +31,10 @@ uploaded to a GPU without copying.
 
 - `train(inputs, targets, **settings)` returns one loss per network. With
   `momentum=` or `optimizer="adam"` each network keeps moments of its own.
-  On the CPU each also goes by its own count of steps, here and in `fit()`,
-  so networks that have trained apart go on as they would alone. A GPU
-  keeps one count for all, and refuses networks that have taken different
-  numbers of Adam steps. Networks that share a layer are refused too:
-  give the population copies.
+  Each also goes by its own count of steps, here, in `fit()` and in
+  `train_blocks()`, so networks that have trained apart go on as they would
+  alone. On the CPU networks that share a layer are refused: give the
+  population copies.
 - `to_device(inputs, targets)` packs a chunk once and keeps it on the
   population's device as two `DeviceChunk`s, which `train()` takes in
   place of buffers. A chunk trained on again and again then crosses to a

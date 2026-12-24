@@ -76,10 +76,7 @@ extend DeviceNetworks:
 
         # Take the trainer back, with what became of the networks.
         def worked(held: mutable DeviceNetwork&, work: OutsideWork) -> void can[Abort.Panic, Unsafe.PointerCast]:
-            _ =
-                network = network_of(held)
-                network.counts[2] <- network.counts[2] + work.steps
-                network.counts[3] <- network.counts[3] + work.adam_steps
+            DenseNetworks::count_on(counting(held), work.steps, work.adam_steps)
             if work.failed:
                 held.report <- DeviceReport{..held.report, failed: true}
             NetworkHandles::mark(held.network, true)

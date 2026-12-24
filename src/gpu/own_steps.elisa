@@ -1,0 +1,33 @@
+"""
+What a host does with the steps that the networks of a chunk have taken, where
+its caller says them for each: it checks them, and finds out whether they make
+a difference at all.
+"""
+include "./layout.elisa"
+
+module OwnSteps:
+    public:
+        # No steps of the networks' own: all go by what the layers say.
+        def together() -> mutable view[Layout::StepsTaken]:
+            []
+
+        # What is wrong with the steps that so many networks of these layers have TAKEN; empty where nothing is.
+        def misfit(layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, taken: view[Layout::StepsTaken]) -> sview can[Abort.Panic]:
+            return "every network needs the steps that it has taken" if network_count == 0 or taken.len != network_count.usize()
+            return "the layers must count the first network's Adam steps" if any layer in 0..<layer_count where steps_by_adam(layers[layer]) and layers[layer].descent.adam.first_step != Layout::adam_step(taken[0].adam_steps)
+            ""
+
+        """
+        TAKEN, or nothing where every network learns as it would by the first
+        one's steps: they pick the noise of a chunk that has any, and correct
+        Adam's moments in layers that step by Adam.
+        """
+        def apart(layers: Layout::LayerLayout&, layer_count: u32, deviation: f32, taken: view[Layout::StepsTaken]) -> view[Layout::StepsTaken] can[Abort.Panic]:
+            return taken if taken.len == 0
+            return taken if deviation != 0.0 and any own in taken where Layout::noise_step(own.steps) != Layout::noise_step(taken[0].steps)
+            return taken[0:0] if not any own in taken where Layout::adam_step(own.adam_steps) != Layout::adam_step(taken[0].adam_steps)
+            taken if any layer in 0..<layer_count where steps_by_adam(layers[layer]) else taken[0:0]
+
+    private:
+        def steps_by_adam(layer: Layout::LayerLayout) -> bool:
+            layer.descent.adam.stepping != 0

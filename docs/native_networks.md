@@ -151,7 +151,7 @@ apart, `DenseNetworks::gathered` in Elisa and `elisa_learn_networks_gather` in C
 two more counts for each network after the shared ones, and it goes on
 learning as it would alone. Its files hold those counts too:
 `elisa_learn_network_saved_sizes` says how many counts and cells `load` needs for any
-file. A GPU does not take such a population.
+file. A population's copy on a GPU goes on in the same way.
 
 ## Learning in blocks and on a GPU
 

@@ -43,7 +43,7 @@ extend DeviceNetworks:
     private:
         # The networks with what the processor has of their block learning.
         def learner_of(held: mutable DeviceNetwork&) -> BlockLearner can[Abort.Panic, Unsafe.PointerCast]:
-            BlockLearner{network: network_of(held), progress: held.learning.progress[:], values: held.learning.waiting[:] if held.learning.waiting.count > 0 else held.learning.values[:]}
+            BlockLearner{network: counting(held), progress: held.learning.progress[:], values: held.learning.waiting[:] if held.learning.waiting.count > 0 else held.learning.values[:]}
 
         def curved(held: DeviceNetwork&) -> bool can[Abort.Panic]:
             BlockRules::divides(held.learning.curvature) or (held.learning.waiting.count > 0 and held.learning.progress[BlockProgress::Curved] != 0)

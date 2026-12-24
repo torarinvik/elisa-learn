@@ -25,6 +25,7 @@ module Kernels:
                 reduce: pipeline(device, library, "reduce_loss", failure),
                 mixed: pipeline(device, library, "mixed", failure),
                 sweep: grouped_pipeline(device, library, "sweep", failure),
+                apart: pipeline(device, library, "apart", failure),
                 blocks: no_blocks()
             })
 
@@ -99,8 +100,9 @@ module Kernels:
             built: bool = blocks.transpose.state != 0 and blocks.per_sample.forward.state != 0 and blocks.per_sample.reverse.state != 0 and blocks.calibrate.state != 0
             built and blocks.whiten.state != 0 and blocks.gradient.state != 0 and blocks.gather.state != 0 and blocks.step.state != 0
 
-        # The pipeline for a slot of `segment_count` segments, the first of which does `kind` of work.
-        def for_slot(pipelines: Host::Pipelines, kind: Schedule::Work, segment_count: u32) -> Host::Pipeline:
+        # The pipeline for a slot of `segment_count` segments, the first of which does `kind` of work, of networks that share their steps or have taken them `apart`.
+        def for_slot(pipelines: Host::Pipelines, kind: Schedule::Work, segment_count: u32, apart: bool) -> Host::Pipeline:
+            return pipelines.apart if apart
             return pipelines.sweep if Schedule::sweeps(kind)
             return pipelines.mixed if segment_count != 1
             match kind:
@@ -114,7 +116,7 @@ module Kernels:
 
         def are_built(pipelines: Host::Pipelines) -> bool:
             built: bool = pipelines.forward.state != 0 and pipelines.feedback.state != 0 and pipelines.learn.state != 0 and pipelines.settle.state != 0
-            built and pipelines.learn_backward.state != 0 and pipelines.learn_time.state != 0 and pipelines.reduce.state != 0 and pipelines.mixed.state != 0 and pipelines.sweep.state != 0
+            built and pipelines.learn_backward.state != 0 and pipelines.learn_time.state != 0 and pipelines.reduce.state != 0 and pipelines.mixed.state != 0 and pipelines.sweep.state != 0 and pipelines.apart.state != 0
 
         # The same pipelines, each with one more owner.
         def retained(pipelines: Host::Pipelines) -> Host::Pipelines:
@@ -127,6 +129,7 @@ module Kernels:
             _ = Objc::retained(pipelines.reduce.state)
             _ = Objc::retained(pipelines.mixed.state)
             _ = Objc::retained(pipelines.sweep.state)
+            _ = Objc::retained(pipelines.apart.state)
             _ = Objc::retained(pipelines.blocks.transpose.state)
             _ = Objc::retained(pipelines.blocks.per_sample.forward.state)
             _ = Objc::retained(pipelines.blocks.per_sample.forward_wavefront.state)
@@ -199,6 +202,7 @@ module Kernels:
 
         def release(pipelines: Host::Pipelines) -> void:
             release_blocks(pipelines.blocks)
+            Objc::release(pipelines.apart.state)
             Objc::release(pipelines.sweep.state)
             Objc::release(pipelines.mixed.state)
             Objc::release(pipelines.reduce.state)

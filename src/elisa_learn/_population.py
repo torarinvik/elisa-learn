@@ -18,7 +18,7 @@ from ._arguments import (_alignment, _check_time_constants, _eta_scale, _finite_
                          _population_thread_count, _weight_keep)
 from ._gpu_training._blocks import BlockLearner, train_population_blocks
 from ._device_chunk import DeviceChunk, _owned
-from ._descent import _descent, _wanted_moments
+from ._descent import _MOMENTS, _descent, _wanted_moments
 from ._devices import _check_device
 from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
@@ -47,17 +47,9 @@ if TYPE_CHECKING:
 
 
 def _kind(layer: DenseGLE) -> tuple[object, ...]:
-    """What a layer's device layout depends on beyond its shape."""
-    return (layer.activation, layer.eta_scale, *(_model_part(layer, name) is None for name in _MODEL_PARTS))
-
-
-def _shared_adam_steps(networks: Iterable[MultilayerGLE]) -> int:
-    """The Adam steps that each of the networks has taken, which a GPU counts once for all."""
-    taken = sorted(map(attrgetter("_adam_steps"), networks))
-    if taken[0] != taken[-1]:
-        raise ValueError(f"networks on a GPU share one count of Adam steps, and these have taken {taken[0]} to {taken[-1]}: "
-                         "train them on the CPU, or each by itself")
-    return taken[0]
+    """What a layer's device layout depends on beyond its shape. A layer without moments gets them at zero beside one that has some."""
+    return (layer.activation, layer.eta_scale,
+            *(_model_part(layer, name) is None for name in _MODEL_PARTS if name not in _MOMENTS))
 
 
 class GLEPopulation(Uncopied, PopulationFitting):
@@ -65,10 +57,9 @@ class GLEPopulation(Uncopied, PopulationFitting):
 
     On a GPU every network trains in the same kernel launches, so many
     small networks cost little more than one. On the CPU the networks are
-    shared out among threads, and each goes by its own count of steps. On a
-    GPU they share the first network's: it picks the noise of Phaseless
-    Alignment Learning, and networks that have taken different numbers of
-    Adam steps are refused there, as Adam corrects its averages by them.
+    shared out among threads. Each goes by its own count of steps, which
+    picks the noise of Phaseless Alignment Learning and corrects Adam's
+    averages, so networks that have trained apart go on as they would alone.
     """
 
     _own_copy = "its copy()"
@@ -94,14 +85,14 @@ class GLEPopulation(Uncopied, PopulationFitting):
         self._block_learner = BlockLearner(self)
         if device != "cpu":
             from ._gpu_training._gpu import GPUTraining
-            adam_steps = _shared_adam_steps(members)
             kinds = [[_kind(layer) for layer in member.layers] for member in members]
             if any(kind != kinds[0] for kind in kinds):
                 raise ValueError("networks on a GPU must use the same kind of layers: activation, "
                                  "learning-rate scale, own time constants and backward weights")
             for member in members:
                 member._validated_state()
-            self._gpu = GPUTraining(device, [member.layers for member in members], members[0]._steps, adam_steps)
+            self._gpu = GPUTraining(device, [member.layers for member in members],
+                                    list(map(attrgetter("_steps", "_adam_steps"), members)))
             # What a checkpoint needs beyond the device state, for every network's layers. Copies,
             # so the caller's networks neither change nor keep their buffers alive through this one.
             self._layers = _templates(layer for member in members for layer in member.layers)
@@ -110,7 +101,7 @@ class GLEPopulation(Uncopied, PopulationFitting):
 
     @property
     def _steps(self) -> int:
-        """How many steps the first network has taken, or every one of them on a GPU."""
+        """How many steps the first network has taken."""
         return self._members[0]._steps if self._gpu is None else self._gpu.counts[STEPS]
 
     @property
@@ -617,9 +608,9 @@ class GLEPopulation(Uncopied, PopulationFitting):
             return [member._checkpoint(detach) for member in self._members]
         entries = [_layer_checkpoint(layer, parts, detach) for layer, parts in zip(self._layers, self._gpu.snapshot())]
         depth = len(self._shape)
-        return [{"version": 1, "steps": self._steps, **_adam_count(self._adam_steps),
+        return [{"version": 1, "steps": steps, **_adam_count(adam_steps),
                  "layers": entries[position * depth:(position + 1) * depth]}
-                for position in range(self._count)]
+                for position, (steps, adam_steps) in enumerate(map(self._gpu.taken_by, range(self._count)))]
 
     @classmethod
     def from_state_dicts(cls, checkpoints: Iterable[Checkpoint], *, device: Device = "cpu") -> Self:

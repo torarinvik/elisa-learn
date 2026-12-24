@@ -44,6 +44,11 @@ struct DeviceLearning:
     # learner's too.
     waiting: mutable darray[f64] @memory
 
+# What a network's cells have learned from, as `DenseNetworks::all_taken` answers it.
+struct SettledSteps:
+    memory: owned region
+    taken: mutable darray[u64] @memory
+
 struct DeviceNetwork:
     # Its own number among `Handles`.
     number: mutable u64
@@ -57,8 +62,7 @@ struct DeviceNetwork:
     learns_blocks: mutable bool
     # The longest step in time that the time constants are known to exceed.
     longest: mutable f64
-    # The steps, and those of Adam, that the network's cells have learned from.
-    settled: mutable (steps: u64, adam_steps: u64)
+    settled: mutable SettledSteps
     learning: mutable DeviceLearning
     report: mutable DeviceReport
 
@@ -100,17 +104,30 @@ module DeviceNetworks:
         def device_of(held: DeviceNetwork&) -> GpuDevice& can[Unsafe.PointerCast]:
             held.device.cast[GpuDevice&]
 
-        # The network, whose cells may lack what the copy has learned.
-        def network_of(held: DeviceNetwork&) -> DenseNetwork can[Abort.Panic, Unsafe.PointerCast]:
+        # The network with the counts that its steps go on in: those that its members share and, where they have taken different
+        # numbers of steps, those of each.
+        def counting(held: DeviceNetwork&) -> DenseNetwork can[Abort.Panic, Unsafe.PointerCast]:
             DenseNetworks::views(NetworkHandles::network(held.network))
 
+        # The network with the counts that its members share, and whose cells may lack what the copy has learned.
+        def network_of(held: DeviceNetwork&) -> DenseNetwork can[Abort.Panic, Unsafe.PointerCast]:
+            network = counting(held)
+            DenseNetwork{counts: network.counts[0:network.counts.len - DenseNetworks::each_taken(network.counts).len], cells: network.cells}
+
         def count_of(network: DenseNetwork) -> usize error[BlockError] can[Abort.Panic]:
-            catch DenseNetworks::networks(network):
+            catch DenseNetworks::networks_together(network):
                 count: count
                 error _: raise BlockError.Shape
 
-        def taken_steps(network: DenseNetwork) -> (steps: u64, adam_steps: u64) can[Abort.Panic]:
-            (steps: network.counts[2], adam_steps: network.counts[3])
+        def settled_steps(network: DenseNetwork) -> SettledSteps can[Abort.Panic, Memory.Allocate]:
+            region memory(256)
+            taken: mutable darray[u64] @memory = [count for count in DenseNetworks::all_taken(network)]
+            SettledSteps{memory: move memory, taken: move taken}
+
+        # Note that the network's cells have learned from all its steps.
+        def settle(held: mutable DeviceNetwork&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            taken: darray[u64] = DenseNetworks::all_taken(counting(held))
+            held.settled.taken[:] <- taken[:]
 
         # Note a failure, after which the copy answers nothing more.
         def answered(held: mutable DeviceNetwork&, status: i32) -> void error[BlockError]:
@@ -199,7 +216,7 @@ module DeviceNetworks:
             else:
                 try copied(held, "elisa_gpu_write", state_of(network, try count_of(network))[:], 0, message)
             held.learning.progress[BlockProgress::Continues] <- 0
-            held.settled <- taken_steps(network)
+            settle(held)
             NetworkHandles::mark(held.network, false)
 
         # A call begins that runs functions of its caller's, and goes on until `ended`.
@@ -271,13 +288,19 @@ module DeviceNetworks:
         def stepped(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             seconds: mutable f64[1] = []
             phases: mutable f64[3] = []
-            status = |seconds, phases|
+            status = |seconds, phases, message|
                 memory: mutable u64[1] = []
                 layout = layout_for(network, rule)
                 written = recorded(chunk)
                 feedback = rule.feedback
                 frames = addresses_of(chunk.frames)
-                GpuLibrary::entry(device_of(held), "elisa_gpu_run_networks" if here(chunk.frames) else "elisa_gpu_run_networks_kept").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, u32, u32, f32, f32, f32, f32, f32, f32, f32, f32, f32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](held.trainer, Views::address(layout[:]), layout.count.u32(), count.u32(), frames.inputs, frames.signals, network.counts[0].u32(), steps.u32(), written.layer, 1 if chunk.supervised else 0, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), feedback.eta.f32(), HostDescent::weight_keep(rule.eta, rule.weight_decay), feedback.noise.f32(), feedback.noise_rate.f32(), feedback.noise_decay.f32(), feedback.noise_seed, (network.counts[2] & 0xffffffff).u32(), Views::address(losses), written.rates, Views::address(seconds[:]), Views::address(memory[:]), Views::address(phases[:]) if timed(chunk.pace) else 0, GpuLibrary::text_address(message), message.len)
+                taken: darray[Layout::StepsTaken] = DeviceLayouts::taken(counting(held).counts, 0)
+                if taken.count == 0:
+                    GpuLibrary::entry(device_of(held), "elisa_gpu_run_networks" if here(chunk.frames) else "elisa_gpu_run_networks_kept").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, u32, u32, f32, f32, f32, f32, f32, f32, f32, f32, f32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](held.trainer, Views::address(layout[:]), layout.count.u32(), count.u32(), frames.inputs, frames.signals, network.counts[0].u32(), steps.u32(), written.layer, 1 if chunk.supervised else 0, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), feedback.eta.f32(), HostDescent::weight_keep(rule.eta, rule.weight_decay), feedback.noise.f32(), feedback.noise_rate.f32(), feedback.noise_decay.f32(), feedback.noise_seed, (network.counts[2] & 0xffffffff).u32(), Views::address(losses), written.rates, Views::address(seconds[:]), Views::address(memory[:]), Views::address(phases[:]) if timed(chunk.pace) else 0, GpuLibrary::text_address(message), message.len)
+                elif GpuLibrary::knows(device_of(held), "elisa_gpu_run_networks_apart", message):
+                    GpuLibrary::entry(device_of(held), "elisa_gpu_run_networks_apart").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, u32, u32, u32, f32, f32, f32, f32, f32, f32, f32, f32, f32, u32, uintptr, usize, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](held.trainer, Views::address(layout[:]), layout.count.u32(), count.u32(), frames.inputs, frames.signals, 0 if here(chunk.frames) else 1, network.counts[0].u32(), steps.u32(), written.layer, 1 if chunk.supervised else 0, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), feedback.eta.f32(), HostDescent::weight_keep(rule.eta, rule.weight_decay), feedback.noise.f32(), feedback.noise_rate.f32(), feedback.noise_decay.f32(), feedback.noise_seed, Views::address(taken[:]), taken.count, Views::address(losses), written.rates, Views::address(seconds[:]), Views::address(memory[:]), Views::address(phases[:]) if timed(chunk.pace) else 0, GpuLibrary::text_address(message), message.len)
+                else:
+                    0
             held.report <- DeviceReport{..held.report, seconds: seconds[0], phases: phases}
             try answered(held, status)
 
@@ -352,9 +375,7 @@ module DeviceNetworks:
 
         # Count only the steps that the network's cells have learned from.
         def forgotten(held: DeviceNetwork&) -> void can[Abort.Panic, Unsafe.PointerCast]:
-            network = network_of(held)
-            network.counts[2] <- held.settled.steps
-            network.counts[3] <- held.settled.adam_steps
+            DenseNetworks::count_back(counting(held), held.settled.taken[:])
 
         def quiet() -> DeviceReport:
             DeviceReport{failed: false, seconds: 0.0, phases: [0.0, 0.0, 0.0], passes: 0}
@@ -450,11 +471,16 @@ module DeviceNetworks:
                 GpuLibrary::say(message, "the network has a copy on a device already")
                 raise BlockError.Setting
             copy =
-                lent = DenseNetworks::views(NetworkHandles::network(network))
+                lent =
+                    whole = DenseNetworks::views(NetworkHandles::network(network))
+                    catch DenseNetworks::shared(whole):
+                        alike: alike
+                        error _: raise BlockError.Shape
                 trainer = try first_trainer(lent, device, message)
                 made =
                     learning: DeviceLearning = beginning(try count_of(lent))
-                    DeviceNetwork{number: 0, network: network, device: device, trainer: trainer, learns_blocks: (device.cast[GpuDevice&] can Unsafe.PointerCast).compiled != 0, longest: 0.0, settled: taken_steps(lent), learning: move learning, report: quiet()}
+                    settled: SettledSteps = settled_steps(DenseNetworks::views(NetworkHandles::network(network)))
+                    DeviceNetwork{number: 0, network: network, device: device, trainer: trainer, learns_blocks: (device.cast[GpuDevice&] can Unsafe.PointerCast).compiled != 0, longest: 0.0, settled: move settled, learning: move learning, report: quiet()}
                 catch kept(move made):
                     number: number
                     error _:
@@ -492,7 +518,7 @@ module DeviceNetworks:
                 try received(held, network.cells, message)
             else:
                 try parted(held, network, try count_of(network), message)
-            held.settled <- taken_steps(network)
+            settle(held)
             NetworkHandles::mark(held.network, false)
 
         # Give the copy the network's cells, whatever it has learned itself.
@@ -551,8 +577,7 @@ module DeviceNetworks:
                 network = network_of(held)
                 try suits(held, network, rule, message)
                 steps = try taken(held, network, rule, chunk, losses, message)
-                network.counts[2] <- network.counts[2] + steps.u64()
-                network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
+                DenseNetworks::count_on(counting(held), steps.u64(), steps.u64() if rule.adam else 0)
             held.learning.progress[BlockProgress::Continues] <- 0
             NetworkHandles::mark(held.network, true)
 

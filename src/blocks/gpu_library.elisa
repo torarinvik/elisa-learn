@@ -105,6 +105,12 @@ module GpuLibrary:
         def offers(device: GpuDevice&, name: cstr) -> bool:
             address_of(device, name) != 0
 
+        # Whether a device has the entry NAME. MESSAGE receives what to do where its library lacks one that this one needs.
+        def knows(device: GpuDevice&, name: cstr, message: mutable view[u8]) -> bool:
+            return true if offers(device, name)
+            say(message, "the backend's library is older than this one; build it again")
+            false
+
         def text_address(message: mutable view[u8]) -> uintptr can[Unsafe.PointerCast]:
             return 0 if message.len == 0
             (&message[0]).cast[uintptr]

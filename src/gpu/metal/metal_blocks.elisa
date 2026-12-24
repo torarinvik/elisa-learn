@@ -237,6 +237,7 @@ module BlockRun:
             _ = memcpy(Objc::call(trainer.chunk, "contents"), inputs, shape.signal_offset.usize() * size_of(f32))
             _ = memcpy(Objc::call(trainer.chunk, "contents") + shape.signal_offset.usize() * size_of(f32), signals, Shape::signal_count(shape).usize() * size_of(f32))
             BlockTable::fill((Objc::call(trainer.schedule, "contents").cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, Blocks::plan_of(shape), plan, shape.square_offset)
+            BlockTable::count_apart((Objc::call(trainer.schedule, "contents").cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, Blocks::plan_of(shape), plan, shape.rule.taken)
             _ = memcpy(Objc::call(trainer.newton.table, "contents"), Objc::call(trainer.schedule, "contents"), Blocks::table_bytes(shape, plan))
             if BlockPhases::asks(plan, BlockPhases::TAPES):
                 sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, Blocks::plan_of(shape), plan)

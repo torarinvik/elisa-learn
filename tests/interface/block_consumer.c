@@ -121,6 +121,65 @@ static void chosen(void) {
     released(&numbered);
 }
 
+/* Networks that have taken different numbers of Adam steps learn in one call as each does in a call of its own, also after
+   a checkpoint, which `saved_sizes` says the room for. */
+static void goes_as_alone(const char *path, uint64_t device) {
+    enum { NETWORKS = 2, LENGTH = 5 + 3 * LAYERS + 1, WHOLE = LENGTH + 2 * NETWORKS };
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
+    const uint64_t steps[NETWORKS][2] = {{7, 5}, {90, 80}};
+    ElisaLearnNetworkRule adam = rule;
+    ElisaLearnBlockPlan blocks = {.length = 10, .forgetting = 0.99};
+    adam.momentum = 0.9, adam.second_decay = 0.999, adam.epsilon = 1e-8, adam.adam = 1;
+    uint64_t counts[WHOLE] = {0}, again[WHOLE] = {0}, progress[PROGRESS] = {0}, sizes[3];
+    uint8_t message[256] = "";
+    const double slow[2] = {0.002, 0.001};
+    double losses[2 * NETWORKS], seconds[4];
+    static float all_inputs[NETWORKS * STEPS * BATCH * INPUTS], all_targets[NETWORKS * STEPS * BATCH];
+    for (int one = 0; one < NETWORKS; one++) {
+        memcpy(all_inputs + one * STEPS * BATCH * INPUTS, inputs, sizeof inputs);
+        memcpy(all_targets + one * STEPS * BATCH, targets, sizeof targets);
+    }
+    REQUIRE(elisa_learn_network_describe(counts, LENGTH, BATCH, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 2) == 0);
+    const size_t size = (size_t)elisa_learn_network_cells(counts, LENGTH);
+    float *cells = calloc(4 * size, sizeof *cells), *alone = cells + 2 * size;
+    REQUIRE(cells != NULL && elisa_learn_network_begin(counts, LENGTH, cells, 2 * size, 1) == 0);
+    memcpy(counts + 2, steps[0], sizeof steps[0]);
+    memcpy(counts + LENGTH, steps, sizeof steps);
+    memcpy(alone, cells, 2 * size * sizeof *cells);
+    double *values = calloc((size_t)elisa_learn_blocks_values(counts, WHOLE, NETWORKS, &blocks), sizeof *values);
+    const size_t kept = (size_t)elisa_learn_blocks_values(counts, WHOLE, NETWORKS, &blocks);
+    REQUIRE(values != NULL && kept > 0);
+    REQUIRE(elisa_learn_blocks_begin(counts, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, &blocks) == 0);
+    for (int pass = 0; pass < 2; pass++) {
+        const int32_t status = elisa_learn_blocks_train(counts, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, &adam, &blocks,
+                                                        slow + pass, 1, all_inputs, NETWORKS * STEPS * BATCH * INPUTS, all_targets,
+                                                        NETWORKS * STEPS * BATCH, losses, NETWORKS, seconds, 4, device, message,
+                                                        sizeof message, NULL);
+        if (status != 0) fprintf(stderr, "%s\n", (const char *)message);
+        REQUIRE(status == 0);
+        if (pass == 1) break;
+        REQUIRE(elisa_learn_blocks_save(counts, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, path) == 0);
+        REQUIRE(elisa_learn_blocks_saved_sizes(path, sizes, 3) == 0 && sizes[0] == WHOLE && sizes[1] == 2 * size && sizes[2] == kept);
+        REQUIRE(elisa_learn_blocks_load(again, LENGTH, cells, 2 * size, progress, PROGRESS, values, kept, path) == 7);
+        REQUIRE(elisa_learn_blocks_load(again, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, path) == 0);
+        REQUIRE(memcmp(again, counts, sizeof counts) == 0);
+    }
+    for (int one = 0; one < NETWORKS; one++) {
+        uint64_t own[LENGTH], fresh[PROGRESS] = {0};
+        memcpy(own, counts, sizeof own);
+        memcpy(own + 2, steps[one], sizeof steps[one]);
+        REQUIRE(elisa_learn_blocks_begin(own, LENGTH, alone + one * size, size, fresh, PROGRESS, values, kept / 2, &blocks) == 0);
+        REQUIRE(elisa_learn_blocks_train(own, LENGTH, alone + one * size, size, fresh, PROGRESS, values, kept / 2, &adam, &blocks, slow,
+                                         2, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, losses, 2, seconds, 4, device,
+                                         message, sizeof message, NULL) == 0);
+        REQUIRE(own[2] == steps[one][0] + 2 * STEPS && own[3] == steps[one][1] + 2 * STEPS / 10);
+        REQUIRE(memcmp(own + 2, counts + LENGTH + 2 * one, 2 * sizeof *own) == 0);
+    }
+    REQUIRE(memcmp(cells, alone, 2 * size * sizeof *cells) == 0);
+    free(values);
+    free(cells);
+}
+
 /* Every device of a backend opens by its number, and nothing else has one. */
 static void opened(const char *backend, const char *folder) {
     const char *const strangers[] = {"nothing", "", ":0", "metal:", "metal:-1", "metal:1.5", "cuda:4294967296"};
@@ -175,6 +234,8 @@ int main(int count, char **arguments) {
                                         predicted, STEPS * BATCH) == 0);
     REQUIRE(isfinite(predicted[STEPS * BATCH - 1]));
 
+    goes_as_alone(arguments[1], 0);
+
     /* Steps on a trainer that its caller keeps need one. */
     ElisaLearnLiveTrainer absent = {0};
     uint32_t settled = 0;
@@ -197,6 +258,7 @@ int main(int count, char **arguments) {
         printf("%s: %d passes in %.4f s, %.4f s in calls, %.4f s on the device, %.4f s of processor time\n", arguments[2], PASSES,
                seconds[0], seconds[1], seconds[2], seconds[3]);
         released(&other);
+        goes_as_alone(arguments[1], device);
         elisa_learn_device_close(device);
     }
     released(&whole);

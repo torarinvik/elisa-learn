@@ -15,11 +15,20 @@ extend Session:
         measured for a single network only.
         """
         def run(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
-            run_from(handle, layers, layer_count, network_count, ChunkSource{inputs: inputs, signals: signals, memory: Memory.OfHost}, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, deviation, alignment_rate, decay, seed, first_step, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
+            run_from((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, planned(handle, layers, layer_count, network_count, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: first_step}), ChunkSource{inputs: inputs, signals: signals, memory: Memory.OfHost}, OwnSteps::together(), losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
 
         # `run`, reading the inputs and signals from device memory `keep` filled.
         def run_kept(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
-            run_from(handle, layers, layer_count, network_count, ChunkSource{inputs: inputs, signals: signals, memory: Memory.OfDevice}, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, deviation, alignment_rate, decay, seed, first_step, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
+            run_from((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, planned(handle, layers, layer_count, network_count, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: first_step}), ChunkSource{inputs: inputs, signals: signals, memory: Memory.OfDevice}, OwnSteps::together(), losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
+
+        """
+        `run`, or `run_kept` where `kept` is not zero, for networks of which
+        network `n` has taken `taken[n]` steps, so that each learns as it would
+        alone. The layers count the first network's Adam steps.
+        """
+        def run_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, kept: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+            misfit: sview = OwnSteps::misfit(layers, layer_count, network_count, taken)
+            Message::fail(message, misfit) if misfit.len != 0 else run_from((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, planned(handle, layers, layer_count, network_count, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: Layout::noise_step(taken[0].steps)}), ChunkSource{inputs: inputs, signals: signals, memory: Memory.OfDevice if kept != 0 else Memory.OfHost}, OwnSteps::apart(layers, layer_count, deviation, taken), losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
 
         # `run` for one network, with the argument order the Metal backend shares.
         def run_one(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, loss: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
@@ -37,17 +46,18 @@ extend Session:
             signals: uintptr
             memory: Memory
 
-        def run_from(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, source: ChunkSource, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
-            status: i32 = run_plan((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, planned(handle, layers, layer_count, network_count, batch, steps, record_layer, supervised, dt, tau_m, tau_r, eta, eta_backward, weight_keep, Layout::AlignmentPlan{deviation: deviation, rate: alignment_rate, decay: decay, seed: seed, first_step: first_step}), source, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds)
+        def run_from(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, source: ChunkSource, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+            status: i32 = run_plan(trainer, layers, plan, source, taken, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds)
             Message::describe(message, status) if status != 0
             1 if status == 0 else 0
 
-        def run_plan(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, source: ChunkSource, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr) -> i32 can[Unsafe.PointerCast]:
+        def run_plan(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, source: ChunkSource, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr) -> i32 can[Unsafe.PointerCast]:
             arrived: Queue::Work[Arrived] = |trainer|
                 status: mutable i32 = Driver::make_current(trainer.device, trainer.context)
                 status <- upload(trainer, layers, plan, source) if status == 0
+                status <- upload_steps(trainer, taken) if status == 0 and taken.len != 0
                 status <- Driver::record_event(trainer.start, trainer.stream) if status == 0
-                status <- execute(trainer, layers, plan, phase_seconds) if status == 0
+                status <- execute(trainer, layers, plan, taken.len != 0, phase_seconds) if status == 0
                 status <- queue_losses(trainer, plan) if status == 0 and plan.supervised != 0
                 status <- Driver::record_event(trainer.end, trainer.stream) if status == 0
                 Queue::waited(Queue::queued(trainer.stream, status))
@@ -63,6 +73,11 @@ extend Session:
             status <- copy_frames(trainer, Buffer::float_at(&trainer.workspace.chunk, plan.signal_offset), source.signals, Plan::signal_count(plan), source.memory) if status == 0
             status
 
+        # Queues the copy of the steps that the networks have `taken`, which the host may change once the copy is queued, as it may the layers.
+        def upload_steps(trainer: mutable Host::Trainer&, taken: view[Layout::StepsTaken]) -> i32 can[Unsafe.PointerCast]:
+            status: i32 = Buffer::reserve[Layout::StepsTaken](&trainer.workspace.taken, taken.len)
+            Driver::copy_to_device_async(trainer.workspace.taken.address, Views::address(taken), taken.len * size_of(Layout::StepsTaken), trainer.stream) if status == 0 else status
+
         # Queues the copy of `count` floats from `source`, an address in `memory`, into the chunk at `destination`.
         def copy_frames(trainer: Host::Trainer&, destination: uintptr, source: uintptr, count: usize, memory: Memory) -> i32:
             match memory:
@@ -75,11 +90,11 @@ extend Session:
         accepts, so several networks, and any other layer, always share one
         launch.
         """
-        def execute(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, phase_seconds: uintptr) -> i32 can[Unsafe.PointerCast]:
-            return Resident::run(trainer, layers, plan) if plan.network_count > 1 or not Plan::all_plain(layers, plan)
+        def execute(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, apart: bool, phase_seconds: uintptr) -> i32 can[Unsafe.PointerCast]:
+            return Resident::run(trainer, layers, plan, apart) if plan.network_count > 1 or not Plan::all_plain(layers, plan)
             return timed_matrices(trainer, layers, plan, phase_seconds.cast[mutable f64&] can Unsafe.PointerCast) if phase_seconds != 0
             return Matrices::run(trainer, layers, plan, 0) if Plan::prefers_matrices(layers, plan)
-            Resident::run(trainer, layers, plan)
+            Resident::run(trainer, layers, plan, apart)
 
         def timed_matrices(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, phase_seconds: mutable f64&) -> i32 can[Unsafe.PointerCast]:
             timed_run(trainer, layers, plan, phase_seconds, Phases::create(event_count(plan)))
@@ -124,3 +139,4 @@ extend Session:
 export fn elisa_gpu_run(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, loss: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_one
 export fn elisa_gpu_run_networks(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run
 export fn elisa_gpu_run_networks_kept(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_kept
+export fn elisa_gpu_run_networks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, kept: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_apart

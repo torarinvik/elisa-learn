@@ -29,6 +29,11 @@ def network(seed: int) -> MultilayerGLE:
                          for inputs, outputs in zip(WIDTHS, WIDTHS[1:]))
 
 
+def there(member: MultilayerGLE) -> MultilayerGLE:
+    """The network on the device that these tests run on."""
+    return MultilayerGLE.from_state_dict(member.state_dict(), device=DEVICE)
+
+
 def chunks(seed: int, width: int) -> list[list[list[list[float]]]]:
     random = Random(seed)
     return [[[[random.uniform(-1., 1.) for _ in range(width)] for _ in range(BATCH)]
@@ -66,33 +71,46 @@ class PopulationTests(unittest.TestCase):
                 member.train(*lesson, **options)
         return members
 
-    @unittest.skipUnless(DEVICE == "cpu", "a GPU keeps one count of steps for all networks")
     def test_networks_that_have_trained_apart_go_on_as_they_would_alone(self) -> None:
         """Adam's corrections and the noise of the backward weights follow how many steps a network has taken."""
         options = dict(OPTIONS, optimizer="adam", pal_noise=.1, pal_rate=.05, pal_seed=3)
-        population, alone = GLEPopulation(self.trained_apart(**options)), self.trained_apart(**options)
+        population = GLEPopulation(self.trained_apart(**options), device=DEVICE)
+        alone = [there(member) for member in self.trained_apart(**options)]
         lessons = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
         for _ in range(2):
             self.assertEqual(population.train(*lessons, **options),
                              tuple(one.train(*lesson, **options) for one, *lesson in zip(alone, *lessons)))
         self.assertEqual(population.state_dicts(), [one.state_dict() for one in alone])
+        again = GLEPopulation.from_state_dicts(population.state_dicts(), device=DEVICE)
+        self.assertEqual(again.train(*lessons, **options), population.train(*lessons, **options))
+        self.assertEqual(again.state_dicts(), population.state_dicts())
 
-    @unittest.skipUnless(DEVICE == "cpu", "a GPU keeps one count of steps for all networks")
+    @unittest.skipIf(DEVICE == "cpu", "blocks need a GPU")
+    def test_networks_that_have_trained_apart_go_on_in_blocks_as_they_would_alone(self) -> None:
+        given, options = dict(OPTIONS, optimizer="adam"), dict(OPTIONS, optimizer="adam", eta=.005, block=3)
+        population = GLEPopulation(self.trained_apart(**given), device=DEVICE)
+        alone = [there(member) for member in self.trained_apart(**given)]
+        lessons = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
+        for _ in range(2):
+            self.assertEqual(population.train_blocks(*lessons, **options),
+                             tuple(one.train_blocks(*lesson, **options) for one, *lesson in zip(alone, *lessons)))
+        self.assertEqual(population.state_dicts(), [one.state_dict() for one in alone])
+
     def test_a_fit_and_its_files_keep_the_steps_that_each_network_has_taken(self) -> None:
         options = dict(OPTIONS, optimizer="adam", chunk_steps=4, reset_each_epoch=False)
         given = dict(OPTIONS, optimizer="adam")
         lessons = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
-        alone = self.trained_apart(**given)
+        alone = [there(member) for member in self.trained_apart(**given)]
         apart = [one.fit(*lesson, epochs=3, **options) for one, *lesson in zip(alone, *lessons)]
         with tempfile.TemporaryDirectory() as folder:
             best, kept = os.path.join(folder, "best"), os.path.join(folder, "fit")
-            population = GLEPopulation(self.trained_apart(**given))
+            population = GLEPopulation(self.trained_apart(**given), device=DEVICE)
             history = population.fit(*lessons, epochs=3, checkpoint=best, **options)
             self.assertEqual(list(history), list(zip(*apart)))
             self.assertEqual(population.state_dicts(), [one.state_dict() for one in alone])
             self.assertEqual(GLEPopulation.load(best).state_dicts(), population.state_dicts())
             for epochs in (2, 3):
-                resumed = GLEPopulation(self.trained_apart(**given))
+                resumed = GLEPopulation(self.trained_apart(**given), device=DEVICE)
                 resumed.fit(*lessons, epochs=epochs, resume=kept, **options)
             self.assertEqual(resumed.state_dicts(), population.state_dicts())
 
@@ -121,12 +139,6 @@ class PopulationTests(unittest.TestCase):
                     onward = [population.fit(*lessons, epochs=2, **OPTIONS, **momentum) for population in (whole, resumed)]
                     self.assertEqual(list(onward[1]), list(onward[0]))
                     self.assertEqual(resumed.state_dicts(), whole.state_dicts())
-
-    @unittest.skipIf(DEVICE == "cpu", "the CPU counts the steps of each network")
-    def test_a_gpu_refuses_networks_that_have_taken_other_numbers_of_adam_steps(self) -> None:
-        with self.assertRaisesRegex(ValueError, "Adam steps, and these have taken 0 to 24"):
-            GLEPopulation(self.trained_apart(**OPTIONS, optimizer="adam"), device=DEVICE)
-        self.assertEqual(len(GLEPopulation(self.trained_apart(**OPTIONS), device=DEVICE)), NETWORKS)
 
     @unittest.skipUnless(DEVICE == "cpu", "a population on a GPU copies its networks")
     def test_networks_that_share_a_layer_are_not_trained_together(self) -> None:

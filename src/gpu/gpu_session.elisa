@@ -11,6 +11,7 @@ include "./gpu_matrices.elisa"
 include "./gpu_copies.elisa"
 include "./gpu_blocks.elisa"
 include "./newton/newton_host.elisa"
+include "./own_steps.elisa"
 
 extern calloc(count: usize, size: usize) -> uintptr
 
@@ -215,17 +216,25 @@ module Session:
         or not.
         """
         def run_blocks(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+            blocks_from(handle, layers, layer_count, network_count, inputs, signals, batch, steps, dt, tau_m, tau_r, eta, weight_keep, plan, OwnSteps::together(), losses, trajectory, passes_taken, message)
+
+        # `run_blocks` for networks of which network `n` has taken `taken[n]` steps, so that each learns as it would alone. The layers count the first network's Adam steps.
+        def run_blocks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+            misfit: sview = OwnSteps::misfit(layers, layer_count, network_count, taken)
+            Message::fail(message, misfit) if misfit.len != 0 else blocks_from(handle, layers, layer_count, network_count, inputs, signals, batch, steps, dt, tau_m, tau_r, eta, weight_keep, plan, OwnSteps::apart(layers, layer_count, 0.0, taken), losses, trajectory, passes_taken, message)
+
+    private:
+        # The moves of the Gauss-Newton step, named here so that a caller's number converts to its move.
+        type Action = NewtonLayout::Action
+
+        def blocks_from(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
             settled: BlockHost::Plan = BlockPhases::settled(plan[0], true)
             passes_taken[0] <- settled.passes
             return Message::fail(message, "a block needs at least one step") if plan[0].length == 0 or steps == 0
             return Message::fail(message, "block learning needs the block kernels, which were not loaded") if (handle.cast[Host::Trainer&] can Unsafe.PointerCast).kernels.blocks.loaded == 0
             return Message::fail(message, BlockPhases::half_rates_refusal()) if not BlockPhases::keeps_rates(settled, layer_count)
             chunk: Layout::ChunkPlan = planned(handle, layers, layer_count, network_count, batch, steps, plan[0].record_layer, plan[0].supervised, dt, tau_m, tau_r, eta, 0.0, weight_keep, Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0})
-            Message::reported(message, BlockRun::run((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, chunk, settled, inputs, signals, losses, trajectory))
-
-    private:
-        # The moves of the Gauss-Newton step, named here so that a caller's number converts to its move.
-        type Action = NewtonLayout::Action
+            Message::reported(message, BlockRun::run((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), layers, chunk, settled, taken, inputs, signals, losses, trajectory))
 
         # What inverting the call's network's damped factors came to: from the cover level its last inversion left, taken anew a level higher while the solver refused them; where the network's next inversion starts is kept.
         def covered_where_refused(trainer: mutable Host::Trainer&, call: NewtonLayout::Call, message: mutable view[u8]) -> NewtonLayout::Inversion can[Unsafe.PointerCast]:
@@ -313,6 +322,7 @@ module Session:
         def load_kernels(kernels: mutable KernelSets::Chunks&, compiled: uintptr) -> i32:
             status: mutable i32 = Driver::load_module(&kernels.loaded, compiled)
             status <- Driver::find_kernel(&kernels.train_chunk, kernels.loaded, "train_chunk") if status == 0
+            status <- Driver::find_kernel(&kernels.train_chunk_apart, kernels.loaded, "train_chunk_apart") if status == 0
             status <- Driver::find_kernel(&kernels.advance_layer, kernels.loaded, "advance_layer") if status == 0
             status <- Driver::find_kernel(&kernels.learn_bias, kernels.loaded, "learn_bias") if status == 0
             status <- Driver::find_kernel(&kernels.step_weights, kernels.loaded, "step_weights") if status == 0
@@ -444,6 +454,7 @@ module Session:
             Buffer::release[f64](&workspace.element_sums)
             Buffer::release[f64](&workspace.losses)
             Buffer::release[i64](&workspace.arrivals)
+            Buffer::release[Layout::StepsTaken](&workspace.taken)
             Pinned::release[f64](&workspace.loss_totals)
             Buffer::release[f32](&workspace.blocks.values)
             Buffer::release[f32](&workspace.blocks.curvature)
@@ -461,7 +472,7 @@ module Session:
 
         # The bytes of every device buffer the trainer holds.
         def workspace_bytes(workspace: Host::Workspace&) -> usize:
-            Buffer::bytes[f32](&workspace.state) + Buffer::bytes[f32](&workspace.chunk) + Buffer::bytes[f32](&workspace.sums) + Buffer::bytes[f32](&workspace.squares) + Buffer::bytes[f32](&workspace.gradients) + Buffer::bytes[Layout::LayerLayout](&workspace.layouts) + Buffer::bytes[f64](&workspace.element_sums) + Buffer::bytes[f64](&workspace.losses) + Buffer::bytes[i64](&workspace.arrivals) + block_bytes(&workspace.blocks)
+            Buffer::bytes[f32](&workspace.state) + Buffer::bytes[f32](&workspace.chunk) + Buffer::bytes[f32](&workspace.sums) + Buffer::bytes[f32](&workspace.squares) + Buffer::bytes[f32](&workspace.gradients) + Buffer::bytes[Layout::LayerLayout](&workspace.layouts) + Buffer::bytes[f64](&workspace.element_sums) + Buffer::bytes[f64](&workspace.losses) + Buffer::bytes[i64](&workspace.arrivals) + Buffer::bytes[Layout::StepsTaken](&workspace.taken) + block_bytes(&workspace.blocks)
 
         # The bytes of every device buffer of block learning.
         def block_bytes(blocks: Host::BlockWorkspace&) -> usize:
@@ -479,5 +490,6 @@ export fn elisa_gpu_load_blocks(handle: uintptr, compiled: uintptr, message: mut
 export fn elisa_gpu_invert_curvature(handle: uintptr, layer_count: u32, network_count: u32, network: u32, damping: f32, correction: f32, block: u32, message: mutable view[u8]) -> i32 = Session::invert_curvature
 export fn elisa_gpu_newton(handle: uintptr, action: u32, layer_count: u32, network_count: u32, amount: f32, block: u32, message: mutable view[u8]) -> i32 = Session::newton
 export fn elisa_gpu_run_blocks(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 = Session::run_blocks
+export fn elisa_gpu_run_blocks_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: BlockHost::Plan&, taken: view[Layout::StepsTaken], losses: mutable f32&, trajectory: uintptr, passes_taken: mutable BlockHost::Passes&, message: mutable view[u8]) -> i32 = Session::run_blocks_apart
 export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets
 export fn elisa_gpu_supports_composed_targets() -> i32 = BlockHost::supports_composed_targets

@@ -253,6 +253,13 @@ def _description(batch: int, widths: tuple[int, ...], kinds: tuple[int, ...], ex
     return counts.tobytes(), _sizes()["cells"](*_library_binding.lent(counts, c_uint64, "Q")), {}
 
 
+def taken_by(counts: Sequence[int], network: int) -> tuple[int, int]:
+    """The steps and the Adam steps that one of the networks with these counts has taken."""
+    shared = 6 + 3 * counts[1]
+    first = 2 if len(counts) == shared else shared + 2 * network
+    return counts[first], counts[first + 1]
+
+
 class NetworkArrays(Generic[Loss]):
     """The counts and cells of networks of one shape, and the library's calls on them."""
 
@@ -332,9 +339,7 @@ class NetworkArrays(Generic[Loss]):
 
     def _taken_by(self, network: int) -> tuple[int, int]:
         """The steps and the Adam steps that one of the networks has taken."""
-        shared = 6 + 3 * self._counts[1]
-        first = 2 if len(self._counts) == shared else shared + 2 * network
-        return self._counts[first], self._counts[first + 1]
+        return taken_by(self._counts, network)
 
     @property
     def steps(self) -> int:

@@ -148,9 +148,31 @@ module Grouped:
         def within_group(first: u32, item: u32, length: u32) -> u32:
             first + (item if item < length else 0)
 
+# What the steps that a network had taken before a chunk change of its work.
+effect NetworkSteps:
+    # The work of `segment`, other than a reducing one, as the network does it that thread `index` belongs to.
+    def dispatch_of(segment: Segments::Segment, index: u32) -> Segments::PopulationDispatch
+
 module SegmentWork:
     public:
-        # Runs thread `index` of a segment of `kind`, other than a reducing one, whose networks `every` describes.
+        # Every network had taken as many steps as the segments say.
+        handler static Together for NetworkSteps:
+            def dispatch_of(segment: Segments::Segment, index: u32) -> Segments::PopulationDispatch:
+                segment.every
+
+        # Each network goes by its own of `steps`, which holds one for every network of each turn.
+        handler static Apart(steps: Segments::OwnStep&) for NetworkSteps:
+            def dispatch_of(segment: Segments::Segment, index: u32) -> Segments::PopulationDispatch:
+                network: u32 = index / Segments::threads_of(segment.kind, segment.every)
+                Segments::PopulationDispatch{..segment.every, call: Segments::counted(segment.every.call, steps[segment.turn * segment.every.strides.count + network])}
+
+        """
+        Runs thread `index` of a segment of `kind`, other than a reducing one,
+        whose networks `every` describes. Every kernel but the sweep runs its
+        work through this one function: with a second copy of it, such as one
+        for each handler of NetworkSteps, Metal's compiler makes every kernel
+        slower, by 2 % where that was measured.
+        """
         def run(state: mutable f32&, chunk: mutable f32&, kind: Segments::Work, every: Segments::PopulationDispatch, index: u32) -> void:
             count: u32 = Segments::threads_of(kind, every)
             call: Layout::Dispatch = for_network(every, index / count)
@@ -169,13 +191,13 @@ module SegmentWork:
                 run(state, chunk, kind, every, index)
 
         # Runs thread `index` of a slot whose segments share no memory one of them writes. The slot's threads are dealt to its segments in turn.
-        def mixed(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&, index: u32) -> void:
+        def mixed(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&, index: u32) -> void can[NetworkSteps]:
             for position in slot.first..<slot.first + slot.count |remaining: u32 = index, state, chunk|:
                 if remaining < segments[position].threads:
                     if segments[position].kind == Segments::Work.Reduce:
                         reduce(chunk, segments[position].reduction, remaining)
                     else:
-                        run(state, chunk, segments[position].kind, segments[position].every, remaining)
+                        run(state, chunk, segments[position].kind, NetworkSteps.dispatch_of(segments[position], remaining), remaining)
                     return
                 remaining <- remaining - segments[position].threads
 
@@ -316,7 +338,14 @@ def reduce_loss_entry(state: f32&, chunk: mutable f32&, call: Segments::LossRedu
 
 @callconv(gpu_kernel)
 def mixed_entry(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void:
-    SegmentWork::mixed(state, chunk, slot, segments, Gpu::thread_in_grid())
+    can NetworkSteps with SegmentWork::Together:
+        SegmentWork::mixed(state, chunk, slot, segments, Gpu::thread_in_grid())
+
+# The kernel for every slot of a chunk whose networks have taken different numbers of steps.
+@callconv(gpu_kernel)
+def apart_entry(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&, steps: Segments::OwnStep&) -> void:
+    can NetworkSteps with SegmentWork::Apart(steps):
+        SegmentWork::mixed(state, chunk, slot, segments, Gpu::thread_in_grid())
 
 @callconv(gpu_kernel)
 def sweep_entry(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void:
@@ -331,3 +360,4 @@ export fn learn_time(state: mutable f32&, chunk: mutable f32&, every: Segments::
 export fn reduce_loss(state: f32&, chunk: mutable f32&, call: Segments::LossReduction) -> void = reduce_loss_entry
 export fn mixed(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void = mixed_entry
 export fn sweep(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void = sweep_entry
+export fn apart(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&, steps: Segments::OwnStep&) -> void = apart_entry

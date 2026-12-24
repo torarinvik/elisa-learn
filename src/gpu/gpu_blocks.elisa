@@ -56,13 +56,14 @@ module BlockStore:
         def reserve_chunk(trainer: mutable Host::Trainer&, chunk: Layout::ChunkPlan) -> i32:
             Buffer::reserve[f32](&trainer.workspace.chunk, squares_offset(chunk).usize() + (chunk.network_count * chunk.signal_stride).usize())
 
-        # Writes every block's layers to the host's copy of the table and queues its copy to the device.
-        def stage_table(workspace: mutable Host::BlockWorkspace&, stream: uintptr, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan) -> i32 can[Unsafe.PointerCast]:
+        # Writes every block's layers to the host's copy of the table, with the corrections of the steps that each network has `taken` where that says any, and queues its copy to the device.
+        def stage_table(workspace: mutable Host::BlockWorkspace&, stream: uintptr, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, taken: view[Layout::StepsTaken]) -> i32 can[Unsafe.PointerCast]:
             entries: usize = BlockTable::entry_count(chunk, plan).usize()
             status: mutable i32 = Pinned::reserve[BlockLayout::Layer](&workspace.staged_table, entries)
             status <- Buffer::reserve[BlockLayout::Layer](&workspace.table, entries) if status == 0
             if status == 0:
                 BlockTable::fill((workspace.staged_table.address.cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, chunk, plan, squares_offset(chunk))
+                BlockTable::count_apart((workspace.staged_table.address.cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, chunk, plan, taken)
             Driver::copy_to_device_async(workspace.table.address, workspace.staged_table.address, entries * size_of(BlockLayout::Layer), stream) if status == 0 else status
 
         """
@@ -164,14 +165,15 @@ module BlockRun:
         """
         Runs the phases `plan` asks of every block of one chunk of every
         network. Returns zero on success, else the status of the call that
-        failed. `losses` receives each network's mean squared failure over
+        failed. Each network steps by the Adam steps that it has `taken`, or, where
+        that is empty, that the layers say. `losses` receives each network's mean squared failure over
         the chunk where the blocks were taped, and `trajectory`, where it is
         not zero, the recorded layer's rates at every step. A pass a layer
         at a time and a wavefront write those to the chunk buffer step by
         step; a span leaves them on the tapes, from where they are copied
         after each block.
         """
-        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, inputs: uintptr, signals: uintptr, losses: mutable f32&, trajectory: uintptr) -> i32 can[Unsafe.PointerCast]:
+        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, taken: view[Layout::StepsTaken], inputs: uintptr, signals: uintptr, losses: mutable f32&, trajectory: uintptr) -> i32 can[Unsafe.PointerCast]:
             requires plan.length > 0 and chunk.steps > 0
             sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, chunk, plan)
             arrived: Queue::Work[Arrived] = |trainer|
@@ -180,7 +182,7 @@ module BlockRun:
                 status <- BlockStore::reserve_values(trainer, BlockBuffer::value_count(sizes).usize(), BlockBuffer::value_count(sizes).usize()) if status == 0
                 status <- BlockStore::reserve_halves(trainer, layers, chunk, sizes, plan) if status == 0 and BlockHost::in_half_precision(plan.products) and BlockPhases::spans(plan)
                 status <- BlockStore::stage_chunk(trainer, chunk, inputs, signals) if status == 0
-                status <- BlockStore::stage_table(&trainer.workspace.blocks, trainer.stream, layers, chunk, plan) if status == 0
+                status <- BlockStore::stage_table(&trainer.workspace.blocks, trainer.stream, layers, chunk, plan, taken) if status == 0
                 status <- zero_losses(trainer, sizes) if status == 0 and BlockPhases::asks(plan, BlockPhases::TAPES)
                 for block in 0..<BlockTable::count(chunk, plan) |status|:
                     status <- BlockLaunch::block(trainer, plan, sizes, BlockTable::call_for(chunk, plan, sizes, block)) if status == 0

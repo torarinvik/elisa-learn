@@ -170,7 +170,7 @@ module OwnedNetworkInterface:
         def own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             given = DenseNetwork{counts: counts, cells: cells}
-            catch DenseNetworks::shaped(given):
+            catch DenseNetworks::networks_together(given):
                 _: Success
                 error reason: return refused(reason)
             owned: mutable OwnedNetwork = DenseNetworks::holding(counts, cells.len)

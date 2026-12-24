@@ -113,9 +113,12 @@ module HostBlocks:
             block = part_of(stretch, number, work.rule.length)
             block.steps.f64() * credit_one(work, index, block, number > 0 or work.learner.progress[BlockProgress::Continues] != 0)
 
-        # The Adam step that the block from step FIRST of a pass on makes, counted from one.
-        def adam_step(work: HostWork, first: usize) -> u64 can[Abort.Panic]:
-            taken = work.learner.network.counts[3] + (BlockRules::blocks_before(work.rule, first) + 1).u64()
+        # The Adam step that the block from step FIRST of a pass on makes of the network at INDEX, counted from one.
+        def adam_step(work: HostWork, index: usize, first: usize) -> u64 can[Abort.Panic]:
+            taken =
+                counts = work.learner.network.counts
+                each = DenseNetworks::each_taken(counts)
+                (counts[3] if each.len == 0 else each[2 * index + 1]) + (BlockRules::blocks_before(work.rule, first) + 1).u64()
             taken if taken < 2147483648 else 2147483648
 
         # A setting as a device is told it.
@@ -201,7 +204,7 @@ module HostBlocks:
             for index in 0..<work.networks |losses|:
                 total = for number in 0..<(stretch.steps + work.rule.length - 1) / work.rule.length |total: mutable f64 = 0.0| -> total:
                     total <- total + credit_part(work, index, stretch, number)
-                    HostDescent::step(layers_of(work, index), share(work.gradients, work.networks, index), descent_of(work, eta, adam_step(work, stretch.first + number * work.rule.length)))
+                    HostDescent::step(layers_of(work, index), share(work.gradients, work.networks, index), descent_of(work, eta, adam_step(work, index, stretch.first + number * work.rule.length)))
                 losses[index] <- total / stretch.steps.f64()
 
         def credit(work: HostWork, block: Stretch, losses: mutable view[f64]) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -239,7 +242,7 @@ module HostBlocks:
         def step(work: HostWork, block: Stretch, eta: f64) -> void can[Abort.Panic]:
             for index in 0..<work.networks |size: usize = work.learner.network.cells.len / work.networks|:
                 HostLayers::rescaled(layers_of(work, index), DenseNetwork{counts: work.learner.network.counts, cells: work.learner.network.cells[index * size:(index + 1) * size]})
-                HostDescent::step(layers_of(work, index), share(work.gradients, work.networks, index), descent_of(work, eta, adam_step(work, block.first)))
+                HostDescent::step(layers_of(work, index), share(work.gradients, work.networks, index), descent_of(work, eta, adam_step(work, index, block.first)))
 
         # The gradient that the last block, or its probe, left of the network at INDEX: layer by layer, its weights row by row and then its biases.
         def gradient(work: HostWork, index: usize) -> mutable view[f32] can[Abort.Panic]:

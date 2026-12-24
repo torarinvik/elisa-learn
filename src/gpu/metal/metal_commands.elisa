@@ -151,6 +151,10 @@ module Commands:
             _ = Objc::send_three(buffer.encoder, selectors.set_bytes, settings, bytes, ArgumentSlots::SETTINGS)
             ran(selectors, buffer.encoder, pipeline, count)
 
+        # Has the kernels recorded from now on find `buffer`, from `offset` bytes into it on, at argument `index`.
+        def lend(selectors: Host::EncoderSelectors, recording: Buffer[Recording]&, buffer: uintptr, offset: usize, index: usize) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            _ = Objc::send_three(recording.encoder, selectors.set_buffer, buffer, offset, index)
+
         # Where a kernel finds one of its buffers: Metal buffer `buffer`, none where it is zero, from `offset` bytes into it on.
         struct Place:
             buffer: uintptr
@@ -377,16 +381,20 @@ module Profile:
         def timing(slots: Slots&) -> bool:
             slots.address != 0
 
+        # Whether `segment` has a time of its own: where the chunk is timed, each layer's in the first step.
+        def times(slots: Slots&, shape: Shape::ChunkShape, segment: Schedule::Segment) -> bool:
+            timing(slots) and segment.turn < shape.layer_count
+
         # Frees the slots and passes the chunk's `status` on.
         def close(slots: Slots, status: i32) -> i32:
             free(slots.address)
             _ = move slots
             status
 
-        # Keeps one timed piece's committed buffer in its slot.
-        def keep(slots: Slots&, slot: usize, buffer: Commands::Buffer[Committed]) -> void can[Unsafe.PointerCast]:
+        # Keeps the committed buffer of `segment`, which is timed, in its slot.
+        def keep(slots: Slots&, segment: Schedule::Segment, buffer: Commands::Buffer[Committed]) -> void can[Unsafe.PointerCast]:
             requires timing(slots)
-            store((slots.address.cast[mutable uintptr&] can Unsafe.PointerCast), slot, Commands::handed_on(move buffer))
+            store((slots.address.cast[mutable uintptr&] can Unsafe.PointerCast), segment.turn.usize() * SLOTS_PER_LAYER + segment.kind.usize(), Commands::handed_on(move buffer))
 
         """
         Adds each timed piece's time to its phase, once `chunk`, the chunk's

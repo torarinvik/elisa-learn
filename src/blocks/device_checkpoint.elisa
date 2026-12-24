@@ -34,13 +34,13 @@ extend DeviceNetworks:
                 try BlockCheckpoints::save(learner_of(held), path)
                 return
             progress: mutable darray[u64] = progress_there(held)
-            values: mutable darray[f64] = values_there(held, network, try count_of(network))
+            values: mutable darray[f64] = values_there(held, network, try count_of(network_of(held)))
             learner = BlockLearner{network: network, progress: progress[:], values: values[:]}
             match held.learning.latest:
                 LatestBlocks.Nobody: pass
                 LatestBlocks.Taken(network_rule, rule):
                     crossing = Crossing{network_rule: network_rule, rule: rule, apart: curvature_place(held) == 1, brings: true}
-                    try answered(held, 1 if crossed(held, learner, try count_of(network), crossing, message) else 0)
+                    try answered(held, 1 if crossed(held, learner, try count_of(network_of(held)), crossing, message) else 0)
             try BlockCheckpoints::save(learner, path)
 
         def unfinished(progress: view[u64], values: view[f64]) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
@@ -55,7 +55,7 @@ extend DeviceNetworks:
         # settle a curvature's floor, decay, bound and how often it is inverted anew, so they take the rule that it had.
         def saved(held: mutable DeviceNetwork&, path: cstr, message: mutable view[u8]) -> void error[BlockError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try current(held, message)
-            network = network_of(held)
+            network = counting(held)
             if keeps_more(held):
                 try saved_whole(held, network, path, message)
             else:

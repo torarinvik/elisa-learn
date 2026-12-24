@@ -60,12 +60,20 @@ module BlockLearners:
 
         # Block learning carries credit through the forward weights of layers that learn nothing else.
         def networks_of(network: DenseNetwork) -> usize error[BlockError] can[Abort.Panic]:
-            catch DenseNetworks::networks(network):
+            catch DenseNetworks::networks_together(network):
                 count: count
                 error _: raise BlockError.Shape
 
+        # COUNTS without the steps that each network of a population has taken itself, or as they are where they are none.
+        def shape_of(counts: view[u64]) -> view[u64] can[Abort.Panic]:
+            return counts if counts.len < NetworkLayout::Fixed or counts[1] > NetworkLayout::MostLayers or counts.len < NetworkLayout::count(NetworkLayout::layers(counts))
+            counts[0:NetworkLayout::count(NetworkLayout::layers(counts))]
+
         def matrices(counts: view[u64], curved: bool) -> usize can[Abort.Panic]:
             HostFactors::count(counts) if curved else 0
+
+        def followed(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            try DenseNetworks::checked(try DenseNetworks::shared(network), rule)
 
     public:
         const Damping: usize = 0
@@ -86,7 +94,7 @@ module BlockLearners:
         # How many values the learner of a population of NETWORKS takes.
         def values(counts: view[u64], networks: usize, rule: BlockRule) -> usize error[BlockError] can[Abort.Panic]:
             raise BlockError.Setting if not BlockRules::valid(rule)
-            catch DenseNetworks::cells(counts):
+            catch DenseNetworks::cells(shape_of(counts)):
                 _: pass
                 error _: raise BlockError.Shape
             networks * stride(counts, BlockRules::divides(rule.curvature))
@@ -129,7 +137,7 @@ module BlockLearners:
         # Whether the learner can follow both rules at the learning rate of the network's. Answers how many networks it has.
         def checked(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate]:
             networks = try shaped(learner)
-            catch DenseNetworks::checked(learner.network, network_rule):
+            catch followed(learner.network, network_rule):
                 _: pass
                 error reason:
                     match reason:

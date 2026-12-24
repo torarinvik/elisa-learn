@@ -77,15 +77,34 @@ module Segments:
         """
         One piece of work for `threads` threads, or for `threads` threadgroups in a
         sweep. A reducing segment reads `reduction` and the others read `every`.
-        `timed_slot` names the timing slot of a segment that runs in a command
-        buffer of its own, else it is Layout::ABSENT.
+        `turn` numbers the segment's layer and step together, every layer of the
+        first step before those of the second; it is Layout::ABSENT for a sweep
+        and a reducing segment, which are never one layer's alone.
         """
         struct Segment:
             kind: Work
             threads: u32
-            timed_slot: u32
+            turn: u32
             every: PopulationDispatch
             reduction: LossReduction
+
+        # What a network's own count of steps changes of a layer's work for one step: the corrections of Adam's moments, and the streams of the layer's own noise and of the layer's below.
+        struct OwnStep:
+            first_correction: f32
+            second_correction: f32
+            key: u32
+            input_key: u32
+
+        def own_step(call: Layout::Dispatch) -> OwnStep:
+            OwnStep{first_correction: call.adam.first_correction, second_correction: call.adam.second_correction, key: call.alignment.key, input_key: call.alignment.input_key}
+
+        # `call` as the network does it whose step `own` is.
+        def counted(call: Layout::Dispatch, own: OwnStep) -> Layout::Dispatch:
+            Layout::Dispatch{
+                ..call,
+                alignment: Layout::AlignmentCall{..call.alignment, key: own.key, input_key: own.input_key},
+                adam: Layout::AdamCall{..call.adam, first_correction: own.first_correction, second_correction: own.second_correction}
+            }
 
         # A run of segments that one dispatch covers.
         struct Slot:

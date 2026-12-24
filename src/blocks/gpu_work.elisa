@@ -6,6 +6,8 @@ include "./device_layout.elisa"
 struct GpuRoom:
     shapes: darray[HostFactors::Shape]
     layout: mutable darray[Layout::LayerLayout]
+    # One for each network, where they have taken steps of their own.
+    taken: mutable darray[Layout::StepsTaken] = []
     # What a fresh state zeroes, as pairs of a first cell and a count.
     ranges: darray[u32]
     losses: mutable darray[f32]
@@ -56,6 +58,8 @@ struct GpuWork:
     # The layers of each network, as the processor's factors see them.
     shapes: view[HostFactors::Shape]
     layout: mutable view[Layout::LayerLayout]
+    # The steps that each network takes the next blocks from, or nothing where all have taken as many by Adam.
+    taken: mutable view[Layout::StepsTaken]
     ranges: view[u32]
     losses: mutable view[f32]
     inputs: mutable view[f32]

@@ -36,9 +36,20 @@ module Schedule:
             slots: uintptr
             count: u32
 
-        # The length of the buffer that holds a chunk's segments, in bytes.
+        # The length of the buffer that holds a chunk's segments, in bytes, and behind them each network's own steps where the networks have taken different numbers.
         def byte_count(shape: Shape::ChunkShape) -> usize:
+            own_steps_start(shape) + ((Shape::turn(shape, 0, shape.steps) * shape.network_count).usize() * size_of(Segments::OwnStep) if Shape::apart(shape) else 0)
+
+        # Where the networks' own steps start in that buffer, in bytes.
+        def own_steps_start(shape: Shape::ChunkShape) -> usize:
             segment_limit(shape) * size_of(Segment)
+
+        # Writes each network's own steps to `table`, network after network for each turn.
+        def write_own_steps(layers: Layout::LayerLayout&, shape: Shape::ChunkShape, table: mutable Segments::OwnStep&) -> void:
+            requires Shape::apart(shape)
+            for place in 0..<Shape::turn(shape, 0, shape.steps) * shape.network_count |table|:
+                turn: u32 = place / shape.network_count
+                table[place] <- Shape::own_step(layers, shape, turn % shape.layer_count, turn / shape.layer_count, place % shape.network_count)
 
         """
         Writes the chunk's segments to `segments`, slot by slot, and returns
@@ -113,11 +124,6 @@ module Schedule:
         enum Touch:
             Reads
             Writes
-
-        # Whether a layer's segments of a step are timed, each in a command buffer of its own, and the layer's first timing slot where they are.
-        enum Timing:
-            Timed(first_slot: u32)
-            Untimed
 
         # The parts a segment reads and writes: its own layer's, the neighbours' it reads, and the chunk's it writes.
         struct Access:
@@ -218,7 +224,7 @@ module Schedule:
 
         def walk_layers(planner: Planner, layers: Layout::LayerLayout&, shape: Shape::ChunkShape, step: u32) -> Planner can[Unsafe.PointerCast]:
             for layer in 0..<shape.layer_count |state: Planner = planner| -> state:
-                state <- walk_layer(state, Shape::dispatch_for(layers, shape, layer, step), layer, step + 1 == shape.steps, Timing.Timed(layer * SEGMENTS_PER_LAYER) if planner.timed and step == 0 else Timing.Untimed)
+                state <- walk_layer(state, Shape::dispatch_for(layers, shape, layer, step), layer, Shape::turn(shape, layer, step), step + 1 == shape.steps)
 
         """
         Places a step's forward passes and feedback, through every layer, in one
@@ -233,33 +239,33 @@ module Schedule:
                 for layer in 0..<shape.layer_count |state: Planner = planner| -> state:
                     state <- sweep_layer(state, Shape::dispatch_for(layers, shape, layer, step), layer, step + 1 == shape.steps, slot, runs)
             for layer in 0..<shape.layer_count |state: Planner = swept| -> state:
-                state <- learn_layer(state, Shape::dispatch_for(layers, shape, layer, step), layer, Timing.Untimed)
+                state <- learn_layer(state, Shape::dispatch_for(layers, shape, layer, step), layer, Shape::turn(shape, layer, step))
 
         # Places a layer's piece of the sweep in `slot`, with its feedback where the layer feeds back.
         def sweep_layer(planner: Planner, every: Segments::PopulationDispatch, layer: u32, final_step: bool, slot: u32, runs: u32) -> Planner can[Unsafe.PointerCast]:
             feeds_back: bool = Layout::feeds_back(every.call, final_step)
-            segment: Segment = Segment{kind: Work.Sweep if feeds_back else Work.SweepSilent, threads: every.strides.count * runs, timed_slot: Layout::ABSENT, every: every, reduction: no_reduction()}
+            segment: Segment = Segment{kind: Work.Sweep if feeds_back else Work.SweepSilent, threads: every.strides.count * runs, turn: Layout::ABSENT, every: every, reduction: no_reduction()}
             place_in(planner, segment, joined(advancing(every.call, layer), feeding_back(layer)) if feeds_back else advancing(every.call, layer), slot)
 
-        # Places a layer's segments of one step, in the order the model defines.
-        def walk_layer(planner: mutable Planner, every: Segments::PopulationDispatch, layer: u32, final_step: bool, timing: Timing) -> Planner can[Unsafe.PointerCast]:
-            planner <- place(planner, working(every, Work.Forward, timing), advancing(every.call, layer))
+        # Places a layer's segments of one step, in the order the model defines. `turn` numbers the layer and step.
+        def walk_layer(planner: mutable Planner, every: Segments::PopulationDispatch, layer: u32, turn: u32, final_step: bool) -> Planner can[Unsafe.PointerCast]:
+            planner <- place(planner, working(every, Work.Forward, turn), advancing(every.call, layer))
             # A softmax layer's rates depend on all of a sample's potentials, so one thread per sample finishes them.
             if every.call.layer.activation == Layout::Activation.Softmax:
-                planner <- place(planner, working(every, Work.Settle, timing), advancing(every.call, layer))
+                planner <- place(planner, working(every, Work.Settle, turn), advancing(every.call, layer))
             # A timed step runs every phase, so that each has a time.
-            if is_timed(timing) or Layout::feeds_back(every.call, final_step):
-                planner <- place(planner, working(every, Work.Feedback, timing), feeding_back(layer))
-            learn_layer(planner, every, layer, timing)
+            if (planner.timed and turn < planner.layer_count) or Layout::feeds_back(every.call, final_step):
+                planner <- place(planner, working(every, Work.Feedback, turn), feeding_back(layer))
+            learn_layer(planner, every, layer, turn)
 
         # Places a layer's updates: of its weights, of its backward weights, then of its time constants.
-        def learn_layer(planner: mutable Planner, every: Segments::PopulationDispatch, layer: u32, timing: Timing) -> Planner can[Unsafe.PointerCast]:
+        def learn_layer(planner: mutable Planner, every: Segments::PopulationDispatch, layer: u32, turn: u32) -> Planner can[Unsafe.PointerCast]:
             call: Layout::Dispatch = every.call
             if call.eta != 0.0:
-                planner <- place(planner, working(every, Work.Learn, timing), Access{layer: layer, reads: LayerParts::ERRORS, writes: LayerParts::WEIGHTS, reads_below: LayerParts::RATES, reads_above: 0, chunk_writes: 0})
+                planner <- place(planner, working(every, Work.Learn, turn), Access{layer: layer, reads: LayerParts::ERRORS, writes: LayerParts::WEIGHTS, reads_below: LayerParts::RATES, reads_above: 0, chunk_writes: 0})
             if Layout::learns_backward_weights(call):
-                planner <- place(planner, working(every, Work.LearnBackward, timing), Access{layer: layer, reads: LayerParts::PULL | LayerParts::CORRECTED, writes: LayerParts::BACKWARD, reads_below: 0, reads_above: 0, chunk_writes: 0})
-            place(planner, working(every, Work.LearnTime, timing), Access{layer: layer, reads: 0, writes: LayerParts::TRACES, reads_below: 0, reads_above: 0, chunk_writes: 0}) if Layout::learns_time(call.layer) else planner
+                planner <- place(planner, working(every, Work.LearnBackward, turn), Access{layer: layer, reads: LayerParts::PULL | LayerParts::CORRECTED, writes: LayerParts::BACKWARD, reads_below: 0, reads_above: 0, chunk_writes: 0})
+            place(planner, working(every, Work.LearnTime, turn), Access{layer: layer, reads: 0, writes: LayerParts::TRACES, reads_below: 0, reads_above: 0, chunk_writes: 0}) if Layout::learns_time(call.layer) else planner
 
         # What advancing a layer's neurons touches, whether in the forward pass or in settling.
         def advancing(call: Layout::Dispatch, layer: u32) -> Access:
@@ -279,19 +285,8 @@ module Schedule:
             Access{layer: shape.layer_count, reads: source, writes: ChunkParts::SUMS, reads_below: 0, reads_above: 0, chunk_writes: 0}
 
         # A segment of `kind`, with the threads each of its networks takes.
-        def working(every: Segments::PopulationDispatch, kind: Work, timing: Timing) -> Segment:
-            Segment{kind: kind, threads: every.strides.count * Segments::threads_of(kind, every), timed_slot: timed_slot(timing, kind), every: every, reduction: no_reduction()}
-
-        # The timing slot of a layer's segment of `kind`: its kind's place after the layer's first slot, or Layout::ABSENT where the layer is not timed.
-        def timed_slot(timing: Timing, kind: Work) -> u32:
-            match timing:
-                Timing.Timed(first_slot): first_slot + kind.u32()
-                Timing.Untimed: Layout::ABSENT
-
-        def is_timed(timing: Timing) -> bool:
-            match timing:
-                Timing.Timed(first_slot): true
-                Timing.Untimed: false
+        def working(every: Segments::PopulationDispatch, kind: Work, turn: u32) -> Segment:
+            Segment{kind: kind, threads: every.strides.count * Segments::threads_of(kind, every), turn: turn, every: every, reduction: no_reduction()}
 
         # The reduction of a segment that does not sum, which it never reads.
         def no_reduction() -> Segments::LossReduction:
@@ -299,7 +294,7 @@ module Schedule:
 
         # A segment with one thread per network. Its dispatch is not read.
         def reducing(layers: Layout::LayerLayout&, shape: Shape::ChunkShape, reduction: Segments::LossReduction) -> Segment:
-            Segment{kind: Work.Reduce, threads: shape.network_count, timed_slot: Layout::ABSENT, every: Shape::dispatch_for(layers, shape, 0, 0), reduction: reduction}
+            Segment{kind: Work.Reduce, threads: shape.network_count, turn: Layout::ABSENT, every: Shape::dispatch_for(layers, shape, 0, 0), reduction: reduction}
 
         # Finds the segment's slot, records what it touches there, and counts or writes it.
         def place(planner: Planner, segment: Segment, access: Access) -> Planner can[Unsafe.PointerCast]:

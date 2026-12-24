@@ -150,29 +150,31 @@ module SequenceRun:
         """
         Runs every block of `chunk`, a block per sequence of `plan.length`
         steps, each from a fresh state, and hands back what `found` holds.
+        Each network steps by the Adam steps that it has `taken`, or, where that
+        is empty, that the layers say.
         Returns zero on success, else the status of the call that failed.
         """
-        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, given: Sequences::Given, schedule: Sequences::Schedule, found: mutable Sequences::Found&, features: u32) -> i32 can[Unsafe.PointerCast]:
+        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, taken: view[Layout::StepsTaken], given: Sequences::Given, schedule: Sequences::Schedule, found: mutable Sequences::Found&, features: u32) -> i32 can[Unsafe.PointerCast]:
             requires plan.length > 0 and chunk.steps % plan.length == 0
-            taken: Sequences::Taken = |trainer|
+            reached: Sequences::Taken = |trainer|
                 sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, chunk, plan)
-                started: i32 = prepared(trainer, layers, chunk, plan, given, features)
+                started: i32 = prepared(trainer, layers, chunk, plan, taken, given, features)
                 for block in 0..<chunk.steps / plan.length |progress: Sequences::Taken = Sequences::Taken{status: started, outcome: Sequences::Outcome{blocks: 0, probes: 0, refused: 0}}, trainer| -> progress:
                     progress <- next(trainer, Sequences::Turn{chunk: chunk, plan: plan, sizes: sizes, block: block}, given, schedule, progress.outcome) if progress.status == 0 and progress.outcome.refused == 0
-            found.outcome <- taken.outcome
-            arrived: Queue::Work[Arrived] = Queue::waited(Queue::queued(trainer.stream, taken.status))
+            found.outcome <- reached.outcome
+            arrived: Queue::Work[Arrived] = Queue::waited(Queue::queued(trainer.stream, reached.status))
             status: i32 = read_losses(trainer, chunk, plan, found, &arrived)
             Queue::finished(move arrived, status)
 
     private:
         # The block buffer reserved, with room for half-precision operands where the plan asks for them, the chunk staged or gathered and the table staged, and room for every block's losses, the losses starting at zero.
-        def prepared(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, given: Sequences::Given, features: u32) -> i32 can[Unsafe.PointerCast]:
+        def prepared(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, taken: view[Layout::StepsTaken], given: Sequences::Given, features: u32) -> i32 can[Unsafe.PointerCast]:
             sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, chunk, plan)
             status: mutable i32 = Driver::make_current(trainer.device, trainer.context)
             status <- BlockStore::reserve_values(trainer, BlockBuffer::value_count(sizes).usize(), BlockBuffer::tapes_start(sizes).usize()) if status == 0
             status <- BlockStore::reserve_halves(trainer, layers, chunk, sizes, plan) if status == 0 and BlockHost::in_half_precision(plan.products) and BlockPhases::spans(plan)
             status <- (gathered(trainer, chunk, plan, given.kept, features) if given.kept.batches.len != 0 else BlockStore::stage_chunk(trainer, chunk, Views::address(given.inputs), Views::address(given.signals))) if status == 0
-            status <- stage_table(trainer, layers, chunk, plan, given.shares) if status == 0
+            status <- stage_table(trainer, layers, chunk, plan, taken, given.shares) if status == 0
             status <- Pinned::reserve[f32](&trainer.workspace.blocks.losses, (chunk.steps / plan.length * sizes.networks * sizes.batch).usize()) if status == 0
             for network in 0..<sizes.networks |status|:
                 status <- Driver::zero_async(Buffer::float_at(&trainer.workspace.blocks.values, BlockBuffer::losses(sizes, network)), sizes.batch.usize() * size_of(f32), trainer.stream) if status == 0
@@ -194,13 +196,14 @@ module SequenceRun:
             shape: mutable ExampleGather::Gather = gather
             Launch::start(trainer, trainer.kernels.blocks.examples, Launch::groups(gather.frame_count + gather.target_count), KernelThreads::GROUP, (&examples).cast[uintptr], (&targets).cast[uintptr], (&trainer.workspace.blocks.batches.address).cast[uintptr], (&trainer.workspace.chunk.address).cast[uintptr], (&shape).cast[uintptr])
 
-        # Writes every block's layers to the host's copy of the table, each block's learning rate and weight decay scaled by its share, and queues the copy to the device.
-        def stage_table(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, shares: view[f32]) -> i32 can[Unsafe.PointerCast]:
+        # Writes every block's layers to the host's copy of the table, each block's learning rate and weight decay scaled by its share and each network's corrections those of the steps that it has `taken`, and queues the copy to the device.
+        def stage_table(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, taken: view[Layout::StepsTaken], shares: view[f32]) -> i32 can[Unsafe.PointerCast]:
             entries: u32 = BlockTable::entry_count(chunk, plan)
             status: mutable i32 = Pinned::reserve[BlockLayout::Layer](&trainer.workspace.blocks.staged_table, entries.usize())
             status <- Buffer::reserve[BlockLayout::Layer](&trainer.workspace.blocks.table, entries.usize()) if status == 0
             if status == 0:
                 SequenceTable::fill((trainer.workspace.blocks.staged_table.address.cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, chunk, plan, BlockStore::squares_offset(chunk), shares)
+                BlockTable::count_apart((trainer.workspace.blocks.staged_table.address.cast[mutable BlockLayout::Layer&] can Unsafe.PointerCast), layers, chunk, plan, taken)
             Driver::copy_to_device_async(trainer.workspace.blocks.table.address, trainer.workspace.blocks.staged_table.address, entries.usize() * size_of(BlockLayout::Layer), trainer.stream) if status == 0 else status
 
         # The next block's turn: its whole work where the call takes no Gauss-Newton step, else its moves.
@@ -234,13 +237,18 @@ module SequenceSession:
         the failure.
         """
         def train(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
-            sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, message)
+            sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, OwnSteps::together(), message)
+
+        # `train` for networks of which network `n` has taken `taken[n]` steps, so that each learns as it would alone. The layers count the first network's Adam steps.
+        def train_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+            misfit: sview = OwnSteps::misfit(layers, layer_count, network_count, taken)
+            Message::fail(message, misfit) if misfit.len != 0 else sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, OwnSteps::apart(layers, layer_count, 0.0, taken), message)
 
         def train_prediction_replay(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
             return Message::fail(message, "predictive replay needs a positive feature width") if features == 0
-            sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, features, message)
+            sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, features, OwnSteps::together(), message)
 
-        def sequence_source(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+        def sequence_source(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
             trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
             return Message::fail(message, "a sequence needs at least one step, and the sequences must fill the chunk") if plan[0].length == 0 or steps == 0 or steps % plan[0].length != 0
             return Message::fail(message, "block learning needs the block kernels, which were not loaded") if trainer.kernels.blocks.loaded == 0
@@ -249,7 +257,8 @@ module SequenceSession:
             misfit: sview =
                 shared: sview = SequenceChecks::misfit(given[0], schedule[0], found[0].losses.len, chunk, plan[0].length, trainer.state_count)
                 SequenceChecks::prediction_misfit(given[0], chunk, plan[0].length, features) if shared.len == 0 else shared
-            Message::fail(message, misfit) if misfit.len != 0 else Message::reported(message, SequenceRun::run(trainer, layers, chunk, BlockPhases::settled(plan[0], true), given[0], schedule[0], found, features))
+            Message::fail(message, misfit) if misfit.len != 0 else Message::reported(message, SequenceRun::run(trainer, layers, chunk, BlockPhases::settled(plan[0], true), taken, given[0], schedule[0], found, features))
 
 export fn elisa_gpu_train_sequences(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, message: mutable view[u8]) -> i32 = SequenceSession::train
 export fn elisa_gpu_train_prediction_replay(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 = SequenceSession::train_prediction_replay
+export fn elisa_gpu_train_sequences_apart(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, taken: view[Layout::StepsTaken], message: mutable view[u8]) -> i32 = SequenceSession::train_apart
