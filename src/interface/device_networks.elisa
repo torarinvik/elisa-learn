@@ -57,6 +57,8 @@ layer, its weights row by row and then its biases, and `replace_gradient` puts
 something else in its place. `boundary` and `replace_boundary` do the same with
 what the calibrated boundary keeps: every neuron's sum of products, then the
 sums of squares, then the gains. Both are of use in an `ElisaLearnBlockWatcher`.
+`train_with` is `train` with an `ElisaLearnBlockPartner` instead, which gets these
+numbers with every pause and is asked before every block whether to go on.
 `block_memory` answers where these lie on the device until the next blocks run:
 their address, how many floats there are for all networks, and the stream or
 command queue that orders the work on them.
@@ -296,6 +298,23 @@ module DeviceNetworkInterface:
             return Shape if copy == 0
             learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, false, losses, watcher, message, cancelled)
 
+        # The same with a partner in every block, for one network or a population.
+        def train_with(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            held = DeviceNetworks::lying_at(copy)
+            blocks = BlockInterface::detailed(plan, details, rule.dt)
+            room: mutable darray[f32] =
+                count =
+                    catch DeviceNetworks::numbers(held, blocks):
+                        numbers: numbers
+                        error reason: return BlockInterface::refused(reason)
+                [0.0 for _ in 0..<count]
+            can Cancellation with AskingPartner(partner, cancelled):
+                can BlockPauses with MeetingPartner(partner, room[:]):
+                    catch DeviceNetworks::trained(held, NetworkSettings::rule_of(rule), blocks, BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, message):
+                        _: Success
+                        error reason: BlockInterface::refused(reason)
+
         def train_each(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
             learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, true, losses, watcher, message, cancelled)
@@ -384,6 +403,7 @@ export fn elisa_learn_device_frames_release(frames: u64) -> void = DeviceNetwork
 export fn elisa_learn_device_network_run_kept(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: u64, signals: u64, losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run_kept
 export fn elisa_learn_device_network_run(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run
 export fn elisa_learn_device_network_train(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train
+export fn elisa_learn_device_network_train_with(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_with
 export fn elisa_learn_device_network_train_each(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_each
 export fn elisa_learn_device_network_keep_examples(copy: u64, inputs: view[f32], targets: view[f32], kept: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::keep_examples
 export fn elisa_learn_device_network_train_examples(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], kept_inputs: u64, kept_targets: u64, batches: view[u32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_examples

@@ -19,7 +19,9 @@ of each pass. `seconds` receives how long the call took, how much of that it
 spent in calls to the device, how long the device says it was working, and
 how much processor time this process used. The second less the third is what
 waiting for the device and copying cost. `train_detailed` also takes which part of
-a larger batch the lessons are, and how a GPU takes the blocks.
+a larger batch the lessons are, and how a GPU takes the blocks. `train_with` is
+that on the processor with an `ElisaLearnBlockPartner`, which is asked before
+every block and sees and replaces what each has left.
 
 `train` runs on the processor where its device is zero, and else on the GPU
 that `elisa_learn_device_open` opened. Each call hands the learner to the GPU
@@ -28,6 +30,7 @@ empty, receives a device's own words for a refusal. After the status 21 of a
 training the learner is not to be used.
 """
 include "./flag.elisa"
+include "./block_partner.elisa"
 include "./network_settings.elisa"
 include "./pass_numbers.elisa"
 include "../blocks/block_checkpoint.elisa"
@@ -256,6 +259,23 @@ module BlockInterface:
             nothing = ElisaLearnBlockDetails{samples: ElisaLearnSampleRange{first: 0, whole: 0}, device: ElisaLearnPassPlan{passes: 0, products: 0, input_halves: 0, half_rates: 0}}
             train_detailed(counts, cells, progress, values, rule, plan, &nothing, rates, inputs, targets, losses, seconds, device, message, cancelled)
 
+        # On the processor. The room for the partner's numbers is there before the first block.
+        def train_with(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&, cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            learner = learner_of(counts, cells, progress, values)
+            blocks = detailed(plan, details, rule.dt)
+            own = NetworkSettings::rule_of(rule)
+            room: mutable darray[f32] =
+                count =
+                    catch BlockLearners::checked(learner, NetworkRule{..own, eta: 0.0}, blocks):
+                        networks: BlockTraining::numbers(counts, blocks, networks)
+                        error reason: return refused(reason)
+                [0.0 for _ in 0..<count]
+            can Cancellation with AskingPartner(partner, cancelled):
+                can BlockPauses with MeetingPartner(partner, room[:]):
+                    catch HostBlocks::trained(learner, own, blocks, BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses):
+                        _: Success
+                        error reason: refused(reason)
+
         def save(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch BlockCheckpoints::save(learner_of(counts, cells, progress, values), path):
                 _: Success
@@ -292,6 +312,7 @@ export fn elisa_learn_blocks_values(counts: view[u64], networks: u64, plan: Elis
 export fn elisa_learn_blocks_begin(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], plan: ElisaLearnBlockPlan&) -> i32 = BlockInterface::begin
 export fn elisa_learn_blocks_train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train
 export fn elisa_learn_blocks_train_detailed(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train_detailed
+export fn elisa_learn_blocks_train_with(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&, cancelled: u32&?) -> i32 = BlockInterface::train_with
 export fn elisa_learn_blocks_save(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = BlockInterface::save
 export fn elisa_learn_blocks_saved(path: cstr, sizes: mutable view[u64]) -> i32 = BlockInterface::saved
 export fn elisa_learn_blocks_saved_sizes(path: cstr, sizes: mutable view[u64]) -> i32 = BlockInterface::saved_sizes

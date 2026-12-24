@@ -279,6 +279,65 @@ static int32_t taught(uint64_t copy, ElisaLearnBlockPlan *plan, double rate, dou
                                             message, sizeof message, NULL);
 }
 
+typedef struct {
+    float scale;
+    /* The number of the question or pause at which the training is to end, or 0. */
+    int ending, giving_up;
+    int asked, flagged, pauses, kinds;
+    size_t numbers;
+} Part;
+
+static int32_t asked(void *context, uint32_t cancelled) {
+    Part *part = context;
+    part->flagged += cancelled != 0;
+    return ++part->asked == part->ending;
+}
+
+/* Scales every gradient. */
+static int32_t shared(void *context, uint32_t kind, uint64_t block, uint64_t steps, float *numbers, uint64_t count, double *losses,
+                      uint64_t networks) {
+    Part *part = context;
+    REQUIRE(steps == 10 && networks == 1 && losses[0] >= 0 && block < STEPS / 10 && (numbers == NULL) == (kind == 2) &&
+            (count == 0) == (kind == 2));
+    part->kinds |= 1 << kind;
+    if (kind == 0) part->numbers = (size_t)count;
+    for (uint64_t index = 0; kind == 0 && part->scale != 1 && index < count; index++) numbers[index] *= part->scale;
+    return ++part->pauses == part->giving_up;
+}
+
+static int32_t taught_with(uint64_t copy, ElisaLearnBlockPlan *plan, double rate, double *loss, Part *part, uint32_t *cancelled) {
+    ElisaLearnBlockPartner partner = {.context = part, .ends = asked, .paused = shared};
+    return elisa_learn_device_network_train_with(copy, &rule, plan, &nothing, &rate, 1, inputs, FRAMES * INPUTS, targets, FRAMES, loss, 1,
+                                                 &partner, message, sizeof message, cancelled);
+}
+
+/* A partner is asked before a pass and before every block, sees all that each has left, and what it puts there is what is learned. */
+static void takes_part(uint32_t curvature, double floor) {
+    const uint64_t networks[2] = {owned(1), owned(1)}, copies[2] = {copied(networks[0]), copied(networks[1])};
+    ElisaLearnBlockPlan plan = planned(curvature, floor), plain = {.length = 10, .forgetting = 0.99}, other = plain;
+    Part silent = {.scale = 1}, ending = {.scale = 1, .ending = 4};
+    uint32_t cancelled = 1;
+    double loss, expected;
+    REQUIRE(taught_with(0, &plan, 0.05, &loss, &silent, NULL) == SHAPE);
+    REQUIRE(taught(copies[0], &plan, 0.05, &expected, &nobody) == 0);
+    REQUIRE(taught_with(copies[1], &plan, 0.05, &loss, &silent, NULL) == 0 && fabs(loss - expected) < 1e-6);
+    REQUIRE(silent.asked == STEPS / 10 + 1 && silent.kinds == (curvature != 0 ? 7 : 1));
+    REQUIRE(silent.numbers == PARAMETERS + 3 * (HIDDEN + 1));
+    REQUIRE(furthest(lent(networks[0]).cells, lent(networks[1]).cells, lent(networks[0]).size) < 1e-5);
+    for (int place = 0; place < 2; place++) close_both(copies[place], networks[place]);
+    if (curvature != 0) return;
+
+    const uint64_t halved = owned(1), slower = owned(1), one = copied(halved), two = copied(slower);
+    REQUIRE(taught_with(one, &plain, 0.05, &loss, &(Part){.scale = 0.5f}, NULL) == 0);
+    REQUIRE(taught_with(two, &other, 0.025, &expected, &(Part){.scale = 1}, NULL) == 0 && fabs(loss - expected) < 1e-6);
+    REQUIRE(furthest(lent(halved).cells, lent(slower).cells, lent(halved).size) < 1e-6);
+    REQUIRE(taught_with(one, &plain, 0.05, &loss, &ending, &cancelled) == CANCELLED && lent(halved).counts[2] == STEPS + 20);
+    REQUIRE(ending.flagged == 4 && ending.pauses == 2);
+    REQUIRE(taught_with(one, &plain, 0.05, &loss, &(Part){.scale = NAN}, NULL) == DIVERGED);
+    close_both(one, halved);
+    close_both(two, slower);
+}
+
 /* Blocks learn as `elisa_learn_blocks_train` learns on the same device, and go on from call to call. */
 static void learns_in_blocks(uint32_t curvature, double floor) {
     const uint64_t network = owned(1), other = owned(1), copy = copied(network);
@@ -824,6 +883,9 @@ int main(int count, char **values) {
     learns_in_blocks(0, 0);
     learns_in_blocks(1, 0.01);
     learns_in_blocks(1, 0.0001);
+    takes_part(0, 0);
+    takes_part(1, 0.01);
+    takes_part(1, 0.0001);
     goes_on_from(values[3], 0, 0);
     goes_on_from(values[3], 1, 0.01);
     goes_on_from(values[3], 1, 0.0001);

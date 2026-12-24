@@ -207,6 +207,13 @@ handler, wherever they are, and take them back as it leaves them, which is how s
 machines add up theirs. `Unwatched` is the handler that does nothing. Run
 `make test-native-blocks` for an example.
 
+A C program takes part in the same way with an `ElisaLearnBlockPartner`, whose two
+functions `elisa_learn_blocks_train_with` and, for a copy on a GPU,
+`elisa_learn_device_network_train_with` call: one before a pass and before every block, to ask
+whether to go on, and one with the numbers that each block left. A training ends
+with the status 12 where what comes back is infinite or not a number.
+[`block_partner.elisa`](../src/interface/block_partner.elisa) is the contract.
+
 On Metal the weights are those of `MultilayerGLE.train_blocks`, bit for bit,
 except where a `damping_floor` below 0.001 leaves the curvature to the CPU: then
 the last bits may differ.

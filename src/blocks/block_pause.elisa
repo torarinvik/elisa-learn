@@ -11,7 +11,7 @@ enum BlockWatch:
     # At every pause, and at the device itself for whoever wants to see more.
     Pauses
     # Also at the numbers that a block left. They are copied to ROOM, which `BlockTraining::numbers` measures, and what is there
-    # after the pause takes their place.
+    # after the pause takes their place. The training ends as diverged where that is infinite or not a number.
     Numbers(room: mutable view[f32])
 
 enum PauseKind:

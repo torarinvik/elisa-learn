@@ -1,0 +1,52 @@
+"""
+A caller of the C interface that takes part in every block of a training, such as
+one of several processes that add up what their samples gave. It handles the two
+effects through which `BlockTraining` asks whoever called it, so an Elisa program
+handles those itself and needs none of this.
+"""
+include "../blocks/block_pause.elisa"
+include "./flag.elisa"
+
+# Who takes part. Both functions are called on the thread of the training, with CONTEXT as it is.
+struct ElisaLearnBlockPartner layout(c):
+    context: mutable void&?
+    # Asked before each pass over the lessons and before each of its blocks, and told whether the call's flag was set. Answers 0
+    # to go on. After anything else the training ends with what the blocks before have taught.
+    ends: fn(mutable void&?, u32) -> i32
+    # Called with what a block has left: 0 for a gradient that waits for its step, 1 for a probe's that waits for the curvature,
+    # and 2 for the losses of a block taken again after its step. Then the block's place in the pass and its steps, the numbers
+    # that go on from here with their count, and every network's loss with theirs, all to read or replace. The numbers are each
+    # network's gradient, layer by layer its weights row by row and then its biases. A gradient's are followed by every neuron's
+    # sum of products, sum of squares and gain where the boundary is calibrated. The third kind has none. Answers 0 to go on.
+    # After anything else the training is given up before the step.
+    paused: fn(mutable void&?, u32, u64, u64, mutable f32&?, u64, mutable f64&?, u64) -> i32
+
+module BlockPartners:
+    public:
+        # The number of a kind of pause.
+        def number_of(kind: PauseKind) -> u32:
+            match kind:
+                PauseKind.Gradient: 0
+                PauseKind.Probe: 1
+                PauseKind.Replay: 2
+
+        def flagged(cancelled: u32&?) -> u32:
+            can Cancellation with Flagged(cancelled):
+                return 1 if Cancellation.requested() else 0
+
+        def met(partner: ElisaLearnBlockPartner&, pause: BlockPause, losses: mutable view[f64]) -> bool can[Abort.Panic]:
+            numbers: mutable f32&? = &pause.numbers[0] if pause.numbers.len > 0 else null
+            partner.paused(partner.context, number_of(pause.kind), pause.block.u64(), pause.steps.u64(), numbers, pause.numbers.len.u64(), &losses[0], losses.len.u64()) == 0
+
+# The partner sees the numbers of every block in ROOM, which `BlockTraining::numbers` measures.
+handler static MeetingPartner(partner: ElisaLearnBlockPartner&, room: mutable view[f32]) for BlockPauses:
+    def watched() -> BlockWatch:
+        BlockWatch.Numbers(room)
+
+    def paused(pause: BlockPause, losses: mutable view[f64]) -> bool:
+        BlockPartners::met(partner, pause, losses)
+
+# The partner says whether the training goes on.
+handler static AskingPartner(partner: ElisaLearnBlockPartner&, cancelled: u32&?) for Cancellation:
+    def requested() -> bool:
+        partner.ends(partner.context, BlockPartners::flagged(cancelled)) != 0

@@ -215,6 +215,11 @@ extend DeviceNetworks:
             raise BlockError.Setting if rule.sequence == 0
             try learned(held, network_rule, rule, lessons, LessonOrder.Each, losses, message)
 
+        # How much room `BlockWatch.Numbers` needs to watch the copy learn by RULE.
+        def numbers(held: DeviceNetwork&, rule: BlockRule) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            network = network_of(held)
+            BlockTraining::numbers(network.counts, rule, try count_of(network))
+
         # What block learning has counted, as `BlockProgress` says.
         def progress(held: DeviceNetwork&) -> view[u64]:
             held.learning.progress[:]

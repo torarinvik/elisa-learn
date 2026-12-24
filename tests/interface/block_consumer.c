@@ -121,6 +121,74 @@ static void chosen(void) {
     released(&numbered);
 }
 
+typedef struct {
+    float scale;
+    /* The number of the question or pause at which the training is to end, or 0. */
+    int ending, giving_up;
+    int asked, flagged, pauses, kinds;
+    size_t numbers;
+} Part;
+
+static int32_t asked(void *context, uint32_t cancelled) {
+    Part *part = context;
+    part->flagged += cancelled != 0;
+    return ++part->asked == part->ending;
+}
+
+/* Scales every gradient. */
+static int32_t shared(void *context, uint32_t kind, uint64_t block, uint64_t steps, float *numbers, uint64_t count, double *losses,
+                      uint64_t networks) {
+    Part *part = context;
+    REQUIRE(steps == 10 && networks == 1 && losses[0] >= 0 && block < STEPS / 10 && (numbers == NULL) == (kind == 2) &&
+            (count == 0) == (kind == 2));
+    part->kinds |= 1 << kind;
+    if (kind == 0) part->numbers = (size_t)count;
+    for (uint64_t index = 0; kind == 0 && part->scale != 1 && index < count; index++) numbers[index] *= part->scale;
+    return ++part->pauses == part->giving_up;
+}
+
+static int32_t trained_with(Learner *learner, Part *part, double *rate, double *loss, uint32_t *cancelled) {
+    const ElisaLearnBlockDetails nothing = {0};
+    ElisaLearnBlockPartner partner = {.context = part, .ends = asked, .paused = shared};
+    return elisa_learn_blocks_train_with(learner->counts, learner->length, learner->cells, learner->size, learner->progress, PROGRESS,
+                                         learner->values, learner->kept, &rule, &plan, (ElisaLearnBlockDetails *)&nothing, rate, 1, inputs,
+                                         STEPS * BATCH * INPUTS, targets, STEPS * BATCH, loss, 1, &partner, cancelled);
+}
+
+/* A partner is asked before a pass and before every block, sees all that each has left, and what it puts there is what is learned. */
+static void takes_part(void) {
+    const ElisaLearnBlockPlan curved = plan;
+    const size_t blocks = STEPS / 10, parameters = HIDDEN * (INPUTS + 1) + OUTPUTS * (HIDDEN + 1);
+    Learner alone = begun(), along = begun();
+    Part silent = {.scale = 1};
+    double loss, expected, seconds[4];
+    trained(&alone, 1, 0, &expected, seconds);
+    REQUIRE(trained_with(&along, &silent, rates, &loss, NULL) == 0 && loss == expected);
+    REQUIRE(silent.asked == (int)blocks + 1 && silent.kinds == 7 && silent.numbers == parameters + 3 * (HIDDEN + OUTPUTS));
+    REQUIRE(memcmp(alone.cells, along.cells, alone.size * sizeof *alone.cells) == 0);
+    REQUIRE(memcmp(alone.values, along.values, alone.kept * sizeof *alone.values) == 0);
+    released(&alone);
+    released(&along);
+
+    plan = (ElisaLearnBlockPlan){.length = 10, .forgetting = 0.99};
+    Learner halved = begun(), slower = begun(), stopped = begun(), spoiled = begun();
+    double whole_rate = 0.05, half_rate = 0.025;
+    uint32_t cancelled = 1;
+    REQUIRE(trained_with(&halved, &(Part){.scale = 0.5f}, &whole_rate, &loss, NULL) == 0);
+    REQUIRE(trained_with(&slower, &(Part){.scale = 1}, &half_rate, &expected, NULL) == 0 && loss == expected);
+    REQUIRE(memcmp(halved.cells, slower.cells, halved.size * sizeof *halved.cells) == 0);
+    Part ending = {.scale = 1, .ending = 4}, giving_up = {.scale = 1, .giving_up = 1};
+    REQUIRE(trained_with(&stopped, &ending, &whole_rate, &loss, &cancelled) == 5 && stopped.counts[2] == 20);
+    REQUIRE(ending.flagged == 4 && ending.pauses == 2);
+    REQUIRE(trained_with(&stopped, &giving_up, &whole_rate, &loss, NULL) == 5 && giving_up.asked == 2);
+    REQUIRE(trained_with(&spoiled, &(Part){.scale = NAN}, &whole_rate, &loss, NULL) == 12);
+    released(&halved);
+    released(&slower);
+    released(&stopped);
+    released(&spoiled);
+    plan = curved;
+}
+
 /* Networks that have taken different numbers of Adam steps learn in one call as each does in a call of its own, also after
    a checkpoint, which `saved_sizes` says the room for. */
 static void goes_as_alone(const char *path, uint64_t device) {
@@ -215,6 +283,7 @@ int main(int count, char **arguments) {
 
     stepped();
     chosen();
+    takes_part();
 
     /* Half the passes, a checkpoint, and the rest end where all of them in one call do. */
     Learner whole = begun(), half = begun(), resumed = begun();

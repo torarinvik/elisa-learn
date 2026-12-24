@@ -80,6 +80,7 @@ module BlockTraining:
         def paused(learner: BlockLearner, rule: BlockRule, kind: PauseKind, block: Stretch, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, BlockDevice, BlockPauses]:
             numbers = try copied_out(learner, rule, kind, losses.len)
             raise BlockError.Cancelled if not BlockPauses.paused(BlockPause{kind: kind, block: BlockRules::blocks_before(rule, block.first), steps: block.steps, numbers: numbers}, losses)
+            raise BlockError.Diverged if any value in numbers where value - value != 0.0
             try did(numbers.len == 0 or BlockDevice.taken_back(numbers))
 
         # What a pause of this kind shows of NETWORKS networks, or nothing where nobody asked for it.
