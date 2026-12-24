@@ -101,8 +101,50 @@ static void run_by_number(void) {
     }
 }
 
+static uint64_t steps_of(uint64_t handle) {
+    return lent(handle).counts[2];
+}
+
+/* A chain learns as the network whose layers it has, and a layer with another form keeps what both forms have. */
+static void made_of_layers(void) {
+    ElisaLearnNetworkRule rule = {.dt = 1, .tau_m = 1, .tau_r = 1, .eta = 0.05};
+    const uint64_t whole = owned(1, 7);
+    uint64_t parts[LAYERS] = {0, 0}, chained = 0, former = 1, found = 0;
+    learned(lent(whole), &rule, 3);
+    for (uint64_t layer = 0; layer < LAYERS; layer++)
+        REQUIRE(elisa_learn_network_layer(whole, layer, &parts[layer], 1) == 0 && steps_of(parts[layer]) == 3 && lent(parts[layer]).counts[1] == 1);
+    REQUIRE(elisa_learn_network_layer(whole, LAYERS, &found, 1) == 1 && elisa_learn_network_layer(0, 0, &found, 1) == 1 && found == 0);
+
+    REQUIRE(elisa_learn_networks_chain(parts, LAYERS, &chained, 1) == 0);
+    as_before(chained, whole);
+    REQUIRE(learned(lent(chained), &rule, 5) == learned(lent(whole), &rule, 5));
+    as_before(chained, whole);
+    REQUIRE(steps_of(parts[0]) == 3 && steps_of(chained) == 8);
+
+    /* Parts in the wrong order, none at all, and parts that have not taken the same steps. */
+    const uint64_t swapped[LAYERS] = {parts[1], parts[0]}, nobody[LAYERS] = {parts[0], 0};
+    REQUIRE(elisa_learn_networks_chain(swapped, LAYERS, &found, 1) == 1 && elisa_learn_networks_chain(nobody, LAYERS, &found, 1) == 1);
+    REQUIRE(elisa_learn_networks_chain(parts, 0, &found, 1) == 1);
+    lent(parts[1]).counts[2] += 1;
+    REQUIRE(elisa_learn_networks_chain(parts, LAYERS, &found, 1) == 1 && found == 0);
+
+    /* The same form changes nothing. With plasticity (8) the layer learns on at the full rate as before. */
+    const Lent before = lent(chained);
+    REQUIRE(elisa_learn_network_reshape(chained, 0, 1, 0, &former, 1) == 0 && former == 0 && lent(chained).cells == before.cells);
+    REQUIRE(elisa_learn_network_reshape(chained, LAYERS, 1, 0, &former, 1) == 1 && elisa_learn_network_reshape(chained, 0, 999, 0, &former, 1) == 11);
+    REQUIRE(elisa_learn_network_reshape(0, 0, 1, 0, &former, 1) == 1 && lent(chained).cells == before.cells);
+    REQUIRE(elisa_learn_network_reshape(chained, 0, 1, 8, &former, 1) == 0 && former != 0);
+    REQUIRE(lent(former).cells == before.cells && lent(chained).cells != before.cells && lent(chained).size > before.size);
+    REQUIRE(learned(lent(chained), &rule, 5) == learned(lent(whole), &rule, 5));
+    REQUIRE(steps_of(former) == 8 && steps_of(chained) == 13);
+
+    const uint64_t all[] = {whole, parts[0], parts[1], chained, former};
+    for (size_t place = 0; place < sizeof all / sizeof *all; place++) REQUIRE(elisa_learn_network_disown(all[place]) == 0);
+}
+
 int main(void) {
     run_by_number();
+    made_of_layers();
 
     const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
     uint64_t counts[32], handle, former, nothing;

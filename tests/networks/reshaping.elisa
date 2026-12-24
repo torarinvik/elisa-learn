@@ -1,0 +1,208 @@
+"""Networks taken apart into layers, put together again and given other parts, which go on as they would have."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/reshaping.elisa"
+
+const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
+const TARGETS: f32[3] = [1.0, -1.0, 0.5]
+const HIDDEN: usize = 4
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same[Number](left: view[Number], right: view[Number]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+def near(left: view[f32], right: view[f32]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where not ((value - right[place]).abs() < 0.0001)
+
+def equal(left: DenseNetwork, right: DenseNetwork) -> bool:
+    same(left.counts, right.counts) and same(left.cells, right.cells)
+
+def rule() -> NetworkRule:
+    DenseNetworks::rule_for_rows(0.05, Descent.Adam(0.9, 0.999, 1e-8))
+
+# Three rows, two inputs, a hidden layer of tanh and one output, which have learned for so many steps.
+def grown(seed: u64, steps: usize) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: HIDDEN.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    owned: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers[:], Descent.Adam(0.9, 0.999, 1e-8), seed)
+    try taught(DenseNetworks::views(&owned), steps)
+    move owned
+
+def taught(network: DenseNetwork, steps: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<try DenseNetworks::networks_together(network)]
+    inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<losses.count * 6]
+    targets: darray[f32] = [TARGETS[place % 3] for place in 0..<losses.count * 3]
+    for _ in 0..<steps |losses|:
+        try DenseNetworks::train(network, rule(), inputs[:], targets[:], losses[:])
+
+def answers(network: DenseNetwork) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rates: mutable darray[f32] = [0.0 for _ in 0..<(try DenseNetworks::networks_together(network)) * 3]
+    _ = |rates|
+        inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<rates.count * 2]
+        try DenseNetworks::predict(network, rule(), inputs[:], rates[:])
+    rates
+
+# Two networks of different ages, in one population.
+def uneven() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    young: mutable OwnedNetwork = try grown(3, 4)
+    old: mutable OwnedNetwork = try grown(8, 9)
+    both: DenseNetwork[2] = [DenseNetworks::views(&young), DenseNetworks::views(&old)]
+    try DenseNetworks::gathered(both[:])
+
+# The layers of a network, taken out one by one and put together again.
+def rebuilt(network: DenseNetwork) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    lower: mutable OwnedNetwork = try DenseNetworks::layer_of(network, 0)
+    upper: mutable OwnedNetwork = try DenseNetworks::layer_of(network, 1)
+    parts: DenseNetwork[2] = [DenseNetworks::views(&lower), DenseNetworks::views(&upper)]
+    try DenseNetworks::chained(parts[:])
+
+def comes_together_again(network: DenseNetwork, number: i32) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    again: mutable OwnedNetwork = try rebuilt(network)
+    try require(equal(DenseNetworks::views(&again), network), number)
+    try taught(DenseNetworks::views(&again), 5)
+    try require(not equal(DenseNetworks::views(&again), network), number + 1)
+    try taught(network, 5)
+    try require(equal(DenseNetworks::views(&again), network), number + 2)
+
+# A layer without time constants of its own gets some, of which nobody has said how long they are.
+def with_times_of_its_own(network: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    timed: mutable OwnedNetwork =
+        form = try DenseNetworks::form_of(network, 0)
+        try DenseNetworks::reshaped(network, 0, LayerForm{..form, extras: NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes | NetworkExtra::Plasticity})
+    try require(refuses(DenseNetworks::views(&timed)), 20)
+    for number in NetworkPart::MembraneTimes..=NetworkPart::ProspectiveTimes |timed|:
+        times = try DenseNetworks::values(DenseNetworks::views(&timed), 0, 0, number)
+        times[:] <- [1.0 for _ in times]
+    _ =
+        shares = try DenseNetworks::values(DenseNetworks::views(&timed), 0, 0, NetworkPart::Plasticity)
+        try require(shares.len == 3 * HIDDEN and not any share in shares where share != 1.0, 21)
+    before = try answers(network)
+    try require(same(before[:], (try answers(DenseNetworks::views(&timed)))[:]), 22)
+    plain: mutable OwnedNetwork = |timed|
+        try DenseNetworks::reshaped(DenseNetworks::views(&timed), 0, try DenseNetworks::form_of(network, 0))
+    try require(equal(DenseNetworks::views(&plain), network), 23)
+
+def refuses(network: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch answers(network):
+        _: false
+        error _: true
+
+# Feedback of its own begins as the weights that carried the errors, so the next step teaches about the same.
+def with_feedback_of_its_own(network: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    apart: mutable OwnedNetwork =
+        form = try DenseNetworks::form_of(network, 1)
+        try DenseNetworks::reshaped(network, 1, LayerForm{..form, extras: NetworkExtra::LearnedFeedback})
+    try require(try begins_transposed(DenseNetworks::views(&apart), network), 30)
+    weights = try DenseNetworks::values(network, 0, 0, NetworkPart::Weights)
+    _ =
+        before: darray[f32] = weights.clone()
+        try taught(network, 1)
+        try require(not same(before[:], weights), 31)
+    try taught(DenseNetworks::views(&apart), 1)
+    try require(near(weights, (try DenseNetworks::values(DenseNetworks::views(&apart), 0, 0, NetworkPart::Weights))[:]), 32)
+
+# Whether the last layer, of one neuron, sends its errors down through a copy of its weights, and aligns another to them.
+def begins_transposed(changed: DenseNetwork, network: DenseNetwork) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    weights = try DenseNetworks::values(network, 0, 1, NetworkPart::Weights)
+    backward = try DenseNetworks::values(changed, 0, 1, NetworkPart::BackwardWeights)
+    same(backward, weights) and same((try DenseNetworks::values(changed, 0, 1, NetworkPart::AlignedWeights))[:], weights)
+
+# A layer with several neurons reads them row by row, and its feedback column by column.
+def feedback_of_many(network: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate]:
+    apart: mutable OwnedNetwork = try DenseNetworks::reshaped(network, 0, LayerForm{activation: Activation::Kind.HyperbolicTangent, extras: NetworkExtra::LearnedFeedback})
+    weights = try DenseNetworks::values(network, 0, 0, NetworkPart::Weights)
+    backward = try DenseNetworks::values(DenseNetworks::views(&apart), 0, 0, NetworkPart::BackwardWeights)
+    try require(backward.len == 2 * HIDDEN and not any place, value in weights.enumerate() where value != backward[place % 2 * HIDDEN + place / 2], 33)
+
+def with_another_activation(network: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    straight: mutable OwnedNetwork = try DenseNetworks::reshaped(network, 0, LayerForm{activation: Activation::Kind.Linear})
+    try require(same(network.cells, straight.cells[:]), 40)
+    before = try answers(network)
+    try require(not same(before[:], (try answers(DenseNetworks::views(&straight)))[:]), 41)
+
+# Every way to copy a population lets each network go on from the steps that it has taken.
+def keeps_the_steps_of_each(population: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    _ =
+        single: mutable OwnedNetwork = try DenseNetworks::with_batch(population, 1)
+        wider: mutable OwnedNetwork = |single|
+            try DenseNetworks::with_batch(DenseNetworks::views(&single), 3)
+        try require(same(wider.counts[:], population.counts), 50)
+    old: mutable OwnedNetwork = try DenseNetworks::network_of(population, 1)
+    _ =
+        timed: mutable OwnedNetwork = try timed_alike(population)
+        try taught(population, 3)
+        try taught(DenseNetworks::views(&timed), 3)
+        try require((try learned_alike(population, DenseNetworks::views(&timed), 0)) and (try learned_alike(population, DenseNetworks::views(&timed), 1)), 51)
+    try taught(DenseNetworks::views(&old), 3)
+    try require(same(old.cells[:], population.cells[old.cells.count:]), 52)
+    try require(old.counts[2] == 17 and old.counts[3] == 17, 53)
+
+# The networks with time constants for the lower layer that are those of the rule.
+def timed_alike(population: DenseNetwork) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    alike: darray[f32] = [1.0 for _ in 0..<HIDDEN]
+    times: LayerTimes[2] = [LayerTimes{membrane: alike[:], prospective: alike[:]}, LayerTimes{membrane: alike[0:0], prospective: alike[0:0]}]
+    try DenseNetworks::with_times(population, times[:])
+
+def learned_alike(left: DenseNetwork, right: DenseNetwork, index: usize) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    near((try DenseNetworks::values(left, index, 0, NetworkPart::Weights))[:], (try DenseNetworks::values(right, index, 0, NetworkPart::Weights))[:])
+
+def moments_from_now_on() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    layers: LayerPlan[1] = [LayerPlan{outputs: 1}]
+    first: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers[:], Descent.Plain, 1)
+    second: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers[:], Descent.Plain, 2)
+    second.counts[2] <- 7
+    both: mutable OwnedNetwork = |first, second|
+        apart: DenseNetwork[2] = [DenseNetworks::views(&first), DenseNetworks::views(&second)]
+        try DenseNetworks::gathered(apart[:])
+    try DenseNetworks::remember(&both, 2)
+    try require(both.counts[4] == 2 and (try DenseNetworks::taken_by(DenseNetworks::views(&both), 1)).steps == 7, 60)
+    try require(same((try DenseNetworks::values(DenseNetworks::views(&both), 1, 0, NetworkPart::Weights))[:], second.cells[0:2]), 61)
+
+def refused(parts: view[DenseNetwork]) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch DenseNetworks::chained(parts):
+        _: false
+        error _: true
+
+def refused_turned(lower: DenseNetwork, upper: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
+    turned: DenseNetwork[2] = [upper, lower]
+    refused(turned[:])
+
+# Layers that do not follow each other, that have learned for another time, or of which one belongs on top, make no chain.
+def what_makes_no_chain(network: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    lower: mutable OwnedNetwork = try DenseNetworks::layer_of(network, 0)
+    upper: mutable OwnedNetwork = try DenseNetworks::layer_of(network, 1)
+    fits: DenseNetwork[2] = [DenseNetworks::views(&lower), DenseNetworks::views(&upper)]
+    try require(refused_turned(fits[0], fits[1]) and refused(fits[0:0]) and not refused(fits[:]), 70)
+    upper.counts[3] <- upper.counts[3] + 1
+    try require(refused(fits[:]), 71)
+    upper.counts[3] <- upper.counts[3] - 1
+    choosing: mutable OwnedNetwork = try DenseNetworks::reshaped(fits[0], 0, LayerForm{activation: Activation::Kind.Softmax})
+    topped: DenseNetwork[2] = [DenseNetworks::views(&choosing), fits[1]]
+    try require(refused(topped[:]), 72)
+
+def run() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    _ =
+        network: mutable OwnedNetwork = try grown(5, 6)
+        try comes_together_again(DenseNetworks::views(&network), 1)
+        try with_times_of_its_own(DenseNetworks::views(&network))
+        try with_another_activation(DenseNetworks::views(&network))
+        try what_makes_no_chain(DenseNetworks::views(&network))
+        try feedback_of_many(DenseNetworks::views(&network))
+        try with_feedback_of_its_own(DenseNetworks::views(&network))
+    _ =
+        population: mutable OwnedNetwork = try uneven()
+        try comes_together_again(DenseNetworks::views(&population), 10)
+        try keeps_the_steps_of_each(DenseNetworks::views(&population))
+    try moments_from_now_on()
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 99

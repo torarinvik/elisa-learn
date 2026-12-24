@@ -61,11 +61,10 @@ extend DenseNetworks:
         def remembering(owned: mutable OwnedNetwork&, moments: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             raise NetworkError.Shape if moments > 2 or moments < owned.counts[4]
             wider: mutable OwnedNetwork = |owned|
-                counts: mutable darray[u64] = owned.counts.clone()
-                networks = try networks(views(owned))
+                counts: mutable darray[u64] = (try shared(views(owned))).counts.clone()
                 counts[4] <- moments
-                holding(counts[:], networks * try cells(counts[:]))
-            try carry(views(owned), views(&wider))
+                try room_like(views(owned), counts[:])
+            try carry(try shared(views(owned)), try shared(views(&wider)))
             move wider
 
         # Keep at least so many moments from now on. Where that takes more, the cells move, so views from before are over.
@@ -86,3 +85,11 @@ extend DenseNetworks:
                 Descent.Plain: plain
                 Descent.Momentum(decay, nesterov): NetworkRule{..plain, momentum: decay, nesterov: nesterov}
                 Descent.Adam(first_decay, second_decay, epsilon): NetworkRule{..plain, momentum: first_decay, adam: true, second_decay: second_decay, epsilon: epsilon}
+
+    private:
+        # Zeros for as many networks as SOURCE holds, which have COUNTS instead of its own and have taken the same steps each.
+        def room_like(source: DenseNetwork, counts: view[u64]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            own, size =
+                whole = try shared(source)
+                (counts.clone().extend(source.counts[whole.counts.len:]), (try networks(whole)) * (try cells(counts)))
+            holding(own[:], size)
