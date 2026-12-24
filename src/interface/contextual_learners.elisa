@@ -164,8 +164,7 @@ module ContextualLearnerInterface:
 
         def contexts(progress: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if progress == 0 or found.len.u64() != seen_contexts(progress)
-            for place, context in Handles::at[ContextualProgress](progress).contexts.keys.enumerate() |found|:
-                found[place] <- context
+            found[:] <- Handles::at[ContextualProgress](progress).contexts.keys
             Success
 
         def close_progress(progress: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
@@ -418,8 +417,7 @@ module ContextualLearnerInterface:
 
         def widths(rehearsal: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if rehearsal == 0 or found.len.u64() != parts_of(rehearsal)
-            for part, width in Handles::at[RehearsalStore](rehearsal).widths.enumerate() |found|:
-                found[part] <- width.u64()
+            found[:] <- [width.u64() for width in Handles::at[RehearsalStore](rehearsal).widths]
             Success
 
 export fn elisa_learn_progress_open(quick: f64, slow: f64, confidence: f64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_progress
