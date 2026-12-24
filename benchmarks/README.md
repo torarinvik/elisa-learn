@@ -151,20 +151,20 @@ measures the solve after an update.
 Checkpointed CPU successor training compares action lists with pre-encoded
 uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up
 update, each of five measured updates includes the public API, binding and
-native training. For the two 4,096-row fixtures, materialized lists and tuples
+one call of the library, whose time alone counts as time inside Elisa.
+For the two 4,096-row fixtures, materialized lists and tuples
 first make one Elisa call to check exact row types without invoking Python
 equality. The entire classification call counts as host CPU. Eight more
 calls encode 512 rows each. Each encoding call validates
 indices and encodes missing values in a slice of the final buffer. The replay target
-controls count the same conversion before packing targets. Both include
+controls measure the same conversion before packing targets. It includes
 Python binding conversion and any row snapshots in the time outside Elisa. Bindings
 with `__elisa_stable_i64_rows__` read plain integer rows directly and
 snapshot mutable rows before an index callback. Older bindings receive
 tuple snapshots from the caller. The streaming control passes an iterator
 over the same 4,096 rows. One call consumes the stream and a second trains
 the model. Each row is consumed before the producer can reuse its storage.
-The entire streaming call is charged to host CPU because it drives Python
-iterators and index callbacks. Prefer packed codes for sustained training.
+All of this preparation is charged to host CPU. Prefer packed codes for sustained training.
 Both installed and instrumented training runs must match all six
 losses and the final state of a list-based reference. A separate seventh
 update measures peak traced allocation on the warmed predictor.
@@ -173,10 +173,9 @@ Six outcome controls use 32,768 transitions, five actions, eight distinct
 events and missing observations. Two compare raw event objects and compact
 codes through the public CPU training API on 1,024 steps of 32 examples.
 Both runs must reproduce six losses and the final state of raw training.
-After one warm-up, each measured call includes native schema validation
-and training in one crossing. Raw input uses an additional call to match
-immutable schema events. The full conversion call counts toward host CPU
-because it reads Python objects.
+After one warm-up, each measured call includes schema validation
+and training in one call of the library. Matching raw events to the
+immutable schema counts toward host CPU because it reads Python objects.
 
 The other four measure host preparation of direct and replay targets with
 a retained staging buffer. Replay uses 1,024 histories of 32 steps each.

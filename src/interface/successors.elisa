@@ -20,7 +20,9 @@ and 0 where the action is. With events, `offsets` and `allowed` may list which
 of them each action can lead to, in ascending order, those of action A from
 offsets[A] up to offsets[A + 1]. `precision` weighs each feature's errors, or
 is empty. Only `dt` to `epsilon`, `momentum` and `adam` of the rule count.
-`loss` receives the mean squared error of the features.
+`loss` receives the mean squared error of the features. `check` answers what
+`learn` would for the same arguments, but learns nothing. The network may lack the
+moments that the rule needs, so a caller can check first and make room then.
 
 To plan, imagine steps the network does not take. `state` copies the first
 row's membrane potentials, one float for each neuron of each layer. `imagine`
@@ -112,6 +114,11 @@ module SuccessorInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def check(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch SuccessorLearning::check(DenseNetwork{counts: counts, cells: cells}, ruled(rule), plan_of(plan), observations, DenseLayer::IndexedTargets{actions: actions, events: events, features: features, catalog: catalog, precision: precision, event_offsets: offsets, allowed_events: allowed}):
+                _: Success
+                error reason: refused(reason)
+
         def learn(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if loss.len != 1
             catch SuccessorLearning::learn(DenseNetwork{counts: counts, cells: cells}, ruled(rule), plan_of(plan), observations, DenseLayer::IndexedTargets{actions: actions, events: events, features: features, catalog: catalog, precision: precision, event_offsets: offsets, allowed_events: allowed}):
@@ -149,6 +156,7 @@ module SuccessorInterface:
 export fn elisa_learn_successor_describe(counts: mutable view[u64], batch: u64, widths: view[u64], outputs: u64, moments: u64) -> i32 = SuccessorInterface::describe
 export fn elisa_learn_successor_begin(counts: mutable view[u64], cells: mutable view[f32], dt: f64, seed: u64) -> i32 = SuccessorInterface::begin
 export fn elisa_learn_successor_observe(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, observations: view[f32]) -> i32 = SuccessorInterface::observe
+export fn elisa_learn_successor_check(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32]) -> i32 = SuccessorInterface::check
 export fn elisa_learn_successor_learn(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64]) -> i32 = SuccessorInterface::learn
 export fn elisa_learn_successor_state(counts: mutable view[u64], cells: mutable view[f32], membranes: mutable view[f32]) -> i32 = SuccessorInterface::state
 export fn elisa_learn_successor_imagine(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, states: view[f32], observations: view[f32], next: mutable view[f32], hidden: mutable view[f32], rates: mutable view[f32]) -> i32 = SuccessorInterface::imagine

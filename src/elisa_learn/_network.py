@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from operator import index, is_not
-from typing import TYPE_CHECKING, Any, Literal, SupportsIndex, Union, overload
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex, Union, overload
 from weakref import ref
 
 from ._callers import Uncopied
@@ -440,12 +440,15 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             owned.remember(moments)
         taken, loss = owned.run(rule, frames, heard, supervised, recorded, rates, vectorized)
         if not taken:
-            # Say what is wrong with a layer, where it is one of the usual things.
-            self._bound = None
-            self._cpu_bindings(rule.dt, recheck=True)
-            raise ValueError("every layer needs finite tau_m and tau_r of at least dt, and a finite eta_scale and plasticity "
-                             "that are not negative")
+            self._refused(rule.dt)
         return loss if supervised else None
+
+    def _refused(self, dt: float) -> NoReturn:
+        """Say what is wrong with a layer that the library refused."""
+        self._bound = None
+        self._cpu_bindings(dt, recheck=True)
+        raise ValueError("every layer needs finite tau_m and tau_r of at least dt, and a finite eta_scale and plasticity "
+                         "that are not negative")
 
     def _lives_elsewhere(self) -> bool:
         """Whether the layers lie in the memory of a mixture, or of another network that is made of the same ones."""

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .._library_binding import explained, functions, lent
 from .._listener import LISTENER, Listener
+from .._prediction._learning_rules import SuccessorRule, rule_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Iterable
@@ -48,13 +49,6 @@ class PlannedSuccessor(NamedTuple):
     terminal: bool
     evaluations: int
     imagined_steps: int
-
-
-class SuccessorRule(Structure):
-    """`ElisaLearnSuccessorRule`."""
-
-    _fields_ = [*((name, c_double) for name in ("dt", "tau_m", "tau_r", "eta", "momentum", "second_decay", "epsilon")),
-                ("adam", c_uint32), ("threads", c_uint32)]
 
 
 class _Aim(Structure):
@@ -157,11 +151,6 @@ def _library() -> dict[str, Callable[..., int]]:
     counts, cells, reals = (_NUMBERS, c_uint64), (POINTER(c_float), c_uint64), (_REALS, c_uint64)
     return functions("successor_", {"plan_heard": (*counts, *cells, POINTER(SuccessorRule), POINTER(_Aim), *reals, *counts, *reals, *reals,
                                              POINTER(_Callbacks), LISTENER)}, c_int32)
-
-
-def rule_of(timing: Dynamics) -> SuccessorRule:
-    """How a predictor integrates, which learns nothing here."""
-    return SuccessorRule(timing["dt"], timing["tau_m"], timing["tau_r"], 0.0, 0.0, 0.999, 1e-8, 0, 1)
 
 
 def best_path(network: DenseNetwork, timing: Dynamics, judge: Judge, observation: array[float], *, features: int,

@@ -1,13 +1,15 @@
-"""Bind packed successor inputs to the CPU's native training loop."""
+"""Hand packed successor inputs to the library, which trains a predictor on them."""
 
 from __future__ import annotations
 
 from array import array
+from ctypes import Structure, byref, c_double, c_uint32, c_uint64
 from typing import TYPE_CHECKING
 
 from .._arguments import _step_parameters
-from .._descent import _wanted_moments
 from .._layers import _cpu_backend
+from .._library_calls import count, fields, lend, quick
+from .._owned import MOMENTS, at_home
 
 if TYPE_CHECKING:
     from .._types import Actions, Codes, EventSchema, Floats
@@ -18,13 +20,21 @@ if TYPE_CHECKING:
 _ACTION_ROWS = 512
 _ACTION_VALUES = 32768
 
+_ONE = count(1)
+_NONFINITE, _SETTING, _NO_ACTION, _EMPTY = 2, 11, 24, 25
+_OUTSIDE = "actions contains an index outside the predictor"
 _FAILURE = {
-    -1.0: "state and sequence buffers must match the predictor dimensions",
-    -2.0: "actions contains an index outside the predictor",
-    -3.0: "observed successor features must be finite",
-    -4.0: "a training chunk must contain an observed successor",
-    -5.0: "action and event indices must match the predictor's event schema",
+    _NONFINITE: "observed successor features must be finite",
+    _NO_ACTION: _OUTSIDE,
+    _EMPTY: "a training chunk must contain an observed successor",
 }
+
+
+class Plan(Structure):
+    """`ElisaLearnSuccessorPlan`."""
+
+    _fields_ = (*fields(c_uint64, "features", "actions", "block", "checkpoint", "passes"),
+                *fields(c_uint32, "start", "reset", "forward", "reserved"))
 
 
 def _encode_rows(rows: Actions, batch: int, choices: int, output: memoryview[int], shape_error: str, *,
@@ -37,9 +47,9 @@ def _encode_rows(rows: Actions, batch: int, choices: int, output: memoryview[int
         else:
             backend.encode_actions(rows, batch, choices, output)  # type: ignore[arg-type]  # a tuple of rows, for no stream
     except backend.ReplayTargetError as error:
-        raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
+        raise ValueError(shape_error if error.variant == "Shape" else _OUTSIDE) from error
     except OverflowError as error:
-        raise ValueError(_FAILURE[-2.0]) from error
+        raise ValueError(_OUTSIDE) from error
 
 
 def _executed_actions(actions: Actions, steps: int, batch: int, choices: int, *, encoded_actions: bool = False,
@@ -77,46 +87,35 @@ def train_indexed(predictor: SuccessorPredictor, frames: Floats, actions: Action
                   events: Codes | None, *, block: int, eta: float, rule: LearningRule, start: bool,
                   checkpoint_steps: int | None, forward: bool, reset_each_block: bool, passes: int,
                   precision: array[float], encoded_actions: bool, event_schema: EventSchema | None = None) -> float:
-    backend = _cpu_backend()
-    entry = getattr(backend, "train_indexed_prediction", None)
-    if entry is None:
-        raise RuntimeError("rebuild the CPU extension for indexed prediction training")
     model = predictor.network
     first = model._layers[0]
-    steps = len(frames) // (first.batch * first.inputs)
     choices = predictor._actions
     executed = (actions if events is not None else
-                _executed_actions(actions, steps, first.batch, choices, encoded_actions=encoded_actions))
-    # One predictor keeps its timing, so the FP32 step is converted again only when eta changes.
+                _executed_actions(actions, len(frames) // (first.batch * first.inputs), first.batch, choices,
+                                  encoded_actions=encoded_actions))
+    # One predictor keeps its timing, so the settings are converted again only when they change.
     stepped = predictor.__dict__.get("_stepped")
-    if stepped is None or stepped[0] != eta:
-        stepped = predictor._stepped = eta, _step_parameters(1, **predictor._timing, eta=eta)[1:]
-    dt, tau_m, tau_r, eta = stepped[1]
-    momentum, _, adam = rule.descent(model._adam_steps)
-    # Python checks types and nonaliasing when the model's buffers change. The
-    # native call checks shapes and histories before applying updates.
-    layers, models = model._cpu_bindings(dt)
-    pending = []
-    for layer, record in zip(model._layers, layers):
-        for name in _wanted_moments(momentum, adam):
-            if not record[name]:
-                part = array("f", [0.0]) * (len(layer.weights) + len(layer.bias))
-                record[name] = part
-                pending.append((layer, name, part))
-    shape = dict(batch=first.batch, block=block, checkpoint=checkpoint_steps or 0,
-                 features=predictor._feature_width, actions=choices, start=bool(start),
-                 reset_each_block=bool(reset_each_block), forward=forward, passes=passes)
-    offsets, allowed = ((), ()) if event_schema is None else event_schema
-    targets = dict(actions=executed, events=array("I") if events is None else events,
-                   features=features, catalog=predictor._catalog, precision=precision,
-                   event_offsets=offsets, allowed_events=allowed)
-    loss = entry(layers, models, frames, targets, shape, dt, tau_m, tau_r, eta, momentum, adam)
-    if loss < 0:
-        raise ValueError(_FAILURE.get(loss, _FAILURE[-1.0]))
-    for layer, name, part in pending:
-        setattr(layer, name, part)
-    model._steps += steps * passes
-    if adam["stepping"]:
-        model._adam_steps += (1 + (steps - 1) // block) * passes
+    if stepped is None or stepped[0] != (eta, rule):
+        stepped = predictor._stepped = (eta, rule), rule.by(*_step_parameters(1, **predictor._timing, eta=eta)[1:])
+    settings = stepped[1]
+    plan = Plan(predictor._feature_width, choices, block, checkpoint_steps or 0, passes, bool(start), bool(reset_each_block),
+                forward)
+    offsets, allowed = event_schema or (array("Q"), array("I"))
+    given = (byref(settings), byref(plan), *lend(frames), *lend(executed), *lend(features),
+             *lend(array("I") if events is None else events), *lend(offsets), *lend(allowed), *lend(predictor._catalog),
+             *lend(precision))
+    own, loss, status = at_home(model), c_double(), 0
+    if own.counts[MOMENTS] < rule.moments:
+        # A call that is refused leaves the network without them.
+        status = quick("successor_check")(*own.lent(), *given)
+        if not status:
+            own.remember(rule.moments)
+    status = status or quick("successor_learn")(*own.lent(), *given, byref(loss), _ONE)
+    if status == _SETTING:
+        model._refused(settings.dt)
+    if status:
+        raise ValueError("action and event indices must match the predictor's event schema"
+                         if status == _NO_ACTION and events is not None else
+                         _FAILURE.get(status, "state and sequence buffers must match the predictor dimensions"))
     model._block_learner.continues = False
-    return loss
+    return loss.value

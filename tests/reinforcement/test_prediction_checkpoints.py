@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
-from elisa_learn import SuccessorPredictor, _cpu
+from elisa_learn import SuccessorPredictor
+from elisa_learn._prediction import _indexed_training
 
 if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
@@ -43,17 +44,18 @@ class PredictionCheckpoints(unittest.TestCase):
         options: dict[str, Any] = dict(block=2, eta=0.01, checkpoint_steps=1, start=True)
         predictor.train_blocks(frames, actions, frames, **options)
         before = predictor.network.state_dict()
-        train = _cpu.train_indexed_prediction
+        plan_of = _indexed_training.Plan
 
         # Change only the native plan, after the public API has validated the inputs.
-        for field, value in (("batch", 0), ("block", 0), ("features", 0), ("actions", 0),
+        for field, value in (("block", 0), ("features", 0), ("actions", 0),
                              ("features", 3), ("actions", 3), ("passes", 0)):
-            def invalid(layers: list[dict[str, Any]], models: list[dict[str, Any]], inputs: array[float],
-                        targets: dict[str, Any], plan: dict[str, bool | int], *rest: Any) -> float:
-                return train(layers, models, inputs, targets, {**plan, field: value}, *rest)
+            def invalid(*given: Any) -> Any:
+                plan = plan_of(*given)
+                setattr(plan, field, value)
+                return plan
 
             with self.subTest(field=field, value=value):
-                with patch.object(_cpu, "train_indexed_prediction", invalid):
+                with patch.object(_indexed_training, "Plan", invalid):
                     with self.assertRaisesRegex(ValueError, "predictor dimensions"):
                         predictor.train_blocks(frames, actions, frames, **options)
                 self.assertEqual(predictor.network.state_dict(), before)

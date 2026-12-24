@@ -43,9 +43,9 @@
 46 185 src/elisa_learn/_population.py
 2 8 src/elisa_learn/_population_fit.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py
-4 61 src/elisa_learn/_prediction/_indexed_training.py
+1 25 src/elisa_learn/_prediction/_indexed_training.py
 11 74 src/elisa_learn/_prediction/_outcome_successor.py
-15 64 src/elisa_learn/_prediction/_successor.py
+14 56 src/elisa_learn/_prediction/_successor.py
 7 40 src/elisa_learn/_prediction/_successor_adaptation.py
 3 22 src/elisa_learn/_prediction/_successor_files.py
 5 29 src/elisa_learn/_quickstart/delayed_reward.py

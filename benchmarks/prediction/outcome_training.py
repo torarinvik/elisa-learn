@@ -9,17 +9,19 @@ from typing import TYPE_CHECKING, Any
 import tracemalloc
 from unittest.mock import patch
 
+from benchmarks import _library_budget
 from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
 from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from ctypes import CDLL
     from types import ModuleType
 
     from benchmarks._cpu_budget import Budget
     from elisa_learn import EncodedOutcomes
 
-ENTRIES = ("known_outcomes", "valid_outcomes", "schema_prediction_event_codes", "schema_replay_event_codes")
+ENTRIES = ("schema_prediction_event_codes", "schema_replay_event_codes")
 
 
 def _measure(label: str, rows: int, run: Callable[[], object], verify: Callable[[], object] | None = None) -> None:
@@ -39,7 +41,7 @@ def _measure(label: str, rows: int, run: Callable[[], object], verify: Callable[
     print(f"  {label} installed wall ns {durations}, {1e9 * rows / median(durations):.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_outcomes(budget: Budget, extension: ModuleType) -> None:
+def measure_outcomes(budget: Budget, extension: ModuleType, library_budget: Budget, clocks: CDLL) -> None:
     steps, batch = 1024, 32
     catalog = tuple(SuccessorEvent((float(i),)) for i in range(8))
     schema = tuple((catalog[i], catalog[i + 3]) for i in range(5))
@@ -68,15 +70,10 @@ def measure_outcomes(budget: Budget, extension: ModuleType) -> None:
                 raise RuntimeError(f"installed {label} diverged from raw training")
 
         _measure(label, steps * batch, lambda: installed_losses.append(installed.train_blocks(*args, **options)), verify)
-        measured = model()
-        with patch.multiple(_cpu, known_outcomes=extension.known_outcomes, valid_outcomes=extension.valid_outcomes,
-                            train_indexed_prediction=extension.train_indexed_prediction):
+        with _library_budget.timed(clocks):
+            measured = model()
             losses = [measured.train_blocks(*args, **options)]
-            calls = {"train_indexed_prediction": 1}
-            if not encoded:
-                calls["known_outcomes"] = 1
-            budget.check(label, "train_indexed_prediction", lambda: losses.append(measured.train_blocks(*args, **options)),
-                         5, expected_calls=calls)
+            library_budget.check(label, "successor_learn", lambda: losses.append(measured.train_blocks(*args, **options)), 5)
         if losses != expected or measured.predictor.network.state_dict() != reference.predictor.network.state_dict():
             raise RuntimeError(f"{label} diverged from raw training")
 

@@ -264,8 +264,22 @@ static void learned_events(const char *path) {
     float *before = malloc(network.size * sizeof *before);
     REQUIRE(before != NULL);
     memcpy(before, network.cells, network.size * sizeof *before);
-#define REFUSED() elisa_learn_successor_learn(NET(network), &gentle, &plan, observations, ROWS * INPUTS, actions, ROWS, NULL, 0, \
-                                              events, ROWS, offsets, ACTIONS + 1, allowed, 2 * ACTIONS, NULL, 0, NULL, 0, &loss, 1)
+#define GIVEN &gentle, &plan, observations, ROWS * INPUTS, actions, ROWS, NULL, 0, events, ROWS, offsets, ACTIONS + 1, allowed, \
+              2 * ACTIONS, NULL, 0, NULL, 0
+    /* A check answers what learning would, also for a network without moments, and learns nothing. */
+    Network bare = network;
+    bare.counts = malloc(network.length * sizeof *bare.counts);
+    REQUIRE(bare.counts != NULL);
+    memcpy(bare.counts, network.counts, network.length * sizeof *bare.counts);
+    bare.counts[4] = 0;
+    bare.size = (size_t)elisa_learn_network_cells(bare.counts, bare.length);
+    bare.cells = calloc(bare.size, sizeof *bare.cells);
+    REQUIRE(bare.cells != NULL && elisa_learn_successor_begin(NET(bare), gentle.dt, 5) == 0);
+#define CHECKED(network) elisa_learn_successor_check(NET(network), GIVEN)
+    REQUIRE(CHECKED(network) == 0 && CHECKED(bare) == 0 && elisa_learn_successor_learn(NET(bare), GIVEN, &loss, 1) != 0);
+    REQUIRE(memcmp(before, network.cells, network.size * sizeof *before) == 0);
+#define REFUSED() (CHECKED(network) == CHECKED(bare) && CHECKED(bare) == elisa_learn_successor_learn(NET(network), GIVEN, &loss, 1) \
+                       ? CHECKED(network) : -1)
     events[ROWS - 1] = 6 - allowed[offsets[actions[ROWS - 1] - 1]] - allowed[offsets[actions[ROWS - 1] - 1] + 1];
     REQUIRE(REFUSED() == NO_ACTION);
     gentle.dt = 0;
@@ -279,6 +293,7 @@ static void learned_events(const char *path) {
     REQUIRE(elisa_learn_successor_chances(forecast, EVENTS, columns, SEEN, chances, SEEN) == NONFINITE);
     REQUIRE(elisa_learn_successor_chances(forecast, EVENTS, columns, 0, chances, 0) == SHAPE);
     free(before);
+    ended(bare);
     ended(network);
 }
 

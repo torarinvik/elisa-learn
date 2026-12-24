@@ -322,6 +322,15 @@ class CPUSuccessorTraining(unittest.TestCase):
         self.assertAlmostEqual(loss, sum(reference) / len(reference))
         self.assertEqual(combined.network.state_dict(), separate.network.state_dict())
 
+    def test_what_is_learned_after_a_refused_first_call_shows_in_the_moments(self) -> None:
+        refused, plain = (SuccessorPredictor(1, 1, (3,), 2, 1, seed=5, dt=0.125, tau_m=0.625, tau_r=0.25) for _ in range(2))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            refused.train_blocks([[(0.5,)]], [(1,)], [[(float("nan"),)]], block=1, eta=0.01)
+        for predictor in (refused, plain):
+            predictor.train_blocks([[(0.5,)]] * 2, [(1,), (0,)], [[(1.0,)]] * 2, block=1, eta=0.01)
+        self.assertTrue(any(plain.network.layers[-1].second_moment))
+        self.assertEqual(refused.network.state_dict(), plain.network.state_dict())
+
     def test_invalid_later_target_does_not_change_weights_or_create_moments(self) -> None:
         predictor = model("cpu")
         before = predictor.network.state_dict()

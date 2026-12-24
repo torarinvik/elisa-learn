@@ -265,7 +265,6 @@ export pymodule _cpu:
     fn schema_prediction_event_codes = Grouping::schema_prediction_event_codes
     fn prediction_outcomes = Grouping::prediction_outcomes
     fn expand_prediction_targets = Grouping::expand_prediction_targets
-    fn train_indexed_prediction = DenseLayer::train_indexed_prediction
     fn actor_policy = DenseLayer::actor_policy
     fn actor_draw = DenseLayer::actor_draw
     fn actor_counts = ActorCalls::counts

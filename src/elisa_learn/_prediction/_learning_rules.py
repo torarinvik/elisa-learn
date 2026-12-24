@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+from ctypes import Structure, c_double, c_uint32
 from typing import TYPE_CHECKING, NamedTuple
 
 from .._arguments import _finite_fp32
-from .._descent import _DEFAULT_ADAM, _descent
+from .._descent import _DEFAULT_ADAM
 
 if TYPE_CHECKING:
-    from .._types import DescentRule, Optimizer
+    from .._types import Dynamics, Optimizer
+
+
+class SuccessorRule(Structure):
+    """`ElisaLearnSuccessorRule`."""
+
+    _fields_ = [*((name, c_double) for name in ("dt", "tau_m", "tau_r", "eta", "momentum", "second_decay", "epsilon")),
+                ("adam", c_uint32), ("threads", c_uint32)]
 
 
 class LearningRule(NamedTuple):
@@ -25,16 +33,21 @@ class LearningRule(NamedTuple):
         return cls(optimizer, _finite_fp32(momentum, "the file's momentum"), _finite_fp32(second_decay, "the file's second decay"),
                    _finite_fp32(epsilon, "the file's epsilon"))
 
-    def descent(self, adam_steps: int) -> DescentRule:
-        """What the backends take for a call that starts after so many steps of Adam."""
-        if self.optimizer == "sgd":
-            return _descent("sgd", self.momentum, False, None, None, adam_steps)
-        return _descent("adam", 0.0, False, (self.momentum, self.second_decay), self.epsilon, adam_steps)
+    def by(self, dt: float, tau_m: float, tau_r: float, eta: float) -> SuccessorRule:
+        """What the library takes for a call that learns at this rate."""
+        adam = self.optimizer == "adam"
+        _, second_decay, epsilon = self[1:] if adam else _DEFAULT_ADAM
+        return SuccessorRule(dt, tau_m, tau_r, eta, self.momentum, second_decay, epsilon, adam, 1)
 
     @property
     def moments(self) -> int:
         """How many moments each weight has under it."""
         return 2 if self.optimizer == "adam" else int(self.momentum != 0.0)
+
+
+def rule_of(timing: Dynamics) -> SuccessorRule:
+    """How a predictor integrates, which learns nothing here."""
+    return SuccessorRule(timing["dt"], timing["tau_m"], timing["tau_r"], 0.0, 0.0, *_DEFAULT_ADAM[1:], 0, 1)
 
 
 _DEFAULTS: dict[str, LearningRule] = {"adam": LearningRule("adam", *_DEFAULT_ADAM), "sgd": LearningRule("sgd")}

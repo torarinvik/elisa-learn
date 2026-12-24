@@ -389,10 +389,10 @@ def measure_device_targets(composed: bool, encoded: bool, budget: Budget, extens
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_successor(budget: Budget, extension: ModuleType) -> None:
-    """Compare list conversion and direct codes through the full CPU training binding."""
+def measure_successor(budget: Budget, clocks: CDLL) -> None:
+    """Compare list conversion and direct codes, which count as time outside the library, through the full CPU training."""
     from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
-    from elisa_learn import SuccessorPredictor, _cpu
+    from elisa_learn import SuccessorPredictor
 
     steps, batch = 4096, 32
     frames, codes, targets = sequence(17, steps, batch)
@@ -410,11 +410,6 @@ def measure_successor(budget: Budget, extension: ModuleType) -> None:
     reference = predictor()
     expected = [train(reference, False) for _ in range(6)]
     for encoded, streaming in ((False, False), (True, False), (False, True)):
-        calls = {"train_indexed_prediction": 1}
-        if streaming:
-            calls["stream_actions"] = 1
-        elif not encoded:
-            calls.update(concrete_rows=1, encode_actions=8)
         label = "checkpointed successor streaming" if streaming else f"checkpointed successor {encoded=}"
         installed = predictor()
         losses = [train(installed, encoded, streaming)]
@@ -433,12 +428,10 @@ def measure_successor(budget: Budget, extension: ModuleType) -> None:
             tracemalloc.stop()
         rate = 1e9 * steps * batch / median(durations)
         print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
-        measured = predictor()
-        with patch.multiple(_cpu, train_indexed_prediction=extension.train_indexed_prediction,
-                            **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
+        with _library_budget.timed(clocks):
+            measured = predictor()
             results = [train(measured, encoded, streaming)]
-            budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded, streaming)), 5,
-                         expected_calls=calls)
+            budget.check(label, "successor_learn", lambda: results.append(train(measured, encoded, streaming)), 5)
         if results != expected or measured.network.state_dict() != reference.network.state_dict():
             raise RuntimeError(f"instrumented {label} diverged from list training")
 
@@ -543,7 +536,7 @@ def main() -> None:
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
-                                              "expand_prediction_targets", "fresh_prediction_targets", "train_indexed_prediction",
+                                              "expand_prediction_targets", "fresh_prediction_targets",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              worker_cpu=True)
         budget = _cpu_budget.Budget(clock, worker_cpu=True)
@@ -563,11 +556,11 @@ def main() -> None:
             for encoded in (True, False):
                 for reuse in (False, True):
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
-        measure_successor(budget, extension)
+        measure_successor(library_budget, clocks)
         measure_adaptation(budget, extension)
         continual_adaptation.measure_menu(budget, extension)
         continual_adaptation.measure_menu(budget, extension, independent=True)
-        outcome_training.measure_outcomes(budget, extension)
+        outcome_training.measure_outcomes(budget, extension, library_budget, clocks)
         for composed in (False, True):
             for encoded in (True, False):
                 for reuse in (False, True):

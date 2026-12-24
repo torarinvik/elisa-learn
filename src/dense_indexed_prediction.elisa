@@ -31,21 +31,30 @@ extend DenseLayer:
             passes: usize
 
         def train_indexed_prediction(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
-            return -1.0 if layers.count == 0 or plan.batch == 0 or plan.block == 0 or plan.passes == 0
-            return -1.0 if targets.actions.len % plan.batch != 0
-            steps: usize = targets.actions.len / plan.batch
-            return -1.0 if steps == 0
-            return -1.0 if targets.precision.len != 0 and targets.precision.len != plan.features
-            rule: Rule =
-                base: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0])
-                Rule{..base, precision: targets.precision}
-            return -1.0 if not indexed_shape_valid(layers, models, inputs, targets, plan, steps, rule)
-            observed: i64 = checked_target_count(targets, plan)
+            rule: Rule = trusting(block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0]), targets.precision)
+            observed: i64 = observed_targets(layers, models, inputs, targets, plan, rule)
             return observed.f64() if observed < 0
-            return -4.0 if observed == 0
-            indexed_blocks(layers, models, inputs, targets, plan, steps, rule) / (observed.f64() * plan.features.f64() * plan.passes.f64())
+            indexed_blocks(layers, models, inputs, targets, plan, targets.actions.len / plan.batch, rule) / (observed.f64() * plan.features.f64() * plan.passes.f64())
+
+        # What `train_indexed_prediction` answers to a refused call, or how many targets it would learn from. The layers need no moments.
+        def check_indexed_prediction(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, dt: f32, tau_m: f32, tau_r: f32, eta: f32) -> i64:
+            resting = AdamRule{stepping: false, second_decay: 0.0, epsilon: 1.0, first_step: 0}
+            observed_targets(layers, models, inputs, targets, plan, trusting(block_rule(dt, tau_m, tau_r, eta, 0.0, resting, inputs[0:0]), targets.precision))
 
     private:
+        def trusting(rule: Rule, precision: view[f32]) -> Rule:
+            Rule{..rule, precision: precision}
+
+        # How many targets there are to learn from by RULE, or less than zero for what is refused.
+        def observed_targets(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, rule: Rule) -> i64:
+            return -1 if layers.count == 0 or plan.batch == 0 or plan.block == 0 or plan.passes == 0
+            return -1 if targets.actions.len % plan.batch != 0
+            return -1 if targets.actions.len == 0
+            return -1 if targets.precision.len != 0 and targets.precision.len != plan.features
+            return -1 if not indexed_shape_valid(layers, models, inputs, targets, plan, targets.actions.len / plan.batch, rule)
+            observed: i64 = checked_target_count(targets, plan)
+            -4 if observed == 0 else observed
+
         # The public boundary checks the whole history before any parameter moves.
         def indexed_shape_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, steps: Dimension, rule: Rule) -> bool:
             _ =

@@ -155,7 +155,7 @@ class _Room:
 class OwnedNetwork:
     """The library's network that holds these layers, whose buffers are live views of it from then on."""
 
-    __slots__ = ("counts", "_cells", "_held", "_layers", "_owner", "_room", "_scaled", "_shape", "_shown")
+    __slots__ = ("counts", "_cells", "_held", "_layers", "_owner", "_room", "_scaled", "_shape", "_shown", "_whole")
 
     counts: memoryview[int]
 
@@ -182,17 +182,26 @@ class OwnedNetwork:
     def run(self, rule: Rule, frames: Floats, heard: Floats, supervised: bool, recorded: int, rates: array[float],
             vectorized: bool) -> tuple[bool, float]:
         """Take a chunk of steps on targets or on errors, and answer whether the library took it, and the loss on targets."""
-        change = _latest_change[0]
-        if self._scaled != change:
-            self.scaled()
-            self._scaled = change
+        self._tell_scales()
         loss = c_double()
         refused = _run()(*self._room.lent, byref(rule), _chunk(supervised, recorded, vectorized), *lend(frames), *lend(heard),
                          *((byref(loss), _ONE) if supervised else _NOTHING), *(lend(rates) if recorded else _NOTHING))
         return not refused, loss.value
 
+    def lent(self) -> tuple[Any, ...]:
+        """The network's counts and cells, for the library's functions that take a whole network."""
+        self._tell_scales()
+        return self._whole
+
+    def _tell_scales(self) -> None:
+        """Tell the library of scales that may have changed, or of all where the memory is another than before."""
+        change = _latest_change[0]
+        if self._scaled != change:
+            self.scaled()
+            self._scaled, self._whole = change, (*lend(self.counts), *lend(self._cells))
+
     def arrays(self) -> DenseNetwork:
-        """The network's own memory, for the library's functions that take a whole network."""
+        """The network's own memory, as the library describes networks."""
         self.scaled()
         return DenseNetwork.lying_in(self.counts, self._cells)
 

@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 
     from .._credit._signal_trainer import SignalTrainer
     from .._types import FilePath, Numbers, Seed
-    from ..networks._dense_network import DenseNetwork
 
 
 def _room_for(network: MultilayerGLE, position: int, width: int) -> MultilayerGLE:
@@ -67,8 +66,7 @@ def _moments(network: MultilayerGLE) -> int:
 
 def _lent(network: MultilayerGLE, moments: int = 0) -> tuple[object, ...]:
     """The network, as the library takes it."""
-    own: DenseNetwork = at_home(network, moments).arrays()
-    return *lend(own._counts), *lend(own._cells)
+    return at_home(network, moments).lent()
 
 
 class AdaptiveCapacity(Closed):

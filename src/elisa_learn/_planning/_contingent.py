@@ -24,8 +24,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, Union
 
 from .._library_binding import address, explained, functions, lent
 from .._listener import LISTENER, Listener
+from .._prediction._learning_rules import SuccessorRule, rule_of
 from ..networks._native_fit import network_to_read
-from ._paths import SuccessorRule, rule_of
 
 # A plan branch without a decision, and more steps or forecasts than any search takes.
 _NOTHING, _MOST = 2 ** 64 - 1, 2 ** 62

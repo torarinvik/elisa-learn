@@ -65,6 +65,15 @@ module SuccessorLearning:
             network.counts[2] <- network.counts[2] + (steps * plan.passes).u64()
             network.counts[3] <- network.counts[3] + ((1 + (steps - 1) / plan.block) * plan.passes).u64() if adam
 
+        # What can be told of the settings without the network.
+        def settled(rule: NetworkRule, plan: SuccessorPlan, targets: DenseLayer::IndexedTargets) -> void error[SuccessorLearningError]:
+            raise SuccessorLearningError.Setting if rule.weight_decay != 0.0 or rule.nesterov or rule.time_rate != 0.0 or rule.feedback.eta != 0.0
+            raise SuccessorLearningError.Shape if plan.block == 0 or plan.passes == 0 or plan.actions == 0 or plan.features == 0 or targets.catalog.len % plan.actions != 0
+            raise SuccessorLearningError.Nonfinite if any weight in targets.precision where not trusted(weight)
+
+        def divided(network: DenseNetwork, plan: SuccessorPlan) -> DenseLayer::IndexedPrediction can[Abort.Panic]:
+            DenseLayer::IndexedPrediction{batch: network.counts[0].usize(), block: plan.block, checkpoint: plan.checkpoint, features: plan.features, actions: plan.actions, start: plan.start, reset_each_block: plan.reset, forward: plan.forward, passes: plan.passes}
+
         def failure(answer: f64) -> SuccessorLearningError:
             return SuccessorLearningError.Action if answer == -2.0 or answer == -5.0
             return SuccessorLearningError.Nonfinite if answer == -3.0
@@ -127,6 +136,18 @@ module SuccessorLearning:
             raise SuccessorLearningError.Shape if not Imagination::advance(lent.layers, lent.models, states, observations, rows, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), next, hidden, rates)
 
         """
+        Refuse what `learn` would refuse, without learning, for a network that may not have the moments yet that RULE
+        descends with. The settings of the descent itself are not looked at.
+        """
+        def check(network: DenseNetwork, rule: NetworkRule, plan: SuccessorPlan, observations: view[f32], targets: DenseLayer::IndexedTargets) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, NetworkRule{..rule, momentum: 0.0, adam: false})
+            try settled(rule, plan, targets)
+            observed =
+                lent = DenseNetworks::lent(network)
+                DenseLayer::check_indexed_prediction(lent.layers, lent.models, observations, targets, divided(network, plan), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32())
+            raise failure(observed.f64()) if observed < 0
+
+        """
         Learn from executed actions and what followed: TARGETS has a row for each row
         of each step, with actions counted from one and zero where nothing is known.
         Answers the mean squared error of the features before each update. A refused
@@ -134,11 +155,10 @@ module SuccessorLearning:
         """
         def learn(network: DenseNetwork, rule: NetworkRule, plan: SuccessorPlan, observations: view[f32], targets: DenseLayer::IndexedTargets) -> f64 error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try checked(network, rule)
-            raise SuccessorLearningError.Setting if rule.weight_decay != 0.0 or rule.nesterov or rule.time_rate != 0.0 or rule.feedback.eta != 0.0
-            raise SuccessorLearningError.Shape if plan.block == 0 or plan.passes == 0 or plan.actions == 0 or plan.features == 0 or targets.catalog.len % plan.actions != 0
-            raise SuccessorLearningError.Nonfinite if any weight in targets.precision where not trusted(weight)
-            lent = DenseNetworks::lent(network)
-            loss = DenseLayer::train_indexed_prediction(lent.layers, lent.models, observations, targets, DenseLayer::IndexedPrediction{batch: network.counts[0].usize(), block: plan.block, checkpoint: plan.checkpoint, features: plan.features, actions: plan.actions, start: plan.start, reset_each_block: plan.reset, forward: plan.forward, passes: plan.passes}, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.momentum.f32(), DenseNetworks::lent_adam(network, rule))
+            try settled(rule, plan, targets)
+            loss =
+                lent = DenseNetworks::lent(network)
+                DenseLayer::train_indexed_prediction(lent.layers, lent.models, observations, targets, divided(network, plan), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.momentum.f32(), DenseNetworks::lent_adam(network, rule))
             raise failure(loss) if loss < 0.0
             counted(network, targets.actions.len / network.counts[0].usize(), plan, rule.adam)
             loss
