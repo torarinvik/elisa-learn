@@ -3,7 +3,7 @@ Networks that the library owns, as part of `elisa_learn_networks.elisa`. A progr
 holds a number for each, and `lend` says where its counts and cells are, for every
 function that takes them.
 """
-include "../networks/network_handles.elisa"
+include "../blocks/device_network.elisa"
 
 module OwnedNetworkInterface:
     private:
@@ -47,7 +47,8 @@ module OwnedNetworkInterface:
                 error reason: refused(reason)
 
         def gathered(handle: u64, member: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            catch NetworkHandles::current(handle):
+            untold: mutable u8[1] = []
+            catch DeviceNetworks::up_to_date(handle, untold[0:0]):
                 owned: carried(DenseNetworks::views(owned), member)
                 error reason: withheld(reason)
 
@@ -96,7 +97,8 @@ module OwnedNetworkInterface:
         # FOUND_AT receives the address of the counts, how many there are, the address of the cells and how many there are.
         def lend(handle: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if handle == 0 or found_at.len != 4
-            catch NetworkHandles::current(handle):
+            untold: mutable u8[1] = []
+            catch DeviceNetworks::up_to_date(handle, untold[0:0]):
                 owned:
                     place: u64[4] = [address_of(owned.counts[:]), owned.counts.count.u64(), address_of(owned.cells[:]), owned.cells.count.u64()]
                     for index, number in place[:].enumerate() |found_at|:

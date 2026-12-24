@@ -2,15 +2,17 @@
 include "../../src/dense.elisa"
 include "../../src/networks/network_handles.elisa"
 
-# What the copy in this test has learned: a first weight of 42.
-def brought_back(copy: u64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    _ =
-        learned = DenseNetworks::views(NetworkHandles::network(copy))
-        learned.cells[0] <- 42.0
-    true
+# The copies in this test have the numbers of their networks, and have learned a first weight of 42.
+handler static Learned for NetworkCopies:
+    def bring_back(copy: u64) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+        _ =
+            learned = DenseNetworks::views(NetworkHandles::network(copy))
+            learned.cells[0] <- 42.0
+        true
 
-def lost(_copy: u64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    false
+handler static Lost for NetworkCopies:
+    def bring_back(_copy: u64) -> bool:
+        false
 
 def kept() -> u64 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     layers: LayerPlan[1] = [LayerPlan{outputs: 2}]
@@ -18,7 +20,7 @@ def kept() -> u64 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Un
         network: return try NetworkHandles::held(move network)
         error _: raise NetworkHandleError.Memory
 
-def first_weight(handle: u64) -> f32 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+def first_weight(handle: u64) -> f32 error[NetworkHandleError] can[NetworkCopies, Abort.Panic, Unsafe.PointerCast]:
     (try NetworkHandles::current(handle)).cells[0]
 
 def refuses_release(handle: u64) -> bool can[Memory.Release, Unsafe.PointerCast]:
@@ -26,10 +28,11 @@ def refuses_release(handle: u64) -> bool can[Memory.Release, Unsafe.PointerCast]
         _: false
         error reason: reason == NetworkHandleError.Followed
 
-def refuses_reading(handle: u64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    catch first_weight(handle):
-        _: false
-        error reason: reason == NetworkHandleError.Copy
+def refuses_reading(handle: u64) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+    can NetworkCopies with Lost:
+        catch first_weight(handle):
+            _: false
+            error reason: reason == NetworkHandleError.Copy
 
 # More moments take the place of the cells, and who still reads the former ones reads what was there.
 def widened(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
@@ -48,24 +51,25 @@ def widened(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic, Memo
         error _: false
 
 # A copy that has learned nothing leaves the cells alone, and one that is ahead is asked before they are read.
-def follows(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    try NetworkHandles::follow(handle, NetworkCopy{copy: handle, bring_back: brought_back})
-    return false if (try first_weight(handle)) == 42.0
-    NetworkHandles::mark(handle, true)
-    return false if NetworkHandles::network(handle).cells[0] == 42.0 or (try first_weight(handle)) != 42.0
+def follows(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+    try NetworkHandles::follow(handle, handle)
+    can NetworkCopies with Learned:
+        return false if (try first_weight(handle)) == 42.0
+        NetworkHandles::mark(handle, true)
+        return false if NetworkHandles::network(handle).cells[0] == 42.0 or (try first_weight(handle)) != 42.0
     refused = refuses_release(handle)
     NetworkHandles::leave(handle)
     refused
 
 # Nobody reads cells that a copy cannot bring up to date.
-def stays_behind(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    try NetworkHandles::follow(handle, NetworkCopy{copy: handle, bring_back: lost})
+def stays_behind(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try NetworkHandles::follow(handle, handle)
     NetworkHandles::mark(handle, true)
     refused = refuses_reading(handle)
     NetworkHandles::leave(handle)
     refused
 
-def checked() -> i32 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+def checked() -> i32 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
     handle = try kept()
     return 1 if not try follows(handle)
     return 2 if not try widened(handle)
@@ -74,7 +78,7 @@ def checked() -> i32 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate,
         _: 0
         error _: 4
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
     catch checked():
         status: status
         error _: 9
