@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+import pickle
 from random import Random
 from typing import Any
 import unittest
@@ -75,12 +76,33 @@ class OutcomeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             together.learn(0.05, before, taken, rewards, after, batches=5)
 
+    def test_a_critic_pickled_before_goes_on(self) -> None:
+        """Its aims had names then, and the weights of its outcomes, which now follow from the range."""
+        observations, further = array("f", [0.5, -1.0, 2.0]), dict(taken=[0, 1, 1], rewards=[1.0, 0.0, -2.0])
+        critic = QuantileCritic(network(1, 6), actions=2, gamma=0.5, outcomes=(0.25, 0.75), slow_rate=0.25, knee=0.5,
+                                optimizer="adam")
+        critic.learn(0.05, observations, following=observations, **further)
+        before = QuantileCritic.__new__(QuantileCritic)
+        before.__setstate__({**pickle.loads(pickle.dumps(critic.__dict__)), "_outcomes": (0.25, 0.75), "_aims": {
+            "actions": 2, "discount": 0.5, "knee": 0.5, "pace": 0.25, "weights": array("f", [0.0, 1.0, 0.0]), "threads": 1}})
+        self.assertEqual(before.outcomes, (0.25, 0.75))
+        for _ in range(2):
+            self.assertEqual(*(each.learn(0.05, observations, following=observations, **further) for each in (before, critic)))
+            self.assertEqual(*(each.choose(observations, explore=0.5) for each in (before, critic)))
+        self.assertEqual(before.values(observations).tolist(), pickle.loads(pickle.dumps(before)).values(observations).tolist())
+
     def test_bad_arguments_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "quantiles"):
             QuantileCritic(network(1, 5), actions=2)
         with self.assertRaisesRegex(ValueError, "range"):
             QuantileCritic(network(1, 4), outcomes=(0.5, 0.5))
+        for knee in (0.0, -1.0):
+            with self.assertRaisesRegex(ValueError, "knee"):
+                QuantileCritic(network(1, 4), actions=2, knee=knee)
         critic = QuantileCritic(network(1, 4), actions=2)
+        for explore in (-0.1, 1.5, float("nan")):
+            with self.assertRaisesRegex(ValueError, "explore"):
+                critic.choose([1.0], explore=explore)
         with self.assertRaisesRegex(ValueError, "every row"):
             critic.learn(0.1, [1.0], [0], [1.0, 2.0], [1.0])
         with self.assertRaisesRegex(ValueError, "every row"):

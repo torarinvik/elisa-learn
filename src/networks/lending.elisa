@@ -73,18 +73,20 @@ extend DenseNetworks:
                 raise NetworkError.Shape if not DenseLayer::advance_pair(layers[0], layers[1], inputs, signals, network.counts[0].usize(), NetworkLayout::width(network.counts, 0).usize(), NetworkLayout::width(network.counts, 1).usize(), NetworkLayout::width(network.counts, 2).usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32())
             network.counts[2] <- network.counts[2] + steps.u64()
 
-        # Give COPY, whose counts differ at most in the batch, everything SOURCE has learned, at rest.
+        # Give COPY, whose counts differ at most in the batch and the moments, everything SOURCE has learned, at rest. Moments of another number stay behind, and Adam's steps with them.
         def copy_parameters(source: DenseNetwork, copy: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             raise NetworkError.Shape if source.cells.len != (try cells(source.counts)) or copy.cells.len != (try cells(copy.counts)) or source.counts.len != copy.counts.len
-            raise NetworkError.Shape if any index in 4..<source.counts.len where source.counts[index] != copy.counts[index]
+            raise NetworkError.Shape if any index in NetworkLayout::Fixed..<source.counts.len where source.counts[index] != copy.counts[index]
             filled(copy.cells, 0.0)
             _ =
                 sources = NetworkLayout::places(source.counts)
                 for layer, place in NetworkLayout::places(copy.counts).enumerate():
                     copied(span(source, sources[layer], NetworkPart::Weights, NetworkPart::Soma), span(copy, place, NetworkPart::Weights, NetworkPart::Soma))
-                    copied(span(source, sources[layer], NetworkPart::LearningScale, NetworkPart::Count), span(copy, place, NetworkPart::LearningScale, NetworkPart::Count))
+                    copied(span(source, sources[layer], NetworkPart::LearningScale, NetworkPart::Velocity), span(copy, place, NetworkPart::LearningScale, NetworkPart::Velocity))
+                    if source.counts[4] == copy.counts[4]:
+                        copied(span(source, sources[layer], NetworkPart::Velocity, NetworkPart::Count), span(copy, place, NetworkPart::Velocity, NetworkPart::Count))
             copy.counts[2] <- source.counts[2]
-            copy.counts[3] <- source.counts[3]
+            copy.counts[3] <- source.counts[3] if source.counts[4] == copy.counts[4] else 0
 
         # Move every weight along the gradient of COUNT rows as the rule says, clear the gradient, and count Adam's step.
         def descend(network: DenseNetwork, rule: NetworkRule, gradients: mutable view[f32], count: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:

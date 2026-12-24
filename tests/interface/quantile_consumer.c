@@ -23,12 +23,12 @@ enum { SHAPE = 1, NONFINITE = 2, SETTING = 11, LENGTH = 5 + 3 * LAYERS + 1 };
 typedef struct {
     uint64_t counts[LENGTH], slow_counts[LENGTH];
     float *cells, *slow_cells;
-    size_t size;
+    size_t size, slow_size;
     double draws[DRAWS];
 } Critic;
 
 #define NETWORK(critic) (critic).counts, LENGTH, (critic).cells, (critic).size
-#define SLOW(critic) (critic).slow_counts, LENGTH, (critic).slow_cells, (critic).size
+#define SLOW(critic) (critic).slow_counts, LENGTH, (critic).slow_cells, (critic).slow_size
 
 static uint32_t state = 7;
 
@@ -43,10 +43,13 @@ static Critic begun(void) {
     REQUIRE(elisa_learn_network_counts(LAYERS) == LENGTH);
     /* Adam keeps two moments of every gradient. */
     REQUIRE(elisa_learn_network_describe(critic.counts, LENGTH, 1, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 2) == 0);
-    memcpy(critic.slow_counts, critic.counts, sizeof critic.counts);
+    /* The network that follows learns nothing, and keeps none. */
+    REQUIRE(elisa_learn_network_describe(critic.slow_counts, LENGTH, 1, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 0) == 0);
     critic.size = (size_t)elisa_learn_network_cells(critic.counts, LENGTH);
+    critic.slow_size = (size_t)elisa_learn_network_cells(critic.slow_counts, LENGTH);
+    REQUIRE(critic.slow_size < critic.size);
     critic.cells = calloc(critic.size, sizeof *critic.cells);
-    critic.slow_cells = calloc(critic.size, sizeof *critic.slow_cells);
+    critic.slow_cells = calloc(critic.slow_size, sizeof *critic.slow_cells);
     REQUIRE(critic.cells != NULL && critic.slow_cells != NULL);
     REQUIRE(elisa_learn_network_begin(critic.counts, LENGTH, critic.cells, critic.size, 5) == 0);
     REQUIRE(elisa_learn_quantile_begin(NETWORK(critic), SLOW(critic), critic.draws, DRAWS - 1, 1) == SHAPE);
@@ -97,10 +100,10 @@ int main(void) {
     Critic other = critic;
     double both[2], each;
     other.cells = malloc(critic.size * sizeof *other.cells);
-    other.slow_cells = malloc(critic.size * sizeof *other.slow_cells);
+    other.slow_cells = malloc(critic.slow_size * sizeof *other.slow_cells);
     REQUIRE(other.cells != NULL && other.slow_cells != NULL);
     memcpy(other.cells, critic.cells, critic.size * sizeof *other.cells);
-    memcpy(other.slow_cells, critic.slow_cells, critic.size * sizeof *other.slow_cells);
+    memcpy(other.slow_cells, critic.slow_cells, critic.slow_size * sizeof *other.slow_cells);
 #define LEARN_FROM(critic, first, rows, losses, batches)                                                                          \
     elisa_learn_quantile_learn(NETWORK(critic), SLOW(critic), &aims, (ElisaLearnRolloutRule *)&rule, seen + (first), rows,         \
                                taken + (first), rows, rewards + (first), rows, seen + (first), rows, ended + (first), rows, NULL, 0, \
@@ -109,7 +112,7 @@ int main(void) {
     REQUIRE(LEARN_FROM(other, 0, ROWS / 2, &each, 1) == 0 && each == both[0]);
     REQUIRE(LEARN_FROM(other, ROWS / 2, ROWS / 2, &each, 1) == 0 && each == both[1]);
     REQUIRE(memcmp(critic.cells, other.cells, critic.size * sizeof *other.cells) == 0);
-    REQUIRE(memcmp(critic.slow_cells, other.slow_cells, critic.size * sizeof *other.slow_cells) == 0);
+    REQUIRE(memcmp(critic.slow_cells, other.slow_cells, critic.slow_size * sizeof *other.slow_cells) == 0);
     REQUIRE(LEARN_FROM(critic, 0, ROWS - 1, both, 2) == SHAPE);
     free(other.cells);
     free(other.slow_cells);

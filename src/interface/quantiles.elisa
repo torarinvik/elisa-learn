@@ -7,7 +7,7 @@ The critic is a network of the caller's that answers every row on its own, so it
 layers have no time constants of their own, and stays usable as a network. Its last
 layer has some quantiles for each action, the first action's first: values that the
 reward falls below with evenly spaced probabilities. A second network of the same
-shape follows it slowly, and ELISA_LEARN_QUANTILE_DRAWS = 627 doubles hold the
+shape, with or without moments, follows it slowly, and ELISA_LEARN_QUANTILE_DRAWS = 627 doubles hold the
 random numbers, which are those of Python's `random.Random(seed)`. `begin` makes both
 ready. To carry on later, save the two networks with `elisa_learn_network_save` and
 keep the doubles.
@@ -112,7 +112,8 @@ module QuantileInterface:
 
         def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if not settings_valid(aims)
-            return Shape if any place in 4..<network_counts.len where network_counts.len != slow_counts.len or network_counts[place] != slow_counts[place]
+            # Only the network that learns needs room for moments.
+            return Shape if network_counts.len != slow_counts.len or any place in NetworkLayout::Fixed..<network_counts.len where network_counts[place] != slow_counts[place]
             network = catch lent(network_counts, network_cells):
                 own: own
                 error reason: return refused(reason)

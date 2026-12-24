@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import Structure, byref, c_double, c_uint32
 from operator import index
 from random import Random
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
+from .._arguments import _finite_fp32
 from .._callers import refuse_own
 from .._credit import RowTrainer, SlowCopy
 from .._credit._buffers import flat, frames_view, zeros
-from .._credit._signal_trainer import named_pace
-from .._layers import _cpu_backend
+from .._library_calls import _NOTHING, fields, lend, quick, real
+from .._owned import at_home
 from ._critics import unit_interval
+from ._rollout_rule import teaching
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -21,18 +24,30 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, LayerModel, LayerRecord, LentRecord, Numbers, RowOptions
+    from .._types import Floats, Numbers, RowOptions
 
 
-_NOTHING: Final = array("f")
-_NONE: Final = array("I")
-_NONFINITE = 2
+# Why the library refused: its statuses.
+_REFUSED: Final = {2: "the quantiles are no longer numbers", 11: "a critic's network keeps no time constants of its own"}
+
+_UNLIKE: Final = "inputs must match the network's dimensions"
 
 
-def _choices(values: Iterable[int] | None) -> array[int]:
+class _Aims(Structure):
+    """`ElisaLearnQuantileAims`."""
+
+    _fields_ = [*fields(c_double, "discount", "low", "high", "knee", "pace"), *fields(c_uint32, "actions", "threads")]
+
+
+def _lent_choices(values: Iterable[int] | None) -> tuple[Any, Any]:
     if values is None:
-        return _NONE
-    return values if type(values) is array and values.typecode == "I" else array("I", values)
+        return _NOTHING
+    return lend(values if type(values) is array and values.typecode == "I" else array("I", values))
+
+
+def _checked(status: int, reason: str) -> None:
+    if status:
+        raise ValueError(_REFUSED.get(status, reason))
 
 
 class QuantileCritic:
@@ -59,23 +74,32 @@ class QuantileCritic:
             raise ValueError("the last layer must have as many quantiles for each action")
         self.quantile_count: int = width // self.actions
         self._slow = SlowCopy(network, rate=slow_rate)
-        self._aims: LentRecord = {"actions": self.actions, "discount": unit_interval(gamma, "gamma"), "knee": float(knee),
-                      "pace": self._slow.rate, "weights": zeros(self.quantile_count), "threads": self.trainer._threads}
+        if not 0.0 < _finite_fp32(knee, "knee"):
+            raise ValueError("knee must be positive")
+        self._aims = _Aims(unit_interval(gamma, "gamma"), 0.0, 1.0, knee, self._slow.rate, self.actions, self.trainer._threads)
         # The random numbers of Random(seed), which the library draws from here.
         self._draws = array("d", (*Random(seed).getstate()[1], 0.0, 0.0))
         self.outcomes = outcomes
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Take over a copy or a pickle, also one from when the aims had names instead of places."""
+        self.__dict__.update(state)
+        aims, outcomes = self._aims, state.pop("_outcomes", None)
+        if isinstance(aims, dict):
+            self.__dict__.pop("_outcomes", None)
+            self._aims = _Aims(aims["discount"], *outcomes, aims["knee"], aims["pace"], aims["actions"], aims["threads"])
+
     @property
     def outcomes(self) -> tuple[float, float]:
         """Which outcomes count, as a range from the worst, zero, to the best, one."""
-        return self._outcomes
+        return self._aims.low, self._aims.high
 
     @outcomes.setter
     def outcomes(self, outcomes: tuple[float, float]) -> None:
         low, high = map(float, outcomes)
-        if not _cpu_backend().weigh_outcomes(low, high, self._aims["weights"]):
+        if not 0.0 <= low < high <= 1.0:
             raise ValueError("outcomes must be a range within zero and one")
-        self._outcomes = low, high
+        self._aims.low, self._aims.high = low, high
 
     def quantiles(self, observations: Numbers) -> memoryview[float]:
         """How reward may turn out: an array of shape (rows, actions, quantiles)."""
@@ -91,34 +115,22 @@ class QuantileCritic:
             raise ValueError("inputs must be whole rows")
         return packed, rows
 
-    @staticmethod
-    def _lent(network: MultilayerGLE) -> tuple[list[LayerRecord], list[LayerModel], array[int]]:
-        """The network's buffers, and how many steps it and Adam have taken."""
-        return *network._cpu_bindings(1.0), array("Q", (network._steps, network._adam_steps))
-
-    @staticmethod
-    def _ran(network: MultilayerGLE, taken: array[int]) -> None:
-        network._steps, network._adam_steps = taken
-        network._block_learner.continues = False
-
     def values(self, observations: Numbers) -> memoryview[float]:
         """What each action is worth by the outcomes that count: an array of shape (rows, actions)."""
         seen, rows = self._rows(observations, "observations")
         network, values = self.trainer.network, zeros(rows * self.actions)
-        lent = self._lent(network)
-        if not _cpu_backend().quantile_values(*lent, self._aims, seen, values):
-            raise ValueError("inputs must match the network's dimensions")
-        self._ran(network, lent[-1])
+        _checked(quick("quantile_values")(*at_home(network).lent(), byref(self._aims), *lend(seen), *lend(values)), _UNLIKE)
+        network._block_learner.continues = False
         return frames_view(values, (rows, self.actions))
 
     def choose(self, observations: Numbers, *, explore: float = 0.0) -> array[int]:
         """The best action for each row of observations, or any at all with the probability `explore`."""
         seen, rows = self._rows(observations, "observations")
         network, chosen = self.trainer.network, array("I", bytes(4 * rows))
-        lent = self._lent(network)
-        if not _cpu_backend().quantile_choose(*lent, self._aims, seen, explore, self._draws, chosen):
-            raise ValueError("inputs must match the network's dimensions")
-        self._ran(network, lent[-1])
+        explore = unit_interval(explore, "explore")
+        _checked(quick("quantile_choose")(*at_home(network).lent(), *lend(self._draws), byref(self._aims), real(explore),
+                                          *lend(seen), *lend(chosen)), _UNLIKE)
+        network._block_learner.continues = False
         return chosen
 
     def _plain_trainer(self) -> RowTrainer:
@@ -137,23 +149,14 @@ class QuantileCritic:
         rows can be several equal batches, one after another. One native call
         then learns from each in turn, and the answer is their mean.
         """
-        trainer = self._plain_trainer()
-        network, slow = trainer.network, self._slow.network
-        happened: LentRecord = {"observations": self._rows(observations, "observations")[0], "taken": _choices(taken),
-                    "rewards": flat(rewards, "rewards"), "following": self._rows(following, "following")[0],
-                    "ended": _choices(ended), "elapsed": _NOTHING if elapsed is None else array("f", elapsed),
-                    "next": _choices(then)}
-        pace = named_pace(*trainer._pace(eta))
-        if trainer._gradients is None:
-            trainer._gradients = zeros(sum((layer.inputs + 1) * layer.outputs for layer in network._layers))
-        descent: LentRecord = {"pace": pace, "decays": trainer._trace_decays if trainer._credit == "traces" else _NOTHING,
-                   "gradients": trainer._gradients}
-        own, copy, losses = self._lent(network), self._lent(slow), array("d", bytes(8 * max(index(batches), 0)))
-        status = _cpu_backend().quantile_learn(*own, *copy, self._aims, descent, happened, losses)
-        self._ran(network, own[-1])
-        self._ran(slow, copy[-1])
-        if status:
-            raise ValueError("the quantiles are no longer numbers" if status == _NONFINITE else
-                             "every row needs an observation, an action taken, a reward and what followed, and "
-                             "batches must divide the rows")
+        rule, own = teaching(self._plain_trainer(), eta)
+        copy, losses = at_home(self._slow.network), array("d", bytes(8 * max(index(batches), 0)))
+        status = quick("quantile_learn")(
+            *own.lent(), *copy.lent(), byref(self._aims), byref(rule), *lend(self._rows(observations, "observations")[0]),
+            *_lent_choices(taken), *lend(flat(rewards, "rewards")), *lend(self._rows(following, "following")[0]),
+            *_lent_choices(ended), *(_NOTHING if elapsed is None else lend(array("f", elapsed))), *_lent_choices(then), *lend(losses))
+        for network in (self.trainer.network, self._slow.network):
+            network._block_learner.continues = False
+        _checked(status, "every row needs an observation, an action taken, a reward and what followed, and "
+                         "batches must divide the rows")
         return sum(losses) / len(losses)

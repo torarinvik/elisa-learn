@@ -14,7 +14,6 @@ include "./credit/amounts.elisa"
 include "./objectives/representations.elisa"
 include "./reward/rollouts.elisa"
 include "./reward/rollout_calls.elisa"
-include "./reward/quantile_calls.elisa"
 include "./interface/environment_calls.elisa"
 include "./credit/block_practice.elisa"
 include "./estimation/progress.elisa"
@@ -426,10 +425,6 @@ export pymodule _cpu:
     fn complete_rows = Hierarchies::complete
     fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
-    fn weigh_outcomes = QuantileCritics::weigh_outcomes
-    fn quantile_values = QuantileCalls::value
-    fn quantile_choose = QuantileCalls::choose
-    fn quantile_learn = QuantileCalls::learn
     fn weigh_quantiles = Quantiles::weigh
     fn best_options = Quantiles::best
     fn look_ahead = Quantiles::look_ahead

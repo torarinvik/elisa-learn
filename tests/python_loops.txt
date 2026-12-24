@@ -55,7 +55,7 @@
 7 34 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
 4 42 src/elisa_learn/_reward/_policy.py
-1 15 src/elisa_learn/_reward/_quantile_critic.py
+1 8 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
 10 43 src/elisa_learn/_workflow.py
 1 6 src/elisa_learn/estimation/_changes.py
@@ -75,7 +75,7 @@
 1 16 src/elisa_learn/exploration/_progress.py
 11 28 src/elisa_learn/hierarchy/_predictive_coding.py
 7 33 src/elisa_learn/models/_buffers.py
-4 35 src/elisa_learn/models/_goals.py
+4 34 src/elisa_learn/models/_goals.py
 13 72 src/elisa_learn/models/_planning.py
 4 36 src/elisa_learn/models/_predictive_encoder.py
 10 57 src/elisa_learn/models/_world_model.py
