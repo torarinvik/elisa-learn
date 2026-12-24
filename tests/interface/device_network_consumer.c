@@ -412,6 +412,105 @@ static void moves_learning(uint32_t curvature, double floor) {
     close_both(next, other);
 }
 
+/* A network, its copy on the device or what it learns in blocks on the processor, and the curvature's floor. */
+typedef struct {
+    uint64_t network, copy, learning;
+    size_t count;
+    double floor;
+} Taught;
+
+static Taught begun(uint64_t network, int there, size_t count, double floor) {
+    Taught all = {.network = network, .copy = there ? copied(network) : 0, .count = count, .floor = floor};
+    REQUIRE(there || elisa_learn_block_learning_open(lent(network).counts, LENGTH, count, &all.learning, 1) == 0);
+    return all;
+}
+
+static void let_go(Taught all) {
+    if (all.copy != 0) elisa_learn_device_network_close(all.copy);
+    else REQUIRE(elisa_learn_block_learning_close(all.learning) == 0);
+    REQUIRE(elisa_learn_network_disown(all.network) == 0);
+}
+
+static size_t learned_by(Taught all, uint64_t *progress, double *values, size_t room) {
+    const size_t kept = (size_t)(all.copy != 0 ? elisa_learn_device_network_learning_values(all.copy) : elisa_learn_block_learning_values(all.learning));
+    REQUIRE(kept <= room);
+    REQUIRE((all.copy != 0 ? elisa_learn_device_network_learning_read(all.copy, progress, PROGRESS, values, kept, message, sizeof message)
+                           : elisa_learn_block_learning_read(all.learning, progress, PROGRESS, values, kept)) == 0);
+    return kept;
+}
+
+static void with_room(uint64_t copy, uint64_t network, uint64_t moments) {
+    uint64_t former = 0;
+    REQUIRE((copy != 0 ? elisa_learn_device_network_remember(copy, moments, &former, 1, message, sizeof message)
+                       : elisa_learn_network_remember(network, moments, &former, 1)) == 0);
+    REQUIRE(former == 0 || elisa_learn_network_disown(former) == 0);
+}
+
+/* The same network with room for its moments, made from all that can be read of the first, which goes. */
+static Taught made_from(Taught all, uint64_t moments) {
+    static double values[4096];
+    uint64_t progress[PROGRESS], network = 0;
+    const size_t kept = learned_by(all, progress, values, 4096);
+    const Lent from = lent(all.network);
+    REQUIRE(elisa_learn_network_own(from.counts, LENGTH, from.cells, from.size, &network, 1) == 0);
+    with_room(0, network, moments);
+    const Taught next = begun(network, all.copy != 0, all.count, all.floor);
+    const Lent own = lent(network);
+    REQUIRE((next.copy != 0 ? elisa_learn_device_network_learning_write(next.copy, progress, PROGRESS, values, kept, message, sizeof message)
+                            : elisa_learn_block_learning_write(next.learning, own.counts, LENGTH, own.cells, own.size, progress, PROGRESS, values, kept)) == 0);
+    let_go(all);
+    return next;
+}
+
+/* One call: plain (p), with momentum (m) or Adam (a), or along a curvature (c), whose first step settles its floor and bound. */
+static void taught_by(Taught all, char way, int settled, double *losses) {
+    ElisaLearnNetworkRule asked = rule;
+    ElisaLearnBlockPlan plan = planned(way == 'c', way == 'c' ? all.floor : 0);
+    const double rate = way == 'c' ? 0.3 : way == 'a' ? 0.005 : 0.02;
+    const size_t count = all.count;
+    if (way == 'm') asked.momentum = 0.8;
+    if (way == 'a') asked.adam = 1, asked.momentum = 0.9, asked.second_decay = 0.999, asked.epsilon = 1e-4;
+    if (settled) plan.damping_floor *= 2, plan.step_bound *= 2;
+    const Lent now = lent(all.network);
+    REQUIRE((all.copy != 0 ? elisa_learn_device_network_train(all.copy, &asked, &plan, &nothing, &rate, 1, inputs, count * FRAMES * INPUTS, targets,
+                                                              count * FRAMES, losses, count, &nobody, message, sizeof message, NULL)
+                           : elisa_learn_block_learning_train(all.learning, now.counts, LENGTH, now.cells, now.size, &asked, &plan, &nothing, &rate, 1,
+                                                              inputs, count * FRAMES * INPUTS, targets, count * FRAMES, losses, count, NULL, NULL)) == 0);
+}
+
+/* A network that gets room for momentum or Adam keeps all that it has learned in blocks, on the device and on the processor. */
+static void forgets_nothing(const char *ways, size_t count, double floor) {
+    static double kept[4096], expected[4096];
+    double losses[2][NETWORKS], wanted[NETWORKS];
+    uint64_t progress[2][PROGRESS], counted[PROGRESS];
+    Taught grown[2], made[2];
+    for (int there = 0; there < 2; there++) {
+        grown[there] = begun(owned(count), there, count, floor);
+        made[there] = begun(owned(count), there, count, floor);
+    }
+    for (size_t call = 0; ways[call] != 0; call++) {
+        const uint64_t moments = ways[call] == 'a' ? 2 : ways[call] == 'm';
+        for (int there = 0; there < 2; there++) {
+            if (lent(grown[there].network).counts[4] < moments) {
+                with_room(grown[there].copy, grown[there].network, moments);
+                made[there] = made_from(made[there], moments);
+            }
+            taught_by(grown[there], ways[call], call > 0, losses[there]);
+            taught_by(made[there], ways[call], 0, wanted);
+            const Lent own = lent(grown[there].network), other = lent(made[there].network);
+            REQUIRE(memcmp(losses[there], wanted, count * sizeof *wanted) == 0);
+            REQUIRE(own.size == other.size && memcmp(own.cells, other.cells, own.size * sizeof *own.cells) == 0);
+            const size_t values = learned_by(grown[there], progress[there], kept, 4096);
+            REQUIRE(learned_by(made[there], counted, expected, 4096) == values && memcmp(kept, expected, values * sizeof *kept) == 0);
+            REQUIRE(memcmp(progress[there], counted, 6 * sizeof *counted) == 0);
+        }
+        /* Both count the same blocks and folds, and learn the same but for rounding. */
+        REQUIRE(memcmp(progress[0], progress[1], 5 * sizeof *counted) == 0);
+        for (size_t one = 0; one < count; one++) REQUIRE(fabs(losses[0][one] - losses[1][one]) < 1e-3 * losses[0][one]);
+    }
+    for (int there = 0; there < 2; there++) let_go(grown[there]), let_go(made[there]);
+}
+
 /* A copy goes on from its file as it would have without, and the block learner here can read it. */
 static void goes_on_from(const char *path, uint32_t curvature, double floor, int mixed) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -931,6 +1030,13 @@ int main(int count, char **values) {
     takes_part(0, 0);
     takes_part(1, 0.01);
     takes_part(1, 0.0001);
+    for (size_t count = 1; count <= NETWORKS; count += NETWORKS - 1) {
+        static const char *const ways[] = {"cmc", "cac", "cmcmc", "cmcac", "cpc", "pma", "cpmcac"};
+        for (size_t which = 0; which < sizeof ways / sizeof *ways; which++) {
+            forgets_nothing(ways[which], count, 0.01);
+            forgets_nothing(ways[which], count, 0.0001);
+        }
+    }
     moves_learning(0, 0);
     moves_learning(1, 0.01);
     moves_learning(1, 0.0001);

@@ -9,10 +9,6 @@ include "../networks/network_checkpoint.elisa"
 
 extend DeviceNetworks:
     private:
-        # Whether block learning keeps something that a network's cells do not hold.
-        def keeps_more(held: DeviceNetwork&) -> bool can[Abort.Panic]:
-            held.learning.waiting.count > 0 or held.learning.calibrated or curved(held)
-
         def saved_whole(held: mutable DeviceNetwork&, network: DenseNetwork, path: cstr, message: mutable view[u8]) -> void error[BlockError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
             progress: mutable darray[u64] = [0 for _ in 0..<BlockProgress::Count]
             values: mutable darray[f64] = [0.0 for _ in 0..<(try learning_values(held))]

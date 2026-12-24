@@ -103,6 +103,41 @@ extend DeviceNetworks:
             waiting: mutable darray[f64] @memory = [value for value in values]
             DeviceLearning{memory: move memory, progress: move own, values: move nothing, curvature: BlockRules::undivided(), latest: LatestBlocks.Nobody, calibrated: true, waiting: move waiting}
 
+        # Whether block learning keeps something that a network's cells do not hold.
+        def keeps_more(held: DeviceNetwork&) -> bool can[Abort.Panic]:
+            held.learning.waiting.count > 0 or held.learning.calibrated or curved(held)
+
+        # Let WIDER take the network's place, and answer a number for the network as it was.
+        def succeeded(held: mutable DeviceNetwork&, wider: OwnedNetwork, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            # The device may have no room for both.
+            GpuLibrary::released(device_of(held), held.trainer)
+            held.trainer <- 0
+            former =
+                catch NetworkHandles::replace(held.network, move wider):
+                    number: number
+                    error _: 0
+            held.trainer <- remade(held, message)
+            held.learns_blocks <- device_of(held).compiled != 0
+            try answered(held, 0 if held.trainer == 0 or former == 0 else 1)
+            former
+
+        # Whether the device has something of block learning that the copy does not.
+        def keeps_there(held: DeviceNetwork&) -> bool can[Abort.Panic]:
+            match held.learning.latest:
+                LatestBlocks.Nobody: false
+                LatestBlocks.Taken(_, _): held.learning.waiting.count == 0 and keeps_more(held)
+
+        # Give a new trainer what the last one had of block learning, which `learned_so_far` has read.
+        def handed_on(held: mutable DeviceNetwork&, learner: BlockLearner, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match held.learning.latest:
+                LatestBlocks.Nobody: pass
+                LatestBlocks.Taken(network_rule, rule):
+                    try blocks_ready(held, message)
+                    crossing =
+                        apart = curvature_place(held) == 1
+                        Crossing{network_rule: network_rule, rule: BlockRule{..rule, curvature: held.learning.curvature} if apart else rule, apart: apart, brings: false}
+                    try answered(held, 1 if crossed(held, learner, try count_of(learner.network), crossing, message) else 0)
+
         # Whether a checkpoint's curvature rests on the processor, as plain blocks leave it, until a step along it settles its rule.
         def rests(held: DeviceNetwork&) -> bool can[Abort.Panic]:
             held.learning.progress[BlockProgress::Curved] == BlockProgress::Beside and not BlockRules::divides(held.learning.curvature)
@@ -259,6 +294,26 @@ extend DeviceNetworks:
         def trained_each(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
             raise BlockError.Setting if rule.sequence == 0
             try learned(held, network_rule, rule, lessons, LessonOrder.Each, losses, message)
+
+        # Keep at least so many moments of the gradient from now on: 1 for momentum and 2 for Adam. Answers a number for the
+        # network as it was, whose cells stay until that is released, or 0 where nothing changed. All that was learned stays, in
+        # blocks too.
+        def remembered(held: mutable DeviceNetwork&, moments: u64, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return 0 if network_of(held).counts[4] >= moments
+            try idle(held, message)
+            try current(held, message)
+            there = keeps_there(held)
+            progress: mutable darray[u64] = [0 for _ in 0..<BlockProgress::Count]
+            values: mutable darray[f64] = [0.0 for _ in 0..<(try learning_values(held) if there else 0)]
+            if there:
+                try learned_so_far(held, progress[:], values[:], message)
+            catch DenseNetworks::remembering(NetworkHandles::network(held.network), moments):
+                wider:
+                    former = try succeeded(held, move wider, message)
+                    if there:
+                        try handed_on(held, BlockLearner{network: counting(held), progress: progress[:], values: values[:]}, message)
+                    return former
+                error _: raise BlockError.Setting
 
         # How many values the networks' block learning has, as a learner on the processor keeps them.
         def learning_values(held: mutable DeviceNetwork&) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:

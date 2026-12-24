@@ -36,7 +36,7 @@ reports their times over the whole fit.
 Momentum needs one moment for each weight and Adam two. `remember` makes the
 network keep them. FORMER receives a number for the network as it was, or 0 where
 nothing changed. Its cells stay for whoever still reads them, until
-`elisa_learn_network_disown`. Blocks and curvature start anew.
+`elisa_learn_network_disown`. All that blocks and curvature have learned stays.
 
 `elisa_learn_device_frames_keep` copies numbers to a device once and answers a
 number for them, which lasts until `elisa_learn_device_frames_release`. `address`

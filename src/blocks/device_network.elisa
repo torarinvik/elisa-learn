@@ -398,21 +398,6 @@ module DeviceNetworks:
                 DeviceChunk{..given, frames: ChunkFrames.Here(inputs, silence[:])}
             try paced(held, network, rule, &driven, losses, message)
 
-        # Let WIDER take the network's place, and answer a number for the network as it was.
-        def succeeded(held: mutable DeviceNetwork&, wider: OwnedNetwork, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            # The device may have no room for both.
-            GpuLibrary::released(device_of(held), held.trainer)
-            held.trainer <- 0
-            former =
-                catch NetworkHandles::replace(held.network, move wider):
-                    number: number
-                    error _: 0
-            held.trainer <- remade(held, message)
-            held.learning <- beginning(try count_of(network_of(held)))
-            held.learns_blocks <- device_of(held).compiled != 0
-            try answered(held, 0 if held.trainer == 0 or former == 0 else 1)
-            former
-
         # A trainer for the network as it is now, or 0.
         def remade(held: DeviceNetwork&, message: mutable view[u8]) -> uintptr can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             network = network_of(held)
@@ -487,16 +472,6 @@ module DeviceNetworks:
         def sent(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try between_blocks(held, message)
             try given(held, message)
-
-        # Keep at least so many moments of the gradient from now on: 1 for momentum and 2 for Adam. Answers a number for the
-        # network as it was, whose cells stay until that is released, or 0 where nothing changed. Blocks start anew.
-        def remembered(held: mutable DeviceNetwork&, moments: u64, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return 0 if network_of(held).counts[4] >= moments
-            try idle(held, message)
-            try current(held, message)
-            catch DenseNetworks::remembering(NetworkHandles::network(held.network), moments):
-                wider: return try succeeded(held, move wider, message)
-                error _: raise BlockError.Setting
 
         # The network behind the number NETWORK with all that it has learned, here or on a device. MESSAGE receives why its copy
         # could not give that back.

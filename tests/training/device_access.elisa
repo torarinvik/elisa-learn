@@ -154,13 +154,13 @@ module DeviceAccessTests:
             CurvatureRule{source: CurvatureSource.EmpiricalFisher, damping: 0.1, floor: 0.01, decay: 0.95, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 4, trust: false}
 
         # Take the copy through the frames as one block.
-        def stepped(copy: u64, rule: BlockRule, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def stepped(copy: u64, rule: BlockRule, message: mutable view[u8], descent: Descent = Descent.Plain) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             given = frames()
             rates: f64[1] = [Rate]
             losses: mutable f64[1] = []
             can Cancellation with Uncancelled():
                 can BlockPauses with Unwatched():
-                    try DeviceNetworks::trained(DeviceNetworks::lying_at(copy), pace(0.0), rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[:], message)
+                    try DeviceNetworks::trained(DeviceNetworks::lying_at(copy), pace(0.0, descent), rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[:], message)
 
         # The weights of every layer and its biases, layer by layer, as gradients have them.
         def learned(network: DenseNetwork) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
@@ -229,6 +229,39 @@ module DeviceAccessTests:
             try let_go(both)
             try let_go(broken)
             followed and stopped and apart
+
+        # What blocks have left on the copy's device: the boundary's gains and sums, and every factor of the curvature.
+        def left_there(both: Pair, message: mutable view[u8]) -> darray[f64] error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            boundary: mutable f32[Kept] = []
+            try DeviceNetworks::boundary(there(both), 0, boundary[:], message)
+            factors: mutable darray[f64] = [0.0 for _ in 0..<HostFactors::count(DeviceNetworks::counts(there(both)))]
+            try DeviceNetworks::factors(there(both), 0, factors[:], message)
+            left: mutable darray[f64] = [value.f64() for value in boundary]
+            left.extend(factors[:]).push(try DeviceNetworks::damping(there(both), 0))
+            left
+
+        # Make room for so many moments, and answer whether all that blocks have learned is still there.
+        def keeps_all_with(both: Pair, moments: u64, message: mutable view[u8]) -> bool error[NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            before: darray[f64] = try left_there(both, message)
+            counted: darray[u64] = DeviceNetworks::progress(there(both)).clone()
+            _ =
+                former = try DeviceNetworks::remembered(there(both), moments, message)
+                return false if former == 0
+                try NetworkHandles::release(former)
+            after: darray[f64] = try left_there(both, message)
+            (all index, number in DeviceNetworks::progress(there(both)).enumerate() where number == counted[index]) and (all index, value in after.enumerate() where value == before[index])
+
+        # Room for momentum and then for Adam takes nothing away, whether plain blocks or blocks along the curvature came last.
+        def forgets_nothing(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            try stepped(both.copy, calibrated(curved()), message)
+            steady = try keeps_all_with(both, 1, message)
+            try stepped(both.copy, calibrated(BlockRules::undivided()), message, Descent.Momentum(0.8, false))
+            adaptive = try keeps_all_with(both, 2, message)
+            try stepped(both.copy, calibrated(curved()), message)
+            folds = DeviceNetworks::progress(there(both))[BlockProgress::Folds]
+            try let_go(both)
+            steady and adaptive and folds == 2
 
         # The curvature that a copy folded is the one that the processor folds.
         def shows_the_curvature(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -303,6 +336,7 @@ module DeviceAccessTests:
             return 7 if not try shows_the_curvature(device, message)
             return 8 if not try is_borrowed(device, message)
             return 12 if not try says_what_follows(device, message)
+            return 14 if not try forgets_nothing(device, message)
             return 13 if not GpuLibrary::works((device.cast[GpuDevice&] can Unsafe.PointerCast), message)
             0
 
