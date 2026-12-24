@@ -67,9 +67,8 @@ int32_t answer(void *context, ElisaLearnTurn *turn) {
 
 One call answers for all environments. Rewards start at 0, no episode ends
 unless you say so, and `elapsed` is 1 where an action does not take longer.
-Where an episode ended, show the first observation of the next one. `number` tells
-you only whether there were actions: Python takes long practice in several calls,
-and it starts again at 1 in each, so count turns in your `context`. Anything but
+Where an episode ended, show the first observation of the next one. `number` counts
+the turns of this call from 1, and is 0 where there are no actions yet. Anything but
 0 ends `practise()`, which then returns the turns before. With several
 [critics](delayed_rewards.md#look-ahead-by-several-distances) an environment has
 a reward for each, side by side.
@@ -86,8 +85,9 @@ helps to try an environment out, but Python then runs in every turn.
 `ElisaLearnEnvironment`, which holds the function and its context, or which
 `elisa_learn_recording_begin` fills in for a recording, and a flag that ends the
 call from another thread. `elisa_learn_environment_heard` lets a function of yours
-end the call from the same thread: it is asked before every turn. The consumers in
-[`tests/interface`](../tests/interface) use all of them. Elisa programs include `src/reward/environment.elisa`.
+end the call from the same thread: it is asked before every turn, or as seldom as
+its `pause` says. Python has that ask every tenth of a second whether Ctrl-C was
+pressed. The consumers in [`tests/interface`](../tests/interface) use all of them. Elisa programs include `src/reward/environment.elisa`.
 
 ## What it saves
 

@@ -223,6 +223,10 @@ static void recorded(void) {
     asks = 1000000;
     REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &listening, 0, actions, ROWS, gained, 5 * ROWS, &turns, 1, NULL) == 0);
     REQUIRE(turns == 5 && recording.position == (3 + 5) % FRAMES);
+    /* With an hour between the questions it is asked once. */
+    heard.pause = 3600000000, heard.asked = 0, asks = 2;
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &listening, 0, actions, ROWS, gained, 5 * ROWS, &turns, 1, NULL) == 0);
+    REQUIRE(turns == 5 && asks == 1 && heard.asked != 0);
     /* A recording of other environments answers nothing. */
     recording.environments = ROWS + 1;
     REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &environment, 0, actions, ROWS, gained, ROWS, &turns, 1, NULL) == CANCELLED);

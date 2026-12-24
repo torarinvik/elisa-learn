@@ -14,7 +14,7 @@ from .._arguments import _step_parameters, _thread_count
 from .._handles import Handle, done
 from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
 from .._library_binding import explained
-from .._library_calls import in_pieces, lend, measuring, quick
+from .._library_calls import lend, measuring, quick
 from .._network import MultilayerGLE
 from .._owned import at_home
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
@@ -533,22 +533,17 @@ class ActorCritic:
         layers: list[LentRecord] = [{**layer, **lent} if place >= deep and place % deep < taught else layer
                   for place, layer in enumerate(borrowed)]
         gained, shown, taken = array("d", bytes(8 * turns * rows)), array("Q", bytes(8 * rows)), array("Q", (0,))
-        rewards = memoryview(gained)
-
-        def piece(done: int, asked: int) -> int:
-            status = _cpu_backend().actor_practise(layers, models, self._threads, *self._actor, environment.address,
-                                                   rewards[done * rows:(done + asked) * rows], shown, taken)
-            for model, frames in zip(self._models, shown):
-                model._steps += frames
-                model._block_learner.continues = False
-            environment.raise_failure()
-            if status not in (0, _CANCELLED, _DIVERGED):
-                raise ValueError(f"the environments must match the agent and give finite rewards: {explained(status)}")
-            if status == _DIVERGED:
-                self._checked(status)
-            return taken[0]
-
-        return turns_taken(gained, in_pieces(turns, piece), rows)
+        status = _cpu_backend().actor_practise(layers, models, self._threads, *self._actor, environment.address, gained, shown,
+                                               taken)
+        for model, frames in zip(self._models, shown):
+            model._steps += frames
+            model._block_learner.continues = False
+        environment.raise_failure()
+        if status not in (0, _CANCELLED, _DIVERGED):
+            raise ValueError(f"the environments must match the agent and give finite rewards: {explained(status)}")
+        if status == _DIVERGED:
+            self._checked(status)
+        return turns_taken(gained, taken[0], rows)
 
     def _seen(self, environment: int) -> tuple[float, ...]:
         """The rates that the latest observation led to."""

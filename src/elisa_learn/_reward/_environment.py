@@ -21,7 +21,8 @@ from operator import index
 from typing import TYPE_CHECKING, Final
 
 from .._credit._buffers import flat
-from .._library_binding import explained, functions
+from .._handles import done
+from .._library_binding import functions
 from .._listener import Listener, NativeListener
 from .._live import as_view
 
@@ -57,9 +58,11 @@ class _Recording(Structure):
 class _HeardEnvironment(Structure):
     """`ElisaLearnHeardEnvironment`."""
 
-    _fields_ = [("environment", _Environment), ("listener", NativeListener)]
+    _fields_ = [("environment", _Environment), ("listener", NativeListener), ("pause", c_uint64), ("asked", c_uint64)]
 
 
+# How many microseconds a native environment answers before the library asks Python again whether Ctrl-C was pressed.
+_BRIEF: Final = 100_000
 _Answer: Final = CFUNCTYPE(c_int32, c_void_p, POINTER(EnvironmentTurn))
 
 
@@ -74,11 +77,24 @@ class NativeEnvironment:
     this does. elisa_learn_policies.h has both declarations.
     """
 
+    _pause = _BRIEF
+
     def __init__(self, answer: int | Callable[..., int], context: int | _CData | None = None) -> None:
         self._kept = answer, context
         place = context if context is None or isinstance(context, int) else addressof(context)
-        self._native = _Environment(place, answer if isinstance(answer, int)
-                                    else cast(answer, c_void_p))  # type: ignore[arg-type]  # a function that ctypes made
+        self._hear(_Environment(place, answer if isinstance(answer, int)
+                                else cast(answer, c_void_p)))  # type: ignore[arg-type]  # a function that ctypes made
+
+    def _hear(self, environment: _Environment) -> None:
+        """Answer as `environment` does, and let Ctrl-C end the call before a turn."""
+        self._heard, self._native = _HeardEnvironment(environment, pause=self._pause), _Environment()
+        self._listen()
+        functions("environment_", {"heard": (POINTER(_HeardEnvironment), POINTER(_Environment))}, c_int32)["heard"](
+            byref(self._heard), byref(self._native))
+
+    def _listen(self) -> None:
+        self._listener = Listener()
+        self._heard.listener = self._listener.native
 
     @property
     def address(self) -> int:
@@ -86,7 +102,10 @@ class NativeEnvironment:
         return addressof(self._native)
 
     def raise_failure(self) -> None:
-        """Raise what ended the latest call, if this environment knows."""
+        """Raise what ended the latest call, if it was an exception."""
+        listener = self._listener
+        self._listen()
+        listener.raise_failure()
 
 
 class PythonEnvironment(NativeEnvironment):
@@ -96,32 +115,19 @@ class PythonEnvironment(NativeEnvironment):
     function would. What it raises ends the call and is raised there.
     """
 
-    def __init__(self, answer: Callable[[EnvironmentTurn], object]) -> None:
-        self._failure: BaseException | None = None
+    # A signal that arrives while the library works would be lost as `answered` begins, so the listener comes first each time.
+    _pause = 0
 
+    def __init__(self, answer: Callable[[EnvironmentTurn], object]) -> None:
         def answered(_context: int | None, turn: _Pointer[EnvironmentTurn]) -> int:
             try:
                 answer(turn.contents)
             except BaseException as error:  # noqa: BLE001 - raised again where practise() was called
-                self._failure = error
+                self._listener.keep(error)
                 return 1
             return 0
 
         super().__init__(_Answer(answered))
-        # A signal that arrives while the library works would be lost as `answered` begins. The listener keeps it.
-        self._heard = _HeardEnvironment(self._native)
-        self._listen()
-        functions("environment_", {"heard": (POINTER(_HeardEnvironment), POINTER(_Environment))}, c_int32)["heard"](
-            byref(self._heard), byref(self._native))
-
-    def _listen(self) -> None:
-        self._listener = Listener()
-        self._heard.listener = self._listener.native
-
-    def raise_failure(self) -> None:
-        failure, listener, self._failure = self._failure, self._listener, None
-        self._listen()
-        listener.raise_failure(failure)
 
 
 def _doubles(values: Buffer | Iterable[float]) -> array[float]:
@@ -158,11 +164,11 @@ class RecordedEnvironment(NativeEnvironment):
             raise ValueError("observations, payoffs and ended need a row for each environment in every turn")
         self._buffers = shown, paid, marks
         places = (None if buffer is None else buffer.buffer_info()[0] for buffer in self._buffers)
-        self._recording, self._native = _Recording(*places, turns, environments, inputs, actions, critics, 0), _Environment()
+        self._recording = _Recording(*places, turns, environments, inputs, actions, critics, 0)
+        environment = _Environment()
         begin = functions("recording_", {"begin": (POINTER(_Recording), POINTER(_Environment))}, c_int32)["begin"]
-        status = begin(byref(self._recording), byref(self._native))
-        if status:
-            raise ValueError(explained(status))
+        done(begin(byref(self._recording), byref(environment)))
+        self._hear(environment)
 
     @property
     def position(self) -> int:

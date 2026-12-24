@@ -12,7 +12,6 @@ from .._credit._buffers import flat, frames_view, zeros
 from .._credit._signal_trainer import named_pace
 from .._layers import _cpu_backend, _sequence_buffer
 from .._library_binding import explained
-from .._library_calls import in_pieces
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -241,26 +240,20 @@ class PolicyTrainer:
         self._checked(_cpu_backend().rollout_finish(*self._record))
         if self._record[0][_ROOM] != steps + 1:
             self._move(steps + 1)
-        completed, found = array("Q", (0,)), memoryview(reports)
-
-        def piece(done: int, asked: int) -> int:
-            reported = found[4 * done:4 * (done + asked)]
-            if self._native:
-                taken = self._taken()
-                status = _cpu_backend().rollout_practise(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
-                                                         self._pace, rule, decays, environment.address, steps, passes,
-                                                         reported, completed)
-                network._steps, network._adam_steps = taken
-                network._block_learner.continues = False
-            else:
-                status = _live_rollouts.practise(network, self._record, rule, environment.address, steps, passes, reported,
-                                                 completed)
-            environment.raise_failure()
-            if status not in (0, _CANCELLED):
-                raise ValueError(f"the environments must match the network: {explained(status)}")
-            return completed[0]
-
-        return tuple(PolicyReport(*found[4 * turn:4 * turn + 4]) for turn in range(in_pieces(rollouts, piece)))
+        completed = array("Q", (0,))
+        if self._native:
+            taken = self._taken()
+            status = _cpu_backend().rollout_practise(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
+                                                     self._pace, rule, decays, environment.address, steps, passes, reports,
+                                                     completed)
+            network._steps, network._adam_steps = taken
+            network._block_learner.continues = False
+        else:
+            status = _live_rollouts.practise(network, self._record, rule, environment.address, steps, passes, reports, completed)
+        environment.raise_failure()
+        if status not in (0, _CANCELLED):
+            raise ValueError(f"the environments must match the network: {explained(status)}")
+        return tuple(PolicyReport(*reports[4 * turn:4 * turn + 4]) for turn in range(completed[0]))
 
     def _gpu_rule(self, eta: float) -> Rule:
         """How the network runs and a step moves its weights on a GPU, which then keeps the moments that the step needs."""

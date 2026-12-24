@@ -53,6 +53,10 @@ class Listener:
     def lent(self) -> Any:  # noqa: ANN401 - what ctypes passes as it is
         return byref(self.native)
 
+    def keep(self, error: BaseException) -> None:
+        """Raise this once the call has returned. A callback that ends the call by itself says so here."""
+        self._errors.append(error)
+
     def raise_failure(self, earlier: BaseException | None = None) -> None:
         """Raise what ended the call, if anything did: `earlier`, which a callback raised, or what came between callbacks."""
         errors = self._errors if earlier is None else [earlier]
