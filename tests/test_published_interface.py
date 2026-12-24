@@ -10,7 +10,8 @@ which adds them to the list, and never changes or drops a line. A change that ca
 number that the library's `abi_version` function answers, and only then may lines be edited by hand.
 
 The check reads the Elisa sources and builds nothing. It does not see what a function does or means, nor the names of
-parameters and fields, which only matter when a caller is compiled anew. Functions without the prefix `elisa_`, and
+parameters and fields, which only matter when a caller is compiled anew. Effects are left out of the types, since C
+does not know them. Functions without the prefix `elisa_`, and
 those with `elisa_gpu_`, pass between a library and its own device files, and are not for callers. Elisa Agent, Elisa
 Learn and Elisa Distributed keep the same copy of this file, each with its own list.
 """
@@ -29,6 +30,7 @@ HEADER = "# the published C interface: see test_published_interface.py\n"
 FUNCTION = re.compile(r"^export fn (elisa_(?!gpu_)\w+)\((.*)\)(?: -> (.+?))? = ", re.MULTILINE)
 STRUCT = re.compile(r"^struct (Elisa\w+)[^\n]*:\n((?:    [^\n]*\n|\n)+)", re.MULTILINE)
 FIELD = re.compile(r"^    \w+: ([^#\n]+)", re.MULTILINE)
+EFFECTS = re.compile(r" can(?:\[[^\]]*\]| [\w.]+(?:\{[^}]*\})?)")
 
 
 def types(parameters: str) -> str:
@@ -40,7 +42,7 @@ def types(parameters: str) -> str:
 def interface(sources: Iterable[str]) -> Dict[str, str]:
     """What each exported function and struct looks like to a caller."""
     found: Dict[str, str] = {}
-    for source in sources:
+    for source in (EFFECTS.sub("", source) for source in sources):
         for name, parameters, answer in FUNCTION.findall(source):
             found[name] = f"({types(parameters)}) -> {answer or 'void'}"
         for name, body in STRUCT.findall(source):
@@ -77,6 +79,11 @@ class PublishedInterfaceTest(unittest.TestCase):
                   "other = 1\n")
         self.assertEqual(interface([source]), {"elisa_sum": "(mutable view[f64], (u64, u64), u32&?) -> i32",
                                                "elisa_end": "() -> void", "ElisaPlan": "{u64, f64}"})
+
+    def test_effects_are_no_part_of_a_type(self) -> None:
+        source = ("export fn elisa_run(step: fn(u64) -> i32 can[Global{Read,Write}, Abort.Panic]) -> i32 = Steps::run\n\n"
+                  "struct ElisaStep layout(c):\n    call: fn(u64) -> i32 can Abort.Panic\n    rate: f64\n\nother = 1\n")
+        self.assertEqual(interface([source]), {"elisa_run": "(fn(u64) -> i32) -> i32", "ElisaStep": "{fn(u64) -> i32, f64}"})
 
     def test_lost_and_changed_names_are_told(self) -> None:
         before = {"kept": "() -> i32", "lost": "() -> i32", "Plan": "{u64}"}
