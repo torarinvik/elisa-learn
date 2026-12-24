@@ -1,12 +1,14 @@
 """Environments whose caller learns only when asked that a long call is no longer wanted: a listener is asked before a turn."""
 include "std:elisacore_runtime_clock.elisa"
-include "./listener.elisa"
 include "../reward/environment.elisa"
 
 # An environment and who is asked before its turns. It must stay where it is as long as it is used.
 struct ElisaLearnHeardEnvironment layout(c):
     environment: ElisaLearnEnvironment
-    listener: ElisaLearnListener
+    # Handed to `cancelled` as it is.
+    context: mutable void&?
+    # The listener: answers 0 to go on, or anything else to end the call.
+    cancelled: fn(mutable void&?) -> i32
     # At least how many microseconds pass between two questions, or 0 to ask before every turn. Asking may take longer than a turn does.
     pause: u64
     # When the listener was asked last, by a clock of the library's. Begin with 0.
@@ -26,7 +28,7 @@ module HeardEnvironments:
         # Whether the listener ends the call, if it is time to ask it again.
         def ended(heard: mutable ElisaLearnHeardEnvironment&) -> bool:
             return false if heard.pause != 0 and not due(heard, monotonic_microseconds() can Time.Read)
-            Listeners::ended(&heard.listener)
+            heard.cancelled(heard.context) != 0
 
         # Pass a turn on to the environment that CONTEXT points to, unless its listener ends the call. Only `begin` hands
         # this function out, together with an environment that its caller keeps in place, so what is read here is there.

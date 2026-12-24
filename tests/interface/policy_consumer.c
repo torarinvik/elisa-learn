@@ -214,7 +214,7 @@ static void recorded(void) {
     REQUIRE(paid > 18 * ROWS);
     /* A listener is asked before each turn, and the turn that it ends does not count. */
     int asks = 4;
-    ElisaLearnHeardEnvironment heard = {.environment = environment, .listener = {.context = &asks, .cancelled = impatient}};
+    ElisaLearnHeardEnvironment heard = {.environment = environment, .context = &asks, .cancelled = impatient};
     ElisaLearnEnvironment listening;
     recording.position = 0;
     REQUIRE(elisa_learn_environment_heard(&heard, &listening) == 0);
