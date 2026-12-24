@@ -33,6 +33,7 @@ KINDS = {
     "const char *": "c_char_p", "ElisaLearnPolicyRule *": "LP_Rule", "ElisaLearnRolloutRule *": "LP_Rule",
     "ElisaLearnRolloutAims *": "LP_Aims", "ElisaLearnEnvironment *": "c_void_p", "uint8_t *": "c_char_p",
     "ElisaLearnCreditRule *": "LP__Rule", "ElisaLearnCreditBlock *": "LP__Block", "ElisaLearnPractice *": "LP__Practice",
+    "ElisaLearnPracticeListener *": "LP_NativeListener",
     "ElisaLearnJudge *": "LP__Judge",
 }
 # What only C callers use, as Python lends the networks that its own trainers have on a GPU.

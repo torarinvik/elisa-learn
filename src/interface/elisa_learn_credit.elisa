@@ -39,6 +39,13 @@ round takes what is left. It reads neither `rows`, `count`, `seed` nor `threads`
 `practice`, and refuses to shuffle. With `decays` the credit is by traces, and without
 them it is exact.
 
+`fit_rows` and `fit_blocks` are `practise` and the two after it for a caller who learns
+only when asked that the call is no longer wanted: they ask `listener` after every round
+or before every block, and answer 5 where it gives the call up. What the network learned
+by then stays, and its counts say how many steps it took. `fit_blocks` goes by traces
+where there are `decays`, and reads its own outputs where there are `partners`. It takes
+no more than one of the two.
+
 `practise_loop` does so for a network that reads its own outputs, as `partners` says
 for `run_loop`, or for one that does not where `partners` is empty. It leaves `inputs`
 as they are, asks `cancelled` before every block, and then answers 5: what the network
@@ -102,6 +109,13 @@ struct ElisaLearnPractice layout(c):
     # The most threads to use, and 0 for one.
     threads: u32
 
+# Asked between pieces of a long practice, in the thread that called. The header of the predictions has a listener of its own.
+struct ElisaLearnPracticeListener layout(c):
+    # Handed to `cancelled` as it is.
+    context: mutable void&?
+    # Answers 0 to go on, or anything else to give the call up.
+    cancelled: fn(mutable void&?) -> i32
+
 module CreditInterface:
     private:
         const Success: i32 = 0
@@ -151,10 +165,33 @@ module CreditInterface:
             counts[2] <- counts[2] + steps
             counts[3] <- counts[3] + steps if adam
 
-        def practised(own: TaughtNetwork, inputs: view[f32], targets: view[f32], aim: DenseLayer::Goal, practice: DenseLayer::Practice, pace: DenseLayer::Pace, losses: mutable view[f64], patience: u64, margin: f64) -> usize? can[Abort.Panic, Memory.Allocate]:
-            return DenseLayer::practise_until(own.layers, own.models, inputs, targets, aim, practice, pace, losses, patience.usize(), margin) if patience > 0
-            return null if not DenseLayer::practise(own.layers, own.models, inputs, targets, aim, practice, pace, losses)
-            losses.len
+        # Whether the listener gives the call up. Nobody does where nobody listens.
+        def given_up(listener: ElisaLearnPracticeListener&?) -> bool:
+            asked: ElisaLearnPracticeListener& = get listener else return false
+            asked.cancelled(asked.context) != 0
+
+        handler static Heeding(listener: ElisaLearnPracticeListener&?) for Cancellation:
+            def requested() -> bool:
+                given_up(listener)
+
+        # When the rounds over some rows end before their time.
+        struct Ending:
+            # Rounds that may bring no loss that is lower by more than `margin`, or 0 for any number.
+            patience: usize
+            margin: f64
+            listener: ElisaLearnPracticeListener&?
+
+        # COMPLETED counts the rounds.
+        handler static Until(ending: Ending, best: mutable DenseLayer::BestEpoch&, completed: mutable view[u64]) for DenseLayer::EpochControl:
+            def proceed(round: usize, loss: f64) -> bool:
+                completed[0] <- round.u64()
+                not given_up(ending.listener) and (ending.patience == 0 or DenseLayer::improves(best, ending.patience, ending.margin, round, loss))
+
+        def practised(own: TaughtNetwork, inputs: view[f32], targets: view[f32], aim: DenseLayer::Goal, practice: DenseLayer::Practice, pace: DenseLayer::Pace, losses: mutable view[f64], ending: Ending, completed: mutable view[u64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if ending.patience > 0 and ending.margin == 1.0 / 0.0
+            best: mutable DenseLayer::BestEpoch = DenseLayer::BestEpoch{completed: 0, loss: 0.0}
+            can DenseLayer::EpochControl with Until(ending, &best, completed):
+                return DenseLayer::practise_controlled(own.layers, own.models, inputs, targets, aim, practice, pace, losses) != null
 
         # Whether two networks differ at most in their batch and in what they have learned.
         def same_shape(one: DenseNetwork, other: DenseNetwork) -> void error[NetworkError] can[Abort.Panic]:
@@ -233,32 +270,45 @@ module CreditInterface:
                     refused(reason)
 
         def practise(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            fit_rows(counts, cells, rule, practice, precision, inputs, targets, losses, completed, null)
+
+        def fit_rows(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], listener: ElisaLearnPracticeListener&?) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Shape if completed.len != 1 or losses.len == 0 or practice.rows == 0
             catch DenseNetworks::checked(network(counts, cells), rule_of(rule)):
                 _:
                     aim = get goal(practice, precision) else return Setting
                     own = DenseNetworks::lent(network(counts, cells))
                     return Setting if practice.count > 0xffffffff or not (practice.margin >= 0.0) or any model in own.models where model.tau_m.len != 0 or model.tau_r.len != 0
-                    taken = get practised(TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}, inputs, targets, aim, DenseLayer::Practice{rows: shared(counts, inputs, practice).usize(), count: (practice.count if practice.count > 0 else counts[0]).usize(), shuffled: practice.shuffled != 0, seed: practice.seed.usize(), threads: practice.threads.usize() if practice.threads > 0 else 1}, DenseNetworks::lent_pace(network(counts, cells), rule_of(rule)), losses, practice.patience, practice.margin) else return Shape
-                    completed[0] <- taken.u64()
-                    counted(counts, taken.u64() * steps_of(examples(counts, inputs), shared(counts, inputs, practice)), rule.adam != 0)
-                    Success
+                    completed[0] <- 0
+                    learned = |completed|
+                        rows = DenseLayer::Practice{rows: shared(counts, inputs, practice).usize(), count: (practice.count if practice.count > 0 else counts[0]).usize(), shuffled: practice.shuffled != 0, seed: practice.seed.usize(), threads: practice.threads.usize() if practice.threads > 0 else 1}
+                        practised(TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}, inputs, targets, aim, rows, DenseNetworks::lent_pace(network(counts, cells), rule_of(rule)), losses, Ending{patience: practice.patience.usize(), margin: practice.margin, listener: listener}, completed)
+                    # The rounds before one whose loss was no number have taught the network too.
+                    counted(counts, completed[0] * steps_of(examples(counts, inputs), shared(counts, inputs, practice)), rule.adam != 0) if completed[0] > 0
+                    Shape if not learned else Cancelled if given_up(listener) else Success
                 error reason:
                     refused(reason)
 
         def practise_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], decays: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             nobody: mutable darray[u32] = []
-            taught_blocks(counts, cells, rule, block, practice, precision, Reading{decays: decays, partners: nobody[:]}, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, completed, null)
+            can Cancellation with Uncancelled():
+                return taught_blocks(counts, cells, rule, block, practice, precision, Reading{decays: decays, partners: nobody[:]}, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, completed)
 
         def practise_loop(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], partners: view[u32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate]:
-            taught_blocks(counts, cells, rule, block, practice, precision, Reading{decays: inputs[0:0], partners: partners}, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, completed, cancelled)
+            can Cancellation with Flagged(cancelled):
+                return taught_blocks(counts, cells, rule, block, practice, precision, Reading{decays: inputs[0:0], partners: partners}, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, completed)
+
+        def fit_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], decays: view[f32], partners: view[u32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], listener: ElisaLearnPracticeListener&?) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if decays.len > 0 and partners.len > 0
+            can Cancellation with Heeding(listener):
+                return taught_blocks(counts, cells, rule, block, practice, precision, Reading{decays: decays, partners: partners}, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, completed)
 
         # By which traces the blocks give credit, and which of its outputs the network reads.
         struct Reading:
             decays: view[f32]
             partners: view[u32]
 
-        def taught_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], reading: Reading, lessons: DenseLayer::BlockLessons, losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate]:
+        def taught_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], reading: Reading, lessons: DenseLayer::BlockLessons, losses: mutable view[f64], completed: mutable view[u64]) -> i32 can[Cancellation, Abort.Panic, Memory.Allocate]:
             return Shape if completed.len != 1 or losses.len == 0
             return Setting if practice.shuffled != 0 or not (practice.margin >= 0.0) or any decay in reading.decays where not (decay >= 0.0 and decay <= 1.0)
             catch DenseNetworks::checked(network(counts, cells), timed_rule(rule, block)):
@@ -268,8 +318,7 @@ module CreditInterface:
                 own:
                     aim = get goal(practice, precision) else return Setting
                     blocks = DenseLayer::BlockPractice{goal: aim, pace: DenseNetworks::lent_pace(network(counts, cells), rule_of(rule)), timing: timing(counts, block, precision[0:0], precision[0:0]), decays: reading.decays, partners: reading.partners}
-                    can Cancellation with Flagged(cancelled):
-                        completed[0] <- (get DenseLayer::practise_blocks_until(own, blocks, lessons, losses, practice.patience.usize(), practice.margin) else return Cancelled if Cancellation.requested() else Shape).u64()
+                    completed[0] <- (get DenseLayer::practise_blocks_until(own, blocks, lessons, losses, practice.patience.usize(), practice.margin) else return Cancelled if Cancellation.requested() else Shape).u64()
                     Success
                 error reason:
                     refused(reason)
@@ -301,6 +350,8 @@ export fn elisa_learn_credit_reverse_loop(counts: mutable view[u64], cells: muta
 export fn elisa_learn_credit_step(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, gradients: mutable view[f32], count: u64) -> i32 = CreditInterface::step
 export fn elisa_learn_credit_practise(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 = CreditInterface::practise
 export fn elisa_learn_credit_practise_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], decays: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 = CreditInterface::practise_blocks
+export fn elisa_learn_credit_fit_rows(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], listener: ElisaLearnPracticeListener&?) -> i32 = CreditInterface::fit_rows
+export fn elisa_learn_credit_fit_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], decays: view[f32], partners: view[u32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], listener: ElisaLearnPracticeListener&?) -> i32 = CreditInterface::fit_blocks
 export fn elisa_learn_credit_practise_loop(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], partners: view[u32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 = CreditInterface::practise_loop
 export fn elisa_learn_device_network_practise(copy: u64, rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 = CreditInterface::practise_copy
 export fn elisa_learn_credit_practise_device(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = CreditInterface::practise_device

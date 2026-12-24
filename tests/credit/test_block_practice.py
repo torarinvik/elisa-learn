@@ -30,8 +30,10 @@ WANTED = array("f", (DRAWN.gauss(0, 1) for _ in range(STEPS * ANSWER)))
 UNSEEN = array("f", (float("nan") if place % INPUTS or place % 10 == 4 else value for place, value in enumerate(SHOWN)))
 
 
-def trainer(feedback: dict[int, int] | None = None, **options: Any) -> SignalTrainer:
+def trainer(feedback: dict[int, int] | None = None, *, times: float | None = None, **options: Any) -> SignalTrainer:
     network = MultilayerGLE.from_widths(BATCH, (INPUTS, 6, OUTPUTS), seed=2)
+    if times:
+        network.layers[0].tau_m = array("f", [times]) * 6
     return LoopTrainer(network, feedback, **TIMING, **options) if feedback else SignalTrainer(network, **TIMING, **options)
 
 
@@ -59,7 +61,9 @@ class BlockPracticeTest(unittest.TestCase):
                 (NormalLikelihood(), WANTED[:STEPS * BATCH * 2], 2, True, {"momentum": 0.9, "nesterov": True}),
                 (ChoiceLikelihood(), answers, OUTPUTS, False, {"credit": "traces"}),
                 (SquaredError(), WANTED, OUTPUTS, True, {"feedback": {0: 1, 1: 3}}),
-                (SquaredError(), WANTED, OUTPUTS, False, {"feedback": {1: 0}, "optimizer": "adam"})):
+                (SquaredError(), WANTED, OUTPUTS, False, {"feedback": {1: 0}, "optimizer": "adam"}),
+                (SquaredError(), WANTED, OUTPUTS, True, {"times": 0.15}),
+                (SquaredError(), WANTED, OUTPUTS, False, {"times": 0.15, "feedback": {1: 0}})):
             with self.subTest(objective=type(objective).__name__, fresh=fresh, **options):
                 one, many = trainer(**options), trainer(**options)
                 shown = UNSEEN if "feedback" in options else SHOWN
@@ -85,6 +89,11 @@ class BlockPracticeTest(unittest.TestCase):
                                               (SHOWN, WANTED, {"patience": 0}, "patience")):
             with self.subTest(words), self.assertRaisesRegex(ValueError, words):
                 teacher.fit(shown, wanted, SquaredError(), **{"eta": 0.1, "block": BLOCK, **options})
+        apart = trainer(times=0.15, credit="traces")
+        apart.forward(SHOWN)
+        for call in (apart.backward, lambda: apart.fit(SHOWN, WANTED, SquaredError(), eta=0.1, block=BLOCK)):
+            with self.assertRaisesRegex(ValueError, "time constants of their own"):
+                call()
         with self.assertRaisesRegex(TypeError, "VarianceFloor"):
             teacher.fit(SHOWN, WANTED, VarianceFloor(), eta=0.1, block=BLOCK)
         self.assertEqual(teacher.network.state_dict(), before)

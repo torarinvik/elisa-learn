@@ -117,7 +117,7 @@ class PracticeTests(unittest.TestCase):
 
     def test_stopping_matches_a_fixed_prefix_including_partial_batches(self) -> None:
         from unittest.mock import patch
-        from elisa_learn import _cpu
+        from elisa_learn._credit import _calls
 
         targets = self.numbers(EXAMPLES)
         options: dict[str, Any]
@@ -127,9 +127,9 @@ class PracticeTests(unittest.TestCase):
                 args = self.inputs, targets, SquaredError()
                 settings: dict[str, Any] = dict(eta=0.001, batch=6, seed=19)
                 expected = fixed.fit(*args, epochs=4, **settings)
-                with patch.object(_cpu, "practise_rows", wraps=_cpu.practise_rows) as train:
+                with patch.object(_calls, "quick", wraps=_calls.quick) as train:
                     actual = stopped.fit(*args, epochs=15, patience=3, min_delta=100, **settings)
-                    train.assert_called_once()
+                    train.assert_called_once_with("credit_fit_rows")
                 self.assertEqual(actual, expected)
                 self.assertEqual(stopped.network._steps, 16)
                 self.assertEqual(stopped.network.state_dict(), fixed.network.state_dict())

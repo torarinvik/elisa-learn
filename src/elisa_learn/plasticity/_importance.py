@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import Structure, byref, c_double, c_uint32, c_uint64
+from ctypes import byref
 from typing import TYPE_CHECKING, Any, Literal
 
 from .._arguments import _finite_fp32
 from .._callers import Closed, ShownArray, sharing
 from .._credit._buffers import copied, zeros
+from .._credit._calls import Block
 from .._handles import Handle, done
-from .._library_calls import choice, fields, lend, measuring, quick, real, sizing, whole
+from .._library_calls import choice, lend, measuring, quick, real, sizing, whole
 from .._owned import at_home
 
 if TYPE_CHECKING:
@@ -35,17 +36,11 @@ def read_parameters(trainer: SignalTrainer) -> array[float]:
     return values
 
 
-class _Block(Structure):
-    """`ElisaLearnCreditBlock`."""
-
-    _fields_ = [*fields(c_double, "dt", "tau_m", "tau_r"), *fields(c_uint64, "steps", "rows"), *fields(c_uint32, "fresh", "threads")]
-
-
 def _latest(trainer: SignalTrainer) -> tuple[Any, ...]:
     """The trainer's latest block, as the library takes it: its shape, its inputs, how long its steps lasted and all its rates."""
-    timing, block, (steps, rows) = trainer._timing, trainer._block, trainer._shape
-    shape = _Block(timing["dt"], timing["tau_m"], timing["tau_r"], steps, rows, 0, trainer._threads)
-    return byref(shape), *lend(trainer._frames), *lend(block["elapsed"]), *lend(trainer._rates)
+    steps, rows = trainer._shape
+    block = Block(**trainer._timing, steps=steps, rows=rows, threads=trainer._threads)
+    return byref(block), *lend(trainer._frames), *lend(trainer._elapsed), *lend(trainer._rates)
 
 
 class Importance(Closed):
@@ -97,7 +92,7 @@ class Importance(Closed):
         if trainer._rates is None:
             raise RuntimeError("run the trainer's forward() first")
         given = array("f") if signals is None else copied(signals)
-        if len(trainer._block["gates"]) or signals is not None and len(given) != len(trainer.signals):
+        if len(trainer._gates) or signals is not None and len(given) != len(trainer.signals):
             raise ValueError("signals must match the block's rates, and the block must have no gates")
         done(quick("weighing_observe")(self._handle.number, *lent_network(trainer), *_latest(trainer), *lend(given)))
 

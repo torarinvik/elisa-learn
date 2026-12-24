@@ -3,24 +3,20 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, TypedDict
+from ctypes import byref
+from typing import TYPE_CHECKING
 
-from .._layers import _cpu_backend
+from .._library_calls import lend, quick
+from .._owned import at_home
 from ._signal_trainer import SignalTrainer
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from typing_extensions import Self, Unpack
+    from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, LayerModel, LayerRecord, Lent, NetworkFrames, TrainerOptions
-
-
-class _Loop(TypedDict):
-    """Which output each input reads, one up and zero for none, and which inputs of the latest block were filled in."""
-    partners: Lent
-    filled: Lent
+    from .._types import Floats, NetworkFrames, TrainerOptions
 
 
 class LoopTrainer(SignalTrainer):
@@ -46,17 +42,13 @@ class LoopTrainer(SignalTrainer):
                 raise ValueError("feedback maps inputs of the network to its outputs")
             partners[place] = output + 1
         self._partners = array("I", partners)
-        self._loop: _Loop = {"partners": self._partners, "filled": array("I")}
 
     def _start_over(self) -> None:
         super()._start_over()
         # The buffer that the latest block's inputs are in.
         self._own: memoryview[float] | None = None
-
-    def on(self, network: MultilayerGLE) -> Self:
-        trainer = super().on(network)
-        trainer._loop = {**self._loop, "filled": array("I")}
-        return trainer
+        # Which of them were filled in, by the outputs they came from.
+        self._filled = array("I")
 
     def _has_memory(self) -> bool:
         return True
@@ -77,17 +69,18 @@ class LoopTrainer(SignalTrainer):
         if own is None or frames is not own:
             own = self.room_for(len(frames) // self._inputs)
             own[:] = frames
-        if len(self._loop["filled"]) != len(frames):
-            self._loop["filled"] = array("I", bytes(4 * len(frames)))
+        if len(self._filled) != len(frames):
+            self._filled = array("I", bytes(4 * len(frames)))
         return own, shape
 
-    def _run(self, records: list[LayerRecord], models: list[LayerModel]) -> bool:
-        return _cpu_backend().run_loop(records, models, self._frames, self._loop, self._rates, self._block)
+    def _run(self) -> int:
+        return quick("credit_run_loop")(*at_home(self.network).lent(), byref(self._block), *lend(self._frames), *lend(self._elapsed),
+                                        *lend(self._partners), *lend(self._filled), *lend(self._rates))
 
-    def _reverse(self, records: list[LayerRecord], models: list[LayerModel], signals: Floats,
-                 input_signals: Floats) -> bool:
+    def _reverse(self, signals: Floats, input_signals: Floats) -> int:
         if input_signals:
             raise ValueError("a looping block has no signals at its inputs")
         assert self._gradients is not None  # backward() has made room for them
-        return _cpu_backend().reverse_loop(records, models, self._frames, self._loop, self._rates, signals,
-                                           self._gradients, self._block)
+        return quick("credit_reverse_loop")(
+            *at_home(self.network).lent(), byref(self._block), *lend(self._frames), *lend(self._elapsed), *lend(self._partners),
+            *lend(self._filled), *lend(self._rates), *lend(signals), *lend(self._gradients))

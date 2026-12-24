@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import byref
 from operator import index
 from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
 from .._layers import _cpu_backend
 from .._history import _min_delta, _patience
+from .._library_calls import lend
 from ._buffers import flat
+from ._calls import descending, fitted, practice_of, seed_of
 from ._signal_trainer import SignalTrainer, named_pace
 
 if TYPE_CHECKING:
@@ -17,7 +20,7 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, Gates, Lessons, Numbers, RowOptions
+    from .._types import Floats, Gates, Numbers, RowOptions
     from ..objectives._objective import Objective
 
     Result = TypeVar("Result")
@@ -115,23 +118,15 @@ class RowTrainer(SignalTrainer):
         if self._credit != "reverse":
             raise ValueError("fit() reverses its blocks, so it takes credit='reverse'")
         min_delta, patience = _min_delta(min_delta), _patience(patience)
-        network, pace, losses = self.network, self._pace(eta), array("d", bytes(8 * epochs))
-        practice: Lessons = {"rows": min(batch, examples), "count": self._batch, "shuffled": bool(shuffled), "seed": seed,
-                             "threads": self._threads}
         if left:
             raise ValueError("inputs must be whole rows")
-        backend = _cpu_backend()
-        completed = array("Q", [0])
-        until = 0 if patience is None or patience >= epochs else patience
-        try:
-            fits = backend.practise_rows(*network._cpu_bindings(self._timing["dt"]), frames, wanted, goal, practice,
-                                         named_pace(*pace), losses, until, min_delta, completed)
-        finally:
-            steps = completed[0] and completed[0] * -(-examples // practice["rows"])
-            network._steps += steps
-            network._adam_steps += steps * pace[-1]["stepping"]
-        if not fits:
-            raise ValueError("inputs and targets must be whole rows that match the network and the objective")
+        rule, own = descending(self.network, eta, self._rule, self._weight_decay)
+        practice = practice_of(goal, 0 if patience is None or patience >= epochs else patience, min_delta, rows=min(batch, examples),
+                               count=self._batch, shuffled=bool(shuffled), seed=seed_of(seed), threads=self._threads)
+        losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
+        fitted("credit_fit_rows", self.network, self._timing["dt"],
+               "inputs and targets must be whole rows that match the network and the objective", *own.lent(), byref(rule),
+               byref(practice), *lend(goal["precision"]), *lend(frames), *lend(wanted), *lend(losses), *lend(completed))
         del losses[completed[0]:]
         return losses
 

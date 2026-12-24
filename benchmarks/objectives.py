@@ -150,15 +150,17 @@ def main() -> None:
         print(f"CPU extension: {_cpu.__file__}")
         workloads(args)
         return
-    from benchmarks import _cpu_budget
-    entries = "add_objectives", "decorrelate_blocks", "practise_rows"
+    from benchmarks import _cpu_budget, _library_budget
+    entries = "add_objectives", "decorrelate_blocks"
     with TemporaryDirectory() as directory:
         source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", entries)
         budget = _cpu_budget.Budget(clock)
         with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
             workloads(args, budget)
-            row_epochs(args.repeats, budget)
+        clocks = _library_budget.build(directory)
+        with _library_budget.timed(clocks):
+            row_epochs(args.repeats, _cpu_budget.Budget(clocks))
 
 
 def row_epochs(repeats: int, budget: Budget | None) -> None:
@@ -176,7 +178,7 @@ def row_epochs(repeats: int, budget: Budget | None) -> None:
         def run() -> None:
             history.append(trainer.fit(inputs, targets, objective, eta=0.001, batch=6, seed=3, **options))
 
-        budget.check("row training, " + name, "practise_rows", run, repeats)
+        budget.check("row training, " + name, "credit_fit_rows", run, repeats)
         if any(len(losses) != 24 for losses in history) or trainer.network._adam_steps != repeats * 24 * 86:
             raise RuntimeError("unexpected number of completed epochs or Adam steps")
         result = history, trainer.network.state_dict()

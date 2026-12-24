@@ -3,9 +3,9 @@
 4 14 src/elisa_learn/_build.py
 1 5 src/elisa_learn/_callers.py
 2 10 src/elisa_learn/_credit/_buffers.py
-1 11 src/elisa_learn/_credit/_loop_trainer.py
+1 10 src/elisa_learn/_credit/_loop_trainer.py
 1 2 src/elisa_learn/_credit/_row_trainer.py
-15 99 src/elisa_learn/_credit/_signal_trainer.py
+12 78 src/elisa_learn/_credit/_signal_trainer.py
 26 71 src/elisa_learn/_data/_datasets.py
 3 17 src/elisa_learn/_data/_library_samples.py
 3 21 src/elisa_learn/_data/_sample_sets.py
@@ -53,7 +53,7 @@
 13 69 src/elisa_learn/_reward/_actor_critic.py
 7 34 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
-4 41 src/elisa_learn/_reward/_policy.py
+4 39 src/elisa_learn/_reward/_policy.py
 1 8 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
 10 43 src/elisa_learn/_workflow.py

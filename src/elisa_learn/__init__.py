@@ -1,5 +1,7 @@
 """Dense FP32 latent-equilibrium reference operations."""
 
+# The networks come first, as whatever teaches them loads the library's side of them.
+from ._network import MultilayerGLE, _adam_count
 from ._credit import LoopTrainer, RowTrainer, SignalTrainer, SlowCopy
 from ._gpu_training._examples import DeviceExamples
 from ._gpu_training._pause import BlockMemory, BlockPause
@@ -14,7 +16,6 @@ from ._layers import (DenseGLE, _ACTIVATIONS, _MODEL_FIELDS, _MODEL_PARTS, _borr
                       _host_parts, _layer_checkpoint, _record, _sequence_buffer)
 from ._metrics import (accuracy, balanced_accuracy, class_scores, confusion_matrix, cross_entropy, one_hot,
                        predicted_labels, roc_auc, top_k_accuracy)
-from ._network import MultilayerGLE, _adam_count
 from ._regression_metrics import mean_absolute_error, mean_squared_error, r2_score
 from ._data._sample_sets import SampleScale, SampleSet
 from ._data._tables import encode_labels, read_csv

@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .._arguments import _finite_fp32
-from .._layers import _cpu_backend
+from .._library_calls import quick, real
+from .._owned import at_home
 
 if TYPE_CHECKING:
     from .._network import MultilayerGLE
-    from .._types import LayerRecord
 
 
 class SlowCopy:
@@ -30,11 +30,5 @@ class SlowCopy:
 
     def follow(self) -> None:
         """Move every weight and bias of the copy toward the network's."""
-        if not _cpu_backend().follow_network(_lent(self.network), _lent(self._source), self.rate):
+        if quick("credit_follow")(*at_home(self.network).lent(), *at_home(self._source).lent(), real(self.rate)):
             raise ValueError("the network's layers must keep the shape they had when the copy was made")
-
-
-def _lent(network: MultilayerGLE) -> list[LayerRecord]:
-    """A network's layers as a native call borrows them, for whatever time step they were lent before."""
-    bound = network._bound
-    return network._cpu_bindings(1.0 if bound is None else bound.dt, defer_models=True)[0]

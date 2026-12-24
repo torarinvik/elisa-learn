@@ -12,7 +12,7 @@
 enum { INPUTS = 2, HIDDEN = 6, OUTPUTS = 2, LAYERS = 2, STEPS = 5, ROWS = 3, LENGTH = 5 + 3 * LAYERS + 1 };
 enum { NEURONS = HIDDEN + OUTPUTS, WEIGHTS = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS, GATES = INPUTS + HIDDEN };
 enum { FRAMES = STEPS * ROWS, EXAMPLES = 64, ROUNDS = 200 };
-enum { SHAPE = 1, SETTING = 11 };
+enum { SHAPE = 1, CANCELLED = 5, SETTING = 11 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -199,6 +199,12 @@ static void looped(void) {
     free(network.cells);
 }
 
+/* Goes on as often as CONTEXT says, and gives up from then on. */
+static int32_t given_up(void *context) {
+    int *left = context;
+    return *left > 0 ? ((*left)--, 0) : 1;
+}
+
 /* Many examples in one call, and a second network that follows the first. */
 static void practised(void) {
     Network network = begun(8, 6), other = begun(1, 7);
@@ -223,6 +229,22 @@ static void practised(void) {
     REQUIRE(PRACTISE(ROUNDS) == 0 && completed == 3);
     practice.aim = 5;
     REQUIRE(PRACTISE(ROUNDS) == SETTING);
+
+    /* The same rounds for one who listens, until the second is over. The steps of both count. */
+    Network third = begun(ROWS, 7), fourth = begun(ROWS, 7);
+    practice.aim = 0;
+    practice.patience = 0;
+    practice.margin = 0;
+#define FIT(taught, count, listener)                                                                                                   \
+    elisa_learn_credit_fit_rows(WHOLE(taught), (ElisaLearnCreditRule *)&rule, &practice, NULL, 0, seen, EXAMPLES * INPUTS, targets,    \
+                                EXAMPLES * OUTPUTS, losses, count, &completed, 1, listener)
+    int left = 1;
+    ElisaLearnPracticeListener listener = {.context = &left, .cancelled = given_up};
+    REQUIRE(FIT(third, ROUNDS, &listener) == CANCELLED && completed == 2 && third.counts[2] == 2 * EXAMPLES / 8);
+    REQUIRE(FIT(fourth, 2, NULL) == 0 && completed == 2);
+    REQUIRE(memcmp(third.cells, fourth.cells, third.size * sizeof *third.cells) == 0);
+    free(third.cells);
+    free(fourth.cells);
 
     const float start = *parameter(&other, 0), goal = *parameter(&network, 0);
     REQUIRE(elisa_learn_credit_follow(WHOLE(other), WHOLE(network), 0.25) == 0);
@@ -277,6 +299,21 @@ static void practised_blocks(int apart) {
     cancelled = 1;
     REQUIRE(PRACTISE_LOOP(NULL, 0) == 5 && third.counts[2] == PASSES * TAKEN);
     cancelled = 0;
+    /* One who listens may give up in the middle of a round, and takes credit by traces or through a loop but not both. */
+    Network fourth = made(ROWS, 8);
+    const uint32_t nobody[INPUTS] = {0};
+    const float fading = 0.9f;
+#define FIT_BLOCKS(taught, decays, traces, partners, count, listener)                                                                  \
+    elisa_learn_credit_fit_blocks(WHOLE(taught), (ElisaLearnCreditRule *)&rule, &block, &practice, NULL, 0, decays, traces, partners,  \
+                                  count, seen, TAKEN * ROWS * INPUTS, targets, TAKEN * ROWS * OUTPUTS, losses, PASSES, &completed, 1, listener)
+    REQUIRE(FIT_BLOCKS(fourth, NULL, 0, NULL, 0, NULL) == 0 && completed == PASSES);
+    REQUIRE(memcmp(network.cells, fourth.cells, network.size * sizeof *network.cells) == 0);
+    int left = BLOCKS + 1;
+    ElisaLearnPracticeListener listener = {.context = &left, .cancelled = given_up};
+    REQUIRE(FIT_BLOCKS(fourth, NULL, 0, NULL, 0, &listener) == CANCELLED && fourth.counts[2] == PASSES * TAKEN + TAKEN + STEPS);
+    REQUIRE(FIT_BLOCKS(fourth, &fading, 1, NULL, 0, NULL) == (apart ? SHAPE : 0));
+    REQUIRE(FIT_BLOCKS(fourth, &fading, 1, nobody, INPUTS, NULL) == SETTING);
+    free(fourth.cells);
     /* An input that never comes is read from the first output. */
     const uint32_t reads[INPUTS] = {0, 1}, beyond[INPUTS] = {0, OUTPUTS + 1};
     for (int row = 0; row < TAKEN * ROWS; row++) seen[row * INPUTS + 1] = NAN;

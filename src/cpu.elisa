@@ -8,13 +8,10 @@ include "./reward/actor_credit.elisa"
 include "./reward/actor_batch.elisa"
 include "./reward/actor_calls.elisa"
 include "./reward/hidden_credit.elisa"
-include "./credit/traces.elisa"
-include "./credit/loop.elisa"
 include "./credit/amounts.elisa"
 include "./objectives/representations.elisa"
 include "./reward/rollouts.elisa"
 include "./reward/rollout_calls.elisa"
-include "./credit/block_practice.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
@@ -210,10 +207,7 @@ export pymodule _cpu:
     fn actor_describe = ActorCalls::describe
     fn actor_begin = ActorCalls::begin
     fn run_block = DenseLayer::run_block
-    fn reverse_block = DenseLayer::reverse_block
-    fn step_block = DenseLayer::step_block
     fn practise_rows
-    fn practise_blocks
     fn encode_actions = Grouping::encode_actions
     fn replay_event_codes = Grouping::replay_event_codes
     fn schema_replay_event_codes = Grouping::schema_replay_event_codes
@@ -270,10 +264,8 @@ export pymodule _cpu:
     fn streaming_block = LocalObjectives::block
     fn streaming_signals = LocalObjectives::step
     fn streaming_stable_rate = LocalObjectives::stable_rate
-    fn trace_block = DenseLayer::trace_block
     fn finite_fp32_bits = Amounts::finite_fp32_bits
     fn add_signals = Amounts::add_signals
-    fn follow_network = TaughtNetworks::follow
     fn choose_actions = Rollouts::choose
     fn rollout_sizes = RolloutCalls::sizes
     fn rollout_begin = RolloutCalls::begin
@@ -320,8 +312,6 @@ export pymodule _cpu:
     fn combine_evidence = Beliefs::combine_evidence
     fn combine_sequence = Beliefs::posterior_sequence
     fn normalise_weights = Beliefs::normalise
-    fn run_loop = DenseLayer::run_loop
-    fn reverse_loop = DenseLayer::reverse_loop
     fn scale_values = Amounts::scale
     fn copy_scaled = Amounts::copy_scaled
     fn fill_values = Matrices::fill
