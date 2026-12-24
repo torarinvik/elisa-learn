@@ -37,7 +37,11 @@ moments as any of the networks for `gather`, and they as many as it for `scatter
 
 Cells for several networks with the same counts, one after another, are a
 population. Its networks learn side by side, each from frames of its own, and
-share only the counts of steps. Every call takes a population in place of a
+share only the counts of steps. Where they have taken steps apart, the counts go
+on with two more for each network, its steps and its Adam steps, of which the first
+two repeat the shared ones. `run`, `train`, `fit`, `evaluate`, `predict`, `answer`,
+`judge`, `rest`, `gather` and `scatter` then go by each network's own; whatever else takes a
+population refuses it, a GPU too. Every call takes a population in place of a
 network. The first network's frames come first, then the second's, and losses
 hold one number for each. `begin` draws every network from seeds of its own.
 In `fit`, each pass has one loss for each network, and their mean picks the

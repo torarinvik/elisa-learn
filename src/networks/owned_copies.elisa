@@ -25,15 +25,15 @@ extend DenseNetworks:
             try begin(views(&owned), seed)
             move owned
 
-        # A population of copies of these networks, which have the same shape and have taken as many steps.
+        # A population of copies of these networks, which have the same shape. Each goes by its own steps where they differ.
         def gathered(sources: view[DenseNetwork]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             raise NetworkError.Shape if sources.len == 0
             owned: mutable OwnedNetwork =
                 size = try cells(sources[0].counts)
                 raise NetworkError.Shape if any source in sources where source.cells.len != size or not alike(source.counts, sources[0].counts)
-                holding(sources[0].counts, sources.len * size)
+                holding(counts_together(sources)[:], sources.len * size)
             for index, source in sources.enumerate() |owned|:
-                copied(source.cells, (try nth(views(&owned), index)).cells)
+                copied(source.cells, member(views(&owned), source.cells.len, index).cells)
             move owned
 
         def cloned(source: DenseNetwork) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
@@ -82,8 +82,15 @@ extend DenseNetworks:
             move owned
 
     private:
+        # Whether two networks have the same shape, whatever steps they have taken.
         def alike(left: view[u64], right: view[u64]) -> bool:
-            left.len == right.len and not any index, count in left.enumerate() where count != right[index]
+            left.len == right.len and not any index, count in left.enumerate() where index != 2 and index != 3 and count != right[index]
+
+        # The counts of a population of these networks, with the steps of each where they differ.
+        def counts_together(sources: view[DenseNetwork]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            first = sources[0].counts
+            return first.clone() if not any source in sources where source.counts[2] != first[2] or source.counts[3] != first[3]
+            first.clone().extend([count for source in sources for count in source.counts[2:4]])
 
         def retimed(counts: view[u64], times: view[LayerTimes]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             changed: mutable darray[u64] = counts.clone()

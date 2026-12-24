@@ -33,7 +33,7 @@ struct FitHistory:
 module FitHistories:
     private:
         def held(network: DenseNetwork) -> usize error[FitError] can[Abort.Panic]:
-            catch DenseNetworks::networks(network):
+            catch DenseNetworks::networks_together(network):
                 count: count
                 error _: raise FitError.Shape
 

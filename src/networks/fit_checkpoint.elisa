@@ -41,8 +41,26 @@ module FitCheckpoints:
                 return false if word(bytes, 0) != expected[0] or word(bytes, 5) != expected[5] or word(bytes, 6) != expected[6]
                 # A fit may go on for more passes than it was first planned for.
                 return false if (word(bytes, 3) > 0) != (expected[3] > 0) or (word(bytes, 4) > 0) != (expected[4] > 0)
-            return false if any index, count in network.counts.enumerate() where index != 2 and index != 3 and count != word(bytes, Header + index)
+            return false if any index, count in network.counts[0:shared_counts(network)].enumerate() where index != 2 and index != 3 and count != word(bytes, Header + index)
             bytes.len == CheckpointFiles::MagicBytes + 8 * words(network, record, memory, word(bytes, 1).usize()) + 4 * (network.cells.len + memory.best.cells.len) + CheckpointFiles::DigestBytes
+
+        # Whether the fit in BYTES counted the same steps for all networks, where these arrays count those of each.
+        def counted_once(bytes: view[u8], network: DenseNetwork) -> bool can[Abort.Panic]:
+            return false if bytes.len < CheckpointFiles::MagicBytes + 8 * Header + CheckpointFiles::DigestBytes
+            network.counts.len > shared_counts(network) and word(bytes, 6) == shared_counts(network).u64()
+
+        def shared_counts(network: DenseNetwork) -> usize can[Abort.Panic]:
+            return 0 if network.counts.len < NetworkLayout::Fixed or network.counts[1] > NetworkLayout::MostLayers
+            NetworkLayout::count(NetworkLayout::layers(network.counts))
+
+        def first_counts(network: DenseNetwork) -> DenseNetwork can[Abort.Panic]:
+            DenseNetwork{counts: network.counts[0:shared_counts(network)], cells: network.cells}
+
+        # Give each network the steps that all of them have taken.
+        def counted_each(network: DenseNetwork) -> void can[Abort.Panic]:
+            return if network.counts.len == 0
+            each = network.counts[shared_counts(network):]
+            each[:] <- [network.counts[2 + index % 2] for index in 0..<each.len]
 
         # How many words stand before the cells once TAKEN passes have been taken.
         def words(network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, taken: usize) -> usize:
@@ -80,7 +98,13 @@ module FitCheckpoints:
         # fewer passes before it. Refuses another fit's file and leaves everything as it was.
         def resume(network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             bytes = try CheckpointFiles::read(path)
-            raise CheckpointError.Format if record.passes.len != 2 or record.seconds.len == 0 or not CheckpointFiles::intact(bytes[:], magic()) or not fits(bytes[:], network, record, memory)
+            raise CheckpointError.Format if record.passes.len != 2 or record.seconds.len == 0 or not CheckpointFiles::intact(bytes[:], magic())
+            if counted_once(bytes[:], network):
+                try resume(first_counts(network), record, NetworkFitting::FitMemory{..memory, best: first_counts(memory.best)}, path)
+                counted_each(network)
+                counted_each(memory.best)
+                return
+            raise CheckpointError.Format if not fits(bytes[:], network, record, memory)
             _ = counted(bytes[:], 1, record.passes)
             _ =
                 place = for values in noted(record, memory, record.passes[0].usize()) |place: mutable usize = counted(bytes[:], counted(bytes[:], Header, network.counts), memory.best.counts)| -> place:

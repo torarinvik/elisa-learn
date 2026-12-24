@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from functools import partial
 import json
-from operator import index
+from operator import attrgetter, index
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, SupportsIndex, overload
@@ -50,14 +50,24 @@ def _kind(layer: DenseGLE) -> tuple[object, ...]:
     return (layer.activation, layer.eta_scale, *(_model_part(layer, name) is None for name in _MODEL_PARTS))
 
 
+def _shared_adam_steps(networks: Iterable[MultilayerGLE]) -> int:
+    """The Adam steps that each of the networks has taken, which a GPU counts once for all."""
+    taken = sorted(map(attrgetter("_adam_steps"), networks))
+    if taken[0] != taken[-1]:
+        raise ValueError(f"networks on a GPU share one count of Adam steps, and these have taken {taken[0]} to {taken[-1]}: "
+                         "train them on the CPU, or each by itself")
+    return taken[0]
+
+
 class GLEPopulation(Uncopied, PopulationFitting):
     """Independent networks of one shape, each trained on its own data.
 
     On a GPU every network trains in the same kernel launches, so many
     small networks cost little more than one. On the CPU the networks are
-    shared out among threads, and each counts its own steps. On a GPU, and
-    in fit(), the first network's counts stand for all: they pick the noise
-    of Phaseless Alignment Learning and set Adam's bias corrections.
+    shared out among threads, and each goes by its own count of steps. On a
+    GPU they share the first network's: it picks the noise of Phaseless
+    Alignment Learning, and networks that have taken different numbers of
+    Adam steps are refused there, as Adam corrects its averages by them.
     """
 
     _own_copy = "its copy()"
@@ -75,7 +85,6 @@ class GLEPopulation(Uncopied, PopulationFitting):
             raise ValueError("networks must share one shape: batch size and every layer's width")
         self._device = device
         self._count = len(members)
-        steps, adam_steps = members[0]._steps, members[0]._adam_steps
         self._shape = shapes[0]
         # The networks of a population on the CPU, and the trainer that holds those of one on a GPU.
         self._members: tuple[MultilayerGLE, ...] = ()
@@ -84,13 +93,14 @@ class GLEPopulation(Uncopied, PopulationFitting):
         self._block_learner = BlockLearner(self)
         if device != "cpu":
             from ._gpu_training._gpu import GPUTraining
+            adam_steps = _shared_adam_steps(members)
             kinds = [[_kind(layer) for layer in member.layers] for member in members]
             if any(kind != kinds[0] for kind in kinds):
                 raise ValueError("networks on a GPU must use the same kind of layers: activation, "
                                  "learning-rate scale, own time constants and backward weights")
             for member in members:
                 member._validated_state()
-            self._gpu = GPUTraining(device, [member.layers for member in members], steps, adam_steps)
+            self._gpu = GPUTraining(device, [member.layers for member in members], members[0]._steps, adam_steps)
             # What a checkpoint needs beyond the device state, for every network's layers. Copies,
             # so the caller's networks neither change nor keep their buffers alive through this one.
             self._layers = _templates(layer for member in members for layer in member.layers)

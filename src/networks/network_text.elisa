@@ -91,26 +91,29 @@ module NetworkText:
             counted: mutable darray[u8] = text.with_name("steps").with_count(steps)
             counted if adam_steps == 0 else counted.with_name("adam_steps").with_count(adam_steps)
 
-        def with_network(text: mutable darray[u8], network: DenseNetwork) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            layers: mutable darray[u8] = for layer, place in NetworkLayout::places(network.counts).enumerate() |layers: mutable darray[u8] = text.with_word("{\"version\": 1").with_steps(network.counts[2], network.counts[3]).with_name("layers").with_word("[")| -> layers:
+        def with_network(text: mutable darray[u8], network: DenseNetwork, steps: u64, adam_steps: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            layers: mutable darray[u8] = for layer, place in NetworkLayout::places(network.counts).enumerate() |layers: mutable darray[u8] = text.with_word("{\"version\": 1").with_steps(steps, adam_steps).with_name("layers").with_word("[")| -> layers:
                 layers <- (layers if layer == 0 else layers.with_word(", ")).with_layer(network, layer, place)
             layers.with_word("]}")
 
         def with_population(text: mutable darray[u8], network: DenseNetwork, size: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             networks: mutable darray[u8] = for index in 0..<network.cells.len / size |networks: mutable darray[u8] = text.with_word("{\"version\": 1").with_name("networks").with_word("[")| -> networks:
-                networks <- (networks if index == 0 else networks.with_word(", ")).with_network(DenseNetwork{counts: network.counts, cells: network.cells[index * size:(index + 1) * size]})
+                # Networks that have taken steps of their own have them after the counts that they share.
+                shared = NetworkLayout::count(NetworkLayout::layers(network.counts))
+                own = 2 if network.counts.len == shared else shared + 2 * index
+                networks <- (networks if index == 0 else networks.with_word(", ")).with_network(DenseNetwork{counts: network.counts[0:shared], cells: network.cells[index * size:(index + 1) * size]}, network.counts[own], network.counts[own + 1])
             networks.with_word("]}")
 
     public:
         # Replace the file at PATH in one step. A LISTED network stands in a population's list, even alone.
         def save(network: DenseNetwork, listed: bool, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            catch DenseNetworks::networks(network):
+            catch DenseNetworks::networks_together(network):
                 count:
                     raise CheckpointError.Format if count != 1 and not listed
                     raise CheckpointError.Format if any value in network.cells where value - value != 0.0
                     written =
                         text: mutable darray[u8] = []
-                        text.with_population(network, network.cells.len / count) if listed else text.with_network(network)
+                        text.with_population(network, network.cells.len / count) if listed else text.with_network(network, network.counts[2], network.counts[3])
                     try CheckpointFiles::replace(written[:], path)
                 error _:
                     raise CheckpointError.Format

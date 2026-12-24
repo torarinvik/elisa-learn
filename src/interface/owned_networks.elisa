@@ -69,12 +69,20 @@ module OwnedNetworkInterface:
             given = NetworkSettings::rule_of(rule)
             try ran(handles, NetworkRule{..given, vectorized: chunk.vectorized != 0}, inputs, try lesson_of(chunk, signals, losses), try recording_of(chunk, rates))
 
+        # A population's networks with the counts that they share, and the steps that each has taken, which may be missing.
+        def parted(population: DenseNetwork) -> (shared: DenseNetwork, each: mutable view[u64]) can[Abort.Panic]:
+            counts = population.counts
+            length = counts.len if counts.len < NetworkLayout::Fixed or counts[1] > NetworkLayout::MostLayers or counts.len < NetworkLayout::count(counts[1].usize()) else NetworkLayout::count(counts[1].usize())
+            (shared: DenseNetwork{counts: counts[0:length], cells: population.cells}, each: counts[length:])
+
         # The members of a population, of which there are as many as networks behind numbers.
         def members_for(handles: view[u64], population: DenseNetwork) -> darray[DenseNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            raise NetworkError.Shape if handles.len == 0 or (try DenseNetworks::networks(population)) != handles.len
+            shared = parted(population).shared
+            raise NetworkError.Shape if handles.len == 0 or (try DenseNetworks::networks(shared)) != handles.len
             raise NetworkError.Shape if any handle in handles where handle == 0
+            raise NetworkError.Shape if parted(population).each.len != 0 and parted(population).each.len != 2 * handles.len
             size = population.cells.len / handles.len
-            [DenseNetwork{counts: population.counts, cells: population.cells[place * size:(place + 1) * size]} for place in 0..<handles.len]
+            [DenseNetwork{counts: shared.counts, cells: population.cells[place * size:(place + 1) * size]} for place in 0..<handles.len]
 
         def carried(source: DenseNetwork, copy: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch DenseNetworks::carry(source, copy):
@@ -86,6 +94,16 @@ module OwnedNetworkInterface:
             catch DeviceNetworks::up_to_date(handle, untold[0:0]):
                 owned: carried(DenseNetworks::views(owned), member)
                 error reason: withheld(reason)
+
+        # Write down the steps of the network at INDEX, where EACH has room for them.
+        def noted(each: mutable view[u64], index: usize, steps: view[u64]) -> void can[Abort.Panic]:
+            each[2 * index:2 * index + 2] <- steps if each.len != 0
+
+        # Let the network behind HANDLE count the steps that the one at INDEX has taken, where EACH says them.
+        def own_steps(each: mutable view[u64], index: usize, handle: u64) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            return if each.len == 0
+            counts = DenseNetworks::views(NetworkHandles::network(handle)).counts
+            counts[2:4] <- each[2 * index:2 * index + 2]
 
         def scattered(member: DenseNetwork, handle: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Running if Handles::running(handle)
@@ -102,7 +120,8 @@ module OwnedNetworkInterface:
                 _: Success
                 error reason: refused(reason)
 
-        # Copy the networks behind HANDLES into a population, which counts the steps of the first of them.
+        # Copy the networks behind HANDLES into a population, which counts the steps of the first of them, and of each where
+        # it has room for them.
         def gather(handles: view[u64], counts: mutable view[u64], cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             catch members_for(handles, DenseNetwork{counts: counts, cells: cells}):
                 members:
@@ -110,6 +129,7 @@ module OwnedNetworkInterface:
                         # The first comes last, so that its steps stay.
                         number = members.count - 1 - place
                         status <- gathered(handles[number], members[number]) if status == Success else status
+                        noted(parted(DenseNetwork{counts: counts, cells: cells}).each, number, counts[2:4]) if status == Success
                 error reason:
                     refused(reason)
 
@@ -119,6 +139,7 @@ module OwnedNetworkInterface:
                 members:
                     for place, handle in handles.enumerate() |status: i32 = Success| -> status:
                         status <- scattered(members[place], handle) if status == Success else status
+                        own_steps(parted(DenseNetwork{counts: counts, cells: cells}).each, place, handle) if status == Success
                 error reason:
                     refused(reason)
 

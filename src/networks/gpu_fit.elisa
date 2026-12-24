@@ -197,9 +197,10 @@ module GpuFits:
         def block_on(device: GpuDevice&) -> u64:
             ForwardBlock if device.compiled != 0 else 0
 
-        # Whether PLACES give each of a trainer's layers and every run a place in the networks and in its state.
+        # Whether PLACES give each of a trainer's layers and every run a place in the networks and in its state. A trainer
+        # counts the same steps for all networks.
         def places_fit(places: GpuPlaces, network: DenseNetwork) -> bool can[Abort.Panic]:
-            places.layers.len == NetworkLayout::layers(network.counts) and runs_fit(places.runs, network.cells.len, places.state.len)
+            network.counts.len == NetworkLayout::count(NetworkLayout::layers(network.counts)) and places.layers.len == NetworkLayout::layers(network.counts) and runs_fit(places.runs, network.cells.len, places.state.len)
 
         # Whether the state that a trainer had before the fit is in FIT's places.
         def looked_up(fit: GpuFit) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:

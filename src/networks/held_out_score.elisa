@@ -79,7 +79,7 @@ module HeldOutScores:
 
         # Let the networks answer from rest, each frame for COPIES steps, and fill in the score of each. They stay as they are.
         def of_networks(score: HeldOutScore, network: DenseNetwork, rule: NetworkRule, copies: usize, scores: mutable view[f64]) -> void error[NetworkError, ScoreError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            raise ScoreError.Shape if scores.len != try DenseNetworks::networks(network)
+            raise ScoreError.Shape if scores.len != try DenseNetworks::networks_together(network)
             rates = try HeldOut::settled(network, rule, score.inputs, copies, score.hold)
             try of_all(score, rates[:], NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize(), scores)
 

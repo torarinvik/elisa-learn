@@ -233,9 +233,9 @@ class OwnedNetwork:
                 layer.eta_scale = self._cells[scale]
 
     def together(self, count: int) -> DensePopulation:
-        """Room for so many networks of this shape, one after another."""
+        """Room for so many networks of this shape, one after another, and for the steps that each has taken."""
         batch, widths, activations, extras = self._shape
-        return DensePopulation._described(count, batch, widths, activations, extras, self.counts[MOMENTS])
+        return DensePopulation._described(count, batch, widths, activations, extras, self.counts[MOMENTS]).counting_each()
 
     def take_back(self, owner: MultilayerGLE) -> None:
         """Hold the layers that `owner` has now, which are of the same shape, with all that they and it have learned."""

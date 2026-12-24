@@ -2,6 +2,7 @@
 include "../../src/dense.elisa"
 include "../../src/networks/owned_copies.elisa"
 include "../../src/networks/trials.elisa"
+include "../../src/networks/fitting.elisa"
 
 const PATH: cstr = "build/test_populations.checkpoint"
 const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
@@ -53,6 +54,34 @@ def taken_apart(population: DenseNetwork) -> void error[Failure, NetworkError] c
     two = try together(population)
     _ = try taught(population, 5)
     try require(same(one[:], (try DenseNetworks::nth(population, 1)).cells) and same(two[:], population.cells[0:two.count]), 3)
+
+# Two networks that have learned for a while by themselves, one of them longer, and how far another 5 steps take them.
+def learned_apart(population: DenseNetwork) -> void error[Failure, NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: mutable OwnedNetwork = try DenseNetworks::cloned(try DenseNetworks::nth(population, 0))
+    second: mutable OwnedNetwork = try DenseNetworks::cloned(try DenseNetworks::nth(population, 1))
+    _ = try taught(DenseNetworks::views(&second), 7)
+    both: mutable OwnedNetwork = |first, second|
+        apart: DenseNetwork[2] = [DenseNetworks::views(&first), DenseNetworks::views(&second)]
+        try DenseNetworks::gathered(apart[:])
+    try fitted_apart(DenseNetworks::views(&both), 5)
+    _ = try taught(DenseNetworks::views(&first), 5)
+    _ = try taught(DenseNetworks::views(&second), 5)
+    try require(same(first.cells[:], both.cells[0:first.cells.count]) and same(second.cells[:], both.cells[first.cells.count:]), 21)
+    try require((try DenseNetworks::taken_by(DenseNetworks::views(&both), 1)).adam_steps == second.counts[3], 22)
+    try require((try DenseNetworks::taken_by(DenseNetworks::views(&both), 0)).steps == first.counts[2], 23)
+
+# Take so many passes over the rows that `taught` learns from, in one fit.
+def fitted_apart(network: DenseNetwork, passes: usize) -> void error[NetworkError, FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<(try DenseNetworks::networks_together(network)) * passes]
+    seconds: mutable darray[f64] = [0.0 for _ in 0..<passes]
+    taken: mutable u64[2] = []
+    rates: darray[f64] = [0.05 for _ in 0..<passes]
+    plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 0, copies: 1, shuffled: false, hold: 1, seed: 0, below: false, rested: false, patience: 0, margin: 0.0, restored: false}
+    inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<losses.count / passes * 6]
+    targets: darray[f32] = [TARGETS[place % 3] for place in 0..<losses.count / passes * 3]
+    can Cancellation with Uncancelled():
+        can Companions with Alone():
+            try NetworkFitting::fit(network, rule(), plan, NetworkFitting::Lessons{inputs: inputs[:], targets: targets[:]}, NetworkFitting::Lessons{inputs: inputs[0:0], targets: targets[0:0]}, NetworkFitting::FitRecord{losses: losses[:], validation: losses[0:0], seconds: seconds[:], passes: taken[:]})
 
 def goes_on_from_a_file(population: DenseNetwork) -> void error[Failure, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     try NetworkCheckpoints::save(population, PATH)
@@ -160,12 +189,13 @@ def lasting(population: DenseNetwork, rested: bool) -> void error[Failure, Netwo
         try require(not any place, loss in losses.enumerate() where loss != again[place], 14)
     try require(same(before[:], population.cells), 15)
 
-def run() -> void error[Failure, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def run() -> void error[Failure, NetworkError, FitError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
     _ =
         owned: mutable OwnedNetwork = try DenseNetworks::made_together(NETWORKS, 3, 2, layers[:], Descent.Adam(0.9, 0.999, 1e-8), 7)
         try learns(DenseNetworks::views(&owned))
         try taken_apart(DenseNetworks::views(&owned))
+        try learned_apart(DenseNetworks::views(&owned))
         try goes_on_from_a_file(DenseNetworks::views(&owned))
         try in_other_batches(DenseNetworks::views(&owned))
         try with_other_times(DenseNetworks::views(&owned))

@@ -58,21 +58,49 @@ class PopulationTests(unittest.TestCase):
                     for x, y in zip(actual[field], expected[field]):
                         self.assertTrue(isclose(x, y, rel_tol=1e-4, abs_tol=1e-6), (field, x, y))
 
+    def trained_apart(self, **options: Any) -> list[MultilayerGLE]:
+        """Networks of which each has learned for longer than the one before."""
+        members = [network(seed) for seed in range(NETWORKS)]
+        for position, (member, *lesson) in enumerate(zip(members, chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1]))):
+            for _ in range(position):
+                member.train(*lesson, **options)
+        return members
+
     @unittest.skipUnless(DEVICE == "cpu", "a GPU keeps one count of steps for all networks")
     def test_networks_that_have_trained_apart_go_on_as_they_would_alone(self) -> None:
         """Adam's corrections and the noise of the backward weights follow how many steps a network has taken."""
         options = dict(OPTIONS, optimizer="adam", pal_noise=.1, pal_rate=.05, pal_seed=3)
-        members, alone = ([network(seed) for seed in range(NETWORKS)] for _ in range(2))
-        inputs, targets = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
-        for position in range(NETWORKS):
-            for _ in range(position):
-                for one in (members[position], alone[position]):
-                    one.train(inputs[position], targets[position], **options)
-        population = GLEPopulation(members)
+        population, alone = GLEPopulation(self.trained_apart(**options)), self.trained_apart(**options)
+        lessons = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
         for _ in range(2):
-            self.assertEqual(population.train(inputs, targets, **options),
-                             tuple(one.train(*lesson, **options) for one, *lesson in zip(alone, inputs, targets)))
+            self.assertEqual(population.train(*lessons, **options),
+                             tuple(one.train(*lesson, **options) for one, *lesson in zip(alone, *lessons)))
         self.assertEqual(population.state_dicts(), [one.state_dict() for one in alone])
+
+    @unittest.skipUnless(DEVICE == "cpu", "a GPU keeps one count of steps for all networks")
+    def test_a_fit_and_its_files_keep_the_steps_that_each_network_has_taken(self) -> None:
+        options = dict(OPTIONS, optimizer="adam", chunk_steps=4, reset_each_epoch=False)
+        given = dict(OPTIONS, optimizer="adam")
+        lessons = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
+        alone = self.trained_apart(**given)
+        apart = [one.fit(*lesson, epochs=3, **options) for one, *lesson in zip(alone, *lessons)]
+        with tempfile.TemporaryDirectory() as folder:
+            best, kept = os.path.join(folder, "best"), os.path.join(folder, "fit")
+            population = GLEPopulation(self.trained_apart(**given))
+            history = population.fit(*lessons, epochs=3, checkpoint=best, **options)
+            self.assertEqual(list(history), list(zip(*apart)))
+            self.assertEqual(population.state_dicts(), [one.state_dict() for one in alone])
+            self.assertEqual(GLEPopulation.load(best).state_dicts(), population.state_dicts())
+            for epochs in (2, 3):
+                resumed = GLEPopulation(self.trained_apart(**given))
+                resumed.fit(*lessons, epochs=epochs, resume=kept, **options)
+            self.assertEqual(resumed.state_dicts(), population.state_dicts())
+
+    @unittest.skipIf(DEVICE == "cpu", "the CPU counts the steps of each network")
+    def test_a_gpu_refuses_networks_that_have_taken_other_numbers_of_adam_steps(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Adam steps, and these have taken 0 to 24"):
+            GLEPopulation(self.trained_apart(**OPTIONS, optimizer="adam"), device=DEVICE)
+        self.assertEqual(len(GLEPopulation(self.trained_apart(**OPTIONS), device=DEVICE)), NETWORKS)
 
     @unittest.skipUnless(DEVICE == "cpu", "a population on a GPU copies its networks")
     def test_networks_that_share_a_layer_are_not_trained_together(self) -> None:

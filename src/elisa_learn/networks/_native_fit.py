@@ -382,6 +382,6 @@ def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
                     as_view(getattr(layer, name))[:] = values
             layers.append(layer)
         network = MultilayerGLE(layers)
-        network._steps, network._adam_steps = native._counts[2:4]
+        network._steps, network._adam_steps = native._taken_by(place)
         networks.append(network)
     return networks

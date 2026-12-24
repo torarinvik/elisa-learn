@@ -114,9 +114,15 @@ module NetworkFitting:
         def widths_of(network: DenseNetwork) -> FitCourse::FrameWidths can[Abort.Panic]:
             FitCourse::FrameWidths{inputs: input_width(network), targets: target_width(network)}
 
+        # NETWORK without the steps that its members have taken each.
+        def alike(network: DenseNetwork) -> DenseNetwork error[FitError] can[Abort.Panic]:
+            catch DenseNetworks::shared(network):
+                whole: whole
+                error reason: raise translated(reason)
+
         # How many networks learn, once it is known that the arrays hold whole ones.
         def networks_of(network: DenseNetwork) -> usize error[FitError] can[Abort.Panic]:
-            catch DenseNetworks::networks(network):
+            catch DenseNetworks::networks_together(network):
                 count: count
                 error reason: raise translated(reason)
 
@@ -188,7 +194,7 @@ module NetworkFitting:
             copy.cells[0:source.cells.len] <- source.cells
 
         def checked(network: DenseNetwork, rule: NetworkRule) -> void error[FitError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::checked(network, rule):
+            catch DenseNetworks::checked(try alike(network), rule):
                 _:
                     pass
                 error reason:

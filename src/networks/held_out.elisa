@@ -14,7 +14,7 @@ module HeldOut:
             width = frame_of(network, NetworkLayout::layers(network.counts))
             rates: mutable darray[f32] =
                 frame = frame_of(network, 0)
-                raise NetworkError.Shape if copies == 0 or hold == 0 or inputs.len == 0 or inputs.len % ((try DenseNetworks::networks(network)) * hold * frame) != 0
+                raise NetworkError.Shape if copies == 0 or hold == 0 or inputs.len == 0 or inputs.len % ((try DenseNetworks::networks_together(network)) * hold * frame) != 0
                 [0.0 for _ in 0..<(inputs.len / frame * copies * width)]
             try DenseNetworks::answer(network, rule, NetworkTrial{copies: copies}, inputs, rates[:])
             last_of(rates[:], copies * hold * width, width)

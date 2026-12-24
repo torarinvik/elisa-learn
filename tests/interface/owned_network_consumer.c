@@ -156,6 +156,20 @@ int main(void) {
         REQUIRE(elisa_learn_network_remember(others[1], 2, &nothing, 1) == 0 && elisa_learn_network_disown(nothing) == 0);
         REQUIRE(elisa_learn_networks_scatter(shared, length, both, 2 * wider.size, others, 2) == 0);
         REQUIRE(lent(handle).cells[0] == 11 && lent(others[1]).cells[0] == 12 && lent(others[1]).counts[2] == shared[2]);
+        /* With room for them, a population keeps the steps that each network has taken, and learns by them. */
+        uint64_t apart[36];
+        lent(others[1]).counts[2] = shared[2] + 3, lent(others[1]).counts[3] = shared[3] + 2;
+        memcpy(apart, shared, length * sizeof *apart);
+        REQUIRE(elisa_learn_networks_gather(others, 2, apart, length + 2, both, 2 * wider.size) == 1);
+        REQUIRE(elisa_learn_networks_gather(others, 2, apart, length + 4, both, 2 * wider.size) == 0);
+        REQUIRE(memcmp(apart, shared, length * sizeof *apart) == 0 && apart[length] == shared[2] && apart[length + 1] == shared[3]);
+        REQUIRE(apart[length + 2] == shared[2] + 3 && apart[length + 3] == shared[3] + 2);
+        REQUIRE(elisa_learn_network_rest(apart, length + 4, both, 2 * wider.size) == 0);
+        apart[length] += 1;
+        REQUIRE(elisa_learn_network_rest(apart, length + 4, both, 2 * wider.size) == 1);
+        apart[length] -= 1, apart[length + 2] += 1;
+        REQUIRE(elisa_learn_networks_scatter(apart, length + 4, both, 2 * wider.size, others, 2) == 0);
+        REQUIRE(lent(handle).counts[2] == shared[2] && lent(others[1]).counts[2] == shared[2] + 4 && lent(others[1]).counts[3] == shared[3] + 2);
         REQUIRE(elisa_learn_network_disown(others[1]) == 0);
         free(both);
     }

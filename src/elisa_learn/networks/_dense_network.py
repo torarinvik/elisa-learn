@@ -300,12 +300,13 @@ class NetworkArrays(Generic[Loss]):
         return network
 
     def _lent_counts(self) -> tuple[Borrowed, int]:
-        return _library_binding.lent(self._counts, c_uint64, "Q")
+        """The counts that say what the networks consist of."""
+        return _library_binding.lent(memoryview(self._counts)[:6 + 3 * self._counts[1]], c_uint64, "Q")
 
     def _keep_in(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float]) -> None:
         """Keep the state in these arrays, or in parts of a team's, from now on."""
         self._counts, self._cells = counts, cells
-        self._network = (*self._lent_counts(), *_library_binding.lent(cells, c_float, "f"))
+        self._network = (*_library_binding.lent(counts, c_uint64, "Q"), *_library_binding.lent(cells, c_float, "f"))
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> Self:
@@ -327,6 +328,12 @@ class NetworkArrays(Generic[Loss]):
     @property
     def batch(self) -> int:
         return self._counts[0]
+
+    def _taken_by(self, network: int) -> tuple[int, int]:
+        """The steps and the Adam steps that one of the networks has taken."""
+        shared = 6 + 3 * self._counts[1]
+        first = 2 if len(self._counts) == shared else shared + 2 * network
+        return self._counts[first], self._counts[first + 1]
 
     @property
     def steps(self) -> int:
@@ -538,7 +545,8 @@ class DenseNetwork(NetworkArrays[float]):
 class DensePopulation(NetworkArrays[tuple[float, ...]]):
     """`count` networks of one shape, trained side by side on the CPU, each on frames of its own.
 
-    The networks share nothing but the count of steps. The library shares
+    The networks share nothing but the count of steps, unless each keeps
+    its own as `counting_each` lets it. The library shares
     them out among threads, and the result does not depend on how many. Each
     draws its weights from seeds of its own, as `GLEPopulation.from_widths`
     does. Everything else is as in `DenseNetwork`: inputs and targets hold the
@@ -563,6 +571,11 @@ class DensePopulation(NetworkArrays[tuple[float, ...]]):
     def _like(self, members: Sequence[int], moments: int) -> DensePopulation:
         """As many networks of this shape at rest, whose weights are zero until the library fills them in."""
         return DensePopulation._described(len(members), 1, self.widths, self.activations, [()] * len(self.activations), moments)
+
+    def counting_each(self) -> DensePopulation:
+        """This population with a count of the steps that each network has taken, which it then learns by."""
+        self._keep_in(array("Q", [*self._counts, *([*self._counts[2:4]] * self._networks)]), self._cells)
+        return self
 
     def part(self, network: int, layer: int, name: str) -> memoryview[float]:
         """The live float32 values of a layer's part in one network, as `DenseNetwork.part` gives them."""
