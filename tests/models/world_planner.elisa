@@ -80,11 +80,11 @@ module PlannerTests:
 
         def contrary(planner: mutable WorldPlanner&, models: darray[PlanningModel]&) -> BestPlan error[WorldError] can[Abort.Panic, Memory.Allocate]:
             can PlanJudgement with Contrary:
-                try WorldPlanners::plan(planner, models, Search, 4)
+                try WorldPlanners::plan(planner, models, Search, 4, 1)
 
         def asks_the_caller() -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
             best =
-                planner: mutable WorldPlanner = try WorldPlanners::begin(1, PlannerRule{features: 1, discount: 0.5}, 3)
+                planner: mutable WorldPlanner = try WorldPlanners::begin(1, PlannerRule{discount: 0.5}, 3)
                 models: darray[PlanningModel] = [PlanningModel.Told]
                 try contrary(&planner, &models)
             (all choice in best.choices where choice == 1) and best.score == 1.75
@@ -96,11 +96,15 @@ module PlannerTests:
                 catch WorldPlanners::weigh(planner, impossible[:]):
                     _: false
                     error reason: reason == WorldError.Nonfinite and planner.trust[0] == before[0] and planner.trust[1] == before[1]
+            changed =
+                catch WorldPlanners::change(planner, PlannerRule{discount: 0.0 / 0.0}):
+                    _: false
+                    error reason: reason == WorldError.Setting and planner.rule.discount == 0.95
             wrong =
-                catch WorldPlanners::begin(2, PlannerRule{features: 1, discount: 0.9, switching: 1.0}, 1):
+                catch WorldPlanners::begin(2, PlannerRule{discount: 0.9, switching: 1.0}, 1):
                     _: false
                     error reason: reason == WorldError.Setting
-            kept and wrong
+            kept and changed and wrong
 
         # The planner from the file plans what the first one does, draw for draw.
         def goes_on(planner: mutable WorldPlanner&, worlds: view[FollowedWorld]) -> bool error[WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -111,7 +115,7 @@ module PlannerTests:
             same(&first, &second) and loaded.trust[0] == planner.trust[0] and loaded.rule.switching == planner.rule.switching
 
         def tested(worlds: view[FollowedWorld]) -> void error[Failure, WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            planner: mutable WorldPlanner = try followed(try WorldPlanners::begin(2, PlannerRule{features: 1, discount: 0.95, switching: 0.01}, 5), worlds, 6)
+            planner: mutable WorldPlanner = try followed(try WorldPlanners::begin(2, PlannerRule{discount: 0.95, switching: 0.01}, 5), worlds, 6)
             try require(WorldPlanners::trust(&planner)[0] > 0.95, 1)
             _ = |planner|
                 best = try planned(&planner, worlds)

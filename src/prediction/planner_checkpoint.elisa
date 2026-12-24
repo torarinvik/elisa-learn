@@ -11,11 +11,10 @@ module PlannerCheckpoints:
             "ELPLANN1"
 
         def rule_taken(left: mutable WordsLeft&) -> PlannerRule error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
-            features = try WordFiles::one(left)
             valued = try WordFiles::one(left)
             raise CheckpointError.Format if valued > 1
             numbers = try WordFiles::numbers(left, 4)
-            PlannerRule{features: features.usize(), discount: numbers[0], caution: numbers[1], curiosity: numbers[2], switching: numbers[3], valued: valued == 1}
+            PlannerRule{discount: numbers[0], caution: numbers[1], curiosity: numbers[2], switching: numbers[3], valued: valued == 1}
 
         def taken(left: mutable WordsLeft&) -> WorldPlanner error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             rule = try rule_taken(left)
@@ -29,8 +28,9 @@ module PlannerCheckpoints:
     public:
         def save(planner: WorldPlanner&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             words =
-                numbers: f64[4] = [planner.rule.discount, planner.rule.caution, planner.rule.curiosity, planner.rule.switching]
-                ruled = WordFiles::with_numbers([planner.rule.features.u64(), 1 if planner.rule.valued else 0], numbers[:])
+                ruled =
+                    numbers: f64[4] = [planner.rule.discount, planner.rule.caution, planner.rule.curiosity, planner.rule.switching]
+                    WordFiles::with_numbers([1 if planner.rule.valued else 0], numbers[:])
                 WordFiles::with_counted(WordFiles::with_counted(ruled, planner.trust[:]), planner.random[:])
             try WordFiles::save(words[:], magic(), path)
 

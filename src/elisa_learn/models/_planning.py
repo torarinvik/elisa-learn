@@ -8,6 +8,7 @@ from itertools import chain
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex
 
 from .._credit._buffers import flat, frames_view
+from .._handles import Handle, done
 from .._library_calls import fields, in_pieces, lend, quick, sizing, whole
 from .._random_state import random_state
 from ..estimation._estimators import MixtureEstimator
@@ -17,7 +18,7 @@ from ._world_model import Imagined, WorldModel
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
-    from .._types import Numbers, Seed
+    from .._types import FilePath, Numbers, Seed
     from ._world_model import PlanSteps
 
 # What the search answers where a plan's score is not a number, and where the models do not fit each other.
@@ -45,6 +46,12 @@ class _Worth(Structure):
     """`ElisaLearnPlanWorth`."""
 
     _fields_ = [*fields(c_double, "gamma", "caution", "curiosity"), ("features", c_uint64)]
+
+
+class _PlannerRule(Structure):
+    """`ElisaLearnPlannerRule`."""
+
+    _fields_ = [*fields(c_double, "gamma", "caution", "curiosity", "switching"), *fields(c_uint32, "valued", "reserved")]
 
 
 class _World(Structure):
@@ -83,6 +90,9 @@ class BeliefPlanner:
     A model of the caller's own has predict() and correct(), as every
     estimator, and imagine(plans), which returns an Imagined. To plan, one
     needs a model of either kind that says its observation_width.
+
+    The library keeps the planner: how far it trusts each model, the state of
+    its random numbers and the settings, which save() writes to a file.
     """
 
     def __init__(self, models: Iterable[WorldModel], *, gamma: float = 0.95, caution: float = 0.0,
@@ -90,8 +100,81 @@ class BeliefPlanner:
                  switch: float = 0.0, seed: Seed = 0) -> None:
         self.models: list[WorldModel] = list(models)
         self.belief: MixtureEstimator = MixtureEstimator(self.models, switch=switch)
-        self.gamma, self.caution, self.curiosity, self._score = gamma, caution, curiosity, score
-        self._random = random_state(seed)
+        self._score = score
+        self._hold(self._opened(random_state(seed), _PlannerRule(gamma, caution, curiosity, switch, score is not None)))
+
+    def _opened(self, random: array[float], rule: _PlannerRule) -> Handle:
+        return Handle("planner", *lend(array("d", self.belief._trust)), *lend(random), byref(rule), how="over")
+
+    def _hold(self, planner: Handle) -> None:
+        """Go by this planner of the library's, whose trust is that of `belief`."""
+        self._planner = planner
+        trust, self._random = planner.lent("dd")
+        self.belief._share_trust(trust)
+
+    @property
+    def _rule(self) -> _PlannerRule:
+        rule = _PlannerRule()
+        done(quick("planner_rule")(self._planner.number, byref(rule)))
+        return rule
+
+    def _change(self, name: str, value: float) -> None:
+        rule = self._rule
+        setattr(rule, name, value)
+        done(quick("planner_change")(self._planner.number, byref(rule)))
+
+    @property
+    def gamma(self) -> float:
+        """How much a reward counts that comes a step later."""
+        return self._rule.gamma
+
+    @gamma.setter
+    def gamma(self, value: float) -> None:
+        self._change("gamma", value)
+
+    @property
+    def caution(self) -> float:
+        """How much it costs a plan that the models are unsure of what it would lead to."""
+        return self._rule.caution
+
+    @caution.setter
+    def caution(self, value: float) -> None:
+        self._change("caution", value)
+
+    @property
+    def curiosity(self) -> float:
+        """How much it counts for a plan that the models disagree about it."""
+        return self._rule.curiosity
+
+    @curiosity.setter
+    def curiosity(self, value: float) -> None:
+        self._change("curiosity", value)
+
+    def __getstate__(self) -> dict[str, Any]:
+        rule = self._rule
+        return {"models": self.models, "belief": self.belief, "_score": self._score, "_random": array("d", self._random),
+                "gamma": rule.gamma, "caution": rule.caution, "curiosity": rule.curiosity}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.models, self.belief, self._score = state["models"], state["belief"], state["_score"]
+        self._hold(self._opened(state["_random"], _PlannerRule(state["gamma"], state["caution"], state["curiosity"],
+                                                              self.belief._switch, self._score is not None)))
+
+    def save(self, path: FilePath) -> None:
+        """Keep in a file how far each model is trusted, the random numbers and the settings. Save the models by themselves."""
+        self._planner.save(path)
+
+    def load(self, path: FilePath) -> None:
+        """Go on as save() wrote it of a planner with as many models, in the same order, and a score if that had one."""
+        planner = Handle.load("planner", path)
+        if len(planner.lent("dd")[0]) != len(self.models):
+            raise ValueError(f"the file is not about {len(self.models)} models")
+        rule = _PlannerRule()
+        done(quick("planner_rule")(planner.number, byref(rule)))
+        if bool(rule.valued) != (self._score is not None):
+            raise ValueError("only one of the two planners goes by a score of the caller's own")
+        self._hold(planner)
+        self.belief._switch = rule.switching
 
     def predict(self, action: SupportsIndex | Iterable[float] | None = None, dt: float = 1.0) -> None:
         """Tell every model what is being done."""

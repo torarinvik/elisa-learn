@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from array import array
+from copy import deepcopy
+from math import isnan
+from pathlib import Path
+from pickle import dumps, loads
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import Mock
 
 from elisa_learn._credit._buffers import native_rows
-from elisa_learn.models import BeliefPlanner, Imagined
+from elisa_learn.models import BeliefPlanner, Imagined, WorldModel
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -59,6 +64,42 @@ class PlanScoreTests(unittest.TestCase):
         planner = BeliefPlanner([self.first, self.second], score=value, caution=0.5)
         self.assertEqual(planner.scores(self.plans), [7, 0])
         self.assertEqual(len(calls), 2)
+
+    def test_a_copied_a_pickled_and_a_loaded_planner_go_on_as_the_first(self) -> None:
+        models = [WorldModel(1, actions=2, state=2, hidden=(4,), batch=1, seed=seed) for seed in (1, 2)]
+        planner = BeliefPlanner(models, gamma=0.8, caution=0.1, curiosity=0.2, switch=0.05, seed=9)
+        planner.predict(1)
+        planner.correct([0.5])
+        planner.plan(2, candidates=8, rounds=2)
+        loaded = BeliefPlanner(models, seed=1)
+        with TemporaryDirectory() as folder:
+            planner.save(Path(folder, "planner"))
+            loaded.load(Path(folder, "planner"))
+            with self.assertRaisesRegex(ValueError, "models"):
+                BeliefPlanner(models[:1]).load(Path(folder, "planner"))
+            with self.assertRaisesRegex(ValueError, "score"):
+                BeliefPlanner(models, score=lambda imagined: [0.0]).load(Path(folder, "planner"))
+        others = [deepcopy(planner), loads(dumps(planner)), loaded]
+        wanted, trust = planner.plan(3, candidates=16, rounds=3), planner.belief.trust
+        self.assertNotEqual(trust, (0.5, 0.5))
+        for other in others:
+            self.assertEqual((other.belief.trust, other.gamma, other.caution, other.curiosity), (trust, 0.8, 0.1, 0.2))
+            self.assertEqual(other.plan(3, candidates=16, rounds=3), wanted)
+        others[0].predict(0)
+        others[0].correct([-3.0])
+        self.assertEqual(planner.belief.trust, trust)
+
+    def test_impossible_evidence_leaves_the_trust(self) -> None:
+        self.first.correct = self.second.correct = Mock(return_value=float("-inf"))
+        planner = BeliefPlanner([self.first, self.second])
+        self.assertTrue(isnan(planner.correct([0.0])))
+        self.assertEqual(planner.belief.trust, (0.5, 0.5))
+
+    def test_settings_that_no_planner_has_are_refused(self) -> None:
+        planner = BeliefPlanner([self.first, self.second], caution=0.5)
+        with self.assertRaises(ValueError):
+            planner.caution = float("nan")
+        self.assertEqual(planner.caution, 0.5)
 
     def test_reject_incompatible_shapes_before_publishing_scores(self) -> None:
         planner = BeliefPlanner([self.first, self.second])
