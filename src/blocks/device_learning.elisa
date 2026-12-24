@@ -176,7 +176,10 @@ extend DeviceNetworks:
                 try curve(held, rule.curvature)
             held.learning.latest <- LatestBlocks.Taken(network_rule, rule)
             held.learning.calibrated <- held.learning.calibrated or BlockRules::calibrated(rule)
-            NetworkHandles::mark(held.network, true)
+            # Whoever looks at the blocks may read the network between them.
+            NetworkHandles::learns(held.network, true)
+            defer block:
+                NetworkHandles::learns(held.network, false)
             catch taught(held, network_rule, going_on(held, rule), lessons, order, steps, losses, message):
                 _: pass
                 error reason:

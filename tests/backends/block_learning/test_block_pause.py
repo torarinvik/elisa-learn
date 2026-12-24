@@ -151,6 +151,21 @@ class BlockPauses(unittest.TestCase):
         self.assertEqual(seen, [("gradient", 0, 5, BATCH, 1), ("gradient", 1, 5, BATCH, 1),
                                 ("gradient", 2, 2, BATCH, 1)])
 
+    def test_a_network_read_in_a_pause_is_the_latest_then_and_afterwards(self) -> None:
+        model, seen = network(), []
+
+        def read(_: BlockPause) -> None:
+            seen.append(weights_of(model.state_dict()))
+
+        loss = model.train_blocks(INPUTS, TARGETS, block=BLOCK, eta=.05, before_step=read, **INTEGRATION)
+        expected, checkpoint = trained(lambda _: None)
+        self.assertEqual(loss, expected)
+        self.assertEqual(weights_of(model.state_dict()), weights_of(checkpoint))
+        self.assertEqual(weights_of(model.copy(device="cpu").state_dict()), weights_of(checkpoint))
+        self.assertEqual(seen[0], weights_of(network().state_dict()))
+        for earlier, later in zip(seen, [*seen[1:], weights_of(checkpoint)]):
+            self.assertNotEqual(earlier, later)
+
     def test_previous_pause_cannot_change_the_next_block(self) -> None:
         saved = []
 
