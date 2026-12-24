@@ -172,7 +172,6 @@ class NativeFit(LibraryFit):
             self._seen = _latest_change[0]
         if self._population:
             gather(homes, self._native)
-            self._native._counts[2:4] = array("Q", (self._owner._steps, self._owner._adam_steps))
         self._current = False
 
     def give_back(self) -> None:
@@ -180,7 +179,6 @@ class NativeFit(LibraryFit):
             return
         if self._population:
             scatter(self._native, self._homes)
-            self._owner._steps, self._owner._adam_steps = self._native._counts[2:4]
         for home in self._homes:
             home.show_scales()
         for one in (*self._members(), self._owner):

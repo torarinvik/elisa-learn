@@ -79,6 +79,14 @@ def at_home(network: MultilayerGLE, moments: int = 0) -> OwnedNetwork:
     return owned
 
 
+def train_together(networks: Sequence[OwnedNetwork], rule: Rule, frames: Floats, targets: Floats) -> array[float] | None:
+    """Train each network on its own share of the frames, and answer the losses, or None where the library refused."""
+    losses = array("d", bytes(8 * len(networks)))
+    refused = _run()(*_numbers(networks), byref(rule), _chunk(True, 0, False), *lend(frames), *lend(targets), *lend(losses),
+                     *_NOTHING)
+    return None if refused else losses
+
+
 def gather(networks: Sequence[OwnedNetwork], population: DensePopulation) -> None:
     """Copy the networks into the members of a population."""
     _done(quick("networks_gather")(*_numbers(networks), *lend(population._counts), *lend(population._cells)))
@@ -90,7 +98,7 @@ def scatter(population: DensePopulation, networks: Sequence[OwnedNetwork]) -> No
 
 
 def _numbers(networks: Sequence[OwnedNetwork]) -> tuple[Any, Any]:
-    return lend(array("Q", [network._room.number for network in networks]))
+    return lend(array("Q", [network.told() for network in networks]))
 
 
 def _done(status: int) -> None:
@@ -195,6 +203,11 @@ class OwnedNetwork:
         """The network's counts and cells, for the library's functions that take a whole network."""
         self._tell_scales()
         return self._whole
+
+    def told(self) -> int:
+        """The network's number, once the library knows its scales."""
+        self._tell_scales()
+        return self._room.number
 
     def _tell_scales(self) -> None:
         """Tell the library of scales that may have changed, or of all where the memory is another than before."""

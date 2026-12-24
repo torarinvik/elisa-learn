@@ -39,7 +39,7 @@
 5 53 src/elisa_learn/_planning/__init__.py
 12 77 src/elisa_learn/_planning/_contingent.py
 2 12 src/elisa_learn/_planning/_paths.py
-46 184 src/elisa_learn/_population.py
+44 184 src/elisa_learn/_population.py
 2 8 src/elisa_learn/_population_fit.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py
 1 25 src/elisa_learn/_prediction/_indexed_training.py
@@ -84,7 +84,7 @@
 6 15 src/elisa_learn/networks/_dense_team.py
 2 33 src/elisa_learn/networks/_learner_fit.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
-36 163 src/elisa_learn/networks/_native_fit.py
+36 161 src/elisa_learn/networks/_native_fit.py
 5 30 src/elisa_learn/networks/_resident.py
 1 12 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py

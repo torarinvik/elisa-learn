@@ -30,8 +30,11 @@ Inputs and targets hold one chunk per network: an FP32 buffer of shape
 uploaded to a GPU without copying.
 
 - `train(inputs, targets, **settings)` returns one loss per network. With
-  `momentum=` or `optimizer="adam"` each network keeps moments of its own;
-  the networks share one count of Adam steps.
+  `momentum=` or `optimizer="adam"` each network keeps moments of its own.
+  On the CPU each also goes by its own count of steps, so networks that
+  have trained apart go on as they would alone. On a GPU, and in `fit()`,
+  the first network's counts stand for all. Networks that share a layer
+  are refused: give the population copies.
 - `to_device(inputs, targets)` packs a chunk once and keeps it on the
   population's device as two `DeviceChunk`s, which `train()` takes in
   place of buffers. A chunk trained on again and again then crosses to a

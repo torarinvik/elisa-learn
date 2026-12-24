@@ -58,6 +58,34 @@ class PopulationTests(unittest.TestCase):
                     for x, y in zip(actual[field], expected[field]):
                         self.assertTrue(isclose(x, y, rel_tol=1e-4, abs_tol=1e-6), (field, x, y))
 
+    @unittest.skipUnless(DEVICE == "cpu", "a GPU keeps one count of steps for all networks")
+    def test_networks_that_have_trained_apart_go_on_as_they_would_alone(self) -> None:
+        """Adam's corrections and the noise of the backward weights follow how many steps a network has taken."""
+        options = dict(OPTIONS, optimizer="adam", pal_noise=.1, pal_rate=.05, pal_seed=3)
+        members, alone = ([network(seed) for seed in range(NETWORKS)] for _ in range(2))
+        inputs, targets = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
+        for position in range(NETWORKS):
+            for _ in range(position):
+                for one in (members[position], alone[position]):
+                    one.train(inputs[position], targets[position], **options)
+        population = GLEPopulation(members)
+        for _ in range(2):
+            self.assertEqual(population.train(inputs, targets, **options),
+                             tuple(one.train(*lesson, **options) for one, *lesson in zip(alone, inputs, targets)))
+        self.assertEqual(population.state_dicts(), [one.state_dict() for one in alone])
+
+    @unittest.skipUnless(DEVICE == "cpu", "a population on a GPU copies its networks")
+    def test_networks_that_share_a_layer_are_not_trained_together(self) -> None:
+        first = network(0)
+        population = GLEPopulation([first, first])
+        lessons = chunks(1, WIDTHS[0])[:2], chunks(2, WIDTHS[-1])[:2]
+        before = first.state_dict()
+        with self.assertRaisesRegex(ValueError, "share layers"):
+            population.train(*lessons, **OPTIONS)
+        with self.assertRaisesRegex(ValueError, "share layers"):
+            population.fit(*lessons, epochs=2, **OPTIONS)
+        self.assertEqual(first.state_dict(), before)
+
     def test_a_large_population_reports_each_networks_own_loss(self) -> None:
         """A backend may bring the losses from its device several networks at a time."""
         count, steps = 35, 2

@@ -513,13 +513,10 @@ module DenseLayer:
         share of `inputs` and `targets`, and writes each one's mean squared
         error to `losses`, or -1 where the buffers do not fit the layers.
         `layers` lists the first network's layers, then the second's, and
-        `models` does the same or is empty.
+        `models` does the same or is empty. Each network has taken as many
+        steps as `taken` says and learns as it would alone; with no `taken`
+        all go by the counts in `adam` and `alignment`.
         """
-        def train_population(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], losses: mutable view[f64], network_count: usize, batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, alignment: Alignment, vectorized: bool, threads: usize) -> bool can[Unsafe.PointerCast]:
-            as_the_rule_says: darray[StepsTaken] = []
-            train_beside(layers, models, inputs, targets, losses, network_count, batch, steps, dt, tau_m, tau_r, eta, eta_backward, weight_keep, momentum, nesterov, adam, alignment, vectorized, threads, as_the_rule_says[:])
-
-        # As `train_population`, for networks of which each has taken as many steps as TAKEN says, and learns as it would alone.
         def train_beside(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], losses: mutable view[f64], network_count: usize, batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, alignment: Alignment, vectorized: bool, threads: usize, taken: view[StepsTaken]) -> bool can[Unsafe.PointerCast]:
             return false if:
                 network_count == 0 or losses.len != network_count

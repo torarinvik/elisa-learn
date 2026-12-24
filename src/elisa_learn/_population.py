@@ -8,11 +8,10 @@ import json
 from operator import index
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, SupportsIndex, overload
+from typing import TYPE_CHECKING, Any, NoReturn, SupportsIndex, overload
 
 from ._callers import Uncopied
-from ._layers import (_MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
-                      _sequence_buffer, _templates)
+from ._layers import _MODEL_PARTS, _borrowed, _layer_checkpoint, _model_part, _sequence_buffer, _templates
 from ._network import MultilayerGLE, _adam_count
 from ._arguments import (_alignment, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _population_thread_count, _weight_keep)
@@ -28,7 +27,8 @@ from .networks import _native_fit
 from .networks._dense_network import WIDE_SEED
 from ._workflow import _FITTED_BY, _RUN_BY, _chunk, _fitting_threads, _repeat
 from ._live import as_view
-from ._owned import ADAM_STEPS, STEPS
+from ._network_rule import network_rule
+from ._owned import ADAM_STEPS, STEPS, at_home, train_together
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from ._gpu_training._gpu import DeviceFrames, GPUTraining
     from ._history import FitHistory
     from ._layers import DenseGLE
-    from ._types import (Activation, AdamRule, AlignmentChoice, AlignmentRule, BeforeStep, BlockOptimizer, Boundary,
+    from ._types import (Activation, AlignmentChoice, AlignmentRule, BeforeStep, BlockOptimizer, Boundary,
                          Checkpoint, DescentChoice, DescentRule, Device, Dynamics, FilePath, Floats, Integration, MatrixPrecision,
                          NetworkOptions, ObservedPlan, Optimizer, PopulationFit, PopulationFrames, PopulationMetrics,
                          PopulationSequences, PopulationStep, Schedule, TapePrecision, Timing)
@@ -55,9 +55,9 @@ class GLEPopulation(Uncopied, PopulationFitting):
 
     On a GPU every network trains in the same kernel launches, so many
     small networks cost little more than one. On the CPU the networks are
-    shared out among threads. The networks draw the same Phaseless
-    Alignment Learning noise, picked by the first network's step count, and
-    take the same Adam bias corrections, set by its count of Adam steps.
+    shared out among threads, and each counts its own steps. On a GPU, and
+    in fit(), the first network's counts stand for all: they pick the noise
+    of Phaseless Alignment Learning and set Adam's bias corrections.
     """
 
     _own_copy = "its copy()"
@@ -96,31 +96,16 @@ class GLEPopulation(Uncopied, PopulationFitting):
             self._layers = _templates(layer for member in members for layer in member.layers)
         else:
             self._members = members
-            self._steps, self._adam_steps = steps, adam_steps
 
     @property
     def _steps(self) -> int:
-        """How many steps every network has taken, as the library counts those of networks on a GPU."""
-        return self.__dict__["_steps"] if self._gpu is None else self._gpu.counts[STEPS]
-
-    @_steps.setter
-    def _steps(self, value: int) -> None:
-        if self._gpu is None:
-            self.__dict__["_steps"] = value
-        else:
-            self._gpu.counts[STEPS] = value
+        """How many steps the first network has taken, or every one of them on a GPU."""
+        return self._members[0]._steps if self._gpu is None else self._gpu.counts[STEPS]
 
     @property
     def _adam_steps(self) -> int:
         """How many of them stepped by Adam."""
-        return self.__dict__["_adam_steps"] if self._gpu is None else self._gpu.counts[ADAM_STEPS]
-
-    @_adam_steps.setter
-    def _adam_steps(self, value: int) -> None:
-        if self._gpu is None:
-            self.__dict__["_adam_steps"] = value
-        else:
-            self._gpu.counts[ADAM_STEPS] = value
+        return self._members[0]._adam_steps if self._gpu is None else self._gpu.counts[ADAM_STEPS]
 
     @classmethod
     def from_widths(cls, count: SupportsIndex, batch: SupportsIndex, widths: Iterable[SupportsIndex], *, seed: int = 0,
@@ -188,13 +173,15 @@ class GLEPopulation(Uncopied, PopulationFitting):
         """
         if isinstance(inputs, DeviceChunk) != isinstance(targets, DeviceChunk):
             raise TypeError("inputs and targets must both come from to_device(), or neither")
+        if self._gpu is None:
+            settings = (dt, tau_m, tau_r, eta, eta_backward, weight_decay, optimizer, momentum, nesterov, epsilon, pal_noise,
+                        pal_rate, pal_decay, pal_seed, 0.0)
+            return self._train_on_cpu(inputs, targets, betas, settings, threads)
         width, outputs = self._shape[0][1], self._shape[-1][2]
         integration, noise, (momentum, nesterov, adam) = self._settled(
             dt, tau_m, tau_r, eta, eta_backward, weight_decay, (optimizer, momentum, nesterov, betas, epsilon),
             (pal_noise, pal_rate, pal_decay, pal_seed))
         self._start_moments(_wanted_moments(momentum, adam))
-        if self._gpu is None:
-            return self._train_on_cpu(inputs, targets, (*integration, momentum, nesterov, adam), noise, threads)
         batch = self._shape[0][0]
         frames, wanted = self._packed(inputs, width, "inputs"), self._packed(targets, outputs, "targets")
         steps = len(frames) // (self._count * batch * width)
@@ -321,9 +308,21 @@ class GLEPopulation(Uncopied, PopulationFitting):
             return
         self._gpu.remember(len(names))
 
+    def _refused(self, dt: float) -> NoReturn:
+        """Say what is wrong with the first network that the library refuses."""
+        for member in self._members:
+            member._cpu_bindings(dt, recheck=True)
+        self._members[0]._refused(dt)
+
+    def _require_apart(self) -> None:
+        """Refuse networks that share a layer, which would have two of them teach the same weights at once."""
+        layers = [layer for member in self._members for layer in member._layers]
+        if len(set(map(id, layers))) != len(layers):
+            raise ValueError("the networks of a population must not share layers to be trained: give it copies")
+
     def _train_on_cpu(self, inputs: PopulationFrames | DeviceChunk, targets: PopulationFrames | DeviceChunk,
-                      rule: tuple[Unpack[Integration], float, bool, AdamRule], alignment: AlignmentRule,
-                      threads: SupportsIndex | None) -> tuple[float, ...]:
+                      betas: tuple[float, float] | None, settings: tuple[Any, ...], threads: SupportsIndex | None,
+                      ) -> tuple[float, ...]:
         batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
         frames, wanted = self._packed(inputs, width, "inputs"), self._packed(targets, outputs, "targets")
         steps = len(frames) // (self._count * batch * width)
@@ -331,23 +330,13 @@ class GLEPopulation(Uncopied, PopulationFitting):
             raise ValueError("inputs and targets must contain the same number of frames")
         if steps == 0:
             raise ValueError("targets must contain at least one frame")
-        records = [_record(layer, state) for member in self._members
-                   for layer, state in zip(member._layers, member._validated_state())]
-        models = [model for member in self._members for model in member._models(rule[0])]
-        if models and len(models) != len(records):
-            raise ValueError("networks must all be plain or all use the same kind of layers")
-        losses = array("d", [0.0]) * self._count
         chunk = 4 * (len(frames) + len(wanted))
-        thread_count = _population_thread_count(threads, chunk, self._count)
-        valid = _cpu_backend().train_population(records, models,
-                                                frames, wanted,  # type: ignore[arg-type]  # no chunk of a CPU's is elsewhere
-                                                losses, self._count, batch, steps, *rule, alignment, False, thread_count)
-        if not valid or any(loss == -1.0 for loss in losses):
-            raise ValueError("state and sequence buffers must match layer dimensions")
-        self._steps += steps
-        self._adam_steps += steps if rule[-1]["stepping"] else 0
-        for member in self._members:
-            member._steps, member._adam_steps = self._steps, self._adam_steps
+        rule = network_rule(betas, *settings, _population_thread_count(threads, chunk, self._count))
+        self._require_apart()
+        homes = [at_home(member, 2 if rule.adam else 1 if rule.momentum else 0) for member in self._members]
+        losses = train_together(homes, rule, frames, wanted)  # type: ignore[arg-type]  # no chunk of a CPU's is elsewhere
+        if losses is None:
+            self._refused(rule.dt)
         return tuple(losses)
 
     @overload
@@ -426,6 +415,7 @@ class GLEPopulation(Uncopied, PopulationFitting):
 
         `take(companions=...)` takes them together with networks elsewhere, unless this population is `alone`.
         """
+        self._require_apart()
         if not self._fits_natively() or "eta_tau" in settings or not (alone or abs(plan["seed"]) < WIDE_SEED):
             return None
         if "between" not in plan and (self._gpu is not None or not (schedule is None or foreseeable(schedule))):
@@ -592,7 +582,6 @@ class GLEPopulation(Uncopied, PopulationFitting):
                                                                             self._activations()):
             raise ValueError("the checkpoints differ from this population in count, layer sizes or activations")
         self._members, self._gpu = restored._members, restored._gpu
-        self._steps, self._adam_steps = restored._steps, restored._adam_steps
         if restored._gpu is not None:
             self._layers = restored._layers
 

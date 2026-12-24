@@ -192,7 +192,6 @@ export pymodule _cpu:
     fn advance_pair = DenseLayer::advance_pair
     fn advance_sequence = DenseLayer::advance_sequence
     fn train_sequence = DenseLayer::train_sequence
-    fn train_population = DenseLayer::train_population
     fn train_prediction_block = DenseLayer::train_prediction_block
     fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
     fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
