@@ -1,0 +1,95 @@
+"""
+Frames that a program puts on a GPU are all there for the very next chunk. Two
+equal copies of a network take the same steps, one of them from frames that were
+put there right before, the other from frames that come along with the chunk. The
+arguments are the device's name and the folder of its backend. Without them there
+is nothing to test.
+"""
+include "../../src/blocks/device_learning.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "std:elisacore_program.elisa"
+
+module DeviceFrameTests:
+    private:
+        const Batch: usize = 64
+        const Inputs: usize = 256
+        const Steps: usize = 32
+        const Rounds: usize = 40
+        const Near: f64 = 0.0001
+
+        # The frames of one round. Every other round has them twice as large, so numbers left from the round before show in the loss.
+        struct Lesson:
+            inputs: darray[f32]
+            targets: darray[f32]
+
+        def lesson(round: usize) -> Lesson can[Abort.Panic, Memory.Allocate]:
+            Lesson{
+                inputs: [(((index * 31) % 2003 * (1 + round % 2)).f64() / 1000.0).f32() for index in 0..<Steps * Batch * Inputs],
+                targets: [(index % 7).f32() for index in 0..<Steps * Batch],
+            }
+
+        def still() -> NetworkRule:
+            rows = DenseNetworks::rule_for_rows(0.0, Descent.Plain)
+            NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+        def network() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[1] = [LayerPlan{outputs: 1}]
+            try DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], Descent.Plain, 5)
+
+        def loss(copy: u64, frames: ChunkFrames, message: mutable view[u8]) -> f32 error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            losses: mutable f32[1] = []
+            _ =
+                chunk = DeviceChunk{frames: frames, supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Fastest}
+                try DeviceNetworks::ran(DeviceNetworks::lying_at(copy), still(), &chunk, losses[:], message)
+            losses[0]
+
+        # The loss of a chunk that runs as soon as its frames are on the device. The larger of the two is the last to go there.
+        def loss_there(copy: u64, device: uintptr, given: Lesson&, message: mutable view[u8]) -> f32 error[BlockError, GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            targets = FramesOnDevice::held(try FramesOnDevice::kept(device, given.targets[:], message))
+            defer block:
+                FramesOnDevice::let_go(targets)
+            inputs = FramesOnDevice::held(try FramesOnDevice::kept(device, given.inputs[:], message))
+            defer block:
+                FramesOnDevice::let_go(inputs)
+            try loss(copy, ChunkFrames.There(FramesOnDevice::lying_at(inputs)[0], FramesOnDevice::lying_at(targets)[0]), message)
+
+        def all_there(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError, GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            networks: u64[2] = [try NetworkHandles::held(try network()), try NetworkHandles::held(try network())]
+            copies: u64[2] = [try DeviceNetworks::lent(networks[0], device, message), try DeviceNetworks::lent(networks[1], device, message)]
+            alike =
+                for round in 0..<Rounds |alike: bool = true| -> alike:
+                    given = lesson(round)
+                    there = (try loss_there(copies[0], device, &given, message)).f64()
+                    here = (try loss(copies[1], ChunkFrames.Here(given.inputs[:], given.targets[:]), message)).f64()
+                    alike <- alike and fabs(there - here) < Near * here
+            for copy in copies:
+                DeviceNetworks::released(copy)
+            for number in networks:
+                try NetworkHandles::release(number)
+            alike
+
+    public:
+        # Zero where every chunk saw the frames that were put there for it.
+        def failing(device: uintptr, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch all_there(device, message):
+                found: 0 if found else 1
+                error _: 9
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    DeviceFrameTests::failing(device, message[:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

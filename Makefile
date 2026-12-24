@@ -175,6 +175,8 @@ test-native-devices:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_networks tests/training/device_networks.elisa
 	./build/test_device_networks $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_frames tests/training/device_frames.elisa
+	./build/test_device_frames $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_steps tests/training/device_steps.elisa
 	./build/test_device_steps $(BUILT_GPU) build/device_steps.bin
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_averages tests/training/device_averages.elisa

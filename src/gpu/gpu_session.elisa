@@ -224,6 +224,9 @@ module Session:
             Message::fail(message, misfit) if misfit.len != 0 else blocks_from(handle, layers, layer_count, network_count, inputs, signals, batch, steps, dt, tau_m, tau_r, eta, weight_keep, plan, OwnSteps::apart(layers, layer_count, 0.0, taken), losses, trajectory, passes_taken, message)
 
     private:
+        # The driver's own stream, on which copies run that name none.
+        const DEFAULT_STREAM: uintptr = 0
+
         # The moves of the Gauss-Newton step, named here so that a caller's number converts to its move.
         type Action = NewtonLayout::Action
 
@@ -283,8 +286,17 @@ module Session:
         def kept_copy(kept: mutable KeptMemory&, ordinal: u32, values: uintptr, count: usize) -> i32:
             status: mutable i32 = Driver::open_device(ordinal.i32(), &kept.device, &kept.context)
             status <- Driver::allocate(&kept.address, count * size_of(f32)) if status == 0
-            status <- Driver::copy_to_device(kept.address, values, count * size_of(f32)) if status == 0
+            status <- copied_there(kept.address, values, count) if status == 0
             status
+
+        """
+        Copies `count` values to device address `destination` and waits until
+        they are there. The copy itself returns once the driver has read them,
+        and a trainer's stream does not wait for it, so a chunk that began then
+        could read what lay there before.
+        """
+        def copied_there(destination: uintptr, source: uintptr, count: usize) -> i32:
+            Queue::outcome(Queue::waited(Queue::queued(DEFAULT_STREAM, Driver::copy_to_device(destination, source, count * size_of(f32)))))
 
         def adopt(handle: uintptr, ordinal: u32, kernels: uintptr, initial: view[f32], message: mutable view[u8]) -> uintptr can[Unsafe.PointerCast]:
             keep_if_open(handle, open((handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast), ordinal, kernels, initial) if handle != 0 else Message::MATRIX_FAILURE, message)
@@ -315,7 +327,7 @@ module Session:
             status <- read_block_limit(trainer) if status == 0
             status <- Buffer::reserve[i64](&trainer.workspace.arrivals, 1) if status == 0
             status <- Buffer::reserve[f32](&trainer.workspace.state, initial.len) if status == 0
-            status <- Driver::copy_to_device(trainer.workspace.state.address, Views::address(initial), initial.len * size_of(f32)) if status == 0
+            status <- copied_there(trainer.workspace.state.address, Views::address(initial), initial.len) if status == 0
             status <- open_matrices(trainer) if status == 0
             status
 
