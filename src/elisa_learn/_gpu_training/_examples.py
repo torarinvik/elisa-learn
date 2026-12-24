@@ -83,11 +83,7 @@ def keep_examples(model: Trained, inputs: Examples, targets: Examples) -> Device
     wanted, wanted_shape = _examples_of(targets, last.outputs, "targets")
     if wanted_shape != (count, steps):
         raise ValueError("inputs and targets must hold the same examples of the same steps")
-    if max(len(frames), len(wanted)) > _UINT_MAX:
-        raise ValueError("examples exceed the GPU backend's 32-bit indexing limit")
-    # Only a backend that gathers sequences on its device reads a device copy; elsewhere it would only take memory.
-    kept = (gpu.keep_frames(frames), gpu.keep_frames(wanted)) if gpu.keeps_frames() and gpu.trains_sequences else None
-    return DeviceExamples((frames, wanted), kept, model.device, (count, steps, first.inputs, last.outputs))
+    return DeviceExamples((frames, wanted), gpu.keep_examples(frames, wanted), model.device, (count, steps, first.inputs, last.outputs))
 
 
 def train_examples(model: Trained, examples: DeviceExamples, batches: Batches,

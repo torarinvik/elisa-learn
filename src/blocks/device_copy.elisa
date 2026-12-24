@@ -71,7 +71,7 @@ enum Pace:
 # Where the steps of a chunk lie. The signals are what the last layer should answer where the chunk is supervised, and
 # else what drives it.
 enum ChunkFrames:
-    # In this program's memory.
+    # In this program's memory. No signals at all where nothing drives or supervises the last layer.
     Here(inputs: view[f32], signals: view[f32])
     # On the copy's device, where a step is taken at a time. Whoever keeps them waits with letting go until the chunk is done.
     There(inputs: DeviceFrames, signals: DeviceFrames)

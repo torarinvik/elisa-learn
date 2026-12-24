@@ -9,7 +9,7 @@ devices, or in the order in which Metal lists a Mac's.
 training may be using the device. Open a device once and let every call use
 it, since opening compiles or reads its kernels. `count` writes how many
 devices a backend sees, and none where its library is not in the folder or does
-not load. Both answer 0, 1 for a room of another size than one number, or 21
+not load. `works` tries whether networks can go to an open device. They answer 0, 1 for a room of another size than one number, or 21
 with the reason in MESSAGE, which may be empty.
 
 Metal and CUDA have been tested. ROCm follows CUDA's path, and no such device
@@ -55,9 +55,14 @@ module DeviceInterface:
                     Success
                 error _: Refused
 
+        def works(device: u64, message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if device == 0
+            Success if GpuLibrary::works((device.uintptr().cast[GpuDevice&] can Unsafe.PointerCast), message) else Refused
+
         def close(device: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             GpuLibrary::close(device.uintptr()) if device != 0
 
 export fn elisa_learn_device_open(name: cstr, folder: cstr, device: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceInterface::open
 export fn elisa_learn_device_count(backend: cstr, folder: cstr, devices: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceInterface::count
+export fn elisa_learn_device_works(device: u64, message: mutable view[u8]) -> i32 = DeviceInterface::works
 export fn elisa_learn_device_close(device: u64) -> void = DeviceInterface::close

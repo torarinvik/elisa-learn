@@ -16,6 +16,8 @@ other kind has left, and has Adam count from zero.
 Such blocks may follow the copy's and the copy's may follow them. `progress` answers
 how far the copy's have come, in PROGRESS as `elisa_learn_blocks_train` counts it and in
 DAMPINGS one number for each network, and `go_on` takes the same numbers back.
+`follow_on` only says whether the next block follows the last in time, for work of
+any other kind between them.
 `settle` says by which plan the borrower's blocks go: it begins a curvature where the
 plan asks for one and the copy has none, and puts into the plan what the first plan
 with a curvature settled. The statuses are those of `device_networks.elisa`.
@@ -106,6 +108,13 @@ extend DeviceNetworkInterface:
                 _: Success
                 error reason: BlockInterface::refused(reason)
 
+        def follow_on(copy: u64, continues: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast]:
+            return Shape if copy == 0
+            catch DeviceNetworks::follow_on(DeviceNetworks::lying_at(copy), continues != 0, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+export fn elisa_learn_device_network_follow_on(copy: u64, continues: u32, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::follow_on
 export fn elisa_learn_device_network_begin_descent(copy: u64, rule: ElisaLearnNetworkRule&, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::begin_descent
 export fn elisa_learn_device_network_settle(copy: u64, plan: mutable ElisaLearnBlockPlan&, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::settle
 export fn elisa_learn_device_network_progress(copy: u64, progress: mutable view[u64], dampings: mutable view[f64]) -> i32 = DeviceNetworkInterface::progress

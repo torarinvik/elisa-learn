@@ -219,6 +219,11 @@ extend DeviceNetworks:
         def progress(held: DeviceNetwork&) -> view[u64]:
             held.learning.progress[:]
 
+        # Say whether the next block follows the last one in time. Only a block that does fits the gains of the calibrated boundary.
+        def follow_on(held: mutable DeviceNetwork&, continues: bool, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast]:
+            try between_blocks(held, message)
+            held.learning.progress[BlockProgress::Continues] <- 1 if continues else 0
+
         # Who has the curvature's factors: 0 for nobody yet, 1 for the device, or 2 for the processor.
         def curvature_place(held: DeviceNetwork&) -> u32 can[Abort.Panic]:
             return 0 if not curved(held)

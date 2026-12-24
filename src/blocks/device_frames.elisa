@@ -40,7 +40,7 @@ module FramesOnDevice:
             GpuLibrary::entry(device, "elisa_gpu_keep").call_as[fn(uintptr, usize, uintptr, uintptr, usize) -> i32](Views::address(values), values.len, place, GpuLibrary::text_address(message), message.len)
 
         def filled(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> KeptMemory error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            if values.len == 0 or values.len.u64() > 0xffffffff or not GpuLibrary::offers(device, "elisa_gpu_keep") or not reaches(device):
+            if values.len == 0 or values.len.u64() > 0xffffffff or not can_keep(device):
                 GpuLibrary::say(message, "this device cannot keep these numbers")
                 raise GpuError.Unavailable
             memory: mutable KeptMemory = KeptMemory{device: 0, context: 0, address: 0}
@@ -51,6 +51,10 @@ module FramesOnDevice:
             frames.uintptr().cast[mutable DeviceFrames&]
 
     public:
+        # Whether the device can keep numbers at all.
+        def can_keep(device: GpuDevice&) -> bool:
+            GpuLibrary::offers(device, "elisa_gpu_keep") and reaches(device)
+
         # Keep frames in memory of their own, and answer the number that stands for them until `let_go`.
         def held(made: DeviceFrames) -> u64 can[Unsafe.PointerCast]:
             room = take_room(1, size_of(DeviceFrames)).u64()

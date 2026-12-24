@@ -70,6 +70,11 @@ extend DeviceNetworks:
             raise BlockError.Shape if not Grouping::gather_examples(values, batches, steps, counts[0].usize(), NetworkLayout::width(counts, number).usize(), sequences[:])
             sequences
 
+        def kept_on(device: uintptr, values: view[f32], message: mutable view[u8]) -> DeviceFrames error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch FramesOnDevice::kept(device, values, message):
+                kept: kept
+                error _: raise BlockError.Device
+
         # Gather the sequences in this program, and take them.
         def handed_over(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: ExampleLessons&, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
             inputs: darray[f32] = try gathered_here(network_of(held).counts, 0, lessons.inputs, lessons.batches, rule.sequence)
@@ -77,6 +82,36 @@ extend DeviceNetworks:
             try trained_each(held, network_rule, rule, BlockLessons{rates: lessons.rates, inputs: inputs[:], targets: targets[:]}, losses, message)
 
     public:
+        # Copy examples to the copy's device where it gathers sequences itself, or answer Nowhere where a copy would only take room.
+        # `forget_examples` lets go. MESSAGE receives why the examples are refused.
+        def keep_examples(held: DeviceNetwork&, inputs: view[f32], targets: view[f32], message: mutable view[u8]) -> ExamplePlace error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            _ =
+                widths =
+                    network = network_of(held)
+                    (inputs: NetworkLayout::width(network.counts, 0).usize(), outputs: NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize())
+                raise BlockError.Shape if inputs.len == 0 or inputs.len % widths.inputs != 0 or targets.len != inputs.len / widths.inputs * widths.outputs
+            if inputs.len.u64() > 0xffffffff or targets.len.u64() > 0xffffffff:
+                GpuLibrary::say(message, "examples exceed the 32 bits by which a GPU finds its numbers")
+                raise BlockError.Setting
+            return ExamplePlace.Nowhere if not GpuLibrary::offers(device_of(held), "elisa_gpu_train_sequences") or not FramesOnDevice::can_keep(device_of(held))
+            first = try kept_on(held.device, inputs, message)
+            catch kept_on(held.device, targets, message):
+                second: ExamplePlace.There(first, second)
+                error reason:
+                    _ =
+                        alone: mutable DeviceFrames = first
+                        FramesOnDevice::released(&alone)
+                    raise reason
+
+        # Free what `keep_examples` keeps on the device. No training may be reading it.
+        def forget_examples(place: ExamplePlace) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match place:
+                ExamplePlace.Nowhere: pass
+                ExamplePlace.There(inputs, targets):
+                    both: mutable DeviceFrames[2] = [inputs, targets]
+                    FramesOnDevice::released(&both[0])
+                    FramesOnDevice::released(&both[1])
+
         # Take sequences of the examples that LESSONS pick, as `trained_each` does.
         def trained_examples(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: ExampleLessons&, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
             kept: Sequences::Kept = get gathered_there(held, rule, lessons, try examples_of(network_of(held), rule, lessons, losses.len)) else return try handed_over(held, network_rule, rule, lessons, losses, message)

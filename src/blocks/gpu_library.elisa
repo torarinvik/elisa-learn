@@ -73,6 +73,15 @@ module GpuLibrary:
         def of_functions(functions: view[NamedFunction]) -> GpuDevice:
             reached(BackendFunctions.Named(functions))
 
+        # Whether the device makes trainers, which a machine without a fitting GPU or driver shows only then. MESSAGE receives why not.
+        def works(device: GpuDevice&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            least: f32[1] = [0.0]
+            catch trainer(device, least[:], message):
+                made:
+                    released(device, made)
+                    true
+                error _: false
+
         # Let go of a device that no trainer uses.
         def close(handle: uintptr) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             emptied(handle.cast[GpuDevice&] can Unsafe.PointerCast)

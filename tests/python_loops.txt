@@ -13,14 +13,14 @@
 2 15 src/elisa_learn/_data/_toy_datasets.py
 4 25 src/elisa_learn/_descent.py
 1 14 src/elisa_learn/_devices.py
-4 27 src/elisa_learn/_gpu_training/_blocks.py
+3 19 src/elisa_learn/_gpu_training/_blocks.py
 4 10 src/elisa_learn/_gpu_training/_curvature.py
 3 83 src/elisa_learn/_gpu_training/_examples.py
 1 12 src/elisa_learn/_gpu_training/_fits.py
-14 44 src/elisa_learn/_gpu_training/_gpu.py
+14 43 src/elisa_learn/_gpu_training/_gpu.py
 1 2 src/elisa_learn/_gpu_training/_live_rollouts.py
 2 32 src/elisa_learn/_gpu_training/_live_signals.py
-3 20 src/elisa_learn/_gpu_training/_pause.py
+2 11 src/elisa_learn/_gpu_training/_pause.py
 15 63 src/elisa_learn/_gpu_training/_processor.py
 4 70 src/elisa_learn/_gpu_training/_sequences.py
 3 23 src/elisa_learn/_gpu_training/_signatures.py

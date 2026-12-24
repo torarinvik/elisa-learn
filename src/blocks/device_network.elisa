@@ -363,9 +363,14 @@ module DeviceNetworks:
                 error _: raise BlockError.Setting
             held.longest <- held.longest if held.longest > rule.dt else rule.dt
 
-        # Take a chunk in whichever way suits it, and answer how many steps it had.
-        def taken(held: mutable DeviceNetwork&, network: DenseNetwork, rule: NetworkRule, chunk: DeviceChunk&, losses: mutable view[f32], message: mutable view[u8]) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            raise BlockError.Shape if losses.len != try count_of(network)
+        # The inputs of a chunk whose last layer nothing drives or supervises.
+        def undriven(network: DenseNetwork, chunk: DeviceChunk&) -> view[f32]? can[Abort.Panic]:
+            match chunk.frames:
+                ChunkFrames.Here(inputs, signals): inputs if signals.len == 0 and not chunk.supervised and inputs.len >= input_frame(network) else null
+                ChunkFrames.There(_, _): null
+
+        # Take a chunk that has all its frames in whichever way suits it, and answer how many steps it had.
+        def paced(held: mutable DeviceNetwork&, network: DenseNetwork, rule: NetworkRule, chunk: DeviceChunk&, losses: mutable view[f32], message: mutable view[u8]) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             steps = try steps_of(network, losses.len, chunk)
             raise BlockError.Setting if not within_reach(held, chunk.frames)
             match chunk.pace:
@@ -382,6 +387,16 @@ module DeviceNetworks:
                     else:
                         try stepped(held, network, losses.len, rule, chunk, steps, losses, message)
             steps
+
+        # The same for any chunk. A device reads signals in any case, so a chunk without any gets zeros.
+        def taken(held: mutable DeviceNetwork&, network: DenseNetwork, rule: NetworkRule, chunk: DeviceChunk&, losses: mutable view[f32], message: mutable view[u8]) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise BlockError.Shape if losses.len != try count_of(network)
+            inputs: view[f32] = get undriven(network, chunk) else return try paced(held, network, rule, chunk, losses, message)
+            silence: darray[f32] = silence(inputs.len / input_frame(network) * output_frame(network, NetworkLayout::layers(network.counts) - 1))
+            driven =
+                given = chunk[0]
+                DeviceChunk{..given, frames: ChunkFrames.Here(inputs, silence[:])}
+            try paced(held, network, rule, &driven, losses, message)
 
         # Let WIDER take the network's place, and answer a number for the network as it was.
         def succeeded(held: mutable DeviceNetwork&, wider: OwnedNetwork, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:

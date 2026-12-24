@@ -16,7 +16,7 @@ from .._devices import _device_kind, _device_number
 from .._handles import RUNNING
 from .._layers import _MODEL_PARTS, _STATE_FIELDS
 from .._library_binding import explained
-from .._library_calls import choice, lend, quick, whole
+from .._library_calls import _NOTHING, choice, lend, quick, whole
 from .._live import as_view
 from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
@@ -70,8 +70,8 @@ class _Work(Structure):
     _fields_ = [("steps", c_uint64), ("adam_steps", c_uint64), ("failed", c_uint32), ("reserved", c_uint32)]
 
 
-# How many counts the library keeps of what a copy has learned in blocks, and which says whether the next block follows the last.
-_PROGRESS, _CONTINUES = 8, 4
+# How many counts the library keeps of what a copy has learned in blocks.
+_PROGRESS = 8
 
 
 @lru_cache(maxsize=1)
@@ -90,10 +90,8 @@ class DeviceFrames:
 
     _number = 0
 
-    def __init__(self, device: Device, values: Floats) -> None:
-        number, message = array("Q", (0,)), array("B", bytes(1024))
-        _done(quick("device_frames_keep")(whole(_device(device)), *lend(as_view(values)), *lend(number), *lend(message)), message)
-        self._number, self._count = number[0], len(values)
+    def __init__(self, number: int, count: int) -> None:
+        self._number, self._count = number, count
 
     @property
     def address(self) -> int:
@@ -280,9 +278,7 @@ class GPUTraining(Trainer):
 
     def follow_on(self, continues: bool) -> None:
         """Say whether the next block follows the last one in time."""
-        counts, dampings = self.progress()
-        counts[_CONTINUES] = continues
-        self.go_on(counts, dampings)
+        _done(quick("device_network_follow_on")(whole(self._copy_number), choice(continues), *lend(self._message)), self._message)
 
     def settle(self, plan: BlockPlan) -> None:
         """Get ready for blocks that the caller takes with the trainer itself by a plan, which gets what the first plan with a
@@ -347,7 +343,15 @@ class GPUTraining(Trainer):
 
     def keep_frames(self, values: Floats) -> DeviceFrames:
         """`values` in device memory that `run` reads as its frames or signals, uploaded once."""
-        return DeviceFrames(self._device, values)
+        number, message = array("Q", (0,)), array("B", bytes(1024))
+        _done(quick("device_frames_keep")(whole(_device(self._device)), *lend(as_view(values)), *lend(number), *lend(message)), message)
+        return DeviceFrames(number[0], len(values))
+
+    def keep_examples(self, inputs: Floats, targets: Floats) -> tuple[DeviceFrames, DeviceFrames] | None:
+        """Examples in device memory, where the device gathers sequences from them itself, or None."""
+        numbers = array("Q", (0, 0))
+        self._asked("keep_examples", *lend(as_view(inputs)), *lend(as_view(targets)), *lend(numbers))
+        return (DeviceFrames(numbers[0], len(inputs)), DeviceFrames(numbers[1], len(targets))) if numbers[0] else None
 
     def taken_by(self, network: int) -> tuple[int, int]:
         """The steps and the Adam steps that a network has taken."""
@@ -432,9 +436,8 @@ class GPUTraining(Trainer):
         hear from the ones above."""
         batch, widths, *_ = self.shape
         rates = array("f", bytes(4 * steps * batch * widths[layer + 1] * self._networks))
-        silence = array("f", bytes(4 * steps * batch * widths[-1] * self._networks))
         chunk = _Chunk(recorded=layer + 1, block=length, device=passes)
-        self._asked("run", byref(Rule(*integration)), byref(chunk), *lend(as_view(frames)), *lend(silence),
+        self._asked("run", byref(Rule(*integration)), byref(chunk), *lend(as_view(frames)), *_NOTHING,
                     *lend(array("f", bytes(4 * self._networks))), *lend(rates))
         self.settled_passes = self._report().passes
         return rates

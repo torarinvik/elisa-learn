@@ -69,21 +69,25 @@ def available_devices() -> tuple[Device, ...]:
     """The devices a network can train on here, "cpu" first, as a tuple.
 
     The CPU counts when its backend is built. A GPU counts when its backend
-    is built, loads, and accepts a one-neuron network. The answer is kept
+    is built, loads, and makes a trainer. The answer is kept
     after the first call.
     """
-    from ._layers import DenseGLE, _cpu_backend
-    from ._network import MultilayerGLE
-    devices = []
+    from ._layers import _cpu_backend
+    devices: list[Device] = []
     try:
         _cpu_backend()
         devices.append("cpu")
     except RuntimeError:
         pass
-    for device in _GPU_DEVICES:
-        try:
-            MultilayerGLE([DenseGLE(1, 1, 1, [0.0])], device=device)
-        except (RuntimeError, OSError):
-            continue
-        devices.append(device)
+    devices.extend(filter(_works, _GPU_DEVICES))
     return tuple(devices)
+
+
+def _works(device: Device) -> bool:
+    """Whether networks can go to a GPU."""
+    from ._library_calls import _NOTHING, quick, whole
+    from .networks._block_learner import _device
+    try:
+        return not quick("device_works")(whole(_device(device)), *_NOTHING)
+    except ValueError:  # the library cannot open the backend
+        return False

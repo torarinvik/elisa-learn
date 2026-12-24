@@ -92,31 +92,23 @@ def learns_from_examples(device: uintptr, message: mutable view[u8]) -> bool err
     rates: f64[2] = [0.05, 0.02]
     batches: u32[8] = [0, 7, 3, 3, 1, 2, 4, 5]
     alike =
-        there = try kept(device, given, message)
-        taken = try picked(copy, ExampleLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:], place: ExamplePlace.There(there.inputs, there.targets), batches: batches[:]}, message)
-        let_go(there.inputs)
-        let_go(there.targets)
+        place = try kept(copy, given, message)
+        taken = try picked(copy, ExampleLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:], place: place, batches: batches[:]}, message)
+        DeviceNetworks::forget_examples(place)
         near_losses(taken, try picked(plain, ExampleLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:], place: ExamplePlace.Nowhere, batches: batches[:]}, message))
     catch DeviceNetworks::up_to_date(other, message):
         expected: alike and ends_as(copy, lent, DenseNetworks::views(expected)) and ends_as(plain, other, DenseNetworks::views(expected))
         error _: false
 
-struct Examples:
-    inputs: DeviceFrames
-    targets: DeviceFrames
-
-def kept(device: uintptr, given: Frames, message: mutable view[u8]) -> Examples error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-    catch FramesOnDevice::kept(device, given.inputs[:], message):
-        inputs:
-            catch FramesOnDevice::kept(device, given.targets[:], message):
-                targets: Examples{inputs: inputs, targets: targets}
-                error _: raise Mishap.Refused
+# The examples where the copy's device gathers them.
+def kept(copy: u64, given: Frames, message: mutable view[u8]) -> ExamplePlace error[Mishap] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch DeviceNetworks::keep_examples(DeviceNetworks::lying_at(copy), given.inputs[:], given.targets[:], message):
+        place:
+            match place:
+                ExamplePlace.Nowhere: raise Mishap.Refused
+                ExamplePlace.There(_, _): place
         error _:
             raise Mishap.Refused
-
-def let_go(frames: DeviceFrames) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
-    held: mutable DeviceFrames = frames
-    FramesOnDevice::released(&held)
 
 def picked(copy: u64, lessons: ExampleLessons, message: mutable view[u8]) -> (first: f64, second: f64) error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
     losses: mutable f64[2] = []

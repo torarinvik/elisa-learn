@@ -198,6 +198,7 @@ static void opened(const char *backend, const char *folder) {
         snprintf(name, sizeof name, "%s:%llu", backend, (unsigned long long)number);
         REQUIRE(elisa_learn_device_open(name, folder, &device, 1, message, sizeof message) == (number < devices ? 0 : 21));
         REQUIRE((device != 0) == (number < devices));
+        REQUIRE(elisa_learn_device_works(device, message, sizeof message) == (number < devices ? 0 : 1));
         elisa_learn_device_close(device);
     }
 }

@@ -47,6 +47,8 @@ sample's inputs and targets at every step, one example after another. BATCHES
 has the number of each sample's example, one sequence after another. KEPT_INPUTS
 and KEPT_TARGETS stand for the same examples on the copy's device, which then
 gathers the sequences itself, or are 0. It takes one network, not a population.
+`keep_examples` copies examples there and answers both numbers in KEPT, for
+`elisa_learn_device_frames_release`, or zeros where the device gathers nothing.
 
 `gradient` copies out what the last block left of the network at INDEX, layer by
 layer, its weights row by row and then its biases, and `replace_gradient` puts
@@ -71,7 +73,7 @@ include "../blocks/gpu_training.elisa"
 
 # How `run` takes a chunk. Zeros for the fastest way, with nothing written down and the signals driving the last layer.
 struct ElisaLearnDeviceChunk layout(c):
-    # Nonzero where the signals are what the last layer should answer.
+    # Nonzero where the signals are what the last layer should answer. Without any, nothing drives that layer.
     supervised: u32
     # One more than the layer whose rates RATES receives, for every step of one network after another, or 0 for none.
     recorded: u32
@@ -296,6 +298,18 @@ module DeviceNetworkInterface:
             return Shape if copy == 0
             learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, true, losses, watcher, message, cancelled)
 
+        def keep_examples(copy: u64, inputs: view[f32], targets: view[f32], kept: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0 or kept.len != 2
+            kept[:] <- [0 for _ in kept]
+            catch DeviceNetworks::keep_examples(DeviceNetworks::lying_at(copy), inputs, targets, message):
+                place:
+                    match place:
+                        ExamplePlace.Nowhere: pass
+                        ExamplePlace.There(first, second): kept[:] <- [FramesOnDevice::held(first), FramesOnDevice::held(second)]
+                    Success
+                error reason:
+                    BlockInterface::refused(reason)
+
         def train_examples(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], kept_inputs: u64, kept_targets: u64, batches: view[u32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0 or (kept_inputs == 0) != (kept_targets == 0)
             lessons = ExampleLessons{rates: rates, inputs: inputs, targets: targets, place: examples_at(kept_inputs, kept_targets), batches: batches}
@@ -369,6 +383,7 @@ export fn elisa_learn_device_network_run_kept(copy: u64, rule: ElisaLearnNetwork
 export fn elisa_learn_device_network_run(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run
 export fn elisa_learn_device_network_train(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train
 export fn elisa_learn_device_network_train_each(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_each
+export fn elisa_learn_device_network_keep_examples(copy: u64, inputs: view[f32], targets: view[f32], kept: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::keep_examples
 export fn elisa_learn_device_network_train_examples(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], kept_inputs: u64, kept_targets: u64, batches: view[u32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_examples
 export fn elisa_learn_device_network_gradient(copy: u64, index: u64, values: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::gradient
 export fn elisa_learn_device_network_replace_gradient(copy: u64, index: u64, values: view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::replace_gradient

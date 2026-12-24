@@ -61,10 +61,9 @@ extend DeviceNetworks:
                 lasting: darray[f32] = try lasting_frames(inputs, trial.copies, input_frame(network_of(held)))
                 try answer(held, rule, NetworkTrial{..trial, copies: 1}, lasting[:], rates, message)
                 return
-            silence: darray[f32] = silence(rates.len)
             losses: mutable darray[f32] = silence(try count_of(network_of(held)))
             last = NetworkLayout::layers(network_of(held).counts) - 1
-            try tried(held, rule, trial, inputs, silence[:], false, DenseNetworks::Recording.Layer(last, rates), losses[:], message)
+            try tried(held, rule, trial, inputs, inputs[0:0], false, DenseNetworks::Recording.Layer(last, rates), losses[:], message)
 
         # Each network's mean squared error.
         def judge(held: mutable DeviceNetwork&, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], targets: view[f32], losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:

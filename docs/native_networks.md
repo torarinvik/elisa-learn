@@ -184,7 +184,8 @@ The device argument is zero for the CPU. For a GPU it is a handle that
 `elisa_learn_device_open` answers, given a device's name and the folder where
 `make metal`, `make cuda` or `make rocm` put the backend. The name is
 `"metal"`, `"cuda"` or `"rocm"` for the default device, or has a number, as in
-`"cuda:1"`; `elisa_learn_device_count` says how many there are.
+`"cuda:1"`; `elisa_learn_device_count` says how many there are, and
+`elisa_learn_device_works` whether networks can go to an open one.
 [`devices.elisa`](../src/interface/devices.elisa) is the contract. The library
 then owns the device, its buffers and the loop, so a C or Elisa program trains
 there without Python. `"rocm"` takes CUDA's path, but no such device has tested

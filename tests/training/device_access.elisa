@@ -208,6 +208,28 @@ module DeviceAccessTests:
             try let_go(both)
             learned_some and same(others[:], again[:]) and refused and place[0] != 0 and place[1] >= (Parameters + Kept).u64()
 
+        # A program breaks the row of blocks where its own work comes between two of them, and mends it. The gains go by that.
+        def says_what_follows(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both, broken = (try pair(device, message), try pair(device, message))
+            rule = calibrated(BlockRules::undivided())
+            for copy in ([both.copy, broken.copy])[:]:
+                try stepped(copy, rule, message)
+            followed = DeviceNetworks::progress(there(broken))[BlockProgress::Continues] == 1
+            try DeviceNetworks::follow_on(there(broken), false, message)
+            stopped = DeviceNetworks::progress(there(broken))[BlockProgress::Continues] == 0
+            try DeviceNetworks::follow_on(there(both), true, message)
+            for copy in ([both.copy, broken.copy])[:]:
+                try stepped(copy, rule, message)
+            apart =
+                left: mutable f32[Kept] = []
+                right: mutable f32[Kept] = []
+                try DeviceNetworks::boundary(there(both), 0, left[:], message)
+                try DeviceNetworks::boundary(there(broken), 0, right[:], message)
+                not same(left[:], right[:])
+            try let_go(both)
+            try let_go(broken)
+            followed and stopped and apart
+
         # The curvature that a copy folded is the one that the processor folds.
         def shows_the_curvature(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             both = try pair(device, message)
@@ -280,6 +302,8 @@ module DeviceAccessTests:
             return 6 if not try shows_the_boundary(device, message)
             return 7 if not try shows_the_curvature(device, message)
             return 8 if not try is_borrowed(device, message)
+            return 12 if not try says_what_follows(device, message)
+            return 13 if not GpuLibrary::works((device.cast[GpuDevice&] can Unsafe.PointerCast), message)
             0
 
     public:
