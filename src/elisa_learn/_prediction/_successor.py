@@ -14,6 +14,7 @@ from .._gpu_training._prediction_replay import keep_replay, release_targets, rep
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
 from ._indexed_training import _executed_actions, train_indexed
+from ._successor_files import loaded, save, take_over
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
-    from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, Floats, Matrix,
+    from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, FilePath, Floats, Matrix,
                           MatrixPrecision, NetworkFrames, Optimizer)
 
 # The library's status for an action there is none of.
@@ -97,6 +98,24 @@ class SuccessorPredictor:
         result._wide_catalog = self._wide_catalog
         result._head = None
         return result
+
+    def save(self, path: FilePath, *, optimizer: Optimizer = "adam") -> None:
+        """Keep the predictor in a file, in the middle of its histories too. Elisa and C programs load it as well.
+
+        `optimizer` is the one such a program goes on learning by, with its default settings. Python names it anew
+        with each training call.
+        """
+        save(self, path, optimizer)
+
+    @classmethod
+    def load(cls, path: FilePath, *, device: Device = "cpu") -> Self:
+        """The predictor that `save`, or a program in Elisa or C, wrote."""
+        model, settings = loaded(path)
+        predictor = cls(**settings)
+        take_over(predictor, model)
+        if device != "cpu":
+            predictor._network = predictor._network.copy(device=device)
+        return predictor
 
     def observe(self, observations: NetworkFrames) -> None:
         """Advance the predictor without allocating a hidden activity trajectory."""

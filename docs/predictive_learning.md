@@ -86,6 +86,11 @@ The training path is for transitions with known successors. Live acting can
 keep its own state on CPU or GPU and train on batches of already collected
 experience. The default readout stores one group of rows per discrete action.
 
+`predictor.save(path)` keeps the predictor in a file, descriptors, time constants and
+running histories included, and `SuccessorPredictor.load(path)` brings it back. Programs
+in Elisa and C [use the same file](library.md). They keep one optimizer for the whole
+model, which is Adam unless you save with `optimizer="sgd"`.
+
 ## Generalize to new action combinations
 
 When actions have a known description, pass one `action_descriptors` row

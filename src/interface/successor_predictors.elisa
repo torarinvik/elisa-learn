@@ -8,6 +8,11 @@ time uses it. `successors.elisa` has the same model as arrays of the caller's.
 has a row of numbers for each action that tells it from the others, or is empty. `rule`
 gives the time constants and, but for its rate, how weights follow their gradient.
 
+`over` makes one from a network of the caller's, whose counts and cells it copies, with what
+it has learned and where its histories are. Of `design` it reads the actions and the features.
+`describe` writes what a model was made with: its design, whose seed is 0, its rule, whose rate
+is 0, and the descriptors of all actions, which are as many numbers as `described` answers.
+
 `observe` shows it steps of observations, a row for each history. `expected` writes the
 features that each of `actions`, counted from 0, would lead to after what the history `row`
 has shown last. `expected_of` does so for actions that `descriptors` describe, which the
@@ -49,6 +54,25 @@ module SuccessorPredictorInterface:
             requires numbers.len > 0
             (&numbers[0]).uintptr().u64()
 
+        def design_of(model: mutable SuccessorPredictor&) -> ElisaLearnSuccessorDesign can[Abort.Panic]:
+            counts = SuccessorPredictors::network(model).counts
+            ElisaLearnSuccessorDesign{batch: counts[0], inputs: NetworkLayout::width(counts, 0), actions: model.actions.u64(), features: model.features.u64(), seed: 0}
+
+        def rule_of(timing: SuccessorTiming, descent: Descent) -> ElisaLearnSuccessorRule:
+            plain = ElisaLearnSuccessorRule{dt: timing.dt, tau_m: timing.membrane, tau_r: timing.prospective, eta: 0.0, momentum: 0.0, second_decay: 0.0, epsilon: 0.0, adam: 0, threads: 0}
+            match descent:
+                Descent.Plain: plain
+                Descent.Momentum(momentum, _): ElisaLearnSuccessorRule{..plain, momentum: momentum}
+                Descent.Adam(momentum, second_decay, epsilon): ElisaLearnSuccessorRule{..plain, momentum: momentum, second_decay: second_decay, epsilon: epsilon, adam: 1}
+
+        # A copy of a network that a caller lends.
+        def copied(counts: mutable view[u64], cells: mutable view[f32]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            given = DenseNetwork{counts: counts, cells: cells}
+            raise NetworkError.Shape if (try DenseNetworks::networks(given)) != 1
+            owned: mutable OwnedNetwork = DenseNetworks::holding(counts, cells.len)
+            try DenseNetworks::carry(given, DenseNetworks::views(&owned))
+            move owned
+
         # Write the features where there is room for exactly these.
         def written(found: view[f64], features: mutable view[f64]) -> i32 can[Abort.Panic]:
             return Shape if found.len != features.len
@@ -61,6 +85,29 @@ module SuccessorPredictorInterface:
             catch SuccessorPredictors::made(SuccessorDesign{batch: design.batch, inputs: design.inputs, hidden: hidden, actions: design.actions.usize(), features: design.features.usize(), descriptors: descriptors, timing: SuccessorTiming{dt: rule.dt, membrane: rule.tau_m, prospective: rule.tau_r}, descent: descent_of(rule), seed: design.seed}):
                 model: return OwnedLearners::keep[SuccessorPredictor](move model, handle)
                 error reason: SuccessorInterface::refused(reason)
+
+        def over(design: ElisaLearnSuccessorDesign&, rule: ElisaLearnSuccessorRule&, descriptors: view[f32], counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            network =
+                catch copied(counts, cells):
+                    network: move network
+                    error _: return Shape
+            catch SuccessorPredictors::over_described(move network, SuccessorTiming{dt: rule.dt, membrane: rule.tau_m, prospective: rule.tau_r}, descent_of(rule), design.features.usize(), design.actions.usize(), descriptors):
+                model: return OwnedLearners::keep[SuccessorPredictor](move model, handle)
+                error reason: SuccessorInterface::refused(reason)
+
+        def described(model: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if model == 0
+            (model_at(model).actions * SuccessorPredictors::descriptor_width(model_at(model))).u64()
+
+        def describe(model: u64, design: mutable ElisaLearnSuccessorDesign&, rule: mutable ElisaLearnSuccessorRule&, descriptors: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if model == 0
+            return Shape if descriptors.len.u64() != described(model)
+            design <- design_of(model_at(model))
+            rule <- rule_of(model_at(model).timing, model_at(model).descent)
+            if descriptors.len > 0:
+                descriptors[:] <- SuccessorPredictors::descriptors(model_at(model))[:]
+            Success
 
         def rest(model: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if model == 0
@@ -121,6 +168,9 @@ module SuccessorPredictorInterface:
             OwnedLearners::close[SuccessorPredictor](model)
 
 export fn elisa_learn_successor_predictor_open(design: ElisaLearnSuccessorDesign&, rule: ElisaLearnSuccessorRule&, hidden: view[u64], descriptors: view[f32], handle: mutable view[u64]) -> i32 = SuccessorPredictorInterface::open
+export fn elisa_learn_successor_predictor_over(design: ElisaLearnSuccessorDesign&, rule: ElisaLearnSuccessorRule&, descriptors: view[f32], counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 = SuccessorPredictorInterface::over
+export fn elisa_learn_successor_predictor_described(model: u64) -> u64 = SuccessorPredictorInterface::described
+export fn elisa_learn_successor_predictor_describe(model: u64, design: mutable ElisaLearnSuccessorDesign&, rule: mutable ElisaLearnSuccessorRule&, descriptors: mutable view[f32]) -> i32 = SuccessorPredictorInterface::describe
 export fn elisa_learn_successor_predictor_rest(model: u64) -> i32 = SuccessorPredictorInterface::rest
 export fn elisa_learn_successor_predictor_observe(model: u64, observations: view[f32]) -> i32 = SuccessorPredictorInterface::observe
 export fn elisa_learn_successor_predictor_expected(model: u64, row: u64, actions: view[u64], features: mutable view[f64]) -> i32 = SuccessorPredictorInterface::expected
