@@ -1,0 +1,309 @@
+"""
+What a program in Elisa may ask and change of a network's copy on a GPU besides
+letting it learn: its cells, moments and learning rates, frames that stay on the
+device, and what blocks leave there, such as gradients, the boundary and the
+curvature. A borrower of the copy's trainer finds its way in it. The arguments are the
+device's name and the folder of its backend. Without them there is nothing to test.
+"""
+include "../../src/blocks/device_learning.elisa"
+include "../../src/blocks/host_device.elisa"
+include "../../src/blocks/lent_copy.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "std:elisacore_program.elisa"
+
+module DeviceAccessTests:
+    private:
+        const Batch: usize = 4
+        const Inputs: usize = 3
+        const Hidden: usize = 5
+        const Outputs: usize = 2
+        const Steps: usize = 12
+        const Rate: f64 = 0.05
+        const Near: f64 = 0.0005
+        const Parameters: usize = Hidden * (Inputs + 1) + Outputs * (Hidden + 1)
+        const Neurons: usize = Hidden + Outputs
+        # A sum of products, a sum of squares and a gain for each neuron.
+        const Kept: usize = 3 * Neurons
+
+        # Anything that a test runs into besides a wrong number.
+        error Mishap:
+            Refused
+
+        struct Frames:
+            inputs: darray[f32]
+            targets: darray[f32]
+
+        # The numbers of two equal networks, one that stays on the processor and one that is lent, and of the copy on the device.
+        struct Pair:
+            here: u64
+            lent: u64
+            copy: u64
+
+        def frames() -> Frames can[Abort.Panic, Memory.Allocate]:
+            inputs: darray[f32] = [(((index * 7919 + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<Steps * Batch * Inputs]
+            Frames{targets: [inputs[index / Outputs * Inputs] * 0.5 for index in 0..<Steps * Batch * Outputs], inputs: inputs}
+
+        def pace(eta: f64, descent: Descent = Descent.Plain) -> NetworkRule:
+            rows = DenseNetworks::rule_for_rows(eta, descent)
+            NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+        def network(seed: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64()}]
+            try DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], Descent.Plain, seed)
+
+        def pair(device: uintptr, message: mutable view[u8]) -> Pair error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            lent = try NetworkHandles::held(try network(3))
+            Pair{here: try NetworkHandles::held(try network(3)), lent: lent, copy: try DeviceNetworks::lent(lent, device, message)}
+
+        def here(both: Pair) -> DenseNetwork can[Abort.Panic, Unsafe.PointerCast]:
+            DenseNetworks::views(NetworkHandles::network(both.here))
+
+        def there(both: Pair) -> mutable DeviceNetwork& can[Unsafe.PointerCast]:
+            DeviceNetworks::lying_at(both.copy)
+
+        def let_go(both: Pair) -> void error[NetworkHandleError] can[Abort.Panic, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            DeviceNetworks::released(both.copy)
+            try NetworkHandles::release(both.lent)
+            try NetworkHandles::release(both.here)
+
+        def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+            left.len == right.len and all index, value in left.enumerate() where fabs(value.f64() - right[index].f64()) < Near
+
+        def same(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+            left.len == right.len and all index, value in left.enumerate() where value == right[index]
+
+        # Whether the lent network gets what the copy learned, and that is what the processor learned. Lets go of both.
+        def alike(both: Pair, message: mutable view[u8]) -> bool error[NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try DeviceNetworks::current(there(both), message)
+            agree =
+                expected = here(both)
+                counted = DeviceNetworks::counts(there(both))
+                near(NetworkHandles::network(both.lent).cells[:], expected.cells) and counted.len == expected.counts.len and all index, count in counted.enumerate() where count == expected.counts[index]
+            try let_go(both)
+            agree
+
+        # Take both through the frames once, a step at a time.
+        def run(both: Pair, rule: NetworkRule, message: mutable view[u8]) -> void error[NetworkError, BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            given = frames()
+            losses: mutable f32[1] = []
+            means: mutable f64[1] = []
+            chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Fastest}
+            try DeviceNetworks::ran(there(both), rule, &chunk, losses[:], message)
+            try DenseNetworks::train(here(both), rule, given.inputs[:], given.targets[:], means[:])
+
+        # A trajectory begins again where the program says so.
+        def rests(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            try run(both, pace(Rate), message)
+            try DeviceNetworks::rested(there(both), message)
+            try DenseNetworks::rest(here(both))
+            try run(both, pace(Rate), message)
+            try alike(both, message)
+
+        # Cells that the program wrote itself replace what the copy has.
+        def takes_cells(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            _ =
+                other = try network(9)
+                NetworkHandles::network(both.lent).cells[:] <- other.cells[:]
+                NetworkHandles::network(both.here).cells[:] <- other.cells[:]
+            try DeviceNetworks::sent(there(both), message)
+            try run(both, pace(Rate), message)
+            try alike(both, message)
+
+        # A layer that learns at another rate, and moments that a network begins to keep.
+        def changes_how_it_learns(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            try DeviceNetworks::scaled(there(both), 0, 0.5, message)
+            try DenseNetworks::scale_learning(here(both), 0, 0.5)
+            try run(both, pace(Rate), message)
+            _ =
+                former = try DeviceNetworks::remembered(there(both), 2, message)
+                return false if former == 0 or (try DeviceNetworks::remembered(there(both), 1, message)) != 0
+                try NetworkHandles::release(former)
+            try DenseNetworks::remember(NetworkHandles::network(both.here), 2)
+            try run(both, pace(0.01, Descent.Adam(0.9, 0.999, 0.0001)), message)
+            try alike(both, message)
+
+        def shown_there(held: mutable DeviceNetwork&, inputs: DeviceFrames&, targets: DeviceFrames&, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            chunk = DeviceChunk{frames: ChunkFrames.There(inputs[0], targets[0]), supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Fastest}
+            try DeviceNetworks::ran(held, pace(Rate), &chunk, losses, message)
+
+        # Frames that wait on the device under a number.
+        def reads_frames_there(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError, GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            given = frames()
+            losses: mutable f32[1] = []
+            means: mutable f64[1] = []
+            _ =
+                inputs = FramesOnDevice::held(try FramesOnDevice::kept(device, given.inputs[:], message))
+                targets = FramesOnDevice::held(try FramesOnDevice::kept(device, given.targets[:], message))
+                defer block:
+                    FramesOnDevice::let_go(inputs)
+                    FramesOnDevice::let_go(targets)
+                return false if FramesOnDevice::address(FramesOnDevice::lying_at(inputs)) == 0
+                try shown_there(there(both), FramesOnDevice::lying_at(inputs), FramesOnDevice::lying_at(targets), losses[:], message)
+            try DenseNetworks::train(here(both), pace(Rate), given.inputs[:], given.targets[:], means[:])
+            fabs(losses[0].f64() - means[0]) < Near and try alike(both, message)
+
+        def calibrated(curvature: CurvatureRule) -> BlockRule:
+            plain = BlockRules::plain(Steps, 0.1)
+            BlockRule{..plain, boundary: BlockLayout::Boundary.Calibrated, forgetting: 0.99, curvature: curvature}
+
+        def curved() -> CurvatureRule:
+            CurvatureRule{source: CurvatureSource.EmpiricalFisher, damping: 0.1, floor: 0.01, decay: 0.95, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 4, trust: false}
+
+        # Take the copy through the frames as one block.
+        def stepped(copy: u64, rule: BlockRule, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            given = frames()
+            rates: f64[1] = [Rate]
+            losses: mutable f64[1] = []
+            can Cancellation with Uncancelled():
+                can BlockPauses with Unwatched():
+                    try DeviceNetworks::trained(DeviceNetworks::lying_at(copy), pace(0.0), rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[:], message)
+
+        # The weights of every layer and its biases, layer by layer, as gradients have them.
+        def learned(network: DenseNetwork) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [cell for place in NetworkLayout::places(network.counts) for part in ([NetworkPart::Weights, NetworkPart::Bias])[:] for cell in network.cells[place.starts[part]:place.starts[part + 1]]]
+
+        # The gradient that a block leaves is what a plain step added, and another one may take its place.
+        def shows_gradients(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            gradient: mutable f32[Parameters] = []
+            try stepped(both.copy, calibrated(BlockRules::undivided()), message)
+            try DeviceNetworks::gradient(there(both), 0, gradient[:], message)
+            explained =
+                try DeviceNetworks::current(there(both), message)
+                expected: darray[f32] =
+                    before: darray[f32] = learned(here(both))
+                    [before[index] + (Rate * slope.f64()).f32() for index, slope in gradient[:].enumerate()]
+                after: darray[f32] = learned(DenseNetworks::views(NetworkHandles::network(both.lent)))
+                near(after[:], expected[:]) and any slope in gradient where fabs(slope.f64()) > Near
+            replaced: mutable f32[Parameters] = []
+            doubled: darray[f32] = [2.0 * slope for slope in gradient]
+            try DeviceNetworks::replaced_gradient(there(both), 0, doubled[:], message)
+            try DeviceNetworks::gradient(there(both), 0, replaced[:], message)
+            try let_go(both)
+            explained and same(doubled[:], replaced[:])
+
+        # What the calibrated boundary has learned, and where the device has it.
+        def shows_the_boundary(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            boundary: mutable f32[Kept] = []
+            again: mutable f32[Kept] = []
+            place: mutable u64[3] = []
+            for _ in 0..<2:
+                try stepped(both.copy, calibrated(BlockRules::undivided()), message)
+            try DeviceNetworks::boundary(there(both), 0, boundary[:], message)
+            # The sums of squares follow the sums of products.
+            learned_some = any square in boundary[Neurons:2 * Neurons] where square > 0.0
+            others: darray[f32] = [value + 1.0 for value in boundary]
+            try DeviceNetworks::replaced_boundary(there(both), 0, others[:], message)
+            try DeviceNetworks::boundary(there(both), 0, again[:], message)
+            try DeviceNetworks::block_memory(there(both), place[:], message)
+            refused =
+                catch DeviceNetworks::boundary(there(both), 1, again[:], message):
+                    _: false
+                    error reason: reason == BlockError.Shape
+            try let_go(both)
+            learned_some and same(others[:], again[:]) and refused and place[0] != 0 and place[1] >= (Parameters + Kept).u64()
+
+        # The curvature that a copy folded is the one that the processor folds.
+        def shows_the_curvature(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            rule = calibrated(curved())
+            return false if DeviceNetworks::curvature_place(there(both)) != 0
+            for _ in 0..<2:
+                try stepped(both.copy, rule, message)
+            agree =
+                progress: mutable u64[BlockProgress::Count] = []
+                values: mutable darray[f64] = [0.0 for _ in 0..<(try BlockLearners::values(here(both).counts, 1, rule))]
+                try taught_here(BlockLearner{network: here(both), progress: progress[:], values: values[:]}, rule)
+                try curves_alike(there(both), progress[:], values[:], message)
+            placed = DeviceNetworks::curvature_place(there(both)) != 0
+            try let_go(both)
+            agree and placed
+
+        # Take a new learner on the processor through the frames twice.
+        def taught_here(learner: BlockLearner, rule: BlockRule) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try BlockLearners::begin(learner, rule)
+            given = frames()
+            rates: f64[2] = [Rate, Rate]
+            losses: mutable f64[2] = []
+            can Cancellation with Uncancelled():
+                can BlockPauses with Unwatched():
+                    try HostBlocks::trained(learner, pace(0.0), rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[:])
+
+        # Whether a copy has counted, damped and folded as the learner did that PROGRESS and VALUES belong to.
+        def curves_alike(held: mutable DeviceNetwork&, progress: view[u64], values: view[f64], message: mutable view[u8]) -> bool error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            counted =
+                found = DeviceNetworks::progress(held)
+                progress[BlockProgress::Folds] == 2 and found[BlockProgress::Folds] == 2 and found[BlockProgress::Blocks] == progress[BlockProgress::Blocks]
+            folded =
+                factors: mutable darray[f64] = [0.0 for _ in 0..<HostFactors::count(DeviceNetworks::counts(held))]
+                try DeviceNetworks::factors(held, 0, factors[:], message)
+                first = BlockLearners::factors_start(DeviceNetworks::counts(held))
+                all index, value in factors.enumerate() where fabs(value - values[first + index]) < Near
+            counted and folded and (try DeviceNetworks::damping(held, 0)) == values[BlockLearners::Damping]
+
+        # Whoever borrows the trainer finds the state there, and says what became of the networks and their blocks.
+        def is_borrowed(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            both = try pair(device, message)
+            try run(both, pace(Rate), message)
+            lent = try DeviceNetworks::lent_out(there(both), true, message)
+            found = lent.library != 0 and lent.trainer != 0 and lent.state >= here(both).cells.len and DeviceNetworks::layers_there(there(both)).count == 2
+            # The borrower lays every trajectory to rest itself.
+            ranges: darray[u32] = try DeviceNetworks::ranges_there(there(both))
+            silenced =
+                backend = GpuLibrary::lent(lent.library)
+                GpuLibrary::entry(&backend, "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](lent.trainer, Views::address(ranges[:]), ranges.count, GpuLibrary::text_address(message), message.len) != 0
+            rule = calibrated(curved())
+            follows = try DeviceNetworks::settled_for(there(both), rule, message)
+            damped =
+                _ =
+                    progress: mutable darray[u64] = DeviceNetworks::progress(there(both)).clone()
+                    dampings: f64[1] = [0.25]
+                    progress[BlockProgress::Kept] <- 7
+                    try DeviceNetworks::went_on(there(both), progress[:], dampings[:])
+                (try DeviceNetworks::damping(there(both), 0)) == 0.25 and DeviceNetworks::progress(there(both))[BlockProgress::Kept] == 7
+            DeviceNetworks::worked(there(both), OutsideWork{steps: 3, adam_steps: 0, failed: false})
+            try DenseNetworks::rest(here(both))
+            DenseNetworks::count_on(here(both), 3, 0)
+            found and silenced and follows.length == rule.length and damped and try alike(both, message)
+
+        def failing_among(device: uintptr, message: mutable view[u8]) -> i32 error[NetworkError, NetworkHandleError, BlockError, GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return 1 if not try rests(device, message)
+            return 2 if not try takes_cells(device, message)
+            return 3 if not try changes_how_it_learns(device, message)
+            return 4 if not try reads_frames_there(device, message)
+            return 5 if not try shows_gradients(device, message)
+            return 6 if not try shows_the_boundary(device, message)
+            return 7 if not try shows_the_curvature(device, message)
+            return 8 if not try is_borrowed(device, message)
+            0
+
+    public:
+        # The number of the first test that fails, or zero.
+        def failing(device: uintptr, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch failing_among(device, message):
+                found: found
+                error _: 9
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    DeviceAccessTests::failing(device, message[:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])
