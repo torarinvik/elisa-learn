@@ -34,8 +34,8 @@ module DeviceLayouts:
         def trajectory(network: DenseNetwork, count: usize) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
             for index in 0..<count |ranges: mutable darray[u32] = [], stride: usize = network.cells.len / count + room(network.counts)| -> ranges:
                 for place in NetworkLayout::places(network.counts) |ranges|:
-                    ranges <- ranges.push((index * stride + place.starts[NetworkPart::Soma]).u32())
-                    ranges <- ranges.push((place.starts[NetworkPart::LearningScale] - place.starts[NetworkPart::Soma]).u32())
+                    ranges <- ranges.extend([(index * stride + place.starts[NetworkPart::Soma]).u32(),
+                                             (place.starts[NetworkPart::LearningScale] - place.starts[NetworkPart::Soma]).u32()])
 
         # How a layer descends in a call whose first step is Adam's step number FIRST_STEP, counted from zero.
         def descent_of(rule: NetworkRule, velocity: u32, second_moment: u32, eta_scale: f32, first_step: u64) -> Layout::DescentLayout can[Abort.Panic]:
