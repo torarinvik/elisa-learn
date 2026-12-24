@@ -132,14 +132,14 @@ class ReplaySchedule(unittest.TestCase):
 
     def test_retained_submission_keeps_its_schedule_indices(self) -> None:
         self.replay._kept = SimpleNamespace(address=1), SimpleNamespace(address=2)
-        source = self._schedule([0] * BATCH, 2)._chunks(2)[0][1].rest(1)
+        source = self._schedule([0] * BATCH, 2)._chunks(2)[0][1]
         self._schedule([1] * BATCH, 2)
         self._schedule([3] * BATCH, 2)
-        self.assertEqual(list(source.numbers), [0] * BATCH)
+        self.assertEqual(list(source.numbers), [0] * (2 * BATCH))
         indices = source.given()[1][3]
         del source
         self._schedule([5] * BATCH, 2)
-        self.assertEqual(list(indices), [0] * BATCH)
+        self.assertEqual(list(indices), [0] * (2 * BATCH))
 
     def test_only_released_schedules_lend_their_storage(self) -> None:
         retained = copy(self._schedule([0] * BATCH))

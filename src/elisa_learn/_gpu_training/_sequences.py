@@ -13,7 +13,7 @@ from __future__ import annotations
 from array import array
 from ctypes import Structure, addressof, byref, c_float, c_uint, c_void_p, create_string_buffer
 from numbers import Real
-from typing import TYPE_CHECKING, Any, SupportsIndex, Union
+from typing import TYPE_CHECKING, Any, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._block_calls import Lessons, taught
@@ -27,12 +27,12 @@ if TYPE_CHECKING:
 
     from .._types import (BlockOptimizer, DescentRule, Floats, Losses, MatrixPrecision, NetworkSequences,
                           PopulationSequences, TapePrecision, Trained)
-    from ._examples import _Gathered, Given
+    from ._examples import _Gathered
     from ._gpu import GPUTraining
     from ._trainer import BlockPlan
 
     # The sequences, their batch, the steps of all of them together, and the time that they take.
-    Chunk = tuple[Union["Packed", _Gathered], int, int, "_Time"]
+    Chunk = tuple[_Gathered, int, int, "_Time"]
 
 
 class _Time(Structure):
@@ -58,10 +58,6 @@ class Packed:
 
     def __init__(self, frames: Floats, wanted: Floats, networks: int, count: int) -> None:
         self.frames, self.wanted, self.networks, self.count = frames, wanted, networks, count
-
-    def given(self) -> Given:
-        """The host's frames and targets, and no kept examples."""
-        return (self.frames, self.wanted), None
 
     def lessons(self) -> tuple[Floats, Floats]:
         """The frames and the targets of every sequence."""

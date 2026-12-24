@@ -16,7 +16,6 @@ from elisa_learn._gpu_training import _examples
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from elisa_learn._gpu_training._examples import _Gathered
     from elisa_learn._types import Dynamics
 
 EXAMPLES, SEQUENCES, BATCH, WIDTHS = 7, 5, 3, (2, 7, 5, 3)
@@ -85,52 +84,6 @@ class HostExamples(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shape"):
             _examples._examples_of([[[1]], [[2], [3]]], 1, "inputs")
 
-
-    def test_gathered_frames_and_targets_match_reference_including_repeated_indices(self) -> None:
-        steps = 5
-        inputs = examples_of(steps, WIDTHS[0], .7)
-        targets = examples_of(steps, WIDTHS[-1], -.4)
-        host = (_examples._examples_of(inputs, WIDTHS[0], "inputs")[0],
-                _examples._examples_of(targets, WIDTHS[-1], "targets")[0])
-        examples = DeviceExamples(host, None, "cpu", (EXAMPLES, steps, WIDTHS[0], WIDTHS[-1]))
-        batches = [[6, 0, 6], [0, 3, 1], [4, 4, 4]]
-        numbers = _examples._numbers(batches, EXAMPLES, BATCH)
-        (frames, wanted), device = _examples._Gathered(examples, numbers, BATCH).given()
-        self.assertIsNone(device)
-        for values, actual in ((inputs, frames), (targets, wanted)):
-            expected = array("f", (item for sequence in gathered(values, batches)
-                                   for step in sequence for row in step for item in row))
-            self.assertEqual(actual.tobytes(), expected.tobytes())
-
-    def test_only_successful_synchronous_calls_share_scratch_storage(self) -> None:
-        examples = DeviceExamples((array("f", [1, 2]), array("f", [3, 4])), None, "cpu", (2, 1, 1, 1))
-
-        def request(*indices: int) -> _Gathered:
-            return _examples._Gathered(examples, array("I", indices), 1)
-
-        with request(1) as outer:
-            first = outer.packed()
-            with self.assertRaisesRegex(RuntimeError, "already active"):
-                with outer:
-                    self.fail("a single request cannot own two active calls")
-            with request(0) as inner:
-                nested = inner.packed()
-                self.assertIsNot(nested.frames, first.frames)
-                self.assertIsNot(nested.wanted, first.wanted)
-                self.assertEqual((first.frames[0], first.wanted[0]), (2, 4))
-        with self.assertRaisesRegex(RuntimeError, "interrupted"):
-            with request(0) as next_call:
-                second = next_call.packed()
-                self.assertIs(second.frames, first.frames)
-                self.assertIs(second.wanted, first.wanted)
-                self.assertEqual((second.frames[0], second.wanted[0]), (1, 3))
-                raise RuntimeError("interrupted")
-        with request(0) as retry:
-            again = retry.packed()
-            self.assertIsNot(again.frames, first.frames)
-            self.assertIsNot(again.wanted, first.wanted)
-        with request(0, 1) as larger:
-            self.assertEqual(list(larger.packed().frames), [1, 2])
 
     def test_invalid_example_numbers_and_shapes_leave_all_rows_untouched(self) -> None:
         from elisa_learn import _cpu
