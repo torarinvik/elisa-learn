@@ -53,3 +53,6 @@ __pycache__/
 htmlcov/
 
 /src/elisa_learn/_metal_sources/
+
+# Lean's packages and build
+/lean/.lake/

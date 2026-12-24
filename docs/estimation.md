@@ -381,6 +381,25 @@ transformed targets in place of the features and responses. Use N = W
 for the scratch layout. Both states must share the same feature and
 output ordering. Divide any common prior across shards before fitting.
 
+[`RidgeMerging.lean`](../lean/ElisaLearn/Estimation/RidgeMerging.lean) proves
+in exact arithmetic what lets rows be divided among learners:
+
+| Theorem | What it says |
+| --- | --- |
+| `merged_is_factor_of_all_rows` | Merging the factors of two sets of rows gives the factor of all the rows, number for number. |
+| `reduction_is_unique` | The order and the grouping of the merges do not matter. |
+| `prior_counts_once` | Learners that `share_prior` began, however the rows are cut among them, merge to what one learner with the whole prior has. A part may be empty. |
+| `solves_iff` | The weights solve the normal equations of the ridge regression. |
+
+The rest is assumed. The proofs take each update and merge as an orthogonal
+change that leaves an upper triangle with a positive diagonal. They show this
+for the numbers of a single rotation. That the loops in `square_root_ridge.elisa`
+and the QR of a backend apply only such changes, one after another, is read
+from the code. Rounding is not modelled: in floating point, order and grouping
+do change the last digits, and only tests and measurements say by how much.
+
+Check the proofs with `cd lean && lake exe cache get && lake build`.
+
 For CPU profiling, `ridge_qr.measured_update` and
 `ridge_qr.measured_coefficients` append a thread CPU clock ID and a
 single writable u64 nanosecond counter to the corresponding operation.
