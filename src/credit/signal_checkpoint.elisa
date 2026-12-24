@@ -1,8 +1,11 @@
 """
-A checkpoint of a trainer that takes signals, in the format of `checkpoints/words.elisa`:
-its settings, its latest block and its gradients. The network has a checkpoint of its own;
-save both together. Training goes on as if it had never stopped, also between running a
-block and learning from it.
+Checkpoints of a trainer that takes signals, in the format of `checkpoints/words.elisa`:
+its settings and its gradients. The network has a checkpoint of its own; save both
+together. Training goes on as if it had never stopped. To stop between running a block
+and learning from it, save the run too, and show it the same block again.
+
+A trainer's file from before runs were values of their own can be read. The block that it
+also holds is left out.
 """
 include "../checkpoints/words.elisa"
 include "./signal_trainer.elisa"
@@ -10,7 +13,14 @@ include "./signal_trainer.elisa"
 module SignalCheckpoints:
     private:
         def magic() -> sview:
+            "ELSIGNA2"
+
+        # Of a file that also has the latest block.
+        def earlier_magic() -> sview:
             "ELSIGNA1"
+
+        def run_magic() -> sview:
+            "ELSIGRU1"
 
         def with_rule(words: mutable darray[u64], rule: NetworkRule) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             words <- words.extend([1 if rule.nesterov else 0, 1 if rule.adam else 0, 1 if rule.vectorized else 0, rule.threads.u64(), rule.feedback.noise_seed.u64()])
@@ -25,22 +35,23 @@ module SignalCheckpoints:
             NetworkRule{dt: numbers[0], tau_m: numbers[1], tau_r: numbers[2], eta: numbers[3], weight_decay: numbers[4], momentum: numbers[5], nesterov: marks[0] != 0, adam: marks[1] != 0, second_decay: numbers[6], epsilon: numbers[7], feedback: feedback, time_rate: numbers[8], threads: marks[3].u32(), vectorized: marks[2] != 0}
 
         def words_of(trainer: SignalTrainer&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            for part in [trainer.decays[:], trainer.inputs[:], trainer.elapsed[:], trainer.gates[:], trainer.rates[:], trainer.asked[:], trainer.gradients[:]] |words: mutable darray[u64] = with_rule([trainer.rows.u64(), trainer.added.u64()], trainer.rule)| -> words:
-                words <- WordFiles::with_singles(words, part)
+            words = with_rule([trainer.added.u64()], trainer.rule)
+            WordFiles::with_singles(WordFiles::with_singles(words, trainer.decays[:]), trainer.gradients[:])
 
-        def taken(left: mutable WordsLeft&, network: DenseNetwork) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
-            counts = try WordFiles::take(left, 2)
+        # A trainer, after which there are only the arrays of its latest block in a file that has it.
+        def taken(left: mutable WordsLeft&, network: DenseNetwork, with_block: bool) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            if with_block:
+                _ = try WordFiles::one(left)
+            added = try WordFiles::one(left)
             rule = try rule_taken(left)
             decays = try WordFiles::singles(left)
-            inputs = try WordFiles::singles(left)
-            elapsed = try WordFiles::singles(left)
-            gates = try WordFiles::singles(left)
-            rates = try WordFiles::singles(left)
-            asked = try WordFiles::singles(left)
+            # What the block showed: its inputs, its times, its gates, its rates and what was asked.
+            for _ in 0..<(5 if with_block else 0):
+                _ = try WordFiles::singles(left)
             gradients = try WordFiles::singles(left)
             try WordFiles::finish(left)
-            catch SignalTrainers::restored(network, rule, decays[:], SignalBlock{inputs: inputs[:], rows: counts[0].usize(), elapsed: elapsed[:], gates: gates[:], fresh: false}, SignalProgress{rates: rates[:], asked: asked[:], gradients: gradients[:], added: counts[1].usize()}):
-                trainer: trainer
+            catch SignalTrainers::restored(network, rule, decays[:], gradients[:], added.usize()):
+                trainer: return move trainer
                 error _: raise CheckpointError.Format
 
     public:
@@ -50,5 +61,30 @@ module SignalCheckpoints:
 
         # The trainer kept at PATH, for networks like this one. A file of another kind of network is refused.
         def load(path: cstr, network: DenseNetwork) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            left: mutable WordsLeft = try WordFiles::load(magic(), path)
-            try taken(&left, network)
+            catch WordFiles::load(magic(), path):
+                found:
+                    left: mutable WordsLeft = found
+                    return try taken(&left, network, false)
+                error reason:
+                    raise reason if reason != CheckpointError.Format
+                    pass
+            left: mutable WordsLeft = try WordFiles::load(earlier_magic(), path)
+            try taken(&left, network, true)
+
+        def save_run(run: SignalRun&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words = WordFiles::with_singles(WordFiles::with_singles([run.rows.u64(), run.frames.u64(), 1 if run.ran else 0], run.rates[:]), run.asked[:])
+            try WordFiles::save(words[:], run_magic(), path)
+
+        # The run kept at PATH, of a network like this one.
+        def load_run(path: cstr, network: DenseNetwork) -> SignalRun error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(run_magic(), path)
+            sizes = try WordFiles::take(&left, 3)
+            rates = try WordFiles::singles(&left)
+            asked = try WordFiles::singles(&left)
+            try WordFiles::finish(&left)
+            raise CheckpointError.Format if sizes[0] > sizes[1] or sizes[1] > rates.count.u64() or sizes[2] > 1 or rates.count != sizes[1].usize() * SignalRuns::neurons(network)
+            run: mutable SignalRun = SignalRuns::made(network, sizes[0].usize(), sizes[1].usize(), asked.count)
+            run.rates[:] <- rates[:]
+            run.asked[:] <- asked[:]
+            run.ran <- sizes[2] == 1
+            move run

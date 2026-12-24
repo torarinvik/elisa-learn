@@ -6,6 +6,7 @@ include "../../src/networks/owned_network.elisa"
 module SignalCheckpointTests:
     private:
         const Path: cstr = "build/test_signal.checkpoint"
+        const RunPath: cstr = "build/test_signal_run.checkpoint"
         const Rows: usize = 3
         const Inputs: usize = 2
         const Steps: usize = 4
@@ -30,33 +31,53 @@ module SignalCheckpointTests:
             shares: darray[f32] = [0.5 + 0.05 * place.f32() for place in 0..<(Neurons if credit == Credit.Traced else 0)]
             try SignalTrainers::begin(network, NetworkRule{..plain, dt: 0.2, tau_m: 0.6, tau_r: 0.4}, shares[:])
 
-        def forward(trainer: mutable SignalTrainer, network: DenseNetwork, credit: Credit, turn: usize) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            _ = |trainer|
-                inputs = wave(Steps * Rows * Inputs, turn)
-                spans: darray[f32] = [0.1 + 0.1 * step.f32() for step in 0..<Steps]
-                gates: darray[f32] = [0.5 + 0.1 * (place % 5).f32() for place in 0..<(Steps * Rows * (Inputs + 4) if credit == Credit.Gated else 0)]
-                try SignalTrainers::forward(&trainer, network, SignalBlock{inputs: inputs[:], rows: 0, elapsed: spans[:], gates: gates[:], fresh: turn == 0})
-            trainer
+        # A block with times of its own for each step, and gates where they are wanted.
+        def forward(trainer: SignalTrainer&, network: DenseNetwork, shown: Shown) -> SignalRun error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::ran(trainer, network, block_of(shown))
 
-        def backward(trainer: mutable SignalTrainer, network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            _ = |trainer|
-                signals: darray[f32] = [0.3 - answer for answer in SignalTrainers::answers(&trainer, network)]
+        struct Shown:
+            inputs: darray[f32]
+            spans: darray[f32]
+            gates: darray[f32]
+            fresh: bool
+
+        def shown_at(credit: Credit, turn: usize) -> Shown can[Abort.Panic, Memory.Allocate]:
+            Shown{
+                inputs: wave(Steps * Rows * Inputs, turn), spans: [0.1 + 0.1 * step.f32() for step in 0..<Steps],
+                gates: [0.5 + 0.1 * (place % 5).f32() for place in 0..<(Steps * Rows * (Inputs + 4) if credit == Credit.Gated else 0)], fresh: turn == 0
+            }
+
+        def block_of(shown: Shown) -> SignalBlock can[Abort.Panic]:
+            SignalBlock{inputs: shown.inputs[:], rows: 0, elapsed: shown.spans[:], gates: shown.gates[:], fresh: shown.fresh}
+
+        def backward(trainer: mutable SignalTrainer&, run: mutable SignalRun&, network: DenseNetwork, shown: Shown) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |trainer, run|
+                signals: darray[f32] = [0.3 - answer for answer in SignalRuns::answers(run, network)]
                 nowhere: mutable darray[f32] = []
-                try SignalTrainers::backward(&trainer, network, signals[:], nowhere[:])
-            trainer
+                try SignalTrainers::backward(trainer, run, network, block_of(shown), signals[:], nowhere[:])
 
         # One that was kept in a file and came back, if it is to.
         def carried(trainer: SignalTrainer, network: DenseNetwork, reloads: bool) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            return trainer if not reloads
+            return move trainer if not reloads
             try SignalCheckpoints::save(&trainer, Path)
             try SignalCheckpoints::load(Path, network)
 
+        def carried_run(run: SignalRun, network: DenseNetwork, reloads: bool) -> SignalRun error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return move run if not reloads
+            try SignalCheckpoints::save_run(&run, RunPath)
+            try SignalCheckpoints::load_run(RunPath, network)
+
         # Learn for some turns, with a reload after every call where RELOADS says so.
         def taught(network: DenseNetwork, credit: Credit, reloads: bool) -> void error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for turn in 0..<Turns |trainer: mutable SignalTrainer = try trained(network, credit)|:
-                trainer <- try carried(trainer, network, reloads)
-                trainer <- try carried(try forward(trainer, network, credit, turn), network, reloads)
-                trainer <- try carried(try backward(trainer, network), network, reloads)
+            trainer: mutable SignalTrainer = try trained(network, credit)
+            for turn in 0..<Turns |trainer|:
+                shown = shown_at(credit, turn)
+                trainer <- try carried(move trainer, network, reloads)
+                run: mutable SignalRun = try carried_run(try forward(&trainer, network, shown), network, reloads)
+                trainer <- try carried(move trainer, network, reloads)
+                _ = |trainer, run|
+                    try backward(&trainer, &run, network, shown)
+                trainer <- try carried(move trainer, network, reloads)
                 try SignalTrainers::step(&trainer, network, 0.05)
 
         # The network learns, and learns the same whether its trainer was in a file or not.
@@ -82,12 +103,28 @@ module SignalCheckpointTests:
             other: mutable OwnedNetwork = try made(5)
             refused(Path, DenseNetworks::views(&other), CheckpointError.Format) and refused("build/no_such_trainer", DenseNetworks::views(&own), CheckpointError.Storage)
 
+        # Three blocks' gradients, the settings, and the latest block, which had neither times nor gates.
+        def earlier_words(gradients: view[f32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            numbers: f64[13] = [0.2, 0.6, 0.4, 0.5, 0.01, 0.9, 0.999, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0]
+            nothing = gradients[0:0]
+            for part in [nothing, wave(Rows * Inputs, 1)[:], nothing, nothing, wave(Rows * Neurons, 2)[:], nothing, gradients] |all: mutable darray[u64] = WordFiles::with_numbers([Rows.u64(), 3, 0, 1, 1, 1, 0], numbers[:])| -> all:
+                all <- WordFiles::with_singles(all, part)
+
+        # A file from when a trainer also held its latest block: the settings and the gradients are read, and the block is not.
+        def reads_earlier() -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try made(4)
+            gradients = wave(2 * 4 + 4 + 4 * 2 + 2, 3)
+            try WordFiles::save(earlier_words(gradients[:])[:], "ELSIGNA1", Path)
+            trainer = try SignalCheckpoints::load(Path, DenseNetworks::views(&own))
+            trainer.added == 3 and trainer.rule.adam and trainer.rule.dt == 0.2 and trainer.rule.tau_r == 0.4 and all place, gradient in trainer.gradients.enumerate() where gradient == gradients[place]
+
         def tried(number: i32) -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             match number:
                 1: try goes_on(Credit.Exact)
                 2: try goes_on(Credit.Gated)
                 3: try goes_on(Credit.Traced)
-                _: try refuses()
+                4: try refuses()
+                _: try reads_earlier()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch tried(number):
@@ -97,7 +134,7 @@ module SignalCheckpointTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<5:
+            for number in 1..<6:
                 return number if not passes(number)
             0
 

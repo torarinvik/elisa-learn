@@ -33,11 +33,12 @@ module ControlTests:
             try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.5, Descent.Plain), Decay[:])
 
         def prepare(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: Shown[:], rows: 0, elapsed: Shown[0:0], gates: Shown[0:0], fresh: true})
             _ = |trainer|
+                block = SignalBlock{inputs: Shown[:], rows: 0, elapsed: Shown[0:0], gates: Shown[0:0], fresh: true}
+                run: mutable SignalRun = try SignalTrainers::ran(trainer, network, block)
                 signals: darray[f32] = [place.f32() - 2.0 for place in 0..<6]
                 nowhere: mutable darray[f32] = []
-                try SignalTrainers::backward(trainer, network, signals[:], nowhere[:])
+                try SignalTrainers::backward(trainer, &run, network, block, signals[:], nowhere[:])
 
         def protected(network: DenseNetwork) -> LearningControls error[SignalError] can[Abort.Panic, Memory.Allocate]:
             try ControlledLearning::over(try GuardedLearning::begin(network, 1.0, 1.0 / 0.0, false), true, 0.25)

@@ -31,16 +31,16 @@ module CapacityTests:
             nothing: darray[f32] = []
             try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(Eta, learning()), nothing[:])
 
-        def shown(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true})
+        def shown(inputs: view[f32]) -> SignalBlock can[Abort.Panic]:
+            SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true}
 
         # One step toward the product of the two inputs. Answers the mean squared error before it.
-        def lesson(trainer: mutable SignalTrainer&, network: DenseNetwork, number: u32) -> f32 error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            missed: darray[f32] = |trainer|
-                inputs = drawn(2 * Rows, number * 7919 + 1)
-                try shown(trainer, network, inputs[:])
-                [2.0 * inputs[2 * row] * inputs[2 * row + 1] - answer for row, answer in SignalTrainers::answers(trainer, network).enumerate()]
-            try SignalTrainers::learn(trainer, network, missed[:], Eta)
+        def lesson(trainer: mutable SignalTrainer&, run: mutable SignalRun&, network: DenseNetwork, number: u32) -> f32 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            inputs = drawn(2 * Rows, number * 7919 + 1)
+            try SignalTrainers::suit(trainer, run, network, shown(inputs[:]))
+            try SignalTrainers::forward(trainer, run, network, shown(inputs[:]))
+            missed: darray[f32] = [2.0 * inputs[2 * row] * inputs[2 * row + 1] - answer for row, answer in SignalRuns::answers(run, network).enumerate()]
+            try SignalTrainers::learn(trainer, run, network, shown(inputs[:]), missed[:], Eta)
             (sum + miss * miss for miss in missed with sum: f32 = 0.0) / Rows.f32()
 
         def width(network: mutable OwnedNetwork&) -> u64 can[Abort.Panic]:
@@ -60,10 +60,11 @@ module CapacityTests:
             network: mutable OwnedNetwork = try made(Rows, start)
             trainer: mutable SignalTrainer = try trained(DenseNetworks::views(&network))
             capacity: mutable LayerCapacity = try LayerCapacities::begin(DenseNetworks::views(&network), 0, wanted, 3)
-            for number in 0..<2500 |network, trainer, capacity, changes: u32 = 0, missed: f32 = 0.0| -> Course{width: width(&network), changes: changes, error_left: missed}:
-                missed <- try lesson(&trainer, DenseNetworks::views(&network), number.u32())
+            run: mutable SignalRun = SignalRuns::empty(DenseNetworks::views(&network))
+            for number in 0..<2500 |network, trainer, run, capacity, changes: u32 = 0, missed: f32 = 0.0| -> Course{width: width(&network), changes: changes, error_left: missed}:
+                missed <- try lesson(&trainer, &run, DenseNetworks::views(&network), number.u32())
                 capacity <- try kept(&capacity) if reloads and (number == 1 or number == 1000)
-                changes <- changes + (1 if (try LayerCapacities::follow(&capacity, &trainer, &network, [missed][:])) else 0)
+                changes <- changes + (1 if (try LayerCapacities::follow(&capacity, &trainer, &run, &network, [missed][:])) else 0)
 
         def grows() -> bool error[NetworkError, SignalError, CapacityError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             course = try learned(1, rule(0.002, 8, 0.02, 100.0), false)
@@ -99,11 +100,12 @@ module CapacityTests:
         # A layer's rates lie after those of the layers below it, for all rows.
         def reads_its_layer() -> bool error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
             network: mutable OwnedNetwork = try made(Rows, 4)
-            trainer: mutable SignalTrainer = try trained(DenseNetworks::views(&network))
-            try shown(&trainer, DenseNetworks::views(&network), drawn(2 * Rows, 8)[:])
-            answers = SignalTrainers::answers(&trainer, DenseNetworks::views(&network))
-            last = SignalTrainers::layer_rates(&trainer, DenseNetworks::views(&network), 1)
-            first = SignalTrainers::layer_rates(&trainer, DenseNetworks::views(&network), 0)
+            run =
+                trainer = try trained(DenseNetworks::views(&network))
+                try SignalTrainers::ran(&trainer, DenseNetworks::views(&network), shown(drawn(2 * Rows, 8)[:]))
+            answers = SignalRuns::answers(&run, DenseNetworks::views(&network))
+            last = SignalRuns::layer_rates(&run, DenseNetworks::views(&network), 1)
+            first = SignalRuns::layer_rates(&run, DenseNetworks::views(&network), 0)
             first.len == 4 * Rows and last.len == answers.len and not any place, answer in answers.enumerate() where answer != last[place]
 
         def begin_refused(network: DenseNetwork, layer: usize, wanted: CapacityRule, reason: CapacityError) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -124,7 +126,8 @@ module CapacityTests:
             restored_refused(cells[:], 0)
 
         def follow_refused(capacity: mutable LayerCapacity&, trainer: mutable SignalTrainer&, network: mutable OwnedNetwork&) -> bool can[Abort.Panic, Memory.Allocate]:
-            catch LayerCapacities::follow(capacity, trainer, network, [1.0.f32()][:]):
+            run = SignalRuns::empty(DenseNetworks::views(network))
+            catch LayerCapacities::follow(capacity, trainer, &run, network, [1.0.f32()][:]):
                 _: false
                 error found: found == CapacityError.Unrun
 

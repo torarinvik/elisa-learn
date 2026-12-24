@@ -29,11 +29,13 @@ module NeuronLearningTests:
                 values[place] <- (state >> 16).f32() / 32768.0 - 1.0
             values
 
-        def taught(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32], signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true})
-            _ = |trainer|
+        def taught(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32], signals: view[f32]) -> SignalRun error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            block = SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true}
+            run: mutable SignalRun = try SignalTrainers::ran(trainer, network, block)
+            _ = |trainer, run|
                 nowhere: mutable darray[f32] = []
-                try SignalTrainers::backward(trainer, network, signals, nowhere[:])
+                try SignalTrainers::backward(trainer, &run, network, block, signals, nowhere[:])
+            move run
 
         # One lesson, which asks the same of the first neuron every time and anything of the second.
         def lesson(pace: mutable NeuronPace&, trainer: mutable SignalTrainer&, network: DenseNetwork, number: u32) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
@@ -41,7 +43,7 @@ module NeuronLearningTests:
                 signals: darray[f32] =
                     noise = drawn(1, number * 7919 + 5)[0]
                     [1.0 if place % 2 == 0 else noise for place in 0..<2 * Rows]
-                try taught(trainer, network, drawn(3 * Rows, 3)[:], signals[:])
+                _ = try taught(trainer, network, drawn(3 * Rows, 3)[:], signals[:])
             try NeuronPaces::step(pace, trainer, network, Eta)
 
         def kept_pace(pace: NeuronPace&) -> NeuronPace error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -72,10 +74,10 @@ module NeuronLearningTests:
             [cues[place / 2] if place % 2 == 0 else (cues[place / 2 - Rows] + cues[place / 2 - 2 * Rows] + cues[place / 2 - 3 * Rows] if place / 2 >= 3 * Rows else 0.0) for place in 0..<2 * cues.len]
 
         def block(reach: mutable TraceReach, trainer: mutable SignalTrainer&, network: DenseNetwork, number: u32) -> TraceReach error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            _ = |trainer|
+            _ = |reach, trainer|
                 cues = drawn(Rows * Steps, number + 11)
-                try taught(trainer, network, cues[:], asked_for(cues[:])[:])
-            try TraceReaches::update(&reach, trainer, network)
+                run = try taught(trainer, network, cues[:], asked_for(cues[:])[:])
+                try TraceReaches::update(&reach, trainer, &run, network)
             try SignalTrainers::step(trainer, network, 0.0)
             move reach
 
@@ -109,8 +111,8 @@ module NeuronLearningTests:
                     _ = |trainer, plain|
                         signals = drawn(2 * Rows, number.u32() * 7919 + 5)
                         inputs = drawn(3 * Rows, 3)
-                        try taught(&trainer, network, inputs[:], signals[:])
-                        try taught(&plain, copy, inputs[:], signals[:])
+                        _ = try taught(&trainer, network, inputs[:], signals[:])
+                        _ = try taught(&plain, copy, inputs[:], signals[:])
                     try NeuronPaces::step(&pace, &trainer, network, Eta)
                     try NeuronPaces::weigh(&other, copy, plain.gradients[:])
                     try SignalTrainers::step(&plain, copy, Eta)
@@ -122,21 +124,21 @@ module NeuronLearningTests:
                 own: mutable OwnedNetwork = try made(1, 0)
                 network = DenseNetworks::views(&own)
                 trainer: mutable SignalTrainer = try trained(network, Decays[1:2])
-                _ = |trainer|
+                run = |trainer|
                     cues = drawn(Rows * Steps, 11)
                     try taught(&trainer, network, cues[:], asked_for(cues[:])[:])
-                (try chosen_for(&trainer), try given_to(&trainer, network))
+                (try chosen_for(&run), try given_to(&trainer, &run, network))
             chosen.count == 2 and chosen[0] == given[0] and chosen[1] == given[1]
 
-        def chosen_for(trainer: SignalTrainer&) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+        def chosen_for(run: SignalRun&) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
             reach: mutable TraceReach = try TraceReaches::for_neurons(2, Decays[:], 0.95)
             raise SignalError.Shape if TraceReaches::neurons(&reach) != 2
-            try TraceReaches::choose(&reach, [2.u64()][:], trainer.rows, trainer.rates[:], trainer.asked[:])
+            try TraceReaches::choose(&reach, [2.u64()][:], run.rows, run.rates[:], run.asked[:])
 
-        def given_to(trainer: mutable SignalTrainer&, network: DenseNetwork) -> f32[2] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+        def given_to(trainer: mutable SignalTrainer&, run: SignalRun&, network: DenseNetwork) -> f32[2] error[SignalError] can[Abort.Panic, Memory.Allocate]:
             _ = |trainer|
                 reach: mutable TraceReach = try TraceReaches::begin(network, Decays[:], 0.95)
-                try TraceReaches::update(&reach, trainer, network)
+                try TraceReaches::update(&reach, trainer, run, network)
             [trainer.decays[0], trainer.decays[1]]
 
         def pace_refused(network: DenseNetwork, rule: NeuronRule, wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -155,7 +157,8 @@ module NeuronLearningTests:
                 error reason: reason == SignalError.Unrun
 
         def untraced(reach: mutable TraceReach&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
-            catch TraceReaches::update(reach, trainer, network):
+            run = SignalRuns::empty(network)
+            catch TraceReaches::update(reach, trainer, &run, network):
                 _: false
                 error reason: reason == SignalError.Setting
 

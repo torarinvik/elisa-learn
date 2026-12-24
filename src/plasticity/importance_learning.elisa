@@ -69,11 +69,11 @@ module ImportanceLearning:
             found.rows <- found.rows + block.timing.batch.u64()
             found.blocks <- found.blocks + 1
 
-        # The same for the trainer's latest block, which must have had no gates.
-        def observe(found: mutable FoundImportance&, trainer: SignalTrainer&, network: DenseNetwork, signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            raise SignalError.Unrun if trainer.rows == 0
+        # The same for a block that the trainer ran, which must have had no gates.
+        def observe(found: mutable FoundImportance&, trainer: SignalTrainer&, run: SignalRun&, network: DenseNetwork, block: SignalBlock, signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if not run.ran
             own = DenseNetworks::lent(network)
-            try weigh(found, own.layers, own.models, ImportanceBlock{inputs: trainer.inputs[:], rates: trainer.rates[:], timing: SignalTrainers::latest_timing(trainer, network)}, signals)
+            try weigh(found, own.layers, own.models, ImportanceBlock{inputs: block.inputs, rates: run.rates[:], timing: SignalTrainers::timing(trainer, network, SignalBlock{..block, fresh: false})}, signals)
 
         # The average over the samples seen.
         def average(found: FoundImportance&, values: mutable view[f32]) -> void error[SignalError] can[Abort.Panic]:

@@ -669,9 +669,12 @@ network that is right about samples it never saw.
 To teach a network from signals of your own, include
 `src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
 at its output into gradients and takes the steps, as
-[`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows.
-`SignalCheckpoints` of `src/credit/signal_checkpoint.elisa` keeps the trainer in a file
-between any two of these calls, beside the network's own checkpoint.
+[`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows. The trainer keeps
+the settings and the gradients. A `SignalRun` is the memory of one block's rates: use one
+for all blocks of a size, `suit` it to another, or keep several while they wait for
+their signals. Your inputs are never copied; give the same block to `forward` and `backward`.
+`SignalCheckpoints` of `src/credit/signal_checkpoint.elisa` keeps the trainer in a file,
+beside the network's own checkpoint, and a run in another where a block still waits.
 For an agent that acts, include `src/reward/actor_checkpoint.elisa` and
 `src/reward/actor_networks.elisa`. `OwnedActors` makes an actor that owns its
 memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, as

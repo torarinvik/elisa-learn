@@ -29,12 +29,13 @@ module GuardTests:
         # A trainer with gradients to step along, which are SIZE times as large as some.
         def ready(network: DenseNetwork, size: f32) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
             trainer: mutable SignalTrainer = try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(Eta, Descent.Plain), Shown[0:0])
-            try SignalTrainers::forward(&trainer, network, SignalBlock{inputs: Shown[:], rows: 0, elapsed: Shown[0:0], gates: Shown[0:0], fresh: true})
             _ = |trainer|
+                block = SignalBlock{inputs: Shown[:], rows: 0, elapsed: Shown[0:0], gates: Shown[0:0], fresh: true}
+                run: mutable SignalRun = try SignalTrainers::ran(&trainer, network, block)
                 signals: darray[f32] = [size * (place.f32() - 2.0) for place in 0..<6]
                 nowhere: mutable darray[f32] = []
-                try SignalTrainers::backward(&trainer, network, signals[:], nowhere[:])
-            trainer
+                try SignalTrainers::backward(&trainer, &run, network, block, signals[:], nowhere[:])
+            move trainer
 
         # A guard that holds nothing takes the trainer's own step, and says how long that was.
         def leaves_alone(network: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:

@@ -23,19 +23,20 @@ module ImportanceTests:
         def shown() -> darray[f32] can[Memory.Allocate]:
             [(1.0 if (place / Inputs) % 2 == 0 else -1.0) * (2.0 - (place % Inputs).f32()) for place in 0..<Rows * Inputs]
 
-        def ran(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            trainer: mutable SignalTrainer = try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.1, Descent.Plain), Some[0:0])
-            _ = |trainer|
-                rows = shown()
-                try SignalTrainers::forward(&trainer, network, SignalBlock{inputs: rows[:], rows: 0, elapsed: Some[0:0], gates: Some[0:0], fresh: true})
-            trainer
+        def trained(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.1, Descent.Plain), Some[0:0])
+
+        def block_of(rows: view[f32]) -> SignalBlock can[Abort.Panic]:
+            SignalBlock{inputs: rows, rows: 0, elapsed: rows[0:0], gates: rows[0:0], fresh: true}
 
         # What a network's weights and bias come to after the same block so many times.
         def taken_in(found: mutable FoundImportance, network: DenseNetwork, signals: view[f32], blocks: usize) -> FoundImportance error[SignalError] can[Abort.Panic, Memory.Allocate]:
             _ = |found|
-                trainer = try ran(network)
+                trainer = try trained(network)
+                rows = shown()
+                run = try SignalTrainers::ran(&trainer, network, block_of(rows[:]))
                 for _ in 0..<blocks |found|:
-                    try ImportanceLearning::observe(&found, &trainer, network, signals)
+                    try ImportanceLearning::observe(&found, &trainer, &run, network, block_of(rows[:]), signals)
             move found
 
         def averaged(found: FoundImportance&) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
@@ -77,9 +78,11 @@ module ImportanceTests:
         # Signals that do not fit are refused, and nothing is taken in.
         def refuses(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
             found: mutable FoundImportance = try ImportanceLearning::begin(Inputs + 1, ImportanceRule{lengths: false, choices: false, seed: 1})
-            trainer = try ran(network)
+            trainer = try trained(network)
+            rows = shown()
+            run = try SignalTrainers::ran(&trainer, network, block_of(rows[:]))
             wrong: darray[f32] = [1.0 for _ in 0..<Rows - 1]
-            catch ImportanceLearning::observe(&found, &trainer, network, wrong[:]):
+            catch ImportanceLearning::observe(&found, &trainer, &run, network, block_of(rows[:]), wrong[:]):
                 _: false
                 error reason: reason == SignalError.Shape and found.rows == 0 and not any value in found.total where value != 0.0
 

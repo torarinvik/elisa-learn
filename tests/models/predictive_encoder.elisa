@@ -28,6 +28,9 @@ module PredictiveEncoderTests:
         const Width: usize = 4
         const Moves: ActionForm = ActionForm{width: 3, guesses: 0, floor: 0.001}
 
+        # Nothing, cut from something: credit is exact.
+        const Exact: f32[1] = [0.0]
+
         # What a block brought: what was seen, and the steps between, counted from one: to the left, none, or to the right.
         struct Walk:
             observations: darray[f32]
@@ -74,13 +77,11 @@ module PredictiveEncoderTests:
 
         # What each place's code is, without noise.
         def codes_of(network: DenseNetwork) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            trainer: mutable SignalTrainer =
-                exact: darray[f32] = []
-                try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.0, adam()), exact[:])
-            _ = |trainer|
+            run =
+                trainer = try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.0, adam()), Exact[0:0])
                 sights: darray[f32] = [1.0 if number == place else 0.0 for place in 0..<Places for number in 0..<Seen]
-                try SignalTrainers::forward(&trainer, network, SignalBlock{inputs: sights[:], rows: Places, elapsed: sights[0:0], gates: sights[0:0], fresh: true})
-            SignalTrainers::answers(&trainer, network).clone()
+                try SignalTrainers::ran(&trainer, network, SignalBlock{inputs: sights[:], rows: Places, elapsed: sights[0:0], gates: sights[0:0], fresh: true})
+            SignalRuns::answers(&run, network).clone()
 
         def nearer(place: usize, goal: usize, choice: u32) -> bool:
             choice == (1 if goal < place else 3) and goal != place
@@ -108,14 +109,14 @@ module PredictiveEncoderTests:
         def becomes_habit(codes: view[f32]) -> void error[Failure, NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
             owned: mutable OwnedNetwork = try made(Rows.u64(), 2 * Width, 16, 3, adam(), 21)
             network = DenseNetworks::views(&owned)
-            habit: mutable GoalHabit = try GoalHabits::begin(network, Width, 4, Moves, DenseNetworks::rule_for_rows(0.0, adam()))
+            habit: mutable GoalHabit = try GoalHabits::begin(network, Width, 4, Moves, DenseNetworks::rule_for_rows(0.0, adam()), Exact[0:0])
             try require((try practised(&habit, network, codes)) < 0.1, 21)
             try require((try heads_for_goals(&habit, network, codes)) == Places * (Places - 1), 22)
 
         # Where one can go any way at once, the habit of a step is the way that is left. Answers the steps from these starts to these goals.
         def habitual(pushes: ActionForm, starts: view[f32], goals: view[f32]) -> darray[f32] error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
             owned: mutable OwnedNetwork = try made(8, 2, 16, ActionForms::telling(pushes), adam(), 22)
-            habit: mutable GoalHabit = try GoalHabits::begin(DenseNetworks::views(&owned), 1, 1, pushes, DenseNetworks::rule_for_rows(0.0, adam()))
+            habit: mutable GoalHabit = try GoalHabits::begin(DenseNetworks::views(&owned), 1, 1, pushes, DenseNetworks::rule_for_rows(0.0, adam()), Exact[0:0])
             for way in 0..<400 |habit, owned|:
                 places: darray[f32] = [(Noise::chance(way, 0, step) - 0.5).f32() * 2.0 for step in 0..<9]
                 gone: darray[f32] = [places[step + 1] - places[step] for step in 0..<8]
@@ -168,7 +169,7 @@ module PredictiveEncoderTests:
             _ =
                 learner: mutable PredictiveEncoder =
                     wishes = plans()
-                    try PredictiveEncoders::begin(networks, rule_of(adam()), wishes[:])
+                    try PredictiveEncoders::begin(networks, rule_of(adam()), wishes[:], Exact[0:0])
                 try require((try lessons(&learner, networks, 600)) < 0.35, 11)
                 try require(refuses(&learner, networks) and gives_up(&learner, networks), 12)
             try codes_of(networks.encoder)
@@ -183,7 +184,7 @@ module PredictiveEncoderTests:
             learner: mutable PredictiveEncoder =
                 wishes = plans()
                 plain = rule_of(Descent.Plain)
-                try PredictiveEncoders::begin(networks, EncoderRule{..plain, actions: form}, wishes[:])
+                try PredictiveEncoders::begin(networks, EncoderRule{..plain, actions: form}, wishes[:], Exact[0:0])
             observations: darray[f32] = [(Noise::chance(9, 1, number) - 0.5).f32() * 3.0 for number in 0..<24]
             can CodeJudgement with Spreading(2, true):
                 losses = try PredictiveEncoders::learn(&learner, networks, observations[:], actions, eta)

@@ -43,11 +43,14 @@ struct EncoderNetworks:
 struct EncoderHead:
     plan: HeadPlan
     trainer: mutable SignalTrainer
+    run: mutable SignalRun
 
 struct PredictiveEncoder:
-    rule: EncoderRule
+    memory: owned region
+    rule: mutable EncoderRule
     trainer: mutable SignalTrainer
-    heads: mutable darray[EncoderHead]
+    run: mutable SignalRun
+    heads: mutable darray[EncoderHead] @memory
 
 struct EncoderLosses:
     # What `CodeJudgement` said, and the loss of each head.
@@ -99,13 +102,16 @@ module PredictiveEncoders:
             own = DenseNetworks::lent(network)
             TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}
 
+        # A block of observations that starts from rest.
+        def shown(observations: view[f32]) -> SignalBlock:
+            SignalBlock{inputs: observations, rows: 0, elapsed: observations[0:0], gates: observations[0:0], fresh: true}
+
         # What the later codes of a block should have been: what the slow copy says of it, or the codes themselves.
         def wanted(encoder: PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32], codes: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            rates: mutable darray[f32] = [0.0 for _ in encoder.trainer.rates]
+            rates: mutable darray[f32] = [0.0 for _ in encoder.run.rates]
             _ = |rates|
                 slow = get networks.slow else return codes.clone()
-                timing = SignalTrainers::latest_timing(&encoder.trainer, networks.encoder)
-                raise SignalError.Shape if not TaughtNetworks::run(taught_of(slow), observations, rates[:], DenseLayer::BlockTiming{..timing, fresh: true})
+                raise SignalError.Shape if not TaughtNetworks::run(taught_of(slow), observations, rates[:], SignalTrainers::timing(&encoder.trainer, networks.encoder, shown(observations)))
             rates[rates.count - codes.len:].clone()
 
         # What a head reads of a lesson.
@@ -130,26 +136,23 @@ module PredictiveEncoders:
                 HeadTask.Foresee: heard
                 HeadTask.Infer: heard and GoalRoutes::hand_back(asked, stride, lesson.width, lesson.width, 1.0, signals[signals.len - lesson.now.len:])
 
-        # Let a head answer a lesson, and say how well it did and what its answers should have been like.
-        def judged(head: mutable EncoderHead&, network: DenseNetwork, lesson: CodedLesson, actions: ActionForm) -> (loss: f64, signals: darray[f32]) error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            _ = |head|
-                inputs = try reads(head.plan.task, lesson, actions)
-                try SignalTrainers::forward(&head.trainer, network, SignalBlock{inputs: inputs[:], rows: lesson.rows, elapsed: inputs[0:0], gates: inputs[0:0], fresh: false})
-            signals: mutable darray[f32] = [0.0 for _ in SignalTrainers::answers(&head.trainer, network)]
-            loss = try judge(head.plan, lesson, actions, SignalTrainers::answers(&head.trainer, network), signals[:])
+        # Let a head answer rows of a lesson, and say how well it did and what its answers should have been like.
+        def judged(head: mutable EncoderHead&, network: DenseNetwork, rows: SignalBlock, lesson: CodedLesson, actions: ActionForm) -> (loss: f64, signals: darray[f32]) error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::suit(&head.trainer, &head.run, network, rows)
+            try SignalTrainers::forward(&head.trainer, &head.run, network, rows)
+            signals: mutable darray[f32] = [0.0 for _ in SignalRuns::answers(&head.run, network)]
+            loss = try judge(head.plan, lesson, actions, SignalRuns::answers(&head.run, network), signals[:])
             (loss: loss, signals: signals)
-
-        # Credit a head for its answers, and say what the signals ask of what it read.
-        def asked_by(head: mutable EncoderHead&, network: DenseNetwork, signals: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            asked: mutable darray[f32] = [0.0 for _ in head.trainer.inputs]
-            try SignalTrainers::backward(&head.trainer, network, signals, asked[:])
-            asked
 
         # Credit a head for a lesson, add what it asks of the codes to SIGNALS, and answer its loss.
         def taught(head: mutable EncoderHead&, network: DenseNetwork, lesson: CodedLesson, actions: ActionForm, signals: mutable view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
             loss, asked = |head|
-                loss, wishes = try judged(head, network, lesson, actions)
-                (loss, try asked_by(head, network, wishes[:]))
+                inputs = try reads(head.plan.task, lesson, actions)
+                rows = SignalBlock{inputs: inputs[:], rows: lesson.rows, elapsed: inputs[0:0], gates: inputs[0:0], fresh: false}
+                loss, wishes = try judged(head, network, rows, lesson, actions)
+                asked: mutable darray[f32] = [0.0 for _ in inputs]
+                try SignalTrainers::backward(&head.trainer, &head.run, network, rows, wishes[:], asked[:])
+                (loss, asked)
             raise SignalError.Shape if not hand_back(head.plan.task, lesson, asked[:], signals)
             loss
 
@@ -175,27 +178,40 @@ module PredictiveEncoders:
             raise SignalError.Shape if observations.len <= frame or observations.len % frame != 0
             (observations.len - frame) / inputs_of(network)
 
+        def heads_ready(encoder: PredictiveEncoder&, networks: EncoderNetworks, eta: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            for place, network in networks.heads.enumerate():
+                try SignalTrainers::ready(&encoder.heads[place].trainer, network, eta)
+
+        def share(rate: f64) -> bool:
+            rate >= 0.0 and rate <= 1.0
+
         # Whether a slow copy has the encoder's shape.
         def alike(slow: DenseNetwork?, encoder: DenseNetwork) -> bool can[Abort.Panic]:
             own = get slow else return true
             own.counts.len == encoder.counts.len and all place, count in own.counts.enumerate() where place in [2, 3, 4] or count == encoder.counts[place]
 
     public:
-        # A learner for these networks, with a plan for each head. The rules have to find the moments that they need.
-        def begin(networks: EncoderNetworks, rule: EncoderRule, plans: view[HeadPlan]) -> PredictiveEncoder error[SignalError] can[Abort.Panic, Memory.Allocate]:
+        """
+        A learner for these networks, with a plan for each head. The rules have to find the
+        moments that they need. DECAYS is empty where the encoder learns by reversing its
+        blocks, or says what its traces keep, as `SignalTrainers::begin` takes it. An encoder
+        that learns by traces hears nothing of what heads ask, so it can have none.
+        """
+        def begin(networks: EncoderNetworks, rule: EncoderRule, plans: view[HeadPlan], decays: view[f32]) -> PredictiveEncoder error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Shape if rule.actions.width == 0 or plans.len != networks.heads.len or not alike(networks.slow, networks.encoder)
-            raise SignalError.Setting if not (rule.actions.floor > 0.0 and rule.slow_rate >= 0.0 and rule.slow_rate <= 1.0)
+            raise SignalError.Setting if not (rule.actions.floor > 0.0 and share(rule.slow_rate)) or (decays.len > 0 and plans.len > 0)
             raise SignalError.Shape if any place, plan in plans.enumerate() where not head_fits(plan.task, networks.heads[place], outputs_of(networks.encoder), rule.actions)
-            exact: darray[f32] = []
-            heads: mutable darray[EncoderHead] = []
+            region memory(4096)
+            heads: mutable darray[EncoderHead] @memory = []
             for place, plan in plans.enumerate() |heads|:
-                heads <- heads.push(EncoderHead{plan: plan, trainer: try SignalTrainers::begin(networks.heads[place], rule.heads, exact[:])})
-            PredictiveEncoder{rule: rule, trainer: try SignalTrainers::begin(networks.encoder, rule.encoder, exact[:]), heads: heads}
+                heads <- heads.push(EncoderHead{plan: plan, trainer: try SignalTrainers::begin(networks.heads[place], rule.heads, decays), run: SignalRuns::empty(networks.heads[place])})
+            PredictiveEncoder{memory: move memory, rule: rule, trainer: try SignalTrainers::begin(networks.encoder, rule.encoder, decays), run: SignalRuns::empty(networks.encoder), heads: move heads}
 
         # The codes of a block of observations that starts from rest. They live until the next call.
         def encode(encoder: mutable PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32]) -> view[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            try SignalTrainers::forward(&encoder.trainer, networks.encoder, SignalBlock{inputs: observations, rows: 0, elapsed: observations[0:0], gates: observations[0:0], fresh: true})
-            SignalTrainers::answers(&encoder.trainer, networks.encoder)
+            try SignalTrainers::suit(&encoder.trainer, &encoder.run, networks.encoder, shown(observations))
+            try SignalTrainers::forward(&encoder.trainer, &encoder.run, networks.encoder, shown(observations))
+            SignalRuns::answers(&encoder.run, networks.encoder)
 
         """
         Teach every network from one block of observations, of which every environment has
@@ -205,14 +221,17 @@ module PredictiveEncoders:
         """
         def learn(encoder: mutable PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32], actions: WorldActions, eta: f64) -> EncoderLosses error[SignalError, EncoderError] can[CodeJudgement, Abort.Panic, Memory.Allocate]:
             raise SignalError.Shape if networks.heads.len != encoder.heads.count or not ActionForms::sound(encoder.rule.actions, actions, try rows_between(networks.encoder, observations))
+            try SignalTrainers::ready(&encoder.trainer, networks.encoder, eta)
+            try heads_ready(encoder, networks, eta)
             codes = (try encode(encoder, networks, observations)).clone()
-            signals: mutable darray[f32] = [0.0 for _ in codes]
-            worth = CodeJudgement.judged(codes[:], signals[:])
+            asked: mutable darray[f32] = [0.0 for _ in codes]
+            worth = CodeJudgement.judged(codes[:], asked[:])
             raise EncoderError.Unjudged if worth != worth
-            # The judge's signals are for each step of the block.
-            Amounts::scale(signals[:], Amounts::ratio(networks.encoder.counts[0].f64() * outputs_of(networks.encoder).f64(), codes.count.f64()))
+            signals: mutable darray[f32] = [0.0 for _ in codes]
             losses = try taught_heads(encoder, networks, observations, actions, codes[:], signals[:])
-            try SignalTrainers::learn(&encoder.trainer, networks.encoder, signals[:], eta)
+            # The judge's signals are for each step of the block.
+            _ = Amounts::add_scaled(signals[:], asked[:], Amounts::ratio(networks.encoder.counts[0].f64() * outputs_of(networks.encoder).f64(), codes.count.f64()))
+            try SignalTrainers::learn(&encoder.trainer, &encoder.run, networks.encoder, shown(observations), signals[:], eta)
             for place, network in networks.heads.enumerate() |encoder|:
                 try SignalTrainers::step(&encoder.heads[place].trainer, network, eta)
             try follow(networks, encoder.rule.slow_rate)

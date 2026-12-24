@@ -149,9 +149,9 @@ module LayerCapacities:
                 try replaced(capacity, DenseNetworks::views(network), plan)
             true
 
-        # The same after a lesson of the trainer's, which begins anew with the changed network.
-        def follow(capacity: mutable LayerCapacity&, trainer: mutable SignalTrainer&, network: mutable OwnedNetwork&, errors: view[f32]) -> bool error[CapacityError] can[Abort.Panic, Memory.Allocate]:
-            rates = SignalTrainers::layer_rates(trainer, DenseNetworks::views(network), capacity.layer)
+        # The same after a block that the trainer ran, which begins anew with the changed network. RUN is then of no more use.
+        def follow(capacity: mutable LayerCapacity&, trainer: mutable SignalTrainer&, run: SignalRun&, network: mutable OwnedNetwork&, errors: view[f32]) -> bool error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            rates = SignalRuns::layer_rates(run, DenseNetworks::views(network), capacity.layer)
             raise CapacityError.Unrun if rates.len == 0
             return false if not (try observe(capacity, network, rates, errors))
             catch SignalTrainers::refit(trainer, DenseNetworks::views(network)):

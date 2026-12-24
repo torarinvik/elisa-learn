@@ -78,18 +78,17 @@ module LearningOwnerTests:
         def trainer_made(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
             try SignalTrainers::begin(network, rule(), Some[0:0])
 
-        def shown(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: Shown[:], rows: 0, elapsed: Some[0:0], gates: Some[0:0], fresh: true})
+        def shown() -> SignalBlock:
+            SignalBlock{inputs: Shown[:], rows: 0, elapsed: Some[0:0], gates: Some[0:0], fresh: true}
 
         def importance_blocks(rounds: usize) -> void error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
             own: mutable OwnedNetwork = try network_made(Rows, Inputs, Outputs, 0)
             network = DenseNetworks::views(&own)
-            trainer: mutable SignalTrainer = try trainer_made(network)
-            _ = |trainer|
-                try shown(&trainer, network)
+            trainer = try trainer_made(network)
+            run = try SignalTrainers::ran(&trainer, network, shown())
             found: mutable FoundImportance = try ImportanceLearning::begin(DenseLayer::parameter_count(DenseNetworks::lent_layers(network)), ImportanceRule{lengths: false, choices: false, seed: 1})
             for _ in 0..<rounds |found|:
-                try ImportanceLearning::observe(&found, &trainer, network, Some[0:0])
+                try ImportanceLearning::observe(&found, &trainer, &run, network, shown(), Some[0:0])
 
         def gate_lessons(rounds: usize) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             gates: mutable LearnedGates = try GateLearning::begin(Outputs, 1.0, GateRule{price: 0.05, spread: 0.5, seed: 3})
