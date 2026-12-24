@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import byref, c_void_p
+from itertools import chain
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -10,9 +12,11 @@ from .._arguments import _finite_fp32
 from .._callers import Closed, Uncopied
 from .._credit import SignalTrainer
 from .._credit._buffers import flat, frames_view, zeros
-from .._credit._signal_trainer import named_pace
 from .._layers import _cpu_backend, _sequence_buffer
 from .._library_binding import explained
+from .._library_calls import _NOTHING as _LENT_NOTHING, lend, quick, whole
+from .._owned import at_home
+from ._rollout_rule import acting, teaching
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -21,7 +25,7 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, LentRecord, Matrix, Numbers, RowOptions, Values
+    from .._types import Floats, Matrix, Numbers, RowOptions, Values
     from ..networks._rollout_learner import Rule
     from ._environment import NativeEnvironment
 
@@ -31,6 +35,7 @@ _FIRST_ROOM = 16
 # Among the counts of a record, as `rollout_layout.elisa` lists them: how many frames it has room for, and how many it has.
 _COUNT, _ROOM, _FRAMES = 13, 5, 6
 _CANCELLED: Final = 5
+_SETTING: Final = 11
 
 
 def _flags(values: Iterable[int]) -> array[int]:
@@ -105,8 +110,25 @@ class PolicyTrainer(Uncopied, Closed):
         self._widths = array("Q", (layer.outputs for layer in layers) if self._native else ())
         parameters = sum((layer.inputs + 1) * layer.outputs for layer in layers) if self._native else 0
         self._shape = array("Q", (self._environments, self._inputs, sum(self._widths), self._width, parameters))
-        self._pace: LentRecord = dict(self._timing, threads=self._trainer._threads)
-        self._record = self._made(_FIRST_ROOM)
+        self._acting = acting(self._trainer)
+        self._hold(self._made(_FIRST_ROOM))
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        del state["_acting"], state["_lent"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Take over a copy or a pickle, also one from when the network ran by names for its times."""
+        self.__dict__.update(state)
+        self.__dict__.pop("_pace", None)
+        self._acting = acting(self._trainer)
+        self._hold(self._record)
+
+    def _hold(self, record: tuple[array[int], array[int], array[float]]) -> None:
+        """Keep a record, and how the library's calls take it, with the rule by which the network acts behind it."""
+        self._record = record
+        self._lent: tuple[Any, ...] = (*chain.from_iterable(map(lend, record)), byref(self._acting))
 
     @property
     def actions(self) -> int:
@@ -128,13 +150,15 @@ class PolicyTrainer(Uncopied, Closed):
 
     def _move(self, room: int) -> None:
         """Carry on in a record with room for so many frames."""
-        before, self._record = self._record, self._made(room)
+        before = self._record
+        self._hold(self._made(room))
         self._checked(_cpu_backend().rollout_move(self._widths, *before, *self._record))
 
-    @staticmethod
-    def _checked(status: int) -> None:
+    def _checked(self, status: int, reason: str = "observations must match the network") -> None:
+        if status == _SETTING and self._native:
+            self.network._refused(self._timing["dt"])
         if status:
-            raise ValueError("observations must match the network")
+            raise ValueError(reason)
 
     def start(self, observations: Matrix) -> array[int]:
         """Begin a rollout from rest with one observation for each environment, and return their first actions."""
@@ -176,20 +200,18 @@ class PolicyTrainer(Uncopied, Closed):
                                     "observations")
         if len(seen) != self._environments * self._inputs:
             raise ValueError("observations must be one frame")
-        actions, backend = array("I", bytes(4 * self._environments)), _cpu_backend()
+        actions = array("I", bytes(4 * self._environments))
         if self._native:
-            taken = self._taken()
-            self._checked(getattr(backend, call)(*self.network._cpu_bindings(self._timing["dt"]), taken, *self._record,
-                                                 self._pace, *outcome, seen, actions))
-            self.network._steps = taken[0]
+            self._checked(quick(call)(*at_home(self.network).lent(), *self._lent,
+                                      *chain.from_iterable(map(lend, outcome)), *lend(seen), *lend(actions)))
         else:
-            self._checked(backend.rollout_note(*self._record, self._gpu_rates(seen),
-                                               *(outcome or (_NOTHING, _NOTHING, _NONE_ENDED)), seen, actions))
+            self._checked(_cpu_backend().rollout_note(*self._record, self._gpu_rates(seen),
+                                                      *(outcome or (_NOTHING, _NOTHING, _NONE_ENDED)), seen, actions))
         return actions
 
-    def _taken(self) -> array[int]:
-        """How many steps the network has taken, and Adam."""
-        return array("Q", (self.network._steps, self.network._adam_steps))
+    def _decays(self) -> tuple[Any, Any]:
+        """What the trainer's traces keep from step to step, or nothing where it gives credit exactly."""
+        return lend(self._trainer._trace_decays) if self._trainer._credit == "traces" else _LENT_NOTHING
 
     def _gpu_rates(self, seen: Floats) -> memoryview[float]:
         shape = 1, self._environments
@@ -203,21 +225,18 @@ class PolicyTrainer(Uncopied, Closed):
         frames = self._record[0][_FRAMES]
         if frames < 2:
             raise RuntimeError("start() and step() a rollout first")
-        network, trainer, report, passes = self.network, self._trainer, array("d", bytes(32)), int(passes)
+        network, report, passes = self.network, array("d", bytes(32)), int(passes)
         if passes < 1:
             status = _cpu_backend().rollout_finish(*self._record)
         elif self._native:
-            rule = named_pace(*trainer._pace(eta))
-            decays, taken = trainer._trace_decays if trainer._credit == "traces" else _NOTHING, self._taken()
-            status = _cpu_backend().rollout_learn(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
-                                                  self._pace, rule, decays, passes, report)
-            network._steps, network._adam_steps = taken
+            rule, owned = teaching(self._trainer, eta)
+            status = quick("rollout_learn_by_traces")(*owned.lent(), *self._lent[:-1], byref(rule), *self._decays(),
+                                                      whole(passes), *lend(report))
             network._block_learner.continues = False
         else:
             from .._gpu_training._live_rollouts import learn
             status = learn(network, self._record, self._gpu_rule(eta), passes, report)
-        if status:
-            raise ValueError("the rollout must match the network")
+        self._checked(status, "the rollout must match the network")
         # Rollouts of one length then leave their rates as a block of that length has them.
         if frames != self._record[0][_ROOM]:
             self._move(frames)
@@ -235,10 +254,9 @@ class PolicyTrainer(Uncopied, Closed):
         rollouts, steps, passes = map(index, (rollouts, steps, passes))
         if min(rollouts, steps, passes) < 1:
             raise ValueError("rollouts, steps and passes must be positive")
-        network, trainer, reports = self.network, self._trainer, array("d", bytes(32 * rollouts))
+        network, reports = self.network, array("d", bytes(32 * rollouts))
         if self._native:
-            rule: Any = named_pace(*trainer._pace(eta))  # for a GPU a Rule instead
-            decays = trainer._trace_decays if trainer._credit == "traces" else _NOTHING
+            rule, owned = teaching(self._trainer, eta)
         else:
             from .._gpu_training import _live_rollouts
             rule = self._gpu_rule(eta)
@@ -247,17 +265,15 @@ class PolicyTrainer(Uncopied, Closed):
             self._move(steps + 1)
         completed = array("Q", (0,))
         if self._native:
-            taken = self._taken()
-            status = _cpu_backend().rollout_practise(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
-                                                     self._pace, rule, decays, environment.address, steps, passes, reports,
-                                                     completed)
-            network._steps, network._adam_steps = taken
+            status = quick("rollout_practise_by_traces")(
+                *owned.lent(), *self._lent[:-1], byref(rule), *self._decays(), c_void_p(environment.address), whole(steps),
+                whole(passes), *lend(reports), *lend(completed), None)
             network._block_learner.continues = False
         else:
             status = _live_rollouts.practise(network, self._record, rule, environment.address, steps, passes, reports, completed)
         environment.raise_failure()
         if status not in (0, _CANCELLED):
-            raise ValueError(f"the environments must match the network: {explained(status)}")
+            self._checked(status, f"the environments must match the network: {explained(status)}")
         return tuple(PolicyReport(*reports[4 * turn:4 * turn + 4]) for turn in range(completed[0]))
 
     def _gpu_rule(self, eta: float) -> Rule:

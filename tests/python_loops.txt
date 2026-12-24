@@ -54,7 +54,7 @@
 14 72 src/elisa_learn/_reward/_actor_critic.py
 7 34 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
-4 42 src/elisa_learn/_reward/_policy.py
+4 41 src/elisa_learn/_reward/_policy.py
 1 8 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
 10 43 src/elisa_learn/_workflow.py

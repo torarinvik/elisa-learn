@@ -9,7 +9,7 @@
 #include "elisa_learn_policies.h"
 
 enum { ROWS = 16, INPUTS = 3, HIDDEN = 16, ACTIONS = 2, LAYERS = 2, COUNTS = 13, ROOM = 4, ROLLOUTS = 60 };
-enum { SHAPE = 1, CANCELLED = 5, UNSTARTED = 30, FULL = 32 };
+enum { SHAPE = 1, CANCELLED = 5, SETTING = 11, UNSTARTED = 30, FULL = 32 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -153,6 +153,42 @@ static void practised(void) {
     free(network.cells);
     free(other.counts);
     free(other.cells);
+}
+
+/* One rollout learned from by fading traces, in one call and step by step. Without traces it is learned from exactly. */
+static void faded(void) {
+    const float decay = 0.9f, many[] = {0.9f, 0.9f}, beyond = 1.5f;
+    double report[4], reports[3][4];
+    uint64_t completed;
+    Network networks[3];
+    Record records[3];
+#define FADE(place, decays, count)                                                                                             \
+    elisa_learn_rollout_practise_by_traces(NET(networks[place]), WHOLE(records[place]), (ElisaLearnRolloutRule *)&rule, decays, \
+                                           count, &environment, ROOM - 1, 1, reports[place], 4, &completed, 1, NULL)
+    for (int place = 0; place < 3; place++) {
+        World world = {.draw = 5};
+        ElisaLearnEnvironment environment = {.context = &world, .answer = lit};
+        networks[place] = begun();
+        records[place] = recorded(&networks[place], ROOM);
+        REQUIRE(FADE(place, &beyond, 1) == SETTING && FADE(place, many, 2) == SHAPE);
+        world = (World){.draw = 5};
+        if (place == 0) REQUIRE(FADE(place, &decay, 1) == 0);
+        if (place == 1) REQUIRE(FADE(place, NULL, 0) == 0);
+        if (place == 2)
+            REQUIRE(elisa_learn_rollout_practise(NET(networks[2]), WHOLE(records[2]), (ElisaLearnRolloutRule *)&rule, &environment,
+                                                 ROOM - 1, 1, reports[2], 4, &completed, 1, NULL) == 0);
+        REQUIRE(elisa_learn_rollout_learn_by_traces(NET(networks[place]), WHOLE(records[place]), (ElisaLearnRolloutRule *)&rule,
+                                                    &decay, 1, 1, report, 4) == UNSTARTED);
+    }
+#undef FADE
+    const size_t size = networks[0].size * sizeof *networks[0].cells;
+    REQUIRE(memcmp(networks[1].cells, networks[2].cells, size) == 0 && memcmp(networks[0].cells, networks[1].cells, size) != 0);
+    REQUIRE(memcmp(reports[0], reports[1], sizeof report) == 0);
+    for (int place = 0; place < 3; place++) {
+        released(&records[place]);
+        free(networks[place].counts);
+        free(networks[place].cells);
+    }
 }
 
 /* The same rollouts with the network on a GPU of the backend `kind` in `folder`: it learns the task, and comes back whole. */
@@ -324,6 +360,7 @@ int main(int count, char **values) {
     free(resumed.counts);
     free(resumed.cells);
     practised();
+    faded();
     practised_on_a_device(count == 5 ? values[3] : NULL, count == 5 ? values[4] : NULL);
     if (count == 5) practised_on_a_copy(values[3], values[4]);
     return 0;

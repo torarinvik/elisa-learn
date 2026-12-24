@@ -338,12 +338,8 @@ export pymodule _cpu:
     fn rollout_sizes = RolloutCalls::sizes
     fn rollout_begin = RolloutCalls::begin
     fn rollout_move = RolloutCalls::move
-    fn rollout_start = RolloutCalls::start
-    fn rollout_step = RolloutCalls::step
     fn rollout_note = RolloutCalls::note
-    fn rollout_learn = RolloutCalls::learn
     fn rollout_finish = RolloutCalls::finish
-    fn rollout_practise = EnvironmentCalls::roll_out
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
     fn trust_targets = Amounts::trust_targets

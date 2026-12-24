@@ -14,6 +14,12 @@ if TYPE_CHECKING:
     from .._owned import OwnedNetwork
 
 
+def acting(trainer: SignalTrainer) -> Rule:
+    """The rule by which a trainer's network runs and learns nothing."""
+    timing = trainer._timing
+    return Rule(timing["dt"], timing["tau_m"], timing["tau_r"], threads=trainer._threads)
+
+
 def teaching(trainer: SignalTrainer, eta: float) -> tuple[Rule, OwnedNetwork]:
     """The rule by which a trainer teaches at this rate, and its network with room for the moments that this needs."""
     eta, (momentum, nesterov, adam), timing = _finite_fp32(eta, "eta"), trainer._rule, trainer._timing

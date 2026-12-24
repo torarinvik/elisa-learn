@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from math import exp, log
+import pickle
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
@@ -239,6 +240,26 @@ class PolicyTests(unittest.TestCase):
         self.taught(INSTANT, between=run, remembers=False)
         self.taught(INSTANT, between=push, remembers=False)
         self.taught(INSTANT, remembers=False, credit="traces")
+
+    def test_a_trainer_pickled_before_goes_on(self) -> None:
+        """It named its times for the module that ran it, and had no rule for the library."""
+        trainer = PolicyTrainer(network(2, 1, 2), **INSTANT, optimizer="adam")
+        trainer.start([[1.0], [0.0]])
+        state = pickle.loads(pickle.dumps(trainer.__getstate__()))
+        before = PolicyTrainer.__new__(PolicyTrainer)
+        before.__setstate__({**state, "_pace": {**INSTANT, "threads": 1}})
+        self.assertNotIn("_pace", vars(before))
+        for _ in range(3):
+            self.assertEqual(*(each.step([1.0, 0.0], [[0.5], [1.0]]) for each in (before, trainer)))
+        self.assertEqual(*(each.learn(0.1) for each in (before, trainer)))
+        self.assertEqual(before.network.state_dict(), trainer.network.state_dict())
+
+    def test_a_time_constant_that_is_too_short_says_so(self) -> None:
+        trainer = PolicyTrainer(network(1, 1, 2), **INSTANT)
+        trainer.start([[1.0]])
+        trainer.network.layers[0].tau_m = array("f", [0.05]) * 16
+        with self.assertRaisesRegex(ValueError, "tau_m must be at least dt"):
+            trainer.step([1.0], [[1.0]])
 
     def test_order_of_calls(self) -> None:
         trainer = PolicyTrainer(network(1, 2, 2), **INSTANT)

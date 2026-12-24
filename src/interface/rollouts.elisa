@@ -18,6 +18,11 @@ teaches every layer from the steps since `start`, by exact credit through time,
 undecided the choices were, the mean squared miss of the guesses, and the share
 of the choices that `limit` held back.
 
+`learn_by_traces` and `practise_by_traces` are `learn` and `practise` with one argument
+more: what fading traces keep from step to step, one number for every neuron or one
+for each, the first layer's first. Then the layers learn from those traces, and with no
+numbers exactly, as the others do.
+
 `practise` does all three again and again without coming back between them. As many
 rollouts of STEPS steps as `reports` has room for four numbers each act in an
 `ElisaLearnEnvironment`, which says at number 0 what every rollout begins with.
@@ -92,6 +97,10 @@ module RolloutInterface:
             own = DenseNetworks::lent(network)
             TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}
 
+        # Whether traces can keep these shares of themselves.
+        def fading(decays: view[f32]) -> bool:
+            all decay in decays where decay >= 0.0 and decay <= 1.0
+
         def timing(rule: ElisaLearnRolloutRule&) -> RolloutTiming:
             RolloutTiming{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), threads: rule.threads.usize() if rule.threads > 0 else 1}
 
@@ -157,14 +166,24 @@ module RolloutInterface:
                 error reason: RolloutCalls::refused(reason)
 
         def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            exactly: darray[f32] = []
+            learn_by_traces(network_counts, network_cells, counts, choices, cells, rule, exactly[:], passes, report)
+
+        def learn_by_traces(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not fading(decays)
             catch lent(network_counts, network_cells, rule):
-                network: RolloutCalls::learn(network.layers, network.models, network.taken, counts, choices, cells, timing(rule), DenseNetworks::lent_pace(DenseNetwork{counts: network_counts, cells: network_cells}, rule_of(rule)), network_cells[0:0], passes, report)
+                network: RolloutCalls::learn(network.layers, network.models, network.taken, counts, choices, cells, timing(rule), DenseNetworks::lent_pace(DenseNetwork{counts: network_counts, cells: network_cells}, rule_of(rule)), decays, passes, report)
                 error reason: RolloutCalls::refused(reason)
 
         def practise(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            exactly: darray[f32] = []
+            practise_by_traces(network_counts, network_cells, counts, choices, cells, rule, exactly[:], environment, steps, passes, reports, completed, cancelled)
+
+        def practise_by_traces(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Setting if not fading(decays)
             catch lent(network_counts, network_cells, rule):
                 network:
-                    descent = RolloutLearners::RolloutDescent{pace: DenseNetworks::lent_pace(DenseNetwork{counts: network_counts, cells: network_cells}, rule_of(rule)), decays: network_cells[0:0]}
+                    descent = RolloutLearners::RolloutDescent{pace: DenseNetworks::lent_pace(DenseNetwork{counts: network_counts, cells: network_cells}, rule_of(rule)), decays: decays}
                     can Cancellation with Flagged(cancelled):
                         RolloutCalls::practise(network, counts, choices, cells, timing(rule), descent, environment, steps, passes, reports, completed)
                 error reason:
@@ -199,6 +218,8 @@ export fn elisa_learn_rollout_move(network_counts: view[u64], counts: mutable vi
 export fn elisa_learn_rollout_start(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::start
 export fn elisa_learn_rollout_step(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::step
 export fn elisa_learn_rollout_learn(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64]) -> i32 = RolloutInterface::learn
+export fn elisa_learn_rollout_learn_by_traces(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 = RolloutInterface::learn_by_traces
+export fn elisa_learn_rollout_practise_by_traces(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 = RolloutInterface::practise_by_traces
 export fn elisa_learn_rollout_practise(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 = RolloutInterface::practise
 export fn elisa_learn_device_network_rollout_practise(copy: u64, counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 = RolloutInterface::practise_copy
 export fn elisa_learn_device_network_rollout_learn(copy: u64, counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64], message: mutable view[u8]) -> i32 = RolloutInterface::learn_copy

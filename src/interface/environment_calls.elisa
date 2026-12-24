@@ -3,7 +3,6 @@ Learners that take many turns in one call, for the module Python loads: the laye
 of their networks lie apart, and an `ElisaLearnEnvironment` comes as its address.
 """
 include "../reward/actor_calls.elisa"
-include "../reward/rollout_calls.elisa"
 
 module EnvironmentCalls:
     private:
@@ -30,8 +29,3 @@ module EnvironmentCalls:
                 [ActorNetwork{layers: with_shared(layers, index * deep, deep, counts[ActorCount::Layers].usize()), models: [model for model in models[index * deep:(index + 1) * deep]], threads: threads if threads > 0 else 1} for index in 0..<shown.len]
             can Cancellation with Uncancelled():
                 ActorCalls::practise(networks, counts, cells, values, environment_at(environment), gained, shown, turns)
-
-        def roll_out(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, pace: DenseLayer::Pace, decays: view[f32], environment: usize, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return Shape if environment == 0
-            can Cancellation with Uncancelled():
-                RolloutCalls::practise(TaughtNetwork{layers: layers, models: models, taken: taken}, counts, choices, cells, timing, RolloutLearners::RolloutDescent{pace: pace, decays: decays}, environment_at(environment), steps, passes, reports, completed)
