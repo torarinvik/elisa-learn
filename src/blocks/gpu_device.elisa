@@ -358,7 +358,8 @@ module GpuBlocks:
             GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, examples: no_examples(room.ranges[:]), networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], taken: room.taken[:] if network_rule.adam else room.taken[0:0], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
 
         # The same work on sequences that the device gathers from EXAMPLES, or on targets that are laid out as those are.
-        def picking(work: GpuWork, examples: PickedExamples) -> GpuWork:
+        def picking(work: GpuWork, examples: PickedExamples) -> GpuWork can[Abort.Panic]:
+            leave_moments(work) if not carries(work.network_rule, examples.targets)
             GpuWork{..work, examples: examples, settings: BlockHost::Plan{..work.settings, supervised: supervision(examples.targets)}}
 
         # No examples, with an empty view of NUMBERS, which must outlive the work.
@@ -392,6 +393,30 @@ module GpuBlocks:
         # Bring both back.
         def gathered(work: GpuWork, curved: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             give_boundary(work) and (not curved or give_curvature(work))
+
+        # Whether steps by RULE go through the networks' moments. Plain descent on what actions led to leaves them as they are, as
+        # `SuccessorLearning` does.
+        def carries(rule: NetworkRule, targets: KeptTargets) -> bool:
+            rule.adam or rule.momentum.f32() != 0.0 or targets is KeptTargets.Rows
+
+        # Have the device step as if the layers kept no moments.
+        def leave_moments(work: GpuWork) -> void can[Abort.Panic]:
+            for index in 0..<work.layout.len:
+                layer = work.layout[index]
+                descent = layer.descent
+                work.layout[index] <- Layout::LayerLayout{..layer, descent: Layout::DescentLayout{..descent, velocity: Layout::ABSENT, second_moment: Layout::ABSENT}}
+
+        # Empty the moments that another kind of descent has left, and count from there. Every backend can write zeros, also one
+        # that a borrower names the functions of.
+        def begin_averages(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return true if not carries(work.network_rule, work.examples.targets)
+            _ =
+                ranges: darray[u32] = DeviceLayouts::others(work.learner.network, work.network_rule, work.layout, work.networks, work.learner.network.cells.len / work.networks)
+                for index in 0..<ranges.count / 2:
+                    zeros: darray[f32] = [0.0 for _ in 0..<ranges[2 * index + 1]]
+                    return false if not copy(work, "elisa_gpu_write", zeros[:], ranges[2 * index].usize())
+            DenseNetworks::leave_adam(work.learner.network, work.network_rule)
+            true
 
         # Bring the learner back.
         def finish(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -520,6 +545,9 @@ module GpuBlocks:
 
 # A GPU backend takes every operation.
 handler static OnBackend(work: GpuWork) for BlockDevice:
+    def emptied() -> bool:
+        GpuBlocks::begin_averages(work)
+
     def sequences(steps: usize, eta: f64, losses: mutable view[f64]) -> u32:
         return 0 if not GpuBlocks::takes_sequences(work)
         1 if GpuBlocks::sequences(work, steps, eta, losses) else 2

@@ -135,6 +135,12 @@ has. A chunk asks once whether the numbers make a difference, so the kernels
 of all others know nothing of it. On CUDA and ROCm such a chunk also has a
 kernel of its own, which works both out from the numbers of each network.
 
+The kernels take a network's velocities and second moments as they find them. Where
+a call goes on by another kind of descent than the one before, the library empties
+those of the networks concerned on the device before the first step. A library that
+drives a lent trainer itself asks for that with
+`elisa_learn_device_network_begin_descent`.
+
 A lone network of layers of at most 64 neurons, with little work in a
 step, sweeps instead. Each step's forward passes and feedback, through every layer, take
 a single dispatch, in which each threadgroup takes a few samples through

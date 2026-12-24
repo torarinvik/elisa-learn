@@ -597,6 +597,32 @@ static void is_lent(size_t count) {
     close_both(copy, network);
 }
 
+/* A borrower's descent begins with empty averages where the network's belong to another kind, as the copy's own does. */
+static void begins_a_descent(size_t count) {
+    const uint64_t network = owned(count), other = owned(count), copy = copied(network), plain = copied(other);
+    ElisaLearnNetworkRule adam = rule, momentum = rule;
+    uint64_t former = 0;
+    float loss[NETWORKS];
+    adam.adam = 1, adam.momentum = 0.9, adam.second_decay = 0.99, adam.epsilon = 1e-4, momentum.momentum = 0.9;
+    REQUIRE(elisa_learn_device_network_begin_descent(0, &adam, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_begin_descent(copy, &adam, message, sizeof message) == SETTING);
+    for (int place = 0; place < 2; place++) {
+        REQUIRE(elisa_learn_device_network_remember(place ? copy : plain, 2, &former, 1, message, sizeof message) == 0);
+        REQUIRE(elisa_learn_network_disown(former) == 0);
+        REQUIRE(ran(place ? copy : plain, &adam, (ElisaLearnDeviceChunk){.supervised = 1}, count, loss, NULL, 0) == 0);
+    }
+    REQUIRE(elisa_learn_device_network_begin_descent(copy, &adam, message, sizeof message) == 0);
+    REQUIRE(lent(network).counts[3] == STEPS && furthest(lent(network).cells, lent(other).cells, lent(other).size) == 0);
+    REQUIRE(elisa_learn_device_network_begin_descent(copy, &momentum, message, sizeof message) == 0);
+    REQUIRE(lent(network).counts[3] == 0 && furthest(lent(network).cells, lent(other).cells, lent(other).size) > 0);
+    for (int place = 0; place < 2; place++)
+        REQUIRE(ran(place ? copy : plain, &momentum, (ElisaLearnDeviceChunk){.supervised = 1}, count, loss, NULL, 0) == 0);
+    REQUIRE(lent(network).counts[2] == 2 * STEPS && lent(other).counts[3] == 0);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) == 0);
+    close_both(copy, network);
+    close_both(plain, other);
+}
+
 /* What a copy learned since the network was last read goes with it, and is not counted either. */
 static void loses_what_nobody_read(size_t count) {
     const uint64_t network = owned(count), copy = copied(network);
@@ -703,6 +729,8 @@ int main(int count, char **values) {
     loses_what_nobody_read(NETWORKS);
     is_lent(1);
     is_lent(NETWORKS);
+    begins_a_descent(1);
+    begins_a_descent(NETWORKS);
     hands_over(0, 0);
     hands_over(1, 0.01);
     hands_over(1, 0.0001);

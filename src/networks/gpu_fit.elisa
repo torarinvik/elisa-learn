@@ -131,6 +131,10 @@ module GpuFits:
 
         # Train on LESSONS from the network's cells, bring back what became of them, and count the steps.
         def trained(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], steps: usize, losses: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if rule.adam or rule.eta.f32() != 0.0:
+                catch DenseNetworks::begin_averages(network, rule):
+                    _: pass
+                    error _: raise FitError.Shape
             raise FitError.Device if not written(fit, network.cells)
             emptied(losses)
             taken: (status: i32, steps: u64) =

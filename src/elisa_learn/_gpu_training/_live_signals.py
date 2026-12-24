@@ -21,6 +21,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from .._library_binding import Cancellation, explained, flag, functions, lent
+from .._owned import MOMENTS
 from ..networks._dense_network import (
     _CELLS,
     _COUNTS,
@@ -98,7 +99,8 @@ def lent_out(network: MultilayerGLE, call: Callable[[tuple[object, ...], tuple[o
     """
     gpu, layers = network._gpu, network._layers
     assert gpu is not None and gpu._handle is not None  # a network on the CPU learns by the backend's own calls
-    counts = described_counts(layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)], [0] * len(layers))
+    counts = described_counts(layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)], [0] * len(layers),
+                              moments=gpu.counts[MOMENTS])
     counts[2:4] = array("Q", (network._steps, network._adam_steps))
     message = create_string_buffer(_MESSAGE)
     live = array("Q", (gpu._library._handle, gpu._handle, addressof(gpu._layout), gpu._count))

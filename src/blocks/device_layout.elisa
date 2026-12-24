@@ -42,6 +42,15 @@ module DeviceLayouts:
             each = DenseNetworks::each_taken(counts)
             [Layout::StepsTaken{steps: each[2 * index], adam_steps: each[2 * index + 1] + ahead} for index in 0..<each.len / 2]
 
+        # Where the velocities and second moments lie that a step by RULE does not go on from, since another kind of descent made
+        # them: pairs of a first number and a count. LAYERS are those of the first of COUNT networks, STRIDE numbers apart.
+        def others(network: DenseNetwork, rule: NetworkRule, layers: view[Layout::LayerLayout], count: usize, stride: usize) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            for index in 0..<count |ranges: mutable darray[u32] = []| -> ranges:
+                for layer in (layers if DenseNetworks::switches(network, rule, index) else layers[0:0]) |ranges|:
+                    for first in ([layer.descent.velocity, layer.descent.second_moment])[:] |ranges|:
+                        if first != Layout::ABSENT:
+                            ranges <- ranges.extend([(index * stride).u32() + first, (layer.inputs + 1) * layer.outputs])
+
         # How a layer descends in a call whose first step is Adam's step number FIRST_STEP, counted from zero.
         def descent_of(rule: NetworkRule, velocity: u32, second_moment: u32, eta_scale: f32, first_step: u64) -> Layout::DescentLayout can[Abort.Panic]:
             Layout::DescentLayout{velocity: velocity, second_moment: second_moment, momentum: rule.momentum.f32(), nesterov: 1 if rule.nesterov else 0, eta_scale: eta_scale, adam: Layout::AdamLayout{stepping: 1, first_step: (first_step if first_step < 2147483648 else 2147483648).u32(), second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32()} if rule.adam else Layout::AdamLayout{stepping: 0, first_step: 0, second_decay: 0.0, epsilon: 0.0}}

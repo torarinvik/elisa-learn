@@ -161,14 +161,17 @@ module HostBlocks:
             room: mutable HostRoom = HostBlocks::room(learner, rule, fit.networks)
             work = over(&room, learner, network_rule, rule, lessons, fit.networks)
             begin(work)
-            catch DenseNetworks::begin_averages(learner.network, network_rule):
-                _: pass
-                error _: raise BlockError.Shape
             # What the boundary kept is given back however the training ends.
             defer block:
                 finish(work)
             can BlockDevice with OnProcessor(work):
                 try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, fit.steps, losses)
+
+        # Empty the moments that another kind of descent has left.
+        def begin_averages(work: HostWork) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::begin_averages(work.learner.network, work.network_rule):
+                _: true
+                error _: false
 
         # Take in what the learner keeps of the boundary.
         def begin(work: HostWork) -> void can[Abort.Panic]:
@@ -283,6 +286,9 @@ module HostBlocks:
 
 # The processor takes every operation, and sequences a trajectory at a time.
 handler static OnProcessor(work: HostWork) for BlockDevice:
+    def emptied() -> bool:
+        HostBlocks::begin_averages(work)
+
     def sequences(steps: usize, eta: f64, losses: mutable view[f64]) -> u32:
         0
 

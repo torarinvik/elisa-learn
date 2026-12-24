@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
     Learner = Callable[[list[Checkpoint], dict[str, Any]], list[Checkpoint]]
 
+DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
 BATCH, WIDTHS, STEPS = 3, (4, 5, 2), 6
 TIMING: dict[str, Any] = dict(dt=.1, tau_m=.4, tau_r=.3)
 ETA = .01
@@ -41,8 +42,8 @@ FRAMES, WANTED = values(1, STEPS, BATCH, WIDTHS[0]), values(2, STEPS, BATCH, WID
 ROWS, ANSWERS = values(1, STEPS * BATCH * WIDTHS[0]), values(2, STEPS * BATCH * WIDTHS[-1])
 
 
-def restored(states: list[Checkpoint]) -> list[MultilayerGLE]:
-    return [MultilayerGLE.from_state_dict(state) for state in states]
+def restored(states: list[Checkpoint], device: str = DEVICE) -> list[MultilayerGLE]:
+    return [MultilayerGLE.from_state_dict(state, device=device) for state in states]
 
 
 def of_one(teach: Callable[[MultilayerGLE, dict[str, Any]], object]) -> Learner:
@@ -54,13 +55,18 @@ def of_one(teach: Callable[[MultilayerGLE, dict[str, Any]], object]) -> Learner:
 
 
 def population(states: list[Checkpoint], how: dict[str, Any], *, fit: bool) -> list[Checkpoint]:
-    together, count = GLEPopulation(restored(states)), len(states)
+    together, count = GLEPopulation(restored(states, "cpu"), device=DEVICE), len(states)
     lessons = values(3, count, STEPS, BATCH, WIDTHS[0]), values(4, count, STEPS, BATCH, WIDTHS[-1])
     if fit:
         together.fit(*lessons, epochs=3, eta=ETA, **TIMING, **how)
     else:
         together.train(*lessons, eta=ETA, **TIMING, **how)
     return together.state_dicts()
+
+
+def blocks_there(network: MultilayerGLE, how: dict[str, Any]) -> None:
+    for _ in range(3):
+        network.train_blocks(FRAMES, WANTED, block=2, eta=ETA, boundary="zero", **TIMING, **how)
 
 
 def blocks(states: list[Checkpoint], how: dict[str, Any]) -> list[Checkpoint]:
@@ -96,16 +102,19 @@ LEARNERS: dict[str, tuple[int, Learner]] = {
     "train": (1, of_one(lambda network, how: network.train(FRAMES, WANTED, eta=ETA, **TIMING, **how))),
     "run": (1, of_one(lambda network, how: network.run(FRAMES, WANTED, eta=ETA, **TIMING, **how))),
     "fit": (1, of_one(lambda network, how: network.fit(FRAMES, WANTED, epochs=3, eta=ETA, shuffle=True, **TIMING, **how))),
-    "blocks": (1, blocks),
+    "blocks": (1, blocks if DEVICE == "cpu" else of_one(blocks_there)),
     "signals": (1, of_one(signals)),
     "blocks of signals": (1, of_one(lambda network, how: SignalTrainer(network, **TIMING, **how).fit(
         FRAMES, ANSWERS, SquaredError(), eta=ETA, block=3, epochs=3))),
-    "rows": (1, of_one(lambda network, how: RowTrainer(network, **how).fit(ROWS, ANSWERS, SquaredError(), eta=ETA, epochs=3))),
     "population": (3, lambda states, how: population(states, how, fit=False)),
     "fit of a population": (3, lambda states, how: population(states, how, fit=True)),
-    "experts": (3, lambda states, how: experts(states, how, by_steps=False)),
-    "experts step by step": (3, lambda states, how: experts(states, how, by_steps=True)),
 }
+if DEVICE == "cpu":
+    LEARNERS |= {
+        "rows": (1, of_one(lambda network, how: RowTrainer(network, **how).fit(ROWS, ANSWERS, SquaredError(), eta=ETA, epochs=3))),
+        "experts": (3, lambda states, how: experts(states, how, by_steps=False)),
+        "experts step by step": (3, lambda states, how: experts(states, how, by_steps=True)),
+    }
 
 
 def emptied(states: list[Checkpoint]) -> list[Checkpoint]:
@@ -131,6 +140,16 @@ class DescentSwitchTests(unittest.TestCase):
                     # And once more back to where it came from.
                     self.assertEqual(learn(after, first), learn(emptied(after), first))
 
+    def test_only_the_networks_of_a_population_that_change_start_afresh(self) -> None:
+        for name in ("population", "fit of a population"):
+            learn = LEARNERS[name][1]
+            for first, second in ((MOMENTUM, ADAM), (ADAM, MOMENTUM)):
+                with self.subTest(learner=name, first=first):
+                    changing, going_on, new = self.beginning(3)
+                    changing, going_on = learn([changing] * 3, first)[0], learn([going_on] * 3, second)[0]
+                    self.assertEqual(learn([changing, going_on, new], second), learn([*emptied([changing]), going_on, new], second))
+                    self.assertNotEqual(learn([changing, going_on, new], second)[1], learn([changing, *emptied([going_on]), new], second)[1])
+
     def test_the_same_descent_goes_on_from_its_averages(self) -> None:
         for name, (count, learn) in LEARNERS.items():
             for how in (MOMENTUM, ADAM):
@@ -139,14 +158,14 @@ class DescentSwitchTests(unittest.TestCase):
                     self.assertNotEqual(learn(before, how), learn(emptied(before), how))
 
     def test_adam_after_momentum_does_not_throw_a_network_out(self) -> None:
-        network = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0)
+        network = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=DEVICE)
         for _ in range(20):
             loss = network.train(FRAMES, WANTED, eta=ETA, **MOMENTUM, **TIMING)
         history = network.fit(FRAMES, WANTED, epochs=5, eta=.001, **ADAM, **TIMING)
         self.assertLess(max(history), 2 * loss)
 
     def test_a_network_that_only_answers_keeps_its_averages(self) -> None:
-        network = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0)
+        network = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=DEVICE)
         network.train(FRAMES, WANTED, eta=ETA, **ADAM, **TIMING)
         kept = [(list(layer.velocity), list(layer.second_moment)) for layer in network.layers]
         network.run(FRAMES, WANTED, eta=0., **MOMENTUM, **TIMING)
@@ -157,11 +176,11 @@ class DescentSwitchTests(unittest.TestCase):
 
     def test_files_say_whose_averages_they_hold(self) -> None:
         for first, second in ((MOMENTUM, ADAM), (ADAM, MOMENTUM)):
-            network = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0)
+            network = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=DEVICE)
             network.train(FRAMES, WANTED, eta=ETA, **first, **TIMING)
             with self.subTest(first=first), tempfile.TemporaryDirectory() as folder:
                 network.save(os.path.join(folder, "network"))
-                again = MultilayerGLE.load(os.path.join(folder, "network"))
+                again = MultilayerGLE.load(os.path.join(folder, "network"), device=DEVICE)
                 for one in (network, again):
                     one.train(FRAMES, WANTED, eta=ETA, **second, **TIMING)
                 self.assertEqual(again.state_dict(), network.state_dict())

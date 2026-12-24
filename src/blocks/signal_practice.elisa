@@ -18,7 +18,7 @@ extend GpuBlocks:
         # Learn from a block that was run, by asking its outputs RATES for SIGNALS more, and count its steps. Answers LOSS.
         def asked(work: GpuWork, block: Stretch, eta: f64, rates: view[f32], signals: mutable view[f32], loss: f64) -> f64 error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             Matrices::add_row(rates, signals)
-            raise BlockError.Device if not rest(work) or not descend(GpuWork{..work, lessons: BlockLessons{rates: work.lessons.rates, inputs: frame(work, work.lessons.inputs, input_frame(work), block, work.inputs), targets: signals}}, Stretch{first: 0, steps: block.steps}, eta, work.learner.values[0:0])
+            raise BlockError.Device if not begin_averages(work) or not rest(work) or not descend(GpuWork{..work, lessons: BlockLessons{rates: work.lessons.rates, inputs: frame(work, work.lessons.inputs, input_frame(work), block, work.inputs), targets: signals}}, Stretch{first: 0, steps: block.steps}, eta, work.learner.values[0:0])
             counted(work.learner.network.counts, block.steps, work.network_rule.adam)
             loss
 

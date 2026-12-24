@@ -119,10 +119,10 @@ its Adam steps for the corrections, and checkpoints keep the count, as
 `adam_steps`, with both moments. `momentum=` and `nesterov=` belong to the
 default `optimizer="sgd"`.
 
-Velocities from momentum and Adam's averages mean different things. On the CPU
-a network that goes on by the other kind starts with empty ones, in every way of
-training, and Adam counts its steps from zero again. So does Adam after plain
-descent, which writes its steps to the velocities that a network has.
+Velocities from momentum and Adam's averages mean different things. A network
+that goes on by the other kind starts with empty ones, in every way of training
+and on every device, and Adam counts its steps from zero again. So does Adam
+after plain descent, which writes its steps to the velocities that a network has.
 
 `eta_scale=` on `DenseGLE` multiplies the learning rate and the weight
 decay of that layer's forward weights and bias, and `0` freezes them.

@@ -9,6 +9,10 @@ many numbers, and RANGES pairs of a first number and a count for each layer of e
 network: which parts of the state a trajectory keeps between steps. BLOCKS is other
 than 0 for a borrower that runs blocks.
 
+Before its first step, and whenever its rule goes over to another kind of descent, a
+borrower calls `begin_descent`. That empties the momentum or Adam's averages which the
+other kind has left, and has Adam count from zero.
+
 Such blocks may follow the copy's and the copy's may follow them. `progress` answers
 how far the copy's have come, in PROGRESS as `elisa_learn_blocks_train` counts it and in
 DAMPINGS one number for each network, and `go_on` takes the same numbers back.
@@ -72,6 +76,12 @@ extend DeviceNetworkInterface:
             DeviceNetworks::worked(DeviceNetworks::lying_at(copy), OutsideWork{steps: work.steps, adam_steps: work.adam_steps, failed: work.failed != 0})
             Success
 
+        def begin_descent(copy: u64, rule: ElisaLearnNetworkRule&, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::began(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
         def settle(copy: u64, plan: mutable ElisaLearnBlockPlan&, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
             catch DeviceNetworks::settled_for(DeviceNetworks::lying_at(copy), BlockInterface::rule_of(plan, 1.0), message):
@@ -96,6 +106,7 @@ extend DeviceNetworkInterface:
                 _: Success
                 error reason: BlockInterface::refused(reason)
 
+export fn elisa_learn_device_network_begin_descent(copy: u64, rule: ElisaLearnNetworkRule&, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::begin_descent
 export fn elisa_learn_device_network_settle(copy: u64, plan: mutable ElisaLearnBlockPlan&, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::settle
 export fn elisa_learn_device_network_progress(copy: u64, progress: mutable view[u64], dampings: mutable view[f64]) -> i32 = DeviceNetworkInterface::progress
 export fn elisa_learn_device_network_go_on(copy: u64, progress: view[u64], dampings: view[f64]) -> i32 = DeviceNetworkInterface::go_on

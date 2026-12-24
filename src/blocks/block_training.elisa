@@ -25,6 +25,9 @@ struct BlockLessons:
 
 # Performed on a device that holds every network. An answer of false ends the training.
 effect BlockDevice:
+    # Empty the velocities and second moments of the networks that go on by another kind of descent than the one that made
+    # them, before the first step of a pass, and count no step by Adam where another descent follows.
+    def emptied() -> bool
     # Take every sequence of a pass from rest, a block each. Answers whether the device can: 0 for no, 1 for done, 2 for failed.
     def sequences(steps: usize, eta: f64, losses: mutable view[f64]) -> u32
     # The same for sequences with a rate each. LOSSES receives what every network lost on the first, then on the second.
@@ -282,6 +285,7 @@ module BlockTraining:
         block did.
         """
         def train(learner: BlockLearner, rule: BlockRule, adam: bool, rates: view[f64], steps: usize, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses, Cancellation]:
+            try did(BlockDevice.emptied())
             for number, rate in rates.enumerate() |losses|:
                 raise BlockError.Cancelled if Cancellation.requested()
                 found =
@@ -294,6 +298,7 @@ module BlockTraining:
         # Take each sequence once, at its own rate. LOSSES receives what every network lost on the first, then on the second.
         def train_each(learner: BlockLearner, rule: BlockRule, adam: bool, rates: view[f64], losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, BlockPauses, Cancellation]:
             requires rule.sequence > 0
+            try did(BlockDevice.emptied())
             match 0 if BlockWatching::somebody() else BlockDevice.each_sequence(rates, losses):
                 0: try one_by_one(learner, rule, rates, losses)
                 1: pass

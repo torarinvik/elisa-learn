@@ -284,8 +284,18 @@ module DeviceNetworks:
         def layout_for(network: DenseNetwork, rule: NetworkRule) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
             [Layout::LayerLayout{..layer, time: Layout::TimeLayout{..layer.time, rate: rule.time_rate.f32()}, descent: DeviceLayouts::descent_of(rule, layer.descent.velocity, layer.descent.second_moment, layer.descent.eta_scale, network.counts[3])} for layer in DeviceLayouts::of(network)]
 
+        # Empty the moments that another kind of descent has left on the device, and count from there.
+        def begin_averages(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            ranges: darray[u32] = DeviceLayouts::others(counting(held), rule, DeviceLayouts::of(network)[:], count, network.cells.len / count + DeviceLayouts::room(network.counts))
+            if ranges.count > 0:
+                try silenced(held, ranges[:], message)
+            DenseNetworks::leave_adam(counting(held), rule)
+
         # Take a chunk a step at a time.
         def stepped(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            # A chunk that teaches nothing leaves the velocities of any descent as they are.
+            if rule.adam or rule.eta.f32() != 0.0:
+                try begin_averages(held, network, count, rule, message)
             seconds: mutable f64[1] = []
             phases: mutable f64[3] = []
             status = |seconds, phases, message|
@@ -400,7 +410,11 @@ module DeviceNetworks:
             ranges: darray[u32] =
                 network = network_of(held)
                 DeviceLayouts::trajectory(network, try count_of(network))
-            try answered(held, GpuLibrary::entry(device_of(held), "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(ranges[:]), ranges.count, GpuLibrary::text_address(message), message.len))
+            try silenced(held, ranges[:], message)
+
+        # Zero parts of the state on the device: pairs of a first number and a count.
+        def silenced(held: mutable DeviceNetwork&, ranges: view[u32], message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try answered(held, GpuLibrary::entry(device_of(held), "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(ranges), ranges.len, GpuLibrary::text_address(message), message.len))
 
         # Whether some layer learns its time constants.
         def learns_times(network: DenseNetwork) -> bool can[Abort.Panic]:

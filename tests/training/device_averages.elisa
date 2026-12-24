@@ -1,0 +1,234 @@
+"""
+Networks on a GPU that go on by another kind of descent: from momentum to Adam, from
+Adam to momentum, and there and back, or by plain descent in between. A copy learns what the processor teaches the same
+networks, which begin with empty averages wherever the kind changes: in chunks, in
+blocks, from a predictor's lessons, and in a population of which only some networks
+change. The arguments are the device's name and the folder of its backend. Without them
+there is nothing to test.
+"""
+include "../../src/blocks/gpu_training.elisa"
+include "../../src/blocks/host_device.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/prediction/device_lessons.elisa"
+include "std:elisacore_program.elisa"
+
+const Batch: usize = 2
+const Inputs: usize = 3
+const Hidden: usize = 10
+# Three actions, of which each has two features.
+const Features: usize = 2
+const Actions: usize = 3
+const Outputs: usize = Features * Actions
+const Steps: usize = 12
+const Block: usize = 4
+const Near: f64 = 0.0005
+
+error Mishap:
+    Refused
+
+# How networks learn.
+enum Work:
+    Chunks
+    Blocks
+    Lessons
+
+# A device, and where it says what went wrong.
+struct Place:
+    device: uintptr
+    message: mutable view[u8]
+
+# The averages of either kind are large, so that one taken for the other shows.
+def momentum() -> Descent:
+    Descent.Momentum(0.9, false)
+
+def adam() -> Descent:
+    Descent.Adam(0.9, 0.99, 0.0001)
+
+def rule(descent: Descent) -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(0.01, descent)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.1}
+
+def scattered(count: usize, pace: usize) -> darray[f32] can[Memory.Allocate]:
+    [(((index * pace + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<count]
+
+def made(seed: u64) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64()}]
+    catch DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], adam(), seed):
+        network: move network
+        error _: raise Mishap.Refused
+
+# How many networks the cells hold.
+def count_in(network: DenseNetwork) -> usize error[Mishap] can[Abort.Panic]:
+    catch DenseNetworks::networks_together(network):
+        count: count
+        error _: raise Mishap.Refused
+
+# Have the networks learn on the processor, by one kind of descent after another.
+def taught_here(network: DenseNetwork, work: Work, descents: view[Descent]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    networks = try count_in(network)
+    inputs: darray[f32] = scattered(networks * Steps * Batch * Inputs, 7919)
+    targets: darray[f32] = scattered(networks * Steps * Batch * Outputs, 104729)
+    for descent in descents:
+        catch learned_here(network, work, rule(descent), networks, inputs[:], targets[:]):
+            _: pass
+            error _: raise Mishap.Refused
+
+def learned_here(network: DenseNetwork, work: Work, rule: NetworkRule, networks: usize, inputs: view[f32], targets: view[f32]) -> void error[NetworkError, BlockError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<networks]
+    match work:
+        Work.Chunks: try DenseNetworks::train(network, rule, inputs, targets, losses[:])
+        Work.Blocks:
+            rates: f64[1] = [rule.eta]
+            progress: mutable u64[8] = []
+            kept: mutable darray[f64] = [0.0 for _ in 0..<(try BlockLearners::values(network.counts, networks, BlockRules::plain(Block, rule.dt)))]
+            can Cancellation with Uncancelled():
+                can BlockPauses with Unwatched():
+                    try HostBlocks::trained(BlockLearner{network: network, progress: progress[:], values: kept[:]}, rule, BlockRules::plain(Block, rule.dt), BlockLessons{rates: rates[:], inputs: inputs, targets: targets}, losses[:])
+        Work.Lessons:
+            actions = actions_seen()
+            no_offsets: darray[u64] = []
+            _ = try SuccessorLearning::learn(network, rule, lesson_plan(), inputs, followed(actions[:], targets, no_offsets[:]))
+
+# Have a copy of the networks learn the same on a device.
+def taught_there(network: OwnedNetwork, networks: usize, work: Work, descents: view[Descent], place: Place) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    training =
+        catch GpuTrainings::made(move network, place.device, place.message):
+            made: made
+            error _: raise Mishap.Refused
+    _ =
+        inputs: darray[f32] = scattered(networks * Steps * Batch * Inputs, 7919)
+        targets: darray[f32] = scattered(networks * Steps * Batch * Outputs, 104729)
+        for descent in descents:
+            catch learned_there(GpuTrainings::copy(&training), work, rule(descent), networks, inputs[:], targets[:], place.message):
+                _: pass
+                error _: raise Mishap.Refused
+    catch GpuTrainings::returned(training, place.message):
+        learned: move learned
+        error _: raise Mishap.Refused
+
+def learned_there(copy: mutable DeviceNetwork&, work: Work, rule: NetworkRule, networks: usize, inputs: view[f32], targets: view[f32], message: mutable view[u8]) -> void error[BlockError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    match work:
+        Work.Chunks:
+            losses: mutable darray[f32] = [0.0 for _ in 0..<networks]
+            chunk = DeviceChunk{frames: ChunkFrames.Here(inputs, targets), supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Fastest}
+            try DeviceNetworks::ran(copy, rule, &chunk, losses[:], message)
+        Work.Blocks:
+            rates: f64[1] = [rule.eta]
+            losses: mutable darray[f64] = [0.0 for _ in 0..<networks]
+            can Cancellation with Uncancelled():
+                can BlockPauses with Unwatched():
+                    try DeviceNetworks::trained(copy, rule, BlockRules::plain(Block, rule.dt), BlockLessons{rates: rates[:], inputs: inputs, targets: targets}, losses[:], message)
+        Work.Lessons:
+            actions = actions_seen()
+            no_offsets: darray[u64] = []
+            can Cancellation with Uncancelled():
+                _ = try DeviceLessons::learn(copy, rule, lesson_plan(), BlockRules::fastest(), inputs, followed(actions[:], targets, no_offsets[:]), message)
+
+def lesson_plan() -> SuccessorPlan:
+    SuccessorPlan{features: Features, actions: Actions, block: Block, checkpoint: 0, start: true, reset: false, forward: false, passes: 1}
+
+def actions_seen() -> darray[u32] can[Memory.Allocate]:
+    [(index % Actions).u32() + 1 for index in 0..<Steps * Batch]
+
+# What the actions led to, among the numbers that the other ways of learning have for targets.
+def followed(actions: view[u32], targets: view[f32], no_offsets: view[u64]) -> DenseLayer::IndexedTargets can[Abort.Panic]:
+    DenseLayer::IndexedTargets{actions: actions, events: actions[0:0], features: targets[0:actions.len * Features], catalog: targets[0:0], precision: targets[0:0], event_offsets: no_offsets, allowed_events: actions[0:0]}
+
+def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+    left.len == right.len and all index, value in left.enumerate() where value.f64() - right[index].f64() < Near and right[index].f64() - value.f64() < Near
+
+# Every network's weights, biases, velocities and second moments. What its last block leaves of the activity is not the same
+# here and on a device, and no block here reads it.
+def learned_by(network: DenseNetwork, networks: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+    size = network.cells.len / networks
+    [
+        cell for index in 0..<networks for place in NetworkLayout::places(network.counts) for part in ([NetworkPart::Weights, NetworkPart::Bias, NetworkPart::Velocity, NetworkPart::SecondMoment])[:]
+        for cell in network.cells[index * size + place.starts[part]:index * size + place.starts[part + 1]]
+    ]
+
+def alike(left: view[u64], right: view[u64]) -> bool can[Abort.Panic]:
+    left.len == right.len and all index, count in left.enumerate() where count == right[index]
+
+# Whether a copy comes to what the processor comes to, and counts the same steps.
+def agrees(first: OwnedNetwork, second: OwnedNetwork, work: Work, descents: view[Descent], place: Place) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    here: mutable OwnedNetwork = move first
+    try taught_here(DenseNetworks::views(&here), work, descents)
+    networks = try count_in(DenseNetworks::views(&here))
+    there: mutable OwnedNetwork = try taught_there(move second, networks, work, descents, place)
+    alike(here.counts[:], there.counts[:]) and near(learned_by(DenseNetworks::views(&here), networks)[:], learned_by(DenseNetworks::views(&there), networks)[:])
+
+# A population of one network that has learned by momentum, one that has by Adam, and one that has not learned.
+def mixed(work: Work) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: mutable OwnedNetwork = try made(3)
+    second: mutable OwnedNetwork = try made(4)
+    third: mutable OwnedNetwork = try made(5)
+    networks: DenseNetwork[3] = [DenseNetworks::views(&first), DenseNetworks::views(&second), DenseNetworks::views(&third)]
+    _ =
+        descents: Descent[2] = [momentum(), adam()]
+        try taught_here(networks[0], work, descents[0:1])
+        try taught_here(networks[1], work, descents[1:2])
+    catch DenseNetworks::gathered(networks[:]):
+        population: move population
+        error _: raise Mishap.Refused
+
+# Whether steps that nobody brought back are forgotten, though the averages of some networks were another kind's.
+def forgets(descent: Descent, place: Place) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    before: darray[u64] =
+        kept = try mixed(Work.Chunks)
+        kept.counts.clone()
+    training =
+        catch GpuTrainings::made(try mixed(Work.Chunks), place.device, place.message):
+            made: made
+            error _: raise Mishap.Refused
+    _ =
+        inputs: darray[f32] = scattered(3 * Steps * Batch * Inputs, 7919)
+        targets: darray[f32] = scattered(3 * Steps * Batch * Outputs, 104729)
+        catch learned_there(GpuTrainings::copy(&training), Work.Chunks, rule(descent), 3, inputs[:], targets[:], place.message):
+            _: pass
+            error _: raise Mishap.Refused
+    DeviceNetworks::released(training.copy)
+    catch NetworkHandles::taken(training.network):
+        network: alike(network.counts[:], before[:])
+        error _: raise Mishap.Refused
+
+# The number of the first test that fails, or zero.
+def failing(place: Place) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    works: Work[3] = [Work.Chunks, Work.Blocks, Work.Lessons]
+    for number, work in works[:].enumerate() |found: i32 = 0 if (try forgets(adam(), place)) and (try forgets(momentum(), place)) else 10| -> found:
+        for first in 0..<2 |found|:
+            found <- try failing_at(work, first, (20 * number + 10 * first).i32() + 20, place) if found == 0
+
+# The same for work that begins by momentum where FIRST is zero, and else by Adam. The tests are counted from NUMBER.
+def failing_at(work: Work, first: usize, number: i32, place: Place) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    # To the other kind, on by that, and back.
+    turns: Descent[4] =
+        kinds: Descent[2] = [momentum(), adam()]
+        [kinds[first], kinds[1 - first], kinds[1 - first], kinds[first]]
+    for length in 2..<5:
+        return number + length.i32() if not try agrees(try made(7), try made(7), work, turns[0:length], place)
+    # A predictor has one network, and plain descent leaves its averages alone.
+    if work is Work.Lessons:
+        between: Descent[3] = [turns[0], Descent.Plain, turns[0]]
+        return 0 if (try agrees(try made(7), try made(7), work, between[:], place)) else number + 6
+    0 if (try agrees(try mixed(work), try mixed(work), work, turns[1:4], place)) else number + 5
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch failing(Place{device: device, message: message[:]}):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])
