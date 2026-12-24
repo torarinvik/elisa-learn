@@ -1,9 +1,10 @@
 """
 A router over a network and over a whole mixture, taught in Elisa alone. Each
-half of the plane has a line of its own, so that a linear network cannot answer.
+half of the plane has a line of its own, so that a linear network cannot answer. Both
+go on from files in `build` as if they had never stopped.
 """
 include "../../src/dense.elisa"
-include "../../src/experts/mixtures/owned.elisa"
+include "../../src/experts/mixtures/owned_checkpoint.elisa"
 include "../../src/experts/mixtures/tree.elisa"
 
 # What a row should be answered with.
@@ -62,17 +63,31 @@ def inner_team() -> OwnedMixture error[MixtureError] can[Memory.Allocate, Abort.
     settings = plan(2, 9)
     try ExpertMixtures::made(&settings, router[:], experts[:])
 
-# What is left of the first error in the end.
-def taught() -> f64 error[MixtureError] can[Memory.Allocate, Abort.Panic]:
-    whole: mutable OwnedMixture = try whole_team()
-    inner: mutable OwnedMixture = try inner_team()
-    team: ExpertMixture[2] = [ExpertMixtures::views(&whole), ExpertMixtures::views(&inner)]
+def adapted(whole: mutable OwnedMixture&, inner: mutable OwnedMixture&, first: usize, last: usize, start: f64) -> f64 error[MixtureError] can[Memory.Allocate, Abort.Panic]:
+    team: ExpertMixture[2] = [ExpertMixtures::views(whole), ExpertMixtures::views(inner)]
     rules: NetworkRule[1] = [DenseNetworks::rule_for_rows(0.01, adam())]
-    first = try lesson(team[:], rules[:], 0)
-    for number in 1..<1500 |mean: f64 = first| -> mean / first:
+    for number in first..<last |mean: f64 = start| -> mean:
         mean <- 0.98 * mean + 0.02 * (try lesson(team[:], rules[:], number))
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+# What some more lessons make of a mean, for the team that the files hold.
+def resumed(first: usize, last: usize, start: f64) -> f64 error[MixtureError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    whole: mutable OwnedMixture = try OwnedMixtures::load("build/whole_mixture")
+    inner: mutable OwnedMixture = try OwnedMixtures::load("build/inner_mixture")
+    try adapted(&whole, &inner, first, last, start)
+
+# What is left of the first error in the end, or more than there was where files made a difference.
+def taught() -> f64 error[MixtureError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    first, halfway, left =
+        whole: mutable OwnedMixture = try whole_team()
+        inner: mutable OwnedMixture = try inner_team()
+        missed = 50.0 * (try adapted(&whole, &inner, 0, 1, 0.0))
+        half = try adapted(&whole, &inner, 1, 750, missed)
+        try OwnedMixtures::save(&whole, "build/whole_mixture")
+        try OwnedMixtures::save(&inner, "build/inner_mixture")
+        (missed, half, try adapted(&whole, &inner, 750, 1500, half))
+    left / first if left == (try resumed(750, 1500, halfway)) else 2.0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch taught():
         left: 0 if left < 0.1 else 1
         error _: 2

@@ -1,0 +1,162 @@
+"""
+Looking ahead with a model of what actions lead to: it learns from eight histories at a time, then follows one of its own and
+finds the way to where it is told to go, as far as it is allowed to look. The search leaves the model where it is.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/prediction/successor_predictor.elisa"
+include "../../src/prediction/successor_search.elisa"
+
+error Failure:
+    Case(number: i32)
+
+# Every action can always be taken, and what is seen is where one is. It is worth most to be at AIM, where the way ends. MET
+# has how many places were met, and then the number of each, a quarter wide.
+handler static Reaching(aim: f64, met: mutable view[i64]) for Judgement:
+    def menu(observation: view[f64], path: view[u64], actions: mutable view[u64]) -> i64:
+        actions[:] <- [action.u64() for action in 0..<actions.len]
+        actions.len.i64()
+
+    def judge(features: view[f64], path: view[u64], worth: mutable view[f64]) -> i64:
+        worth[0] <- -fabs(features[0] - aim)
+        worth[1] <- 1.0 if fabs(features[0] - aim) < 0.125 else 0.0
+        0
+
+    def state(features: view[f64]) -> i64:
+        place = (features[0] * 4.0 + 16.5).usize()
+        if met[place] == 0:
+            met[0] <- met[0] + 1
+            met[place] <- met[0]
+        met[place]
+
+    def look(features: view[f64], observation: mutable view[f64]) -> i64:
+        observation[0] <- features[0]
+        0
+
+# Whoever asks is told to stop at the first step.
+handler static Leaving() for Judgement:
+    def menu(observation: view[f64], path: view[u64], actions: mutable view[u64]) -> i64:
+        -1
+
+    def judge(features: view[f64], path: view[u64], worth: mutable view[f64]) -> i64:
+        0
+
+    def state(features: view[f64]) -> i64:
+        1
+
+    def look(features: view[f64], observation: mutable view[f64]) -> i64:
+        0
+
+module SuccessorPathTests:
+    private:
+        const Batch: usize = 8
+        const Steps: usize = 6
+        const Rows: usize = Batch * Steps
+        const Hidden: u64[1] = [16]
+        const Plan: SuccessorPlan = SuccessorPlan{features: 1, actions: 3, block: Steps, checkpoint: 0, start: true, reset: true, forward: false, passes: 1}
+        const Timing: SuccessorTiming = SuccessorTiming{dt: 0.1, membrane: 0.1, prospective: 0.1}
+        const Effects: f32[3] = [-0.5, 0.0, 0.5]
+        # Nothing, cut from something.
+        const Nothing: f64[1] = [0.0]
+        const Start: f32[1] = [-0.75]
+        const Widely: SuccessorAim = SuccessorAim{queueing: false, meeting: false, width: 9, horizon: 4, budget: 1000}
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def taught(model: mutable SuccessorPredictor) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            seen: darray[f32] = [(row * 7 % 25).f32() / 12.0 - 1.0 for row in 0..<Rows]
+            actions: darray[u32] = [((row / Batch + row) % 3).u32() + 1 for row in 0..<Rows]
+            after: darray[f32] = [value + Effects[actions[row].usize() - 1] for row, value in seen.enumerate()]
+            for _ in 0..<3000 |model|:
+                _ = try SuccessorPredictors::learn(&model, 0.01, Plan, SuccessorLessons{observations: seen[:], actions: actions[:], followed: Followed.Features(after[:]), precision: after[0:0]})
+            move model
+
+        # What it has learned, for one history that begins at START.
+        def alone(model: mutable SuccessorPredictor&) -> SuccessorPredictor error[SuccessorLearningError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: mutable SuccessorPredictor = try SuccessorPredictors::over(try DenseNetworks::with_batch(SuccessorPredictors::network(model), 1), Timing, Descent.Plain, 1, 3, Effects[0:0])
+            try SuccessorPredictors::observe(&own, Start[:])
+            move own
+
+        def searched(model: mutable SuccessorPredictor&, aim: SuccessorAim, goal: f64) -> SuccessorPathFound error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catalog = SuccessorPredictors::catalog(model)
+            counts: mutable u64[1] = []
+            values: mutable f64[1] = []
+            uncorrected = Correction{counts: counts[0:0], values: values[0:0]}
+            whole = SuccessorModel{network: SuccessorPredictors::network(model), rule: SuccessorPredictors::rule(model, 0.0), features: 1, actions: 3, catalog: catalog[:], correction: uncorrected}
+            now: f64[1] = [Start[0].f64()]
+            met: mutable i64[33] = []
+            can Judgement with Reaching(goal, met[:]):
+                try SuccessorSearches::plan(whole, aim, now[:])
+
+        # Three steps up lead from -0.75 to 0.75, and what each leads to is told with it.
+        def finds(model: mutable SuccessorPredictor&, aim: SuccessorAim) -> bool error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            found = try searched(model, aim, 0.75)
+            return false if found.path.actions.count != 3 or found.path.predictions.count != 3 or not found.path.terminal or found.imagined == 0
+            (all action in found.path.actions where action == 2) and all place, value in found.path.predictions.enumerate() where fabs(value - (0.5 * place.f64() - 0.25)) < 0.125
+
+        # Two steps are too few, so it goes as near as it can.
+        def falls_short(model: mutable SuccessorPredictor&) -> bool error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            found = try searched(model, SuccessorAim{..Widely, horizon: 2}, 0.75)
+            found.path.actions.count == 2 and not found.path.terminal and found.path.score < -0.375 and found.path.score > -0.625
+
+        def refuses(model: mutable SuccessorPredictor&, aim: SuccessorAim, expected: SuccessorSearchError) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch searched(model, aim, 0.75):
+                _: false
+                error reason: reason == expected
+
+        def gives_up(model: mutable SuccessorPredictor&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            counts: mutable u64[1] = []
+            values: mutable f64[1] = []
+            whole = SuccessorModel{network: SuccessorPredictors::network(model), rule: SuccessorPredictors::rule(model, 0.0), features: 1, actions: 3, catalog: values[0:0], correction: Correction{counts: counts[0:0], values: values[0:0]}}
+            now: f64[1] = [Start[0].f64()]
+            can Judgement with Leaving:
+                catch SuccessorSearches::plan(whole, Widely, now[:]):
+                    _: false
+                    error reason: reason == SuccessorSearchError.GivenUp
+
+        # One step imagined is what the same step shown would have made of the network, which stays as it is.
+        def imagines(model: mutable SuccessorPredictor&) -> bool error[SuccessorLearningError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rates: mutable f32[3] = []
+            hidden: mutable f32[16] = []
+            _ = |rates, hidden|
+                network = SuccessorPredictors::network(model)
+                before: mutable darray[f32] = [0.0 for _ in 0..<Imagination::neurons(DenseNetworks::lent_layers(network))]
+                try SuccessorLearning::state(network, before[:])
+                next: mutable darray[f32] = [0.0 for _ in before]
+                try SuccessorLearning::imagine(network, SuccessorPredictors::rule(model, 0.0), before[:], Start[:], next[:], hidden[:], rates[:])
+            effects: mutable f64[3] = []
+            _ = |effects|
+                network = SuccessorPredictors::network(model)
+                layer = NetworkLayout::places(network.counts)[1]
+                every: u64[3] = [0, 1, 2]
+                catch SuccessorForecasts::read(network.cells[layer.starts[NetworkPart::Weights]:layer.starts[NetworkPart::Bias]], network.cells[layer.starts[NetworkPart::Bias]:layer.starts[NetworkPart::Soma]], hidden[:], Nothing[0:0], 1, every[:], effects[:]):
+                    _: pass
+                    error _: return false
+            all place, rate in rates[:].enumerate() where fabs(rate.f64() - effects[place]) < 0.000001
+
+        def every() -> void error[Failure, SuccessorLearningError, SuccessorSearchError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            many: mutable SuccessorPredictor = try SuccessorPredictors::made(SuccessorDesign{batch: Batch.u64(), inputs: 1, hidden: Hidden[:], actions: 3, features: 1, descriptors: Effects[0:0], timing: Timing, descent: Descent.Adam(0.9, 0.999, 1e-8), seed: 3})
+            many <- try taught(move many)
+            try require(refuses(&many, Widely, SuccessorSearchError.Shape), 1)
+            one: mutable SuccessorPredictor = try alone(&many)
+            before = one.network.cells.clone()
+            try require(try finds(&one, Widely), 2)
+            try require(try finds(&one, SuccessorAim{..Widely, queueing: true, meeting: true}), 3)
+            try require(try falls_short(&one), 4)
+            try require(refuses(&one, SuccessorAim{..Widely, width: 0}, SuccessorSearchError.Setting) and gives_up(&one), 5)
+            try require(try imagines(&one), 7)
+            try require(not any place, cell in before.enumerate() where cell != one.network.cells[place], 6)
+
+    public:
+        # The number of the first check that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch every():
+                _: 0
+                error reason:
+                    match reason:
+                        Failure.Case(number): number
+                        _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    SuccessorPathTests::run()

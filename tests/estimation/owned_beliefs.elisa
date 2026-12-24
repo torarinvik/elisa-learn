@@ -110,6 +110,22 @@ module OwnedBeliefTests:
                 try smoothed(&whole)
             try require(all place, value in stepped.rows.enumerate() where near(value, again[place]), 4)
 
+        # Whoever knows by other means where the state goes says so, and gets what the matrix would have given.
+        def told_where() -> void error[Failure, TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            first: mutable Owned[StateTrack] = try begun()
+            second: mutable Owned[StateTrack] = try begun()
+            _ = try tracked(&first, 0, 1)
+            _ = try tracked(&second, 0, 1)
+            try OwnedBeliefs::predict(&first, motion(), Start[0:0], Start[0:0])
+            _ = |second|
+                moved: f64[2] =
+                    before = StateTracks::belief(OwnedValues::lent[StateTrack](&second)).mean
+                    [before[0] + before[1], before[1]]
+                try OwnedBeliefs::follow(&second, moved[:], motion())
+            expected = StateTracks::belief(OwnedValues::lent[StateTrack](&first))
+            found = StateTracks::belief(OwnedValues::lent[StateTrack](&second))
+            try require(same(expected.mean, found.mean) and same(expected.covariance, found.covariance), 5)
+
         def situated(belief: SituationBelief, first: usize, steps: usize) -> f64 error[SituationError] can[Abort.Panic, Memory.Allocate]:
             transitions: f64[4] = [0.9, 0.1, 0.2, 0.8]
             chances: f64[4] = [0.75, 0.25, 0.3, 0.7]
@@ -206,6 +222,7 @@ module OwnedBeliefTests:
 
         def every() -> void error[Failure, TrackError, SituationError, GuessError, TrustError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try tracks()
+            try told_where()
             try situations()
             try clouds()
             try estimators()

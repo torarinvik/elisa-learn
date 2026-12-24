@@ -157,6 +157,33 @@ module GoalSearchTests:
                 try RouteSearches::routed(networks, Aim, Start[:], Goal[:], RouteRoom{choices: choices[:], vectors: nothing[0:0], codes: codes[:]})
             written.steps == 3 and written.distance == 0.0 and choices[2] == 2 and codes[2] == 3.0
 
+        const Way: f32[4] = [0.0, 1.0, 3.0, 6.0]
+        const Choices: u32[3] = [7, 8, 9]
+        const Vectors: f32[3] = [0.5, 0.25, 0.75]
+
+        # A way of three actions beside itself: each code with the next and with the one after, and what was done first.
+        def pairs_a_way() -> bool can[Abort.Panic]:
+            read: mutable f32[10] = []
+            _ = |read|
+                taken: mutable u32[5] = []
+                return false if GoalRoutes::paired(3, 2) != 5 or not GoalRoutes::pair_choices(Way[:], 1, Choices[:], 1, 2, read[:], taken[:]) or GoalRoutes::pair_choices(Way[0:3], 1, Choices[:], 1, 2, read[:], taken[:])
+                return false if any place, action in taken[:].enumerate() where action != (place % 3).u32() + 7
+            _ = |read|
+                again: mutable f32[10] = []
+                _ = |again|
+                    taken: mutable f32[5] = []
+                    return false if not GoalRoutes::pair_vectors(Way[:], 1, Vectors[:], 1, 2, again[:], taken[:]) or taken[2] != 0.75 or taken[4] != 0.25
+                return false if any place, code in again[:].enumerate() where code != read[place]
+            read[0] == 0.0 and read[1] == 1.0 and read[4] == 3.0 and read[5] == 6.0 and read[6] == 0.0 and read[7] == 3.0 and read[8] == 1.0 and read[9] == 6.0
+
+        # What a network asks of its inputs goes back to the codes among them, scaled.
+        def hands_back() -> bool can[Abort.Panic]:
+            signals: mutable f32[4] = [1.0, 1.0, 1.0, 1.0]
+            _ = |signals|
+                asked: mutable f32[6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+                return false if not GoalRoutes::hand_back(asked[:], 3, 1, 2, 0.5, signals[:]) or GoalRoutes::hand_back(asked[:], 3, 2, 2, 0.5, signals[:])
+            signals[0] == 2.0 and signals[1] == 2.5 and signals[2] == 3.5 and signals[3] == 4.0
+
         def with_networks() -> void error[Failure, NetworkError, RouteError, GuidanceError] can[Abort.Panic, Memory.Allocate]:
             leading: mutable OwnedNetwork = try answering(4, Moves[:])
             asking: mutable OwnedNetwork = try answering(2, Wanted[:])
@@ -173,6 +200,7 @@ module GoalSearchTests:
             try require(try ends_at_the_wall(RouteModel.Told), 6)
             try require(try jumps(), 7)
             try require(needs_an_answer(), 8)
+            try require(pairs_a_way() and hands_back(), 12)
             try require(patient(7) and not patient(6) and not patient(1), 10)
             try require(reason_for(3, 1) == 1 and reason_for(1, 3) == 1 and reason_for(1, 1) == 3, 9)
 

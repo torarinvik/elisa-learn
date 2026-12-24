@@ -1,0 +1,61 @@
+"""
+Numbers on their way into a network and out of it again: draws that go on from any state, frames
+of sequences side by side, what is left of the frames that a network answered, and classes by name.
+"""
+include "../../src/samples/preparation.elisa"
+include "../../src/samples/labels.elisa"
+include "../../src/samples/drawing.elisa"
+
+module PreparationTests:
+    private:
+        const Letters: sview = "catdogantdogcat"
+        const Sequences: f32[6] = [1.0, 2.0, 3.0, 10.0, 20.0, 30.0]
+        const Ends: u64[5] = [3, 6, 9, 12, 15]
+
+        # Many draws have the mean and the spread that were asked for, and the same state gives the same draws.
+        def draws() -> bool can[Abort.Panic, Memory.Allocate]:
+            normal: mutable darray[f32] = [0.0 for _ in 0..<20000]
+            even: mutable darray[f32] = [0.0 for _ in 0..<20000]
+            _ = |normal, even|
+                state = Drawing::seeded(5)
+                again: mutable darray[f32] = [0.0 for _ in 0..<20000]
+                return false if not Drawing::normals(state[:], 2.0, normal[:]) or not Drawing::uniforms(state[:], 3.0, even[:]) or not Drawing::uniforms(state[:], 3.0, again[:])
+                return false if Drawing::normals(state[0:10], 2.0, normal[:]) or (any place, value in even.enumerate() where value != again[place] or value < -3.0 or value > 3.0)
+            # A spread of three to either side has a variance of three.
+            sized(normal[:], 4.0) and sized(even[:], 3.0)
+
+        def sized(values: view[f32], variance: f64) -> bool can[Abort.Panic]:
+            mean = (total + value.f64() for value in values with total: f64 = 0.0) / values.len.f64()
+            found = (total + (value.f64() - mean) * (value.f64() - mean) for value in values with total: f64 = 0.0) / values.len.f64()
+            fabs(mean) < 0.05 and fabs(found / variance - 1.0) < 0.05
+
+        # Two sequences of three steps in frames of two rows: each frame has one step of both.
+        def frames() -> bool can[Abort.Panic, Memory.Allocate]:
+            answered: darray[f64] =
+                shown: mutable f32[6] = []
+                return false if not Samples::side_by_side(Sequences[:], 3, 1, 2, shown[:])
+                [value.f64() for value in shown]
+            return false if any place, value in [1.0, 10.0, 2.0, 20.0, 3.0, 30.0][:].enumerate() where value != answered[place]
+            last: mutable f64[2] = []
+            means: mutable f64[2] = []
+            return false if not Samples::final_frames(answered[:], 2, 3, last[:]) or not Samples::averages(answered[:], means[:])
+            last[0] == 3.0 and last[1] == 30.0 and means[0] == 2.0 and means[1] == 20.0 and not Samples::final_frames(answered[:], 2, 2, last[:])
+
+        # Labels are numbered by the order of the classes, and one that names none is told.
+        def named() -> bool can[Abort.Panic, Memory.Allocate]:
+            letters: darray[u8] = [letter for letter in Letters]
+            labels = Texts{bytes: letters[:], ends: Ends[:]}
+            codes: mutable u32[5] = []
+            strange = get Labels::find(labels, Texts{bytes: letters[0:6], ends: Ends[0:2]}, codes[:]) else return false
+            whole = get Labels::find(labels, Texts{bytes: letters[0:9], ends: Ends[0:3]}, codes[:]) else return false
+            strange == 2 and whole == 5 and codes[0] == 0 and codes[1] == 1 and codes[2] == 2 and codes[3] == 1 and codes[4] == 0
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
+            return 1 if not draws()
+            return 2 if not frames()
+            0 if named() else 3
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    PreparationTests::run()

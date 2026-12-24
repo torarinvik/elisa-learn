@@ -88,6 +88,35 @@ module GuardTests:
         def path() -> cstr:
             "build/guard_checkpoint".cast[cstr]
 
+        # Whoever takes the steps by other means asks the guard for the rest, and ends where its own step does. A copy of the
+        # guard goes on by itself.
+        def by_hand(own: DenseNetwork, twin: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            guard: mutable GuardedSteps = try GuardedLearning::begin(own, 0.5, 0.05, true)
+            _ = |guard|
+                everything: darray[f32] = [1.0 for _ in guard.importance]
+                try GuardedLearning::hold(&guard, own, everything[:], 1.0)
+            other: mutable GuardedSteps = try GuardedLearning::copied(&guard)
+            _ = |guard, other|
+                moved =
+                    trainer: mutable SignalTrainer = try ready(own, 1.0)
+                    try GuardedLearning::step(&guard, &trainer, own, Eta)
+                before = parameters(twin)
+                trainer: mutable SignalTrainer = try ready(twin, 1.0)
+                gradients = trainer.gradients.clone()
+                try SignalTrainers::step(&trainer, twin, Eta)
+                try GuardedLearning::follow(&other, twin, before[:], gradients[:])
+                try GuardedLearning::pull(&other, twin, Eta)
+                return false if (try GuardedLearning::limited(&other, twin, before[:])) != moved
+            distance(parameters(own)[:], parameters(twin)[:]) == 0.0 and distance(guard.path[:], other.path[:]) == 0.0 and (try begins_anew(&other, twin)) and guard.strength == 0.5
+
+        # Harder from now on, where every weight is as important, leaves each a quarter of its step.
+        def begins_anew(guard: mutable GuardedSteps&, network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try GuardedLearning::strengthen(guard, 3.0)
+            shares: mutable darray[f32] = [0.0 for _ in guard.importance]
+            try GuardedLearning::shares(guard, shares[:])
+            try GuardedLearning::restart(guard, network)
+            distance(guard.start[:], parameters(network)[:]) == 0.0 and (all share in shares where share == 0.25) and all gain in guard.path where gain == 0.0
+
         # A guard kept in a file, before or after it held on, guards a twin of the network as the first does.
         def goes_on(own: DenseNetwork, twin: DenseNetwork, holds: bool) -> bool error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             guard: mutable GuardedSteps = try GuardedLearning::begin(own, 0.5, 0.2, true)
@@ -138,6 +167,7 @@ module GuardTests:
                 4: try records(own)
                 5: try goes_on(own, twin, true)
                 6: try goes_on(own, twin, false)
+                7: try by_hand(own, twin)
                 _: try refuses(own)
 
         def tried(number: i32) -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -153,7 +183,7 @@ module GuardTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<8:
+            for number in 1..<9:
                 return number if not passes(number)
             0
 

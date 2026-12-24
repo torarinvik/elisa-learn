@@ -84,6 +84,17 @@ module PlannerTests:
                 can PlanJudgement with Contrary:
                     try WorldPlanners::plan(planner, models, Search, 4, 1)
 
+        # Plans of a program's own are judged by the same rule: always the first choice pays 1, 0.5 and 0.25, always the second nothing.
+        def judges_plans() -> bool error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            planner: mutable WorldPlanner = try WorldPlanners::begin(1, PlannerRule{discount: 0.5}, 3)
+            models: darray[PlanningModel] = [PlanningModel.Told]
+            choices: mutable u32[6] = [1, 2, 1, 2, 1, 2]
+            nothing: mutable darray[f64] = []
+            can Cancellation with Uncancelled:
+                can PlanJudgement with Contrary:
+                    totals = try WorldPlanners::scores(&planner, &models, PlanRule{..Search, candidates: 2, elite: 1}, PlanRound{choices: choices[:], vectors: nothing[:]}, 1)
+                    return totals.count == 2 and totals[0] == 1.75 and totals[1] == 0.0
+
         # Whoever listens is asked before each model of each round.
         handler static AfterAsking(times: mutable view[usize]) for Cancellation:
             def requested() -> bool:
@@ -154,6 +165,7 @@ module PlannerTests:
         def run() -> void error[Failure, NetworkError, WorldError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try require(try asks_the_caller(), 5)
             try require(try gives_up(), 6)
+            try require(try judges_plans(), 7)
             right: mutable OwnedNetwork = try network_made(7)
             wrong: mutable OwnedNetwork = try network_made(8)
             right_memory: mutable darray[f64] = [0.0 for _ in 0..<WorldModels::memory(right.counts[:], Shape)]

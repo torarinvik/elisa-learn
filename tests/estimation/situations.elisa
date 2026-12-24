@@ -1,0 +1,98 @@
+"""
+Which of two situations one is in: what each action would tell about it, now and some steps ahead, what a sequence says looking
+back, a walk of guesses, and a line through points.
+"""
+include "../../src/estimation/situations.elisa"
+include "../../src/estimation/least_squares.elisa"
+
+module SituationTests:
+    private:
+        const Belief: f64[2] = [0.5, 0.5]
+        # The first action always tells which situation it is, and the second nothing.
+        const Chances: f64[8] = [1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.5, 0.5]
+        const Transition: f64[4] = [0.9, 0.1, 0.2, 0.8]
+        const Sight: f64[4] = [0.75, 0.25, 0.3, 0.7]
+        const Outcomes: u64[1] = [2]
+        # One more than each outcome, and nothing seen at the third step.
+        const Seen: u32[4] = [1, 2, 0, 2]
+
+        const Draws: f64[3] = [0.5, 0.5, 0.5]
+
+        def near(one: f64, other: f64) -> bool:
+            fabs(one - other) < 1e-9
+
+        def informs() -> bool:
+            gains: mutable f64[2] = []
+            ahead: mutable f64[2] = []
+            whole = Beliefs::entropy(Belief[:])
+            return false if not Beliefs::information(Belief[:], Chances[:], 2, gains[:]) or not Beliefs::foresight(Belief[:], Chances[:], Belief[0:0], 2, 2, ahead[:])
+            return false if Beliefs::information(Belief[:], Chances[0:6], 2, gains[:])
+            # After an action that tells nothing there is still one to come that tells all.
+            near(whole, log(2.0)) and near(gains[0], whole) and near(gains[1], 0.0) and near(ahead[0], whole) and near(ahead[1], whole)
+
+        # How likely a way through the situations is together with what was seen. The bits of WAY say where it was.
+        def likely(way: usize) -> f64:
+            for step, seen in Seen[:].enumerate() |chance: f64 = 1.0| -> chance:
+                now = (way >> step.u32()) % 2
+                chance <- chance * (Belief[now] if step == 0 else Transition[2 * ((way >> (step - 1).u32()) % 2) + now])
+                chance <- chance * Sight[2 * now + seen.usize() - 1] if seen != 0
+
+        # Looking back agrees with adding up every way through the situations.
+        def looks_back() -> bool error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            rows: mutable f64[8] = []
+            belief: mutable f64[2] = [Belief[0], Belief[1]]
+            _ = |rows, belief|
+                moves: u32[4] = []
+                try Situations::smooth(belief[:], Situations::Model{transitions: Transition[:], chances: Sight[:], outcomes: Outcomes[:]}, Situations::Steps{moves: moves[:], sights: moves[:], seen: Seen[:]}, rows[:])
+            _ =
+                whole = (sum + likely(way) for way in 0..<16 with sum: f64 = 0.0)
+                return false if any place, chance in rows[:].enumerate() where not near(chance, share_of(place / 2, place % 2) / whole)
+            near(belief[0], rows[6]) and near(belief[1], rows[7])
+
+        def share_of(step: usize, situation: usize) -> f64:
+            (sum + (likely(way) if (way >> step.u32()) % 2 == situation else 0.0) for way in 0..<16 with sum: f64 = 0.0)
+
+        def smooths() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch looks_back():
+                good: good
+                error _: false
+
+        # Nothing is read at the second step.
+        def readings() -> f64[3]:
+            [2.0, 0.0 / 0.0, 4.0]
+
+        # Guesses spread over a line that each move up by one a step gather where the readings are.
+        def walks() -> bool can[Abort.Panic, Memory.Allocate]:
+            scores: mutable f64[3] = []
+            mean = |scores|
+                states: mutable darray[f64] = [guess.f64() / 10.0 - 5.0 for guess in 0..<100]
+                weights: mutable darray[f64] = [0.01 for _ in 0..<100]
+                _ = |states, weights, scores|
+                    increments: darray[f64] = [1.0 for _ in 0..<300]
+                    evidence: mutable darray[f64] = [0.0 for _ in 0..<100]
+                    chosen: mutable darray[u32] = [0 for _ in 0..<100]
+                    snapshot: mutable darray[f64] = [0.0 for _ in 0..<100]
+                    return false if not Beliefs::particle_walk(states[:], weights[:], increments[:], readings()[:], Draws[:], 0.25, 0.5, scores[:], evidence[:], chosen[:], snapshot[:])
+                (sum + weight * states[place] for place, weight in weights.enumerate() with sum: f64 = 0.0)
+            fabs(mean - 4.0) < 0.05 and scores[0] < 0.0 and scores[1] == 0.0
+
+        # A line with a slope of two that begins at one, and a third column that is the second again and shares its slope.
+        def fits_a_line() -> bool can[Abort.Panic, Memory.Allocate]:
+            solution: mutable f64[3] = []
+            rank = |solution|
+                design: f64[12] = [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 1.0, 3.0, 3.0]
+                targets: f64[4] = [1.0, 3.0, 5.0, 7.0]
+                work: mutable darray[f64] = [0.0 for _ in 0..<LeastSquares::work_needed(4, 3)]
+                LeastSquares::solve(design[:], targets[:], 3, 1e-12, solution[:], work[:])
+            rank == 2 and near(solution[0], 1.0) and near(solution[1], 1.0) and near(solution[2], 1.0)
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
+            return 1 if not informs()
+            return 2 if not smooths()
+            return 3 if not walks()
+            0 if fits_a_line() else 4
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    SituationTests::run()

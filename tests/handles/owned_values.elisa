@@ -27,6 +27,19 @@ module OwnedValueTests:
             return false if not explained(OwnedValues::lent[Hierarchy](&first), 5) or not explained(OwnedValues::lent[Hierarchy](&second), 5)
             first.singles.count == second.singles.count and all place, cell in first.singles.enumerate() where cell == second.singles[place]
 
+        # What was not seen is completed with what the level above predicts, which a caller can ask for too.
+        def completes() -> bool error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            whole: mutable f32[6] = []
+            predicted: mutable f32[6] = []
+            partial: f32[6] = [(0.0 / 0.0).f32() if place == 1 else Seen[place] for place in 0..<6]
+            _ = |whole, predicted|
+                owned: mutable Owned[Hierarchy] = try hierarchy_made()
+                hierarchy = OwnedValues::lent[Hierarchy](&owned)
+                return false if not explained(hierarchy, 400) or not Hierarchies::see(hierarchy, 1.0, 50, partial[:], true) or not Hierarchies::completed(hierarchy, whole[:])
+                above = Hierarchies::found(hierarchy.counts, 1, HierarchyPart::Values)
+                return false if above.count != 4 or not Hierarchies::predict_from(hierarchy, 1, hierarchy.cells[above.first:above.first + above.count], predicted[:])
+            whole[1] < 0.0 and all place, value in whole[:].enumerate() where value == (predicted[1] if place == 1 else partial[place])
+
         def bandit_made() -> Owned[BanditLearner] error[BanditError] can[Abort.Panic, Memory.Allocate]:
             try OwnedBandits::made(BanditRule{kind: BanditKind::Sampled, arms: Worth.len, features: 0, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 1.0, prior: 1.0, drift: 0.0}, 5)
 
@@ -44,6 +57,19 @@ module OwnedValueTests:
             try played(OwnedValues::lent[BanditLearner](&second), 40)
             best = try BanditLearners::best(OwnedValues::lent[BanditLearner](&second))
             best == 1 and all place, cell in first.doubles.enumerate() where cell == second.doubles[place]
+
+        # Outcomes known beforehand, all in one call. The second option may not be chosen at first.
+        def plays_a_table() -> bool error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[BanditLearner] = try OwnedBandits::made(BanditRule{kind: BanditKind::Optimistic, arms: Worth.len, features: 0, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 1.0, prior: 1.0, drift: 0.0}, 5)
+            chosen: mutable u32[60] = []
+            _ = |owned, chosen|
+                rewards: darray[f64] = [Worth[place % Worth.len] for place in 0..<60 * Worth.len]
+                available: darray[u8] = [(0 if place < 30 and place % Worth.len == 1 else 1).u8() for place in 0..<60 * Worth.len]
+                draws: darray[f64] = [0.0 for _ in 0..<60]
+                can Bandits::Selection:
+                    try BanditLearners::play(OwnedValues::lent[BanditLearner](&owned), BanditLearners::BanditTable{rewards: rewards[:], costs: Worth[0:0], available: available[:], draws: draws[:], extra: Worth[0:0]}, chosen[:])
+            return false if any option in chosen[0:10] where option == 1
+            (count + (1 if option == 1 else 0) for option in chosen[10:60] with count: usize = 0) > 25 and (try BanditLearners::best(OwnedValues::lent[BanditLearner](&owned))) == 1
 
         def loads(path: cstr, expected: CheckpointError) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch OwnedValues::load[Hierarchy](path):
@@ -65,6 +91,8 @@ module OwnedValueTests:
         def every(hierarchy: cstr, bandit: cstr) -> i32 error[HierarchyError, BanditError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return 1 if not (try hierarchies(hierarchy))
             return 2 if not (try bandits(bandit))
+            return 5 if not (try completes())
+            return 6 if not (try plays_a_table())
             0 if refuses(bandit) else 3
 
     public:

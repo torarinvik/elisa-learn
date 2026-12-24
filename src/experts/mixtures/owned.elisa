@@ -23,6 +23,14 @@ struct MixturePlan:
     # What the weights are drawn from.
     seed: u64
 
+# All that a mixture goes on from: the counts and cells of its router and its experts, and its state.
+struct MixtureNumbers:
+    router_counts: view[u64]
+    router_cells: view[f32]
+    expert_counts: view[u64]
+    expert_cells: view[f32]
+    state: view[f64]
+
 # The arrays of a mixture, freed with it. It can be moved but not copied.
 struct OwnedMixture:
     memory: owned region
@@ -93,6 +101,48 @@ extend ExpertMixtures:
                 try begin_experts(lent.experts, plan.seed + 1)
                 unpriced: f64[1] = []
                 try begin(lent, plan.kept, plan.rule, unpriced[0:0])
+            move owned
+
+        # A mixture that goes on where this one is, also with the gradients that wait for a step, but has room for answers to so many
+        # rows. The latest answer cannot be learned from in either.
+        def with_rows(owned: mutable OwnedMixture&, rows: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            source = views(owned)
+            roomier: mutable OwnedMixture =
+                shape = try member(source)
+                raise MixtureError.Shape if rows < shape.rows.u64()
+                lengths = try sizes(source.router.counts, source.experts.counts, rows, shape.kept.u64())
+                holding(DenseNetworks::holding(source.router.counts, source.router.cells.len), DenseNetworks::holding(source.experts.counts, source.experts.cells.len), lengths)
+            _ = |roomier|
+                lent = views(&roomier)
+                lent.router.cells[:] <- source.router.cells
+                lent.experts.cells[:] <- source.experts.cells
+                try widen(source, lent)
+                lent.state[:] <- source.state
+                _ = try answer_by(lent, rows)
+            move roomier
+
+        # Whether a mixture is whole and no gradient waits for a step, so that its networks and its state are all there is to it.
+        def settled_down(mixture: ExpertMixture) -> bool can[Abort.Panic]:
+            catch member(mixture):
+                shape: not waits(mixture, shape)
+                error _: false
+
+        # A mixture at rest that goes on from these numbers, with room for as many rows as its router has.
+        def restored(numbers: MixtureNumbers) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Shape if numbers.state.len < MixtureCell::Fixed or numbers.router_counts.len == 0
+            owned: mutable OwnedMixture =
+                kept, experts = (numbers.state[MixtureCell::Kept], numbers.state[MixtureCell::Experts])
+                raise MixtureError.Shape if not (kept >= 1.0 and kept <= MixtureLayout::Largest and experts >= 1.0 and experts <= MixtureLayout::Largest)
+                lengths = try sizes(numbers.router_counts, numbers.expert_counts, numbers.router_counts[0], kept.u64())
+                raise MixtureError.Shape if numbers.state.len != lengths.state or numbers.router_cells.len != DenseNetworks::whole_size(numbers.router_counts) or numbers.expert_cells.len != all_cells(numbers.expert_counts, experts.usize())
+                holding(DenseNetworks::holding(numbers.router_counts, numbers.router_cells.len), DenseNetworks::holding(numbers.expert_counts, numbers.expert_cells.len), lengths)
+            _ = |owned|
+                lent = views(&owned)
+                lent.router.cells[:] <- numbers.router_cells
+                lent.experts.cells[:] <- numbers.expert_cells
+                lent.state[:] <- numbers.state
+                lent.state[MixtureCell::Rows] <- numbers.router_counts[0].f64()
+                try rested(lent)
             move owned
 
         def views(owned: mutable OwnedMixture&) -> ExpertMixture can[Abort.Panic]:

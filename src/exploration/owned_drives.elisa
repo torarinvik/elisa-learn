@@ -1,0 +1,72 @@
+"""
+How often to explore, and what an agent rewards itself with for what it finds out in one
+context, with memory of their own: made, lent, kept in a file and loaded.
+"""
+include "../handles/owned_values.elisa"
+include "../checkpoints/doubles.elisa"
+include "./exploration_rate.elisa"
+include "./intrinsic_rewards.elisa"
+
+# The cells of `ExplorationRates`.
+struct ExplorationRate:
+    cells: mutable view[f64]
+
+# The cells of `IntrinsicRewards`.
+struct IntrinsicReward:
+    cells: mutable view[f64]
+
+impl LiesInArrays for ExplorationRate:
+    def over(arrays: LentArrays) -> ExplorationRate can[Abort.Panic]:
+        ExplorationRate{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try DoubleFiles::count(OwnedDrives::rate_magic(), path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try DoubleFiles::load(arrays.doubles, OwnedDrives::rate_magic(), path)
+        raise CheckpointError.Format if not ExplorationRates::sound(arrays.doubles)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        raise CheckpointError.Format if not ExplorationRates::sound(self.cells)
+        try DoubleFiles::save(self.cells, OwnedDrives::rate_magic(), path)
+
+impl LiesInArrays for IntrinsicReward:
+    def over(arrays: LentArrays) -> IntrinsicReward can[Abort.Panic]:
+        IntrinsicReward{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try DoubleFiles::count(OwnedDrives::reward_magic(), path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try DoubleFiles::load(arrays.doubles, OwnedDrives::reward_magic(), path)
+        raise CheckpointError.Format if not IntrinsicRewards::sound(arrays.doubles)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        raise CheckpointError.Format if not IntrinsicRewards::sound(self.cells)
+        try DoubleFiles::save(self.cells, OwnedDrives::reward_magic(), path)
+
+error DriveError:
+    # A setting is outside its range.
+    Setting
+
+module OwnedDrives:
+    public:
+        def rate_magic() -> sview:
+            "ELRATES1"
+
+        def reward_magic() -> sview:
+            "ELINTRI1"
+
+        # A rate between LOW and HIGH that begins at HIGH, moves by a part SPEED of the way at every step, and stays up for PATIENCE steps without progress.
+        def rate(low: f64, high: f64, speed: f64, patience: u32) -> Owned[ExplorationRate] error[DriveError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[ExplorationRate] = OwnedValues::empty[ExplorationRate](ArraySizes{doubles: RateCell::Count})
+            raise DriveError.Setting if not ExplorationRates::begin(owned.doubles[:], low, high, speed, patience.f64())
+            move owned
+
+        # Rewards for a context where nothing was seen yet, whose sources count by WEIGHTS. QUICK and SLOW say how fast the two averages of an error forget.
+        def reward(quick: f64, slow: f64, confidence: f64, weights: Progress::Contributions) -> Owned[IntrinsicReward] error[DriveError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[IntrinsicReward] = OwnedValues::empty[IntrinsicReward](ArraySizes{doubles: CuriosityCell::Count})
+            _ = |owned|
+                counted: f64[6] = [weights.learning, weights.competence, weights.information, weights.novelty, weights.controllability, weights.transfer]
+                raise DriveError.Setting if (any weight in counted[:] where weight - weight != 0.0) or not IntrinsicRewards::begin(owned.doubles[:], quick, slow, confidence, counted[:])
+            move owned

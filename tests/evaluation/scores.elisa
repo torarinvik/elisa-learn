@@ -1,0 +1,79 @@
+"""How well a network told classes apart, from its rates to each class's score, and how fast it should learn meanwhile."""
+include "../../src/evaluation/classification.elisa"
+include "../../src/training/schedules.elisa"
+
+module ScoreTests:
+    private:
+        const Classes: usize = 3
+        const Labels: i64[5] = [0, 0, 1, 2, 2]
+        # The second row is taken for the class after its own, and equal rates mean the first.
+        const Rates: f32[5 * Classes] = [2.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 3.0, 3.0, 0.0, 0.5, 1.0, -1.0, -2.0, 0.0]
+
+        def near(one: f64, other: f64) -> bool:
+            one - other < 1e-12 and other - one < 1e-12
+
+        def tells_apart() -> bool error[ScoreError] can[Abort.Panic]:
+            scores: mutable f64[3 * Classes] = []
+            support: mutable u64[Classes] = []
+            _ =
+                counts: mutable u64[Classes * Classes] = []
+                found: mutable i64[5] = []
+                try Classification::predict[f32](Rates[:], Classes, found[:])
+                return false if any row, class in found[:].enumerate() where class != (1 if row == 1 else Labels[row])
+                for row, class in found[:].enumerate() |counts|:
+                    place = Labels[row].usize() * Classes + class.usize()
+                    counts[place] <- counts[place] + 1
+                try Classification::per_class(counts[:], scores[:], support[:])
+            # The first class has every row that names it but one of its own, and the second one row too many.
+            support[0] == 2 and support[1] == 1 and scores[0] == 1.0 and scores[1] == 0.5 and near(scores[2], 2.0 / 3.0) and scores[3] == 0.5 and scores[4] == 1.0 and scores[6] == 1.0 and scores[7] == 1.0 and scores[8] == 1.0
+
+        def spells_out() -> bool can[Abort.Panic]:
+            rows: mutable f64[5 * Classes] = []
+            beyond: i64[1] = [Classes.i64()]
+            refused =
+                catch Classification::one_hot(beyond[:], Classes, rows[0:Classes]):
+                    _: false
+                    error reason: reason == ScoreError.Label
+            catch Classification::one_hot(Labels[:], Classes, rows[:]):
+                _: refused and all place, value in rows[:].enumerate() where value == (1.0 if place % Classes == Labels[place / Classes].usize() else 0.0)
+                error _: false
+
+        def slows_down() -> bool:
+            return false if not near(Schedules::step(0.8, 0.5, 10, 9), 0.8) or not near(Schedules::step(0.8, 0.5, 10, 20), 0.2) or not near(Schedules::exponential(0.8, 0.5, 2), 0.2)
+            return false if not near(Schedules::linear(1.0, 10, 0.5, 5), 0.75) or not near(Schedules::linear(1.0, 10, 0.5, 100), 0.5)
+            return false if not near(Schedules::cosine(1.0, 10, 0.5, 0), 1.0) or not near(Schedules::cosine(1.0, 10, 0.5, 5), 0.75) or not near(Schedules::cosine(1.0, 10, 0.5, 11), 0.5)
+            # The second cycle begins at pass 10 and is twice as long.
+            return false if not near(Schedules::restarts(1.0, 10, 0.5, 2, 10), 1.0) or not near(Schedules::restarts(1.0, 10, 0.5, 2, 20), 0.75) or not near(Schedules::restarts(1.0, 10, 0.5, 1, 25), 0.75)
+            near(Schedules::warmup(4, 0), 0.25) and Schedules::warmup(4, 9) == 1.0
+
+        # The rate falls after two passes that brought nothing better, and no lower than its floor.
+        def waits() -> bool error[ScheduleError]:
+            for place, loss in losses[:].enumerate() |losses: f64[7] = [1.0, 0.5, 0.5, 0.75, 0.25, 0.25, 0.25], schedule: Plateau = try Schedules::plateau(0.8, 0.25, 2, 0.1, 0.0)| -> schedule.rate == 0.1:
+                schedule <- Schedules::after(schedule, loss)
+                return false if place == 2 and schedule.rate != 0.8
+                return false if place == 4 and not near(schedule.rate, 0.2)
+
+        def waits_long_enough() -> bool:
+            impatient =
+                catch Schedules::plateau(0.8, 0.25, 0, 0.1, 0.0):
+                    _: false
+                    error _: true
+            catch waits():
+                good: good and impatient
+                error _: false
+
+        def scored() -> bool can[Abort.Panic]:
+            catch tells_apart():
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic]:
+            return 1 if not scored()
+            return 2 if not spells_out()
+            return 3 if not slows_down()
+            0 if waits_long_enough() else 4
+
+def main() -> i32 can[Abort.Panic]:
+    ScoreTests::run()

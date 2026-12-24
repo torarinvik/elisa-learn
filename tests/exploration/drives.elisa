@@ -1,0 +1,108 @@
+"""
+What drives an agent to explore, with memory of its own: the rate rises while uncertainty
+leads somewhere, a context is worth less the better it is known, and both go on from a file
+as if they had never stopped. It writes its files into `build`.
+"""
+include "../../src/exploration/owned_drives.elisa"
+
+module DriveTests:
+    private:
+        const Path: cstr = "build/owned_drive"
+        const Steps: usize = 6
+        const Unsure: f64[Steps] = [0.5, 1.0, 1.0, 1.0, 0.25, 1.0]
+        const Gained: f64[Steps] = [0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
+        const Changed: u8[Steps] = [0, 0, 0, 0, 0, 1]
+
+        def same(one: view[f64], other: view[f64]) -> bool can[Abort.Panic]:
+            one.len == other.len and all place, value in one.enumerate() where value == other[place]
+
+        def fresh() -> Owned[ExplorationRate] error[DriveError] can[Abort.Panic, Memory.Allocate]:
+            try OwnedDrives::rate(0.0, 0.75, 0.5, 2)
+
+        # Whether the steps from FIRST on, taken in one call, give these RATES.
+        def follows(owned: mutable Owned[ExplorationRate]&, first: usize, rates: view[f64]) -> bool can[Progress::Exploration, Abort.Panic, Memory.Allocate]:
+            last = first + rates.len
+            found: mutable darray[f64] = [0.0 for _ in rates]
+            ExplorationRates::run(OwnedValues::lent[ExplorationRate](owned).cells, Unsure[first:last], Gained[first:last], Changed[first:last], found[:]) and same(found[:], rates)
+
+        def stepped() -> darray[f64] error[DriveError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[ExplorationRate] = try fresh()
+            [ExplorationRates::update(OwnedValues::lent[ExplorationRate](&owned).cells, Unsure[step], Gained[step], Changed[step] != 0) for step in 0..<Steps]
+
+        # A file between two steps changes nothing.
+        def goes_on(rates: view[f64]) -> bool error[DriveError, CheckpointError] can[Progress::Exploration, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                parted: mutable Owned[ExplorationRate] = try fresh()
+                return false if not follows(&parted, 0, rates[0:3])
+                try OwnedValues::save[ExplorationRate](&parted, Path)
+            again: mutable Owned[ExplorationRate] = try OwnedValues::load[ExplorationRate](Path)
+            follows(&again, 3, rates[3:])
+
+        # A trajectory in one call moves the rate as single steps do.
+        def explores() -> bool error[DriveError, CheckpointError] can[Progress::Exploration, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            rates = try stepped()
+            whole: mutable Owned[ExplorationRate] = try fresh()
+            # Without progress it falls once the patience is over, and a change of the world lifts it to the top.
+            follows(&whole, 0, rates[:]) and (try goes_on(rates[:])) and rates[4] < rates[2] and rates[Steps - 1] == 0.75 and (try mixes(rates[0]))
+
+        # Exploring at a rate takes that share of the time from what is best.
+        def mixes(rate: f64) -> bool error[DriveError] can[Progress::Exploration, Abort.Panic, Memory.Allocate]:
+            sure: mutable f64[2] = [1.0, 0.0]
+            mixed: mutable f64[2] = []
+            taken =
+                owned: mutable Owned[ExplorationRate] = try fresh()
+                ExplorationRates::run_mixed(OwnedValues::lent[ExplorationRate](&owned).cells, sure[:], 2, Unsure[0:1], Gained[0:1], Changed[0:1], mixed[:])
+            ExplorationRates::mix(sure[:], rate)
+            taken and same(sure[:], mixed[:]) and mixed[1] == rate / 2.0
+
+        def observed(errors: view[f64], blind: view[f64]) -> Progress::Observations can[Abort.Panic]:
+            Progress::Observations{errors: errors, successes: errors[0:0], before: errors[0:0], after: errors[0:0], blind: blind}
+
+        # What these steps earn, whose errors fall. Nothing where they are refused.
+        def rewarded(owned: mutable Owned[IntrinsicReward]&, first: usize, steps: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            rewards: mutable darray[f64] = [0.0 for _ in 0..<steps]
+            taken =
+                errors: darray[f64] = [1.0 / (first + step + 1).f64() for step in 0..<steps]
+                blind: darray[f64] = [2.0 for _ in rewards]
+                IntrinsicRewards::run(OwnedValues::lent[IntrinsicReward](owned).cells, observed(errors[:], blind[:]), 0.0, rewards[:])
+            rewards if taken else []
+
+        # A place that is new gives more than one that was seen often.
+        def rewards() -> bool error[DriveError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[IntrinsicReward] = try OwnedDrives::reward(0.5, 0.125, 1.0, Progress::Contributions{learning: 1.0, competence: 0.0, information: 0.0, novelty: 1.0, controllability: 0.0, transfer: 0.0})
+            early = rewarded(&first, 0, 20)
+            try OwnedValues::save[IntrinsicReward](&first, Path)
+            second: mutable Owned[IntrinsicReward] = try OwnedValues::load[IntrinsicReward](Path)
+            late = rewarded(&first, 20, 20)
+            again = rewarded(&second, 20, 20)
+            early.count == 20 and late.count == 20 and same(late[:], again[:]) and early[0] == 1.0 and late[19] < 0.5 and same(first.doubles[:], second.doubles[:])
+
+        def unset(low: f64, speed: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch OwnedDrives::rate(low, 0.5, speed, 1):
+                _: false
+                error reason: reason == DriveError.Setting
+
+        # A file of the other kind is none of this kind.
+        def refuses() -> bool error[DriveError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                owned: mutable Owned[ExplorationRate] = try fresh()
+                try OwnedValues::save[ExplorationRate](&owned, Path)
+            other =
+                catch OwnedValues::load[IntrinsicReward](Path):
+                    _: false
+                    error reason: reason == CheckpointError.Format
+            other and unset(0.75, 0.5) and unset(0.0, 0.0) and unset(0.0, 0.0 / 0.0)
+
+        def every() -> i32 error[DriveError, CheckpointError] can[Progress::Exploration, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try explores())
+            return 2 if not (try rewards())
+            0 if (try refuses()) else 3
+
+    public:
+        def run() -> i32 can[Progress::Exploration, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 4
+
+def main() -> i32 can[Progress::Exploration, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    DriveTests::run()

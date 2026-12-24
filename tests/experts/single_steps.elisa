@@ -1,0 +1,208 @@
+"""
+A mixture of networks taught a step at a time by a program that knows the signals: in one call or in its parts, by a schedule of
+batches, until nothing gets better, with an expert asleep, a price on what experts cost, and room for more rows later on.
+"""
+include "../../src/dense.elisa"
+include "../../src/experts/mixtures/owned.elisa"
+include "../../src/experts/mixtures/tree.elisa"
+include "../../src/experts/mixtures/routes.elisa"
+include "../../src/experts/mixtures/practice.elisa"
+
+handler static Undisturbed() for Cancellation:
+    def requested() -> bool:
+        false
+
+module SingleStepTests:
+    private:
+        const Rows: usize = 8
+        const Rounds: usize = 200
+        const Batches: u32[4] = [0, 1, 2, 0]
+
+        def rule() -> NetworkRule:
+            DenseNetworks::rule_for_rows(0.01, Descent.Adam(0.9, 0.999, 1e-8))
+
+        # One of three experts answers each row. The last expert has more weights than the others.
+        def team() -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            line: LayerPlan[1] = [LayerPlan{outputs: 1}]
+            router: LayerPlan[1] = [LayerPlan{outputs: 3}]
+            curve: LayerPlan[2] = [LayerPlan{outputs: 6, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+            experts: ExpertPlan[3] = [ExpertPlan.Network(line[:]), ExpertPlan.Network(line[:]), ExpertPlan.Network(curve[:])]
+            plan = MixturePlan{rows: Rows.u64(), inputs: 2, outputs: 1, kept: 1, descent: Descent.Adam(0.9, 0.999, 1e-8), rule: MixtureRule{price: 0.0, entropy: 0.01, seed: 7}, seed: 5}
+            try ExpertMixtures::made(&plan, router[:], experts[:])
+
+        # Rows of two numbers between -1 and 1.
+        def shown(rows: usize) -> darray[f32] can[Memory.Allocate]:
+            [((place * 7919 + place / 2 * 104729) % 2001).f32() / 1000.0 - 1.0 for place in 0..<2 * rows]
+
+        # What is asked of the answers, whatever they are.
+        def asked(rows: usize) -> darray[f32] can[Memory.Allocate]:
+            [(place * 5 % 7).f32() / 7.0 - 0.5 for place in 0..<rows]
+
+        # The experts and the router learned the same, and the states say so.
+        def same(left: OwnedMixture&, right: OwnedMixture&) -> bool can[Abort.Panic]:
+            return false if any place, number in left.state.enumerate() where place != MixtureCell::Answered and number != right.state[place]
+            (all place, cell in left.experts.cells.enumerate() where cell == right.experts.cells[place]) and all place, cell in left.router.cells.enumerate() where cell == right.router.cells[place]
+
+        # A lesson for one mixture and for a list with that mixture alone.
+        def in_one_call() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            single: mutable OwnedMixture = try team()
+            listed: mutable OwnedMixture = try team()
+            for number in 0..<20 |single, listed|:
+                other = try taught(&listed, number, true)
+                return false if any row, answer in (try taught(&single, number, false))[:].enumerate() where answer != other[row]
+            same(&single, &listed)
+
+        # What a mixture answered to a batch before it learned from it.
+        def taught(owned: mutable OwnedMixture&, number: usize, listed: bool) -> f32[Rows] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            answers: mutable f32[Rows] = []
+            _ = |owned, answers|
+                list: ExpertMixture[1] = [ExpertMixtures::views(owned)]
+                _ = |answers|
+                    inputs = shown(Rows * (number + 1))
+                    if listed:
+                        try ExpertMixtures::answer_all(list[:], 1, inputs[2 * Rows * number:inputs.count], true, answers[:])
+                    else:
+                        try ExpertMixtures::answer(list[0], 1, inputs[2 * Rows * number:inputs.count], true, answers[:])
+                signals = asked(Rows)
+                rewards: darray[f32] = [-signal * signal for signal in signals]
+                if listed:
+                    try ExpertMixtures::learn_all(list[:], [rule()][:], signals[:], rewards[:])
+                else:
+                    try ExpertMixtures::learn(list[0], rule(), signals[:], rewards[:])
+            answers
+
+        # Three batches known beforehand, the first of which comes again, with a step after each.
+        def by_a_schedule() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            single: mutable OwnedMixture = try team()
+            whole: mutable OwnedMixture = try team()
+            _ = |single, whole|
+                answers = try scheduled(&whole)
+                for route, batch in Batches[:].enumerate() |single|:
+                    own = try stepped(&single, batch.usize() * Rows)
+                    return false if any row, answer in own[:].enumerate() where fabsf(answer - answers[route * Rows + row]) > 0.000001
+            all place, cell in single.experts.cells.enumerate() where fabsf(cell - whole.experts.cells[place]) < 0.00001
+
+        def scheduled(owned: mutable OwnedMixture&) -> f32[4 * Rows] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            answers: mutable f32[4 * Rows] = []
+            _ = |owned, answers|
+                signals = asked(3 * Rows)
+                flags: u8[4] = [RouteFlag::Update, RouteFlag::Update, RouteFlag::Update, RouteFlag::Update]
+                nothing: mutable f32[1] = []
+                try ExpertMixtures::follow_routes(ExpertMixtures::views(owned), rule(), MixtureSchedule{inputs: shown(3 * Rows)[:], signals: signals[:], rows: Rows.u64(), batches: Batches[:], flags: flags[:], rates: signals[0:0]}, answers[:], nothing[0:0])
+            answers
+
+        # The same for the batch whose first row is FIRST.
+        def stepped(owned: mutable OwnedMixture&, first: usize) -> f32[Rows] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            answers: mutable f32[Rows] = []
+            _ = |owned, answers|
+                lent = ExpertMixtures::views(owned)
+                _ = |answers|
+                    inputs = shown(3 * Rows)
+                    try ExpertMixtures::answer(lent, 1, inputs[2 * first:2 * (first + Rows)], false, answers[:])
+                signals = asked(3 * Rows)
+                try ExpertMixtures::learn(lent, rule(), signals[first:first + Rows], signals[0:0])
+            answers
+
+        def goal(nothing: view[f32]) -> DenseLayer::Goal:
+            DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: nothing, floor: 0.0, even: 0.0, parts: 0, any_right: false}
+
+        # Practice ends once the loss of a line that it has learned gets no better, and long before that where any loss will do.
+        def until_nothing_gets_better() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            patient = try rounds_with(MixturePatience{rounds: 5, margin: 0.0001})
+            hasty = try rounds_with(MixturePatience{rounds: 5, margin: 1000.0})
+            hasty == 6 and patient > 20 and patient < Rounds
+
+        def rounds_with(patience: MixturePatience) -> usize error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture = try team()
+            inputs = shown(8 * Rows)
+            targets: darray[f32] = [inputs[2 * row] - 0.5 * inputs[2 * row + 1] for row in 0..<8 * Rows]
+            losses: mutable darray[f64] = [0.0 for _ in 0..<Rounds]
+            can Cancellation with Undisturbed:
+                try ExpertMixtures::practise_until(ExpertMixtures::views(&owned), rule(), MixturePractice{goal: goal(targets[0:0]), shuffled: true, seed: 3, exploring: false}, MixtureLessons{inputs: inputs[:], targets: targets[:]}, losses[:], patience)
+
+        def rows_of(owned: mutable OwnedMixture&) -> f64[3] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                inputs = shown(Rows)
+                answers: mutable f32[Rows] = []
+                try ExpertMixtures::answer(ExpertMixtures::views(owned), 1, inputs[:], true, answers[:])
+            [owned.state[MixtureCell::Fixed + expert] for expert in 0..<3]
+
+        # An expert that sleeps gets no rows, and the last one awake may not fall asleep.
+        def lets_sleep() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture = try team()
+            alone = |owned|
+                lent = ExpertMixtures::views(&owned)
+                try ExpertMixtures::wake(lent, 0, false)
+                try ExpertMixtures::wake(lent, 2, false)
+                catch ExpertMixtures::wake(lent, 1, false):
+                    _: false
+                    error reason: reason == MixtureError.Asleep
+            asleep = try rows_of(&owned)
+            alone and asleep[0] == 0.0 and asleep[1] == Rows.f64() and asleep[2] == 0.0
+
+        # The costliest expert has the whole price, and the others what their weights are of its. An answer takes the router's nine
+        # numbers and one expert's: three, three or 25.
+        def costs() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture = try team()
+            work = |owned|
+                list: ExpertMixture[1] = [ExpertMixtures::views(&owned)]
+                try ExpertMixtures::price_experts(list[:], 2.0)
+                try ExpertMixtures::work(list[:])
+            prices = MixtureLayout::part(owned.state[:], MixturePart::Costs)
+            prices[2] == 2.0 and prices[0] == prices[1] and prices[0] > 0.0 and prices[0] < 1.0 and work > 9.0 and work < 34.0
+
+        # Twice as many rows as it was made for, once it has room for them. What waited for a step still waits.
+        def makes_room() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            small: mutable OwnedMixture = try team()
+            inputs = shown(2 * Rows)
+            answers: mutable f32[2 * Rows] = []
+            _ = |small, answers|
+                below: mutable f32[1] = []
+                list: ExpertMixture[1] = [ExpertMixtures::views(&small)]
+                try ExpertMixtures::answer_all(list[:], 1, inputs[0:2 * Rows], false, answers[0:Rows])
+                try ExpertMixtures::credit(list[:], 1, Rows.f64(), asked(Rows)[:], below[0:0])
+            large: mutable OwnedMixture = try ExpertMixtures::with_rows(&small, 2 * Rows.u64())
+            _ = |small, large|
+                try ExpertMixtures::step([ExpertMixtures::views(&small)][:], [rule()][:])
+                try ExpertMixtures::step([ExpertMixtures::views(&large)][:], [rule()][:])
+            return false if any place, cell in small.experts.cells.enumerate() where cell != large.experts.cells[place]
+            try ExpertMixtures::answer(ExpertMixtures::views(&large), 1, inputs[:], false, answers[:])
+            all half in 0..<2 where try half_alike(&small, inputs[2 * Rows * half:2 * Rows * (half + 1)], answers[Rows * half:Rows * (half + 1)])
+
+        def half_alike(small: mutable OwnedMixture&, inputs: view[f32], expected: view[f32]) -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            answers: mutable f32[Rows] = []
+            try ExpertMixtures::answer(ExpertMixtures::views(small), 1, inputs, false, answers[:])
+            all row, answer in answers[:].enumerate() where fabsf(answer - expected[row]) < 0.000001
+
+        def refuses_rows() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture = try team()
+            answers: mutable f32[2 * Rows] = []
+            crowded = |owned, answers|
+                inputs = shown(2 * Rows)
+                catch ExpertMixtures::answer(ExpertMixtures::views(&owned), 1, inputs[:], false, answers[:]):
+                    _: false
+                    error reason: reason == MixtureError.Shape
+            fewer =
+                catch ExpertMixtures::with_rows(&owned, 1):
+                    _: false
+                    error reason: reason == MixtureError.Shape
+            crowded and fewer
+
+        def every() -> i32 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            return 1 if not (try in_one_call())
+            return 2 if not (try by_a_schedule())
+            return 3 if not (try until_nothing_gets_better())
+            return 4 if not (try lets_sleep())
+            return 5 if not (try costs())
+            return 6 if not (try makes_room())
+            0 if (try refuses_rows()) else 7
+
+    public:
+        # The number of the first check that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch every():
+                failed: failed
+                error _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    SingleStepTests::run()

@@ -1,0 +1,39 @@
+"""
+A belief about which of several contexts holds, with memory of its own: made, lent, kept in
+a file and loaded. The corrections that it weighs have owners of their own, and every call
+is lent them in the same order.
+"""
+include "../handles/owned_values.elisa"
+include "../checkpoints/doubles.elisa"
+include "./context_filter.elisa"
+
+# The cells of `ContextBeliefs`.
+struct ContextBelief:
+    cells: mutable view[f64]
+
+impl LiesInArrays for ContextBelief:
+    def over(arrays: LentArrays) -> ContextBelief can[Abort.Panic]:
+        ContextBelief{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try DoubleFiles::count(OwnedContexts::magic(), path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try DoubleFiles::load(arrays.doubles, OwnedContexts::magic(), path)
+        raise CheckpointError.Format if not ContextBeliefs::sound(arrays.doubles)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        raise CheckpointError.Format if not ContextBeliefs::sound(self.cells)
+        try DoubleFiles::save(self.cells, OwnedContexts::magic(), path)
+
+module OwnedContexts:
+    public:
+        def magic() -> sview:
+            "ELCONTX1"
+
+        # A belief that has seen nothing yet, about as many known contexts as there are WEIGHTS, and the unknown one.
+        def made(rule: ContextRule, weights: view[f64]) -> Owned[ContextBelief] error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            raise ContextError.Shape if weights.len == 0
+            owned: mutable Owned[ContextBelief] = OwnedValues::empty[ContextBelief](ArraySizes{doubles: ContextBeliefs::length(weights.len.u64()).usize()})
+            try ContextBeliefs::begin(owned.doubles[:], rule, weights)
+            move owned

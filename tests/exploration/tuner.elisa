@@ -30,7 +30,13 @@ module TunerTests:
                 try SettingsTuners::report(&tuner, decision.ticket, swing - (away if away > 0.0 else 4.0 * -away), 0.0)
             best = (try SettingsTuners::best(&tuner)).usize()
             named = SettingsTuners::name(&tuner, best)
-            best == 1 and named.len == 4 and named[0] == 102 and SettingsTuners::count(&tuner, 1) > 150.0 and SettingsTuners::waiting(&tuner) == 0
+            best == 1 and named.len == 4 and named[0] == 102 and SettingsTuners::count(&tuner, 1) > 150.0 and SettingsTuners::waiting(&tuner) == 0 and known(&tuner)
+
+        # What the record says of an option that goes by its name, and of a name that none has.
+        def known(tuner: mutable SettingsTuner&) -> bool can[Abort.Panic, Memory.Allocate]:
+            letters: darray[u8] = [letter for letter in Letters]
+            middle = get SettingsTuners::option(tuner, letters[4:8]) else return false
+            middle == 1 and SettingsTuners::options(tuner) == 3 and SettingsTuners::option(tuner, letters[0:3]) == null and SettingsTuners::mean(tuner, 1) > SettingsTuners::mean(tuner, 0) and SettingsTuners::mean(tuner, 1) > SettingsTuners::mean(tuner, 2)
 
         def turned(tuner: mutable SettingsTuner&, ticket: u64) -> bool can[Abort.Panic, Memory.Allocate]:
             catch SettingsTuners::report(tuner, ticket, 1.0, 0.0):

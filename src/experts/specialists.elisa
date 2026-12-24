@@ -120,6 +120,15 @@ module Specialists:
         def follows(state: view[f64], experts: usize) -> bool can[Abort.Panic]:
             experts != 0 and room(state) >= experts and state.len == cells(room(state)) and state[SpecialistCell::Experts] == experts.f64()
 
+        # Whether STATE is one that lessons can go on from. Only the lowest error may be infinite, before there is one.
+        def sound(state: view[f64]) -> bool can[Abort.Panic]:
+            return false if room(state) == 0 or (any place, cell in state.enumerate() where cell - cell != 0.0 and place != SpecialistCell::Lowest)
+            experts = state[SpecialistCell::Experts]
+            return false if not (experts >= 1.0 and experts <= room(state).f64()) or experts.usize().f64() != experts
+            return false if not follows(state, experts.usize()) or not (state[SpecialistCell::Lowest] == state[SpecialistCell::Lowest])
+            return false if any place in [SpecialistCell::Vain, SpecialistCell::Seen, SpecialistCell::Spread][:] where state[place] < 0.0
+            state[SpecialistCell::Settle] >= 1.0 and state[SpecialistCell::Patience] >= 1.0 and state[SpecialistCell::Lessons] >= state[SpecialistCell::Seen]
+
         def begin(state: mutable view[f64], experts: usize, rule: SpecialistRule) -> bool can[Abort.Panic]:
             return false if experts == 0 or room(state) < experts or state.len != cells(room(state)) or not (rule.settle >= 1.0)
             return false if rule.good != rule.good or rule.gain != rule.gain or rule.idle != rule.idle or rule.most != rule.most

@@ -1,12 +1,37 @@
 include "std:elisacore_math.elisa"
 include "../../src/estimation/planning.elisa"
+include "../../src/prediction/plan_search.elisa"
 
 handler static Terminal(scale: f64) for Planning::Objective:
     def value(model: Planning::Forecast, discounts: view[f64], count: usize, plan: usize) -> f64:
         last = discounts.len - 1
         scale * model.observations[plan].f64() + discounts[last] * model.rewards[last * count + plan].f64()
 
-def main() -> i32:
+const SEARCH: PlanRule = PlanRule{steps: 3, width: 4, choosing: true, candidates: 24, elite: 4}
+
+# How many steps of a plan do what is asked for: the second choice, the first and the second.
+def right_steps(round: PlanRound, plans: usize, plan: usize) -> f64:
+    (count + (1.0 if round.choices[step * plans + plan] == (1 if step == 1 else 2) else 0.0) for step in 0..<3 with count: f64 = 0.0)
+
+# Rounds of plans that a program judges by itself, each drawn like the best before it. The random numbers are its own too.
+def finds_a_plan() -> bool can[Abort.Panic, Memory.Allocate]:
+    state: mutable darray[f64] = [0.0 for _ in 0..<PlanSearches::cells(SEARCH)]
+    vectors: mutable f64[1] = []
+    _ = |state, vectors|
+        random: mutable darray[f64] = [0.0 for _ in 0..<KeptRandom::Cells]
+        KeptRandom::begin(KeptRandom::lent(random[:]), 7)
+        return false if not PlanSearches::begin(state[:], SEARCH)
+        for _ in 0..<8 |state, random|:
+            choices: mutable u32[72] = []
+            round = PlanRound{choices: choices[:], vectors: vectors[0:0]}
+            return false if not PlanSearches::draw_kept(state[:], random[:], round) or PlanSearches::draw_kept(state[:], random[0:2], round)
+            scores: darray[f64] = [right_steps(round, SEARCH.candidates, plan) for plan in 0..<SEARCH.candidates]
+            return false if not PlanSearches::learn(state[:], round, scores[:])
+    best: mutable u32[3] = []
+    PlanSearches::told(state[:], best[:], vectors[0:0]) and best[0] == 2 and best[1] == 1 and best[2] == 2
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    return 7 if not finds_a_plan()
     scores: mutable f64[2] = []
     means: f32[4] = [0.0, 1.0, 0.0, 1.0]
     others: f32[4] = [4.0, 1.0, 0.0, 1.0]
