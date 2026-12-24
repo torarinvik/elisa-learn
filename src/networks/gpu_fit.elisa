@@ -93,10 +93,6 @@ module GpuFits:
                 alignment: Layout::AlignmentPlan{deviation: rule.feedback.noise.f32(), rate: rule.feedback.noise_rate.f32(), decay: rule.feedback.noise_decay.f32(), seed: rule.feedback.noise_seed, first_step: (network.counts[2] & 0xFFFFFFFF).u32()}
             }
 
-        # RULE for networks that learn nothing.
-        def quieted(rule: NetworkRule) -> NetworkRule:
-            NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0}
-
         def input_width(network: DenseNetwork) -> usize can[Abort.Panic]:
             network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
 
@@ -159,7 +155,7 @@ module GpuFits:
                 in_turn: darray[u64] = []
                 steps = lessons.inputs.len / (losses.len * input_width(network)) * copies
                 # It is over in one piece, so nothing can cancel it.
-                ran(GpuFit{..fit, cancelled: 0}, copy, quieted(rule), Passes::Course{length: steps.u64(), repeat: copies.u64(), hold: 1, block: fit.places.block, supervised: supervised, order: in_turn[:], lessons: own[:]}, steps, losses, rates)
+                ran(GpuFit{..fit, cancelled: 0}, copy, DenseNetworks::without_learning(rule), Passes::Course{length: steps.u64(), repeat: copies.u64(), hold: 1, block: fit.places.block, supervised: supervised, order: in_turn[:], lessons: own[:]}, steps, losses, rates)
             raise FitError.Device if taken.status != Passes::Taken
 
         # What COUNT networks answer at every step of INPUTS, from rest.

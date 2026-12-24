@@ -1,0 +1,171 @@
+"""
+What a copy on a GPU answers and how far it misses: as the processor says, from rest
+and from where the network is, with frames that last, and without leaving a trace in
+the network or in its block learning. The arguments are the device's name and the
+folder of its backend. Without them there is nothing to test.
+"""
+include "../../src/blocks/gpu_training.elisa"
+include "../../src/blocks/device_trials.elisa"
+include "std:elisacore_program.elisa"
+
+const Batch: usize = 4
+const Inputs: usize = 3
+const Hidden: usize = 10
+const Outputs: usize = 2
+const Steps: usize = 24
+const Networks: usize = 2
+const Near: f64 = 0.0001
+
+# Anything that a test runs into besides a wrong number.
+error Mishap:
+    Refused
+
+struct Frames:
+    inputs: darray[f32]
+    targets: darray[f32]
+
+def frames(networks: usize) -> Frames can[Abort.Panic, Memory.Allocate]:
+    inputs: darray[f32] = [(((index * 7919 + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<networks * Steps * Batch * Inputs]
+    Frames{targets: [inputs[index / Outputs * Inputs] * 0.5 for index in 0..<networks * Steps * Batch * Outputs], inputs: inputs}
+
+def pace() -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(0.03, Descent.Plain)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+# So many networks with the same weights, whose layers have EXTRAS.
+def population(networks: usize, extras: u64) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64(), extras: extras}]
+    catch DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], Descent.Plain, 3):
+        one:
+            all: mutable OwnedNetwork = DenseNetworks::holding(one.counts[:], networks * one.cells.count)
+            for index in 0..<networks |all|:
+                all.cells[index * one.cells.count:(index + 1) * one.cells.count] <- one.cells[:]
+            move all
+        error _:
+            raise Mishap.Refused
+
+# A training that has taken the frames once, on their own or in blocks at the calibrated boundary.
+def begun(device: uintptr, networks: usize, extras: u64, blocks: bool, message: mutable view[u8]) -> GpuTraining error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    training =
+        catch GpuTrainings::made(try population(networks, extras), device, message):
+            training: training
+            error _: raise Mishap.Refused
+    _ = try taught(&training, networks, blocks, message)
+    training
+
+# Take the frames once and answer what the first network lost.
+def taught(training: GpuTraining&, networks: usize, blocks: bool, message: mutable view[u8]) -> f64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames(networks)
+    rates: f64[1] = [0.05]
+    losses: mutable f64[Networks] = []
+    found: mutable f32[Networks] = []
+    if blocks:
+        rule = BlockRule{length: 6, sequence: 0, boundary: BlockLayout::Boundary.Calibrated, forgetting: 0.99, whitening: BlockLayout::Whitening{strength: 0.0, cut: 0.1, band: 0.0}, curvature: BlockRules::undivided(), samples: SampleRange{first: 0, whole: 0}, device: BlockRules::fastest()}
+        can Cancellation with Uncancelled():
+            can BlockPauses with Unwatched():
+                catch DeviceNetworks::trained(GpuTrainings::copy(training), pace(), rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[0:networks], message):
+                    _: return losses[0]
+                    error _: raise Mishap.Refused
+    chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: Recording.Nothing, pace: Pace.Fastest}
+    catch DeviceNetworks::ran(GpuTrainings::copy(training), pace(), &chunk, found[0:networks], message):
+        _: found[0].f64()
+        error _: raise Mishap.Refused
+
+def current(training: GpuTraining&, message: mutable view[u8]) -> mutable OwnedNetwork& error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch GpuTrainings::network(training, message):
+        network: network
+        error _: raise Mishap.Refused
+
+def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+    left.len == right.len and all left_value, right_value in left.zip(right) where fabs(left_value.f64() - right_value.f64()) < Near
+
+# Whether both say the same of every frame.
+def answers_alike(training: GpuTraining&, trial: NetworkTrial, networks: usize, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames(networks)
+    there: mutable darray[f32] = [0.0 for _ in 0..<given.targets.count * trial.copies]
+    here: mutable darray[f32] = there.clone()
+    missed: mutable f64[Networks] = []
+    expected: mutable f64[Networks] = []
+    catch DeviceNetworks::answer(GpuTrainings::copy(training), pace(), trial, given.inputs[:], there[:], message):
+        _: pass
+        error _: raise Mishap.Refused
+    catch DeviceNetworks::judge(GpuTrainings::copy(training), pace(), trial, given.inputs[:], given.targets[:], missed[0:networks], message):
+        _: pass
+        error _: raise Mishap.Refused
+    catch DenseNetworks::answer(DenseNetworks::views(try current(training, message)), pace(), trial, given.inputs[:], here[:]):
+        _: pass
+        error _: raise Mishap.Refused
+    catch DenseNetworks::judge(DenseNetworks::views(try current(training, message)), pace(), trial, given.inputs[:], given.targets[:], expected[0:networks]):
+        _: pass
+        error _: raise Mishap.Refused
+    near(there[:], here[:]) and all index in 0..<networks where fabs(missed[index] - expected[index]) < Near
+
+# Trials say what the processor says and leave no trace: a training without any goes on in the same way.
+def visits(device: uintptr, networks: usize, extras: u64, blocks: bool, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    training = try begun(device, networks, extras, blocks, message)
+    defer block:
+        GpuTrainings::released(training)
+    other = try begun(device, networks, extras, blocks, message)
+    defer block:
+        GpuTrainings::released(other)
+    trials: NetworkTrial[3] = [NetworkTrial{}, NetworkTrial{rested: false}, NetworkTrial{copies: 3}]
+    for trial in trials[:]:
+        return false if not try answers_alike(&training, trial, networks, message)
+    return false if (try taught(&training, networks, blocks, message)) != try taught(&other, networks, blocks, message)
+    learned, expected = (try current(&training, message), try current(&other, message))
+    learned.counts[2] == expected.counts[2] and all left, right in learned.cells[:].zip(expected.cells[:]) where left == right
+
+# A score is that of the processor, and frames that do not fit leave the copy as it was.
+def scores(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames(Networks)
+    training = try begun(device, Networks, 0, false, message)
+    defer block:
+        GpuTrainings::released(training)
+    answers: darray[f64] = [given.targets[index].f64() for index in 0..<Networks * Steps / 4 * Batch * Outputs]
+    labels: darray[i64] = []
+    score = HeldOutScore{measure: Measure.SquaredError, inputs: given.inputs[:], hold: 4, labels: labels[:], answers: answers[:]}
+    there: mutable f64[Networks] = []
+    here: mutable f64[Networks] = []
+    catch DeviceNetworks::scored(GpuTrainings::copy(&training), pace(), score, 2, there[:], message):
+        _: pass
+        error _: raise Mishap.Refused
+    catch DeviceNetworks::judge(GpuTrainings::copy(&training), pace(), NetworkTrial{}, given.inputs[1:given.inputs.count], given.targets[:], there[:], message):
+        _: return false
+        error reason:
+            return false if reason != BlockError.Shape
+            pass
+    catch HeldOutScores::of_networks(score, DenseNetworks::views(try current(&training, message)), pace(), 2, here[:]):
+        _: pass
+        error _: raise Mishap.Refused
+    all index in 0..<Networks where here[index] < 0.0 and fabs(there[index] - here[index]) < Near
+
+# The number of the first test that fails, or zero.
+def failing(device: uintptr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    return 1 if not try visits(device, 1, 0, false, message)
+    return 2 if not try visits(device, Networks, 0, false, message)
+    return 3 if not try visits(device, Networks, NetworkExtra::LearnedFeedback, false, message)
+    return 4 if not try visits(device, 1, 0, true, message)
+    return 5 if not try visits(device, Networks, 0, true, message)
+    return 6 if not try scores(device, message)
+    0
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch failing(device, message[:]):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

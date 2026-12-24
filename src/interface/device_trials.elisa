@@ -1,0 +1,29 @@
+"""
+What networks at work on a GPU answer, and how far they miss, without learning from
+it, as part of `elisa_learn_networks.elisa`. Both take the number that
+`elisa_learn_device_network_open` answered, and frames as `elisa_learn_network_answer`
+and `elisa_learn_network_judge` do. `answer` writes the last layer's rates at every
+step to RATES, and `judge` each network's mean squared error to LOSSES. The copy
+stays as it is, and its next block follows the last one as it would have. The
+statuses are those of `device_networks.elisa`.
+"""
+include "./device_networks.elisa"
+include "./network_trials.elisa"
+include "../blocks/device_trials.elisa"
+
+extend DeviceNetworkInterface:
+    public:
+        def answer(copy: u64, rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::answer(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), NetworkTrials::trial_of(trial), inputs, rates, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def judge(copy: u64, rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::judge(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), NetworkTrials::trial_of(trial), inputs, targets, losses, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+export fn elisa_learn_device_network_answer(copy: u64, rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::answer
+export fn elisa_learn_device_network_judge(copy: u64, rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::judge

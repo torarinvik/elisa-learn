@@ -244,6 +244,7 @@ with the copy. What else a copy can do is spread over these files:
 | File | What the copy does |
 | --- | --- |
 | [`device_network.elisa`](../src/blocks/device_network.elisa) | runs chunks of steps, learning or not |
+| [`device_trials.elisa`](../src/blocks/device_trials.elisa) | answers frames, or says how far it misses or how good it is, and stays as it is |
 | [`device_frames.elisa`](../src/blocks/device_frames.elisa) | keeps frames on the device to use them again |
 | [`device_learning.elisa`](../src/blocks/device_learning.elisa) | learns in blocks, or from sequences with a rate each |
 | [`device_examples.elisa`](../src/blocks/device_examples.elisa) | gathers sequences from examples by their numbers |
@@ -275,6 +276,7 @@ From C, `elisa_learn_device_network_open` answers a number for the copy, which t
 functions of the same prefix take, and those of `elisa_learn_device_replay` for a
 history that is kept there. Their contract is spread over
 [`device_networks.elisa`](../src/interface/device_networks.elisa),
+[`device_trials.elisa`](../src/interface/device_trials.elisa) for answers without learning,
 [`device_signals.elisa`](../src/interface/device_signals.elisa) for practice,
 [`device_rollouts.elisa`](../src/interface/device_rollouts.elisa) and
 [`device_replays.elisa`](../src/interface/device_replays.elisa), and

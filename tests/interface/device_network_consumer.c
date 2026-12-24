@@ -132,6 +132,30 @@ static void answers(void) {
     close_both(copy, network);
 }
 
+/* A trial says what the network here says and leaves the copy as it is. */
+static void is_tried(size_t count, uint32_t onward, uint64_t copies) {
+    const uint64_t network = owned(count), copy = copied(network);
+    ElisaLearnNetworkTrial trial = {.onward = onward, .copies = copies};
+    static float rates[2 * NETWORKS * FRAMES], expected[2 * NETWORKS * FRAMES];
+    double losses[NETWORKS], wanted[NETWORKS];
+    float loss[NETWORKS];
+    const size_t steps = count * FRAMES * copies;
+    REQUIRE(ran(copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, count, loss, NULL, 0) == 0);
+    REQUIRE(elisa_learn_device_network_answer(copy, &rule, &trial, inputs, count * FRAMES * INPUTS, rates, steps, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_judge(copy, &rule, &trial, inputs, count * FRAMES * INPUTS, targets, count * FRAMES, losses, count,
+                                             message, sizeof message) == 0);
+    const Lent host = lent(network);
+    REQUIRE(host.counts[2] == STEPS);
+    REQUIRE(elisa_learn_network_answer(host.counts, LENGTH, host.cells, host.size, &rule, &trial, inputs, count * FRAMES * INPUTS, expected, steps) == 0);
+    REQUIRE(elisa_learn_network_judge(host.counts, LENGTH, host.cells, host.size, &rule, &trial, inputs, count * FRAMES * INPUTS, targets,
+                                      count * FRAMES, wanted, count) == 0);
+    REQUIRE(furthest(rates, expected, steps) < 1e-5);
+    for (size_t index = 0; index < count; index++) REQUIRE(fabs(losses[index] - wanted[index]) < 1e-5);
+    REQUIRE(elisa_learn_device_network_answer(copy, &rule, &trial, inputs, 1, rates, steps, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_judge(0, &rule, &trial, inputs, 0, targets, 0, losses, count, message, sizeof message) == SHAPE);
+    close_both(copy, network);
+}
+
 static uint64_t kept(const float *values, size_t count) {
     uint64_t frames = 0;
     REQUIRE(elisa_learn_device_frames_keep(device, values, count, &frames, 1, message, sizeof message) == 0 && frames != 0);
@@ -419,6 +443,8 @@ int main(int count, char **values) {
     learns_as_the_processor(NETWORKS, 0);
     learns_as_the_processor(1, 1);
     answers();
+    is_tried(1, 0, 1);
+    is_tried(NETWORKS, 1, 2);
     reads_kept_frames(1);
     reads_kept_frames(NETWORKS);
     learns_in_blocks(0, 0);

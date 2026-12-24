@@ -68,6 +68,8 @@ enum Pace:
     Fastest
     # A step at a time, with each phase of the work apart and timed.
     Timed
+    # A step at a time, which leaves what the calibrated boundary keeps as it is.
+    Steps
     # In blocks of up to LENGTH steps, which teach nothing. The layers do not hear from the ones above.
     Blocks(length: usize, device: PassRule)
 
@@ -327,6 +329,13 @@ module DeviceNetworks:
             waiting: mutable darray[f64] @memory = []
             DeviceLearning{memory: move memory, progress: move progress, values: move values, curvature: BlockRules::undivided(), latest: LatestBlocks.Nobody, calibrated: false, waiting: move waiting}
 
+        # Zero every network's trajectory on the device.
+        def quieted(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            ranges: darray[u32] =
+                network = network_of(held)
+                DeviceLayouts::trajectory(network, try count_of(network))
+            try answered(held, GpuLibrary::entry(device_of(held), "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(ranges[:]), ranges.count, GpuLibrary::text_address(message), message.len))
+
         # Whether some layer learns its time constants.
         def learns_times(network: DenseNetwork) -> bool can[Abort.Panic]:
             any layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & NetworkExtra::LearnedTimes != 0
@@ -348,6 +357,8 @@ module DeviceNetworks:
             raise BlockError.Setting if not within_reach(held, chunk.frames)
             match chunk.pace:
                 Pace.Timed:
+                    try stepped(held, network, losses.len, rule, chunk, steps, losses, message)
+                Pace.Steps:
                     try stepped(held, network, losses.len, rule, chunk, steps, losses, message)
                 Pace.Blocks(length, passing):
                     raise BlockError.Setting if length == 0 or length.u64() > 0xffffffff or not still(rule) or not here(chunk.frames)
@@ -456,11 +467,8 @@ module DeviceNetworks:
         # Start every network's trajectory from zero.
         def rested(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try usable(held, message)
-            ranges: darray[u32] =
-                network = network_of(held)
-                DeviceLayouts::trajectory(network, try count_of(network))
             held.learning.progress[BlockProgress::Continues] <- 0
-            try answered(held, GpuLibrary::entry(device_of(held), "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(ranges[:]), ranges.count, GpuLibrary::text_address(message), message.len))
+            try quieted(held, message)
             NetworkHandles::mark(held.network, true)
 
         # Have a layer of every network learn at SCALE times the rate from now on.

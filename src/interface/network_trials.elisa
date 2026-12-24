@@ -1,0 +1,14 @@
+"""How a C caller says where a network starts that answers without learning, and how long its frames last."""
+include "../networks/trials.elisa"
+
+struct ElisaLearnNetworkTrial layout(c):
+    # Other than 0 to go on from where the network is, instead of from rest.
+    onward: u32
+    reserved: u32
+    # How many steps every frame lasts. 0 is the same as 1.
+    copies: u64
+
+module NetworkTrials:
+    public:
+        def trial_of(trial: ElisaLearnNetworkTrial&) -> NetworkTrial:
+            NetworkTrial{rested: trial.onward == 0, copies: trial.copies.usize() if trial.copies > 0 else 1}

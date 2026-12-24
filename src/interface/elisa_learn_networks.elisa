@@ -107,23 +107,16 @@ include "./owned_networks.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
 include "../networks/network_table.elisa"
-include "../networks/trials.elisa"
 include "./observed_fits.elisa"
 include "./learner_fits.elisa"
 include "./blocks.elisa"
 include "./live_blocks.elisa"
 include "./device_networks.elisa"
+include "./device_trials.elisa"
 include "./device_fits.elisa"
 include "./processor.elisa"
 include "./capacity.elisa"
 include "./neurons.elisa"
-
-struct ElisaLearnNetworkTrial layout(c):
-    # Other than 0 to go on from where the network is, instead of from rest.
-    onward: u32
-    reserved: u32
-    # How many steps every frame lasts. 0 is the same as 1.
-    copies: u64
 
 module NetworkInterface:
     private:
@@ -213,16 +206,13 @@ module NetworkInterface:
                 error reason:
                     refused(reason)
 
-        def trial_of(trial: ElisaLearnNetworkTrial&) -> NetworkTrial:
-            NetworkTrial{rested: trial.onward == 0, copies: trial.copies.usize() if trial.copies > 0 else 1}
-
         def answer(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch DenseNetworks::answer(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), trial_of(trial), inputs, rates):
+            catch DenseNetworks::answer(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), NetworkTrials::trial_of(trial), inputs, rates):
                 _: Success
                 error reason: refused(reason)
 
         def judge(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch DenseNetworks::judge(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), trial_of(trial), inputs, targets, losses):
+            catch DenseNetworks::judge(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), NetworkTrials::trial_of(trial), inputs, targets, losses):
                 _: Success
                 error reason: refused(reason)
 
