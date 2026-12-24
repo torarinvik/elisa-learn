@@ -398,7 +398,11 @@ class SuccessorAdaptation(unittest.TestCase):
         predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, **TIMING)
         predictor.observe([(.25, -.5)])
         adapter, older = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(2))
-        snapshot = adapter.capture()
+        # What the file learned from, as machines may round a network's activity differently.
+        snapshot = adapter.capture()._replace(
+            hidden=(-0.16892856359481812, -0.3285926878452301, 0.08238720148801804),
+            rates=(-0.21435648202896118, -0.28461700677871704, -0.34195706248283386, -0.10079533606767654,
+                   -0.029326599091291428, 0.22356462478637695))
         for step in range(20):
             adapter.update(snapshot, step % 2, (1. / (step + 1), -.3 * step))
         contents = decompress(b85decode(OLDER_CHECKPOINT))
