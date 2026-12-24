@@ -96,11 +96,11 @@ module SignalRuns:
             made(network, 0, 0, 0, 0)
 
         # The last layer's rates over the block, a row for each row of its inputs.
-        def answers(run: SignalRun&, network: DenseNetwork) -> view[f32] can[Abort.Panic]:
+        def answers[@r](run: SignalRun& @r, network: DenseNetwork) -> view[f32] @r can[Abort.Panic]:
             layer_rates(run, network, NetworkLayout::layers(network.counts) - 1)
 
         # A layer's rates over the block, a row for each row of its inputs, or nothing before the first and for a layer that is not there.
-        def layer_rates(run: SignalRun&, network: DenseNetwork, layer: usize) -> view[f32] can[Abort.Panic]:
+        def layer_rates[@r](run: SignalRun& @r, network: DenseNetwork, layer: usize) -> view[f32] @r can[Abort.Panic]:
             return run.rates[0:0] if run.stage == RunStage.Empty or layer >= NetworkLayout::layers(network.counts) or run.rates.count != run.frames * neurons(network)
             first = run.frames * (sum + NetworkLayout::width(network.counts, below + 1).usize() for below in 0..<layer with sum: usize = 0)
             run.rates[first:first + run.frames * NetworkLayout::width(network.counts, layer + 1).usize()]

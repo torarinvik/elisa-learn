@@ -54,7 +54,7 @@ module WordFiles:
             WordsLeft{words: [CheckpointFiles::word(bytes[:], HeaderBytes + 8 * index) for index in 0..<count], next: 0}
 
         # The next words, of which there have to be so many.
-        def take(left: mutable WordsLeft&, count: u64) -> view[u64] error[CheckpointError] can[Abort.Panic]:
+        def take[@r](left: mutable WordsLeft& @r, count: u64) -> view[u64] @r error[CheckpointError] can[Abort.Panic]:
             raise CheckpointError.Format if count > (left.words.count - left.next).u64()
             left.next <- left.next + count.usize()
             left.words[left.next - count.usize():left.next]

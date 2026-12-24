@@ -98,7 +98,7 @@ module CriticSets:
             made(names, gathered(streams), rules)
 
         # What a learner's `begin` takes of its critics.
-        def settings(critics: CriticSet&) -> view[f64] can[Abort.Panic]:
+        def settings[@r](critics: CriticSet& @r) -> view[f64] @r can[Abort.Panic]:
             critics.settings[:]
 
         def rule(critics: CriticSet&, critic: usize) -> CriticRule can[Abort.Panic]:

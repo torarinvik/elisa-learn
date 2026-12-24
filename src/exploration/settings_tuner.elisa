@@ -98,7 +98,7 @@ module SettingsTuners:
                 tuner.contexts <- tuner.contexts.push(0.0)
             tuner.tickets.count - 1
 
-        def context_at(tuner: mutable SettingsTuner&, place: usize) -> mutable view[f64] can[Abort.Panic]:
+        def context_at[@r](tuner: mutable SettingsTuner& @r, place: usize) -> mutable view[f64] @r can[Abort.Panic]:
             tuner.contexts[place * tuner.features:(place + 1) * tuner.features]
 
         # Let the newest decision wait at this place.

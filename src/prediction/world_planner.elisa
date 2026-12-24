@@ -87,7 +87,7 @@ module WorldPlanners:
             planner.rule <- rule
 
         # How likely each model is to be the right one.
-        def trust(planner: WorldPlanner&) -> view[f64] can[Abort.Panic]:
+        def trust[@r](planner: WorldPlanner& @r) -> view[f64] @r can[Abort.Panic]:
             planner.trust[:]
 
         # A step goes by, after which another model may be the right one. `predict` does this too.

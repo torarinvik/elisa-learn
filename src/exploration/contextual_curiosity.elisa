@@ -43,7 +43,7 @@ module ContextualCuriosities:
                 curiosity.visits <- curiosity.visits.push(0.0)
             own
 
-        def context_at(curiosity: mutable ContextualCuriosity&, place: usize) -> mutable view[f64] can[Abort.Panic]:
+        def context_at[@r](curiosity: mutable ContextualCuriosity& @r, place: usize) -> mutable view[f64] @r can[Abort.Panic]:
             curiosity.visits[place * ContextCell::Count:(place + 1) * ContextCell::Count]
 
         # What the others gain, where that counts.

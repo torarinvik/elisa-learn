@@ -179,7 +179,7 @@ module SampleSets:
         def class_count(set: SampleSet&) -> usize:
             set.name_ends.count
 
-        def sample(set: SampleSet&, place: usize) -> view[f64] can[Abort.Panic]:
+        def sample[@r](set: SampleSet& @r, place: usize) -> view[f64] @r can[Abort.Panic]:
             set.values[place * set.width:(place + 1) * set.width]
 
         def class_name(set: SampleSet&, class: usize) -> view[u8] can[Abort.Panic]:

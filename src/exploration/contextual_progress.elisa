@@ -56,7 +56,7 @@ module ContextProgress:
         def valid(rule: ProgressRule) -> bool:
             rule.slow > 0.0 and rule.slow < rule.quick and rule.quick <= 1.0 and rule.confidence >= 0.0 and rule.confidence < 1.0 / 0.0
 
-        def course(progress: ContextualProgress&, place: usize) -> view[f64] can[Abort.Panic]:
+        def course[@r](progress: ContextualProgress& @r, place: usize) -> view[f64] @r can[Abort.Panic]:
             progress.tracks[place * Progress::SIZE:(place + 1) * Progress::SIZE]
 
         def made_at(progress: ContextualProgress&, place: usize) -> f64 can[Abort.Panic]:

@@ -33,7 +33,7 @@ module RehearsalStores:
             (sum + width for width in widths with sum: usize = 0)
 
         # The rows of the part whose number is PART.
-        def held(store: mutable RehearsalStore&, part: usize) -> mutable view[f32] can[Abort.Panic]:
+        def held[@r](store: mutable RehearsalStore& @r, part: usize) -> mutable view[f32] @r can[Abort.Panic]:
             start = store.capacity * total(store.widths[0:part])
             store.rows[start:start + store.capacity * store.widths[part]]
 

@@ -331,7 +331,7 @@ extend DeviceNetworks:
             BlockTraining::numbers(network.counts, rule, try count_of(network))
 
         # What block learning has counted, as `BlockProgress` says.
-        def progress(held: DeviceNetwork&) -> view[u64]:
+        def progress[@r](held: DeviceNetwork& @r) -> view[u64] @r:
             held.learning.progress[:]
 
         # Say whether the next block follows the last one in time. Only a block that does fits the gains of the calibrated boundary.
