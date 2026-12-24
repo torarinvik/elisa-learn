@@ -96,6 +96,35 @@ class PopulationTests(unittest.TestCase):
                 resumed.fit(*lessons, epochs=epochs, resume=kept, **options)
             self.assertEqual(resumed.state_dicts(), population.state_dicts())
 
+    @unittest.skipUnless(DEVICE == "cpu", "networks on a GPU all keep the same moments")
+    def test_a_fit_resumes_whatever_networks_have_learned_with_before(self) -> None:
+        lessons = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
+        adam, momentum = {"optimizer": "adam"}, {"momentum": .9}
+
+        def learned(before: tuple[dict[str, Any], ...]) -> GLEPopulation:
+            members = [network(seed) for seed in range(NETWORKS)]
+            for member, how, *lesson in zip(members, before, *lessons):
+                member.train(*lesson, **OPTIONS, **how)
+            return GLEPopulation(members)
+
+        for before in ((), (adam,), (momentum,), (adam, {}, momentum), (adam,) * NETWORKS):
+            for how in ({}, momentum, adam):
+                with self.subTest(before=before, how=how), tempfile.TemporaryDirectory() as folder:
+                    settings = dict(OPTIONS, **how, shuffle=True, resume=os.path.join(folder, "fit"))
+                    plain = dict(settings, resume=None)
+                    whole, resumed = learned(before), learned(before)
+                    losses = whole.fit(*lessons, epochs=4, **plain)
+                    learned(before).fit(*lessons, epochs=2, **settings)
+                    self.assertEqual(list(resumed.fit(*lessons, epochs=4, **settings)), list(losses))
+                    self.assertEqual(resumed.state_dicts(), whole.state_dicts())
+                    if how is adam and momentum in before:
+                        # Adam divides velocities from before by squares that are still zero, and nothing learns on from there.
+                        continue
+                    # What they learn with later starts at the same place too.
+                    onward = [population.fit(*lessons, epochs=2, **OPTIONS, **momentum) for population in (whole, resumed)]
+                    self.assertEqual(list(onward[1]), list(onward[0]))
+                    self.assertEqual(resumed.state_dicts(), whole.state_dicts())
+
     @unittest.skipIf(DEVICE == "cpu", "the CPU counts the steps of each network")
     def test_a_gpu_refuses_networks_that_have_taken_other_numbers_of_adam_steps(self) -> None:
         with self.assertRaisesRegex(ValueError, "Adam steps, and these have taken 0 to 24"):

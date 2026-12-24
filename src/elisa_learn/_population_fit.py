@@ -145,7 +145,7 @@ class PopulationFitting:
                                        (dt, tau_m, tau_r, eta), validation, settings, **observed)
         if history is None:
             if resume is not None:
-                raise ValueError("resume needs a fit that the library takes")
+                raise self._unkept(epochs, schedule, given * repeat, (dt, tau_m, tau_r, eta), settings)
             history = FitHistory()
         elif between.handed_over:
             best_state = between.best_states(history)
@@ -171,6 +171,10 @@ class PopulationFitting:
     def _between(self, *between: Unpack[Between]) -> BetweenPasses:
         """What a fit does between its passes, as the library's side of it takes it."""
         return BetweenPasses(*between, scores=self._scores, mean=_mean, line=_spread, report=self._report)
+
+    def _unkept(self, epochs: int, schedule: Schedule | None, steps: int, timing: Timing, settings: PopulationStep) -> ValueError:
+        """Why this fit cannot be kept."""
+        return ValueError(f"resume needs a fit that the library takes, and {type(self).__name__} trains in its own way")
 
     def _native_fit(self, lessons: tuple[PopulationFrames, PopulationFrames],
                     sequences: tuple[Sequence[Floats], Sequence[Floats]], steps: int, epochs: int,

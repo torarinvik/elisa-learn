@@ -119,6 +119,7 @@ SIGNATURES: Final = {
     "table": (*_COUNTS, POINTER(c_uint8), c_size_t, *_COUNTS),
     "save": (*_NETWORK, c_char_p),
     "saved": (c_char_p, *_COUNTS, *_COUNTS),
+    "saved_sizes": (c_char_p, *_COUNTS, *_COUNTS),
     "load": (*_NETWORK, c_char_p),
 }
 
@@ -312,10 +313,10 @@ class NetworkArrays(Generic[Loss]):
     def load(cls, path: str | os.PathLike[str]) -> Self:
         """What a checkpoint holds, whichever language saved it."""
         name = os.fsencode(path)
-        layers, cells = c_uint64(), c_uint64()
-        _call("saved", name, byref(layers), 1, byref(cells), 1)
+        counts, cells = c_uint64(), c_uint64()
+        _call("saved_sizes", name, byref(counts), 1, byref(cells), 1)
         network = cls.__new__(cls)
-        network._counts = array("Q", bytes(8 * _sizes()["counts"](layers.value)))
+        network._counts = array("Q", bytes(8 * counts.value))
         network._places = {}
         network._keep_in(network._counts, array("f", bytes(4 * cells.value)))
         _call("load", *network._network, name)

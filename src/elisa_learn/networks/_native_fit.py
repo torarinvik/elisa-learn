@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from array import array
+from itertools import chain
+from operator import attrgetter
 from queue import SimpleQueue
 from typing import TYPE_CHECKING, Any, Final
 
@@ -116,6 +118,10 @@ class LibraryFit(ABC):
             raise
         finally:
             self.give_back()
+            self.close()
+
+    def close(self) -> None:
+        """Take back what the networks only had for the fit."""
 
     def checked_rate(self, rate: float) -> float:
         """A pass's learning rate, once `train` would take it."""
@@ -137,6 +143,9 @@ class LibraryFit(ABC):
 
 class NativeFit(LibraryFit):
     """The fit of networks on the CPU, which `members` gives, in the memory that the library keeps them in."""
+
+    # The layers that have some of their moments only for as long as the fit lasts, each with how many of them are its own.
+    lent_moments: Sequence[tuple[DenseGLE, int]] = ()
 
     def __init__(self, owner: Trained, members: Callable[[], Sequence[MultilayerGLE]], moments: int, rates: list[float],
                  rule: FitRule, *, population: bool) -> None:
@@ -173,6 +182,10 @@ class NativeFit(LibraryFit):
         if self._population:
             gather(homes, self._native)
         self._current = False
+
+    def close(self) -> None:
+        for layer, own in self.lent_moments:
+            layer._drop_moments(_MOMENTS[own:])
 
     def give_back(self) -> None:
         if self._current:
@@ -274,46 +287,78 @@ def settled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: C
         return None
     if owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
         return None
-    dt, tau_m, tau_r, eta = timing
     try:
-        if schedule is None:
-            rates = [eta] * epochs
-        else:
-            # The rates of any other schedule are asked for before each pass.
-            rates = [schedule(epoch) for epoch in range(epochs)] if foreseeable(schedule) else [0.0] * epochs
-        for rate in set(rates):
-            _, step, _, _, fine = _step_parameters(1, dt, tau_m, tau_r, rate)
-            _weight_keep(fine, settings.get("weight_decay", 0.0))
-        for layer in layers:
-            _check_time_constants(layer, step)
-        momentum, nesterov, adam = _descent(
-            settings.get("optimizer", "sgd"), settings.get("momentum", 0.0), settings.get("nesterov", False),
-            settings.get("betas"), settings.get("epsilon"), owner._adam_steps)
-        rule: FitRule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
-                "momentum": momentum, "nesterov": nesterov, "threads": threads,
-                "vectorized": bool(settings.get("vectorized", False))}
-        alignment = _alignment(settings.get("pal_noise", 0.0), settings.get("pal_rate", 0.0), settings.get("pal_decay"),
-                               settings.get("pal_seed", 0), owner._steps)
-        rule["eta_backward"] = _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward")
-        rule["eta_tau"] = _eta_scale(settings.get("eta_tau", 0.0), "eta_tau")
-        rule["pal_noise"], rule["pal_rate"] = alignment["deviation"], alignment["rate"]
-        rule["pal_decay"], rule["pal_seed"] = alignment["decay"], alignment["seed"]
-        rule["adam"] = adam["stepping"]
-        if adam["stepping"]:
-            rule["second_decay"], rule["epsilon"] = adam["second_decay"], adam["epsilon"]
-        return rates, rule, _wanted_moments(momentum, adam)
+        return _ruled(owner, layers, epochs, schedule, timing, settings, threads)
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _ruled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Callable[[int], float] | None,
+           timing: Timing, settings: Mapping[str, Any], threads: int) -> tuple[list[float], FitRule, tuple[str, ...]]:
+    """What `settled` answers, once every setting is known to be sound."""
+    dt, tau_m, tau_r, eta = timing
+    if schedule is None:
+        rates = [eta] * epochs
+    else:
+        # The rates of any other schedule are asked for before each pass.
+        rates = [schedule(epoch) for epoch in range(epochs)] if foreseeable(schedule) else [0.0] * epochs
+    for rate in set(rates):
+        _, step, _, _, fine = _step_parameters(1, dt, tau_m, tau_r, rate)
+        _weight_keep(fine, settings.get("weight_decay", 0.0))
+    for layer in layers:
+        _check_time_constants(layer, step)
+    momentum, nesterov, adam = _descent(
+        settings.get("optimizer", "sgd"), settings.get("momentum", 0.0), settings.get("nesterov", False),
+        settings.get("betas"), settings.get("epsilon"), owner._adam_steps)
+    rule: FitRule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
+                     "momentum": momentum, "nesterov": nesterov, "threads": threads,
+                     "vectorized": bool(settings.get("vectorized", False))}
+    alignment = _alignment(settings.get("pal_noise", 0.0), settings.get("pal_rate", 0.0), settings.get("pal_decay"),
+                           settings.get("pal_seed", 0), owner._steps)
+    rule["eta_backward"] = _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward")
+    rule["eta_tau"] = _eta_scale(settings.get("eta_tau", 0.0), "eta_tau")
+    rule["pal_noise"], rule["pal_rate"] = alignment["deviation"], alignment["rate"]
+    rule["pal_decay"], rule["pal_seed"] = alignment["decay"], alignment["seed"]
+    rule["adam"] = adam["stepping"]
+    if adam["stepping"]:
+        rule["second_decay"], rule["epsilon"] = adam["second_decay"], adam["epsilon"]
+    return rates, rule, _wanted_moments(momentum, adam)
+
+
+def unkept(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Callable[[int], float] | None, steps: int,
+           timing: Timing, settings: Mapping[str, Any]) -> ValueError:
+    """Why a fit cannot be kept for `resume`, which only the library does. An unsound setting raises its own error."""
+    from .._workflow import _FITTED_BY
+    alone = {"eta_tau", "vectorized"} if type(owner).__name__ == "GLEPopulation" else set()
+    unknown, own = sorted(settings.keys() - (_SETTINGS - alone)), sorted(_FITTED_BY.intersection(vars(owner)))
+    strange = sorted(map(attrgetter("__name__"), set(map(type, layers)) - {DenseGLE}))
+    if not epochs:
+        reason = "there are no passes"
+    elif type(owner).__name__ not in ("MultilayerGLE", "GLEPopulation"):
+        reason = f"{type(owner).__name__} trains in its own way"
+    elif own or strange:
+        reason = f"{(own or strange)[0]} is not the library's own"
+    elif unknown:
+        reason = f"it has no setting {unknown[0]} for {type(owner).__name__}"
+    elif owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
+        reason = f"it would take more than {_ADAM_STEP_LIMIT} Adam steps"
+    else:
+        _ruled(owner, layers, epochs, schedule, timing, settings, 1)
+        reason = ("the networks have layers of different kinds" if owner._gpu is None else "the backend was built without passes, or its phases are profiled")
+    return ValueError(f"resume needs a fit that the library takes, and it does not take this one: {reason}")
 
 
 def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], epochs: int,
                schedule: Callable[[int], float] | None, seed: int, steps: int, threads: int,
                timing: Timing, settings: Mapping[str, Any], *,
-               population: bool = False) -> NativeFit | None:
-    """How the library would take these passes of networks on the CPU, or None where Python has to, as `settled` says."""
+               population: bool = False, kept: bool = False) -> NativeFit | None:
+    """How the library would take these passes of networks on the CPU, or None where Python has to, as `settled` says.
+
+    A fit that is `kept` lends all layers the moments that one of them has.
+    """
     members = current()
     first = members[0]._layers
-    layers = [layer for member in members for layer in member._layers]
+    layers = tuple(chain.from_iterable(map(attrgetter("_layers"), members)))
     if population and "vectorized" in settings:
         # Only `MultilayerGLE.train` has the setting.
         return None
@@ -330,12 +375,15 @@ def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], e
         if found is None:
             return None
         rates, rule, moments = found
-        velocities = [len(layer.velocity) > 0 for layer in layers]
-        if not moments and any(velocities) and not all(velocities):
+        own = [2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers]
+        lends = not moments and any(own) and not all(own)
+        if lends and not kept:
             # Plain descent writes its steps to the velocities a layer has from before.
             return None
-        kept = max(len(moments), *(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers))
-        return NativeFit(owner, current, kept, rates, rule, population=population)
+        fit = NativeFit(owner, current, max(len(moments), *own), rates, rule, population=population)
+        if lends:
+            fit.lent_moments = tuple(zip(layers, own))
+        return fit
     except (TypeError, ValueError, OverflowError):
         return None
 

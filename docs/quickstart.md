@@ -196,7 +196,8 @@ scores, the best pass and how long each pass took.
 data or a score after each pass that sets a new best. `resume=path` keeps
 the whole fit after each pass: make the same call again after an
 interruption, and it goes on from there and ends as if it had never
-stopped. More `epochs` make it longer. Only fits on the CPU can resume.
+stopped. More `epochs` make it longer. Where the library cannot take a fit,
+`resume` is refused before the first pass, with the reason.
 
 A `HeldOutScore` is worked out in the native library, which is faster than a
 function of your own. This one gives the same accuracy as the function above:

@@ -118,7 +118,7 @@ extend NetworkCheckpoints:
         def loaded(path: cstr) -> OwnedNetwork error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             owned: mutable OwnedNetwork =
                 sizes = try sizes(path)
-                counts: darray[u64] = [0 for _ in 0..<DenseNetworks::counts(sizes.layers.usize())]
+                counts: darray[u64] = [0 for _ in 0..<sizes.counts]
                 DenseNetworks::holding(counts[:], sizes.cells.usize())
             try resume(DenseNetworks::views(&owned), path)
             move owned
