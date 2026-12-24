@@ -11,7 +11,7 @@ import tempfile
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE, RowTrainer
 
 import reference_model
 from training.test_momentum import BATCH, DT, OPTIONS, STEPS, WIDTHS, build, flat, frames, matrix
@@ -98,13 +98,14 @@ class AdamTests(unittest.TestCase):
 
         optimizer: dict[str, Any]
         for optimizer in (ADAM, {"momentum": .9}):
-            for cached in (False, True):
+            for trained in (False, True):
                 for field in ("velocity", "second_moment", "plasticity"):
-                    with self.subTest(optimizer=optimizer, cached=cached, field=field):
+                    with self.subTest(optimizer=optimizer, trained=trained, field=field):
                         model = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
                         reference = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
-                        if cached:
-                            model._cpu_bindings(OPTIONS["dt"])
+                        if trained:
+                            for network in (model, reference):
+                                network.train([[1.]], [[0.]], **OPTIONS)
                         setattr(model.layers[-1], field, array("f", [1.]))
                         with self.assertRaisesRegex(ValueError, field):
                             model.train([[1.]], [[0.]], **OPTIONS, **optimizer)
@@ -119,9 +120,10 @@ class AdamTests(unittest.TestCase):
     def test_starting_adam_refreshes_other_networks_sharing_layers(self) -> None:
         model = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
         shared = MultilayerGLE(model.layers)
-        prior = shared._cpu_bindings(OPTIONS["dt"])
+        trainer = RowTrainer(shared)
+        prior = trainer._described()
         model.train([[1.]], [[0.]], **OPTIONS, **ADAM)
-        current = shared._cpu_bindings(OPTIONS["dt"])
+        current = trainer._described()
         self.assertIsNot(current, prior)
         for layer, record in zip(model.layers, current[0]):
             self.assertIs(record["velocity"], layer.velocity)
@@ -167,10 +169,7 @@ class AdamTests(unittest.TestCase):
         model = MultilayerGLE([layer])
         options: dict[str, Any] = dict(dt=.25, tau_m=1., tau_r=1., eta=.01, optimizer="adam")
         model.train([[1.]], [[0.]], **options)
-        records, models = model._bound.arguments
         model.run([[1.]], [[0.]], **options)
-        self.assertIs(model._bound.arguments[0], records)
-        self.assertIs(model._bound.arguments[1], models)
 
         def edited_frames() -> Iterator[list[float]]:
             layer.tau_m[0] = .125

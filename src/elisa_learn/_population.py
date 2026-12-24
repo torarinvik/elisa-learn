@@ -313,7 +313,7 @@ class GLEPopulation(Uncopied, PopulationFitting):
     def _refused(self, dt: float) -> NoReturn:
         """Say what is wrong with the first network that the library refuses."""
         for member in self._members:
-            member._cpu_bindings(dt, recheck=True)
+            member._check(dt)
         self._members[0]._refused(dt)
 
     def _require_apart(self) -> None:

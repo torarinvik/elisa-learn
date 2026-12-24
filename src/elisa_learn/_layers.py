@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, SupportsIndex, overload
 
 from ._callers import Uncopied
-from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
+from ._arguments import (_ZERO, _buffer, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
 from ._initialization import InitializedLayer
 from ._live import LiveValues, as_view
@@ -259,10 +259,9 @@ class DenseGLE(Uncopied, InitializedLayer):
         """Whether a call's eta_tau moves the layer's time constants."""
         return self.time_state is not None
 
-    def _model(self, dt: float, eta_tau: float = 0.0) -> LayerModel:
-        """What sets the layer apart from a plain one, as the CPU backend takes it."""
+    def _model(self) -> LayerModel:
+        """What sets the layer apart from a plain one, as the CPU backend takes it, for a step that moves no time constant."""
         empty = array("f")
-        _check_time_constants(self, dt)
         state, moments = self.time_state, self.time_moments
         return {"activation": _ACTIVATIONS.index(self.activation),
                 "tau_m": empty if self.tau_m is None else self.tau_m,
@@ -270,7 +269,7 @@ class DenseGLE(Uncopied, InitializedLayer):
                 "backward": empty if self.backward_weights is None else self.backward_weights,
                 "error_slope": empty if self.error_slope is None else self.error_slope,
                 "aligned": empty if self.aligned_weights is None else self.aligned_weights,
-                "time_rate": 0.0 if state is None else eta_tau,
+                "time_rate": 0.0,
                 "time_state": empty if state is None else state,
                 "time_moments": empty if state is None or moments is None else moments}
 
