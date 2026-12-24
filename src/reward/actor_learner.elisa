@@ -332,6 +332,13 @@ module Actors:
                 slopes: mutable darray[f64] = []
                 raise PolicyError.Diverged if DenseLayer::actor_policy(part(actor, ActorPart::Actor), features[:], effects if menu.len > 1 else effects[0:0], menu, probabilities, slopes[:], 0.0) < 0
 
+        # Say anew how much each critic's error counts in what teaches the policy. Refused weights change nothing.
+        def reweigh(actor: Actor, weights: view[f64]) -> void error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Setting if any weight in weights where not finite(weight)
+            kept = part(actor, ActorPart::CriticWeights)
+            raise PolicyError.Shape if weights.len != kept.len
+            kept[:] <- weights
+
         # What every critic predicts from the rates that the pending action was chosen by.
         def predict(actor: Actor, environment: usize, predictions: mutable view[f64]) -> void error[PolicyError] can[Abort.Panic]:
             try checked(actor, environment)

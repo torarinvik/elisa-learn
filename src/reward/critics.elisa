@@ -1,0 +1,139 @@
+"""
+Critics by name, for a learner that keeps several beside each other. Each adds up the
+rewards of one stream, such as the task's or an agent's own curiosity, as far ahead as its
+discount says. The first is the learner's own. `CriticSets` says what each critic starts
+from, as `Actors::begin` and `PolicyLearners::begin` take it, and which rewards are whose.
+"""
+include "../samples/labels.elisa"
+
+error CriticError:
+    # There is no critic, or the arrays do not belong together.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # Two critics have the same name, or the names or streams do not lie one after the other.
+    Name
+    # A reward is not finite.
+    Nonfinite
+
+# How a critic learns.
+struct CriticRule:
+    # How much a reward counts that comes a step later, and how much the critic's traces keep besides. Both are from 0 to 1.
+    discount: f64
+    trace_decay: f64
+    rate: f64
+    # How much its error counts in what teaches the policy. A critic of weight 0 only watches.
+    weight: f64 = 0.0
+
+# Its memory goes with it, so it can be moved but not copied.
+struct CriticSet:
+    memory: owned region
+    # The numbers of each critic's rule, one critic after the other.
+    settings: darray[f64] @memory
+    # The critics' names one after the other, and where each ends.
+    names: darray[u8] @memory
+    name_ends: darray[u64] @memory
+    # The same for the streams, each of them once, and the number of each critic's stream.
+    streams: darray[u8] @memory
+    stream_ends: darray[u64] @memory
+    paid_by: darray[u32] @memory
+
+# Every stream once, and the number of each critic's.
+struct StreamNumbers:
+    letters: darray[u8]
+    ends: darray[u64]
+    paid_by: darray[u32]
+
+module CriticSets:
+    private:
+        const Numbers: usize = 4
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def share(value: f64) -> bool:
+            value >= 0.0 and value <= 1.0
+
+        def sound(rule: CriticRule) -> bool:
+            share(rule.discount) and share(rule.trace_decay) and rule.rate >= 0.0 and finite(rule.rate) and finite(rule.weight)
+
+        def names_of(critics: CriticSet&) -> Texts can[Abort.Panic]:
+            Texts{bytes: critics.names[:], ends: critics.name_ends[:]}
+
+        def streams_of(critics: CriticSet&) -> Texts can[Abort.Panic]:
+            Texts{bytes: critics.streams[:], ends: critics.stream_ends[:]}
+
+        def distinct(names: Texts) -> bool can[Abort.Panic]:
+            for index in 0..<names.ends.len:
+                first = get Labels::place(names, Labels::text(names, index)) else return false
+                return false if first != index
+            true
+
+        # Number the streams in the order in which critics first name them.
+        def gathered(streams: Texts) -> StreamNumbers can[Abort.Panic, Memory.Allocate]:
+            for critic in 0..<streams.ends.len |letters: darray[u8] = [], ends: darray[u64] = [], paid_by: darray[u32] = []| -> StreamNumbers{letters: letters, ends: ends, paid_by: paid_by}:
+                stream = Labels::text(streams, critic)
+                first = get Labels::place(streams, stream) else critic
+                paid_by <- paid_by.push(ends.count.u32() if first == critic else paid_by[first])
+                if first == critic:
+                    letters <- letters.extend(stream)
+                    ends <- ends.push(letters.count.u64())
+
+        def made(names: Texts, streams: StreamNumbers, rules: view[CriticRule]) -> CriticSet can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            settings: darray[f64] @memory = [number for rule in rules for number in [rule.discount, rule.trace_decay, rule.rate, rule.weight]]
+            letters: darray[u8] @memory = names.bytes.clone()
+            ends: darray[u64] @memory = names.ends.clone()
+            stream_letters: darray[u8] @memory = streams.letters.clone()
+            stream_ends: darray[u64] @memory = streams.ends.clone()
+            paid_by: darray[u32] @memory = streams.paid_by.clone()
+            CriticSet{memory: move memory, settings: move settings, names: move letters, name_ends: move ends, streams: move stream_letters, stream_ends: move stream_ends, paid_by: move paid_by}
+
+    public:
+        # Critics with these names, rules and streams, which several critics can share.
+        def begin(names: Texts, streams: Texts, rules: view[CriticRule]) -> CriticSet error[CriticError] can[Abort.Panic, Memory.Allocate]:
+            raise CriticError.Shape if rules.len == 0 or names.ends.len != rules.len or streams.ends.len != rules.len or rules.len > 0xffffffff
+            raise CriticError.Name if not Labels::whole(names) or not Labels::whole(streams) or not distinct(names)
+            raise CriticError.Setting if not (all rule in rules where sound(rule))
+            made(names, gathered(streams), rules)
+
+        # What a learner's `begin` takes of its critics.
+        def settings(critics: CriticSet&) -> view[f64] can[Abort.Panic]:
+            critics.settings[:]
+
+        def rule(critics: CriticSet&, critic: usize) -> CriticRule can[Abort.Panic]:
+            CriticRule{discount: critics.settings[Numbers * critic], trace_decay: critics.settings[Numbers * critic + 1], rate: critics.settings[Numbers * critic + 2], weight: critics.settings[Numbers * critic + 3]}
+
+        def count(critics: CriticSet&) -> usize:
+            critics.paid_by.count
+
+        def name(critics: CriticSet&, critic: usize) -> view[u8] can[Abort.Panic]:
+            Labels::text(names_of(critics), critic)
+
+        # The critic with a name, if there is one.
+        def place(critics: CriticSet&, name: view[u8]) -> usize? can[Abort.Panic]:
+            Labels::place(names_of(critics), name)
+
+        # How many streams there are. Their numbers go up in the order in which critics first name them.
+        def streams(critics: CriticSet&) -> usize:
+            critics.stream_ends.count
+
+        def stream_name(critics: CriticSet&, stream: usize) -> view[u8] can[Abort.Panic]:
+            Labels::text(streams_of(critics), stream)
+
+        # The number of the stream with a name, if a critic adds it up.
+        def stream(critics: CriticSet&, name: view[u8]) -> usize? can[Abort.Panic]:
+            Labels::place(streams_of(critics), name)
+
+        # The stream that a critic adds up.
+        def stream_of(critics: CriticSet&, critic: usize) -> usize can[Abort.Panic]:
+            critics.paid_by[critic].usize()
+
+        # Give every critic the rewards of its stream. PAID has a number for each stream, for one environment after the
+        # other, and REWARDS gets one for each critic in the same order. Refused rewards change nothing.
+        def share_out(critics: CriticSet&, paid: view[f64], rewards: mutable view[f64]) -> void error[CriticError] can[Abort.Panic]:
+            raise CriticError.Shape if paid.len % streams(critics) != 0 or rewards.len != paid.len / streams(critics) * count(critics)
+            raise CriticError.Nonfinite if any reward in paid where not finite(reward)
+            for environment in 0..<paid.len / streams(critics) |rewards, each: usize = count(critics)|:
+                own = paid[environment * streams(critics):(environment + 1) * streams(critics)]
+                rewards[environment * each:(environment + 1) * each] <- [own[stream.usize()] for stream in critics.paid_by]

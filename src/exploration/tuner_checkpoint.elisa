@@ -18,7 +18,7 @@ module TunerCheckpoints:
 
         def taken(left: mutable WordsLeft&) -> SettingsTuner error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             decided = try WordFiles::one(left)
-            names: darray[u8] = [letter.u8() for letter in (try listed(left, 255))]
+            names = try WordFiles::letters(left)
             ends = try listed(left, names.count.u64())
             tickets = try listed(left, decided)
             options: darray[u32] = [option.u32() for option in (try listed(left, 0xffffffff))]
@@ -30,9 +30,7 @@ module TunerCheckpoints:
 
         def words_of(tuner: SettingsTuner&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             waiting =
-                named =
-                    letters: darray[u64] = [letter.u64() for letter in tuner.names]
-                    WordFiles::with_words(WordFiles::with_words([tuner.decided], letters[:]), tuner.name_ends[:])
+                named = WordFiles::with_words(WordFiles::with_letters([tuner.decided], tuner.names[:]), tuner.name_ends[:])
                 options: darray[u64] = [option.u64() for option in tuner.options]
                 WordFiles::with_words(WordFiles::with_words(named, tuner.tickets[:]), options[:])
             WordFiles::with_counted(WordFiles::with_counted(waiting, tuner.contexts[:]), tuner.cells[:])

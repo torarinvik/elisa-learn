@@ -34,6 +34,11 @@ module WordFiles:
             for value in values |words| -> words:
                 words <- words.push(value)
 
+        # The letters of texts, a word each, for `letters`.
+        def with_letters(words: mutable darray[u64], values: view[u8]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            letters: darray[u64] = [letter.u64() for letter in values]
+            with_words(words, letters[:])
+
         def save(words: view[u64], magic: sview, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires words.len > 0
             bytes =
@@ -69,6 +74,11 @@ module WordFiles:
         def singles(left: mutable WordsLeft&) -> darray[f32] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             numbers = try counted(left)
             [number.f32() for number in numbers]
+
+        def letters(left: mutable WordsLeft&) -> darray[u8] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            words = try take(left, try one(left))
+            raise CheckpointError.Format if any word in words where word > 255
+            [word.u8() for word in words]
 
         # Refuse a file that holds more than was taken.
         def finish(left: WordsLeft&) -> void error[CheckpointError]:

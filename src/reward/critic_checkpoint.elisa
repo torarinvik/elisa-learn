@@ -1,0 +1,46 @@
+"""
+A checkpoint of a learner's critics by name, in the format of `checkpoints/words.elisa`:
+what each started from and which rewards are whose. What they have learned is the learner's.
+"""
+include "../checkpoints/words.elisa"
+include "./critics.elisa"
+
+module CriticCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELCRITS1"
+
+        # The streams of all critics, one after the other, as `CriticSets::begin` takes them.
+        def with_streams(words: mutable darray[u64], critics: CriticSet&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            letters: mutable darray[u8] = []
+            ends: darray[u64] = for critic in 0..<CriticSets::count(critics) |letters, ends: darray[u64] = []| -> ends:
+                letters <- letters.extend(CriticSets::stream_name(critics, CriticSets::stream_of(critics, critic)))
+                ends <- ends.push(letters.count.u64())
+            WordFiles::with_words(WordFiles::with_letters(words, letters[:]), ends[:])
+
+        def rules_taken(left: mutable WordsLeft&) -> darray[CriticRule] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            settings = try WordFiles::counted(left)
+            raise CheckpointError.Format if settings.count % 4 != 0
+            [CriticRule{discount: settings[4 * critic], trace_decay: settings[4 * critic + 1], rate: settings[4 * critic + 2], weight: settings[4 * critic + 3]} for critic in 0..<settings.count / 4]
+
+        def taken(left: mutable WordsLeft&) -> CriticSet error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            rules = try rules_taken(left)
+            names = try WordFiles::letters(left)
+            name_ends = try WordFiles::take(left, try WordFiles::one(left))
+            streams = try WordFiles::letters(left)
+            stream_ends = try WordFiles::take(left, try WordFiles::one(left))
+            try WordFiles::finish(left)
+            catch CriticSets::begin(Texts{bytes: names[:], ends: name_ends}, Texts{bytes: streams[:], ends: stream_ends}, rules[:]):
+                critics: return move critics
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(critics: CriticSet&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words =
+                named = WordFiles::with_words(WordFiles::with_letters(WordFiles::with_counted([], critics.settings[:]), critics.names[:]), critics.name_ends[:])
+                with_streams(named, critics)
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> CriticSet error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            try taken(&left)

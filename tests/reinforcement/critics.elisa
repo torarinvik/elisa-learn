@@ -1,0 +1,130 @@
+"""
+Critics by name: the task's own, one that looks less far ahead at the same rewards, and one
+for curiosity. They are kept in a file, start an actor and share out what each stream paid.
+"""
+include "../../src/dense.elisa"
+include "../../src/reward/critic_checkpoint.elisa"
+include "../../src/reward/owned_actor.elisa"
+include "../../src/reward/actor_networks.elisa"
+include "../../src/networks/owned_network.elisa"
+
+module CriticTests:
+    private:
+        const Path: cstr = "build/test_critics.checkpoint"
+        const Names: sview = "rewardnearcurious"
+        const NameEnds: u64[3] = [6, 10, 17]
+        const TwiceEnds: u64[3] = [4, 8, 11]
+        const Rules: CriticRule[3] = [CriticRule{discount: 0.95, trace_decay: 0.9, rate: 0.05, weight: 1.0}, CriticRule{discount: 0.5, trace_decay: 0.8, rate: 0.1}, CriticRule{discount: 0.9, trace_decay: 0.7, rate: 0.2, weight: 0.25}]
+
+        def bytes(text: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            [letter for letter in text]
+
+        # The first two critics add up the same stream.
+        def made(names: sview, name_ends: view[u64], rules: view[CriticRule]) -> CriticSet error[CriticError] can[Abort.Panic, Memory.Allocate]:
+            letters = bytes(names)
+            streams = bytes("tasktasknovelty")
+            ends: u64[3] = [4, 8, 15]
+            try CriticSets::begin(Texts{bytes: letters[:], ends: name_ends}, Texts{bytes: streams[:], ends: ends[:]}, rules)
+
+        def found(critics: CriticSet&, name: sview) -> usize can[Abort.Panic, Memory.Allocate]:
+            letters = bytes(name)
+            place = get CriticSets::place(critics, letters[:]) else return 99
+            place
+
+        def stream(critics: CriticSet&, name: sview) -> usize can[Abort.Panic, Memory.Allocate]:
+            letters = bytes(name)
+            place = get CriticSets::stream(critics, letters[:]) else return 99
+            place
+
+        def knows(critics: CriticSet&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if CriticSets::count(critics) != 3 or CriticSets::streams(critics) != 2
+            return false if found(critics, "reward") != 0 or found(critics, "near") != 1 or found(critics, "curious") != 2 or found(critics, "nea") != 99
+            return false if stream(critics, "task") != 0 or stream(critics, "novelty") != 1 or stream(critics, "reward") != 99
+            CriticSets::name(critics, 1).len == 4 and CriticSets::stream_name(critics, 1).len == 7 and CriticSets::stream_of(critics, 1) == 0 and CriticSets::rule(critics, 2).weight == 0.25 and CriticSets::rule(critics, 1).weight == 0.0
+
+        def equal(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
+            left.len == right.len and not (any place, value in left.enumerate() where value != right[place])
+
+        # Two environments: every critic gets what its own stream paid. A reward that is not finite changes nothing.
+        def shares(critics: CriticSet&) -> bool error[CriticError] can[Abort.Panic, Memory.Allocate]:
+            rewards: mutable f64[6] = []
+            _ = |rewards|
+                paid: f64[4] = [1.0, 0.25, -2.0, 0.5]
+                try CriticSets::share_out(critics, paid[:], rewards[:])
+            wanted: f64[6] = [1.0, 1.0, 0.25, -2.0, -2.0, 0.5]
+            refused =
+                endless: f64[4] = [5.0, 5.0, 5.0, 1.0 / 0.0]
+                catch CriticSets::share_out(critics, endless[:], rewards[:]):
+                    _: false
+                    error reason: reason == CriticError.Nonfinite
+            refused and equal(rewards[:], wanted[:])
+
+        # An actor starts from the set, is given what each critic is due, and lets another critic teach.
+        def teaches(critics: CriticSet&) -> bool error[NetworkError, PolicyError, CriticError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+            owned: mutable OwnedNetwork = try DenseNetworks::made(1, 2, layers[:], Descent.Plain, 7)
+            network = DenseNetworks::views(&owned)
+            counts = try ActorNetworks::described(network.counts, ActorPlan{environments: 1, actions: 2, critics: CriticSets::count(critics).u64(), layer: 0})
+            rule = PolicyRule{dt: 0.125, tau_m: 0.125, tau_r: 0.125, actor_rate: 0.1, actor_decay: 0.9, hidden_rate: 0.0, hidden_decay: 0.0, hidden_limit: 0.0}
+            made: mutable OwnedActor = try OwnedActors::begun(counts[:], rule, CriticSets::settings(critics), 1)
+            actor = OwnedActors::lent(&made)
+            return false if not equal(Actors::part(actor, ActorPart::Discounts), [0.95, 0.5, 0.9][:]) or not equal(Actors::part(actor, ActorPart::CriticWeights), [1.0, 0.0, 0.25][:])
+            _ =
+                lent = try ActorNetworks::nth(network, actor, 0, 1)
+                seen: f32[2] = [1.0, 0.0]
+                _ =
+                    menu: u32[2] = [0, 1]
+                    try Actors::choose(actor, lent, 0, seen[:], menu[:], actor.values[0:0])
+                rewards: mutable f64[3] = []
+                paid: f64[2] = [1.0, 0.5]
+                try CriticSets::share_out(critics, paid[:], rewards[:])
+                _ = try Actors::reward(actor, lent, 0, ActorOutcome{rewards: rewards[:], elapsed: 1.0, ending: ActorEnding.Ended}, seen[0:0])
+            # Heads of zero predict nothing, so each error is the reward itself.
+            return false if not equal(Actors::part(actor, ActorPart::Errors), [1.0, 1.0, 0.5][:])
+            try Actors::reweigh(actor, [0.0, 1.0, 0.5][:])
+            refused =
+                catch Actors::reweigh(actor, [0.0, 0.0 / 0.0, 1.0][:]):
+                    _: false
+                    error reason: reason == PolicyError.Setting
+            refused and equal(Actors::part(actor, ActorPart::CriticWeights), [0.0, 1.0, 0.5][:])
+
+        def goes_on(critics: CriticSet&) -> bool error[CheckpointError, CriticError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try CriticCheckpoints::save(critics, Path)
+            loaded = try CriticCheckpoints::load(Path)
+            knows(&loaded) and equal(CriticSets::settings(&loaded), CriticSets::settings(critics)) and (try shares(&loaded))
+
+        def refused(names: sview, ends: view[u64], rules: view[CriticRule], wanted: CriticError) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch made(names, ends, rules):
+                _: false
+                error reason: reason == wanted
+
+        # Two critics of one name, a critic too few, and settings that no critic has.
+        def refuses() -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not refused("nearnearfar", TwiceEnds[:], Rules[:], CriticError.Name) or not refused(Names, NameEnds[0:2], Rules[0:2], CriticError.Shape)
+            for wrong in [CriticRule{discount: 1.5, trace_decay: 0.9, rate: 0.1}, CriticRule{discount: 0.9, trace_decay: -0.1, rate: 0.1}, CriticRule{discount: 0.9, trace_decay: 0.9, rate: 1.0 / 0.0}, CriticRule{discount: 0.9, trace_decay: 0.9, rate: 0.1, weight: 0.0 / 0.0}]:
+                return false if not refused(Names, NameEnds[:], [Rules[0], Rules[1], wrong][:], CriticError.Setting)
+            true
+
+        def tried(number: i32) -> bool error[NetworkError, PolicyError, CriticError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            critics = try made(Names, NameEnds[:], Rules[:])
+            match number:
+                1: knows(&critics)
+                2: try shares(&critics)
+                3: try teaches(&critics)
+                4: try goes_on(&critics)
+                _: refuses()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<6:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    CriticTests::run()

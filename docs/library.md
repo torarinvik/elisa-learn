@@ -550,6 +550,10 @@ For an agent that acts, include `src/reward/actor_checkpoint.elisa` and
 `src/reward/actor_networks.elisa`. `OwnedActors` makes an actor that owns its
 memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, as
 [`owned_actor.elisa`](../tests/reinforcement/owned_actor.elisa) shows.
+`CriticSets` of `src/reward/critics.elisa` gives its critics names and says which rewards
+each adds up, such as the task's or the agent's own curiosity; `CriticCheckpoints` of
+`src/reward/critic_checkpoint.elisa` keeps them, as
+[`critics.elisa`](../tests/reinforcement/critics.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which
