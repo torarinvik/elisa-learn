@@ -99,7 +99,7 @@ def credit_tapes(gpu: GPUTraining | None, block: int, spans: bool) -> list[float
     at a time and its partial gradients in a span's parts or a tile's where there is more than one part (one part is
     the gradient itself), and every network's tape of rates."""
     assert gpu is not None
-    neurons, parameters, rows = sum(WIDTHS[1:]), gpu.parameter_count, block * BATCH
+    neurons, parameters, rows = sum(WIDTHS[1:]), gpu.block_sizes[0], block * BATCH
     wanted, allowed = -(-rows // PART_ROWS), PART_VALUES // parameters
     parts = (1 if wanted < 2 or allowed < 2 else min(wanted, allowed)) if spans else TILE_PARTS
     transposed = 0 if spans else parameters - neurons
@@ -107,7 +107,7 @@ def credit_tapes(gpu: GPUTraining | None, block: int, spans: bool) -> list[float
     length = aligned(rows * neurons)
     values = array("f", [0.]) * (gpu.networks * length)
     BareTrainer(gpu).copied(backend().elisa_gpu_read_blocks, values,
-                            aligned(gpu.networks * (gpu.block_stride + called)) + gpu.networks * length)
+                            aligned(gpu.networks * (sum(gpu.block_sizes[:2]) + called)) + gpu.networks * length)
     return [values[network * length + place] for network in range(gpu.networks) for place in range(rows * neurons)]
 
 

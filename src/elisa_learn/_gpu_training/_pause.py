@@ -108,7 +108,7 @@ class BlockPause:
     def set_gradient(self, values: Iterable[float], network: int = 0) -> None:
         """Replace a network's gradient, laid out as `gradient` gives it, for the step or the probe to use."""
         with self._access as gpu:
-            count = gpu.parameter_count
+            count = gpu.block_sizes[0]
         # Iteration can run user code. Recheck the borrow after conversion.
         packed = self._values(values, count, "gradient")
         with self._access as gpu:
@@ -123,7 +123,7 @@ class BlockPause:
     def set_calibration(self, values: Iterable[float], network: int = 0) -> None:
         """Replace what a network keeps for the calibrated boundary, laid out as `calibration` gives it."""
         with self._access as gpu:
-            count = 3 * gpu.neuron_count
+            count = gpu.block_sizes[1]
         packed = self._values(values, count, "calibration")
         with self._access as gpu:
             gpu.set_calibration(packed, self._network(network))
@@ -135,8 +135,8 @@ class BlockPause:
         shares; on CUDA and ROCm it is device memory, and `stream` orders work on it. It holds until the next block
         runs."""
         with self._access as gpu:
-            address, values, stream = gpu.block_memory()
-            return BlockMemory(address, values, stream, gpu.block_stride, gpu.parameter_count)
+            gradient, boundary, _ = gpu.block_sizes
+            return BlockMemory(*gpu.block_memory(), gradient + boundary, gradient)
 
     def _network(self, network: int) -> int:
         if type(network) is not int or not 0 <= network < self.networks:

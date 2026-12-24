@@ -107,7 +107,7 @@ class BareTrainer:
             c_size_t(len(self.ranges)), self._message, c_size_t(len(self._message))))
         self.library, self.handle, self.state_count = lent.library, lent.trainer, lent.state
         # How many numbers a network keeps in the block buffer from call to call: its gradient, then three sums per neuron.
-        self.kept_count = gpu.block_stride
+        self.kept_count = sum(gpu.block_sizes[:2])
 
     def _library_done(self, status: int) -> None:
         if status:

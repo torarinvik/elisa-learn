@@ -18,7 +18,7 @@ from .._live import as_view
 from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
 from ..networks._dense_network import NetworkError, Rule, Trial, taken_by
-from ._curvature import INSTEAD, Curvature, factor_values
+from ._curvature import INSTEAD, Curvature
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -114,10 +114,6 @@ class GPUTraining:
         self.networks, first = len(networks), networks[0]
         self.shape = (first[0].batch, (first[0].inputs, *(layer.outputs for layer in first)),
                       tuple(layer.activation for layer in first), tuple(map(_extras, first)))
-        self.parameter_count = sum((layer.inputs + 1) * layer.outputs for layer in first)
-        self.neuron_count = sum(layer.outputs for layer in first)
-        # How many numbers each network keeps in the block buffer from call to call: its gradient, then what `calibration` gives.
-        self.block_stride = self.parameter_count + 3 * self.neuron_count
         self._room = self._own(networks, taken)
         self._open(device)
 
@@ -145,6 +141,9 @@ class GPUTraining:
             raise RuntimeError(f"{device}: {_words(status, self._message)}")
         _done(status, self._message)
         self._copy_number = number[0]
+        # How many numbers each network has in its gradient, in what `calibration` gives, and in its curvature.
+        self.block_sizes = array("Q", bytes(24))
+        _done(quick("device_network_block_sizes")(whole(self._copy_number), *lend(self.block_sizes)))
         self._locate()
 
     def _locate(self) -> None:
@@ -213,13 +212,13 @@ class GPUTraining:
         """A network's curvature as it is now."""
         batch, widths, *_ = self.shape
         shapes = list(zip(widths[1:], widths))
-        factors = array("d", bytes(8 * factor_values(shapes)))
+        factors = array("d", bytes(8 * self.block_sizes[2]))
         self._asked("device_network_factors", whole(network), *lend(factors))
         return Curvature(shapes, ShownArray(factors, INSTEAD), self.dampings[network], self._report().folds)
 
     def gradient(self, network: int = 0) -> array[float]:
         """A network's gradient from the last block: layer by layer, the weights' and then the biases'."""
-        values = array("f", bytes(4 * self.parameter_count))
+        values = array("f", bytes(4 * self.block_sizes[0]))
         self._asked("device_network_gradient", whole(network), *lend(values))
         return values
 
@@ -230,7 +229,7 @@ class GPUTraining:
     def calibration(self, network: int = 0) -> array[float]:
         """What a network keeps for the calibrated boundary: each neuron's running sum of products, then of squares,
         then its gain, the neurons layer by layer."""
-        values = array("f", bytes(12 * self.neuron_count))
+        values = array("f", bytes(4 * self.block_sizes[1]))
         self._asked("device_network_boundary", whole(network), *lend(values))
         return values
 
@@ -240,8 +239,8 @@ class GPUTraining:
 
     def block_memory(self) -> tuple[int, ...]:
         """Where the block buffer lies: its address, how many FP32 values it holds, and the stream, or on Metal the
-        command queue, that orders the work on it. Each network's values lie `block_stride` after the network's
-        before it. The address holds until the next call that runs blocks."""
+        command queue, that orders the work on it. Each network's values are its gradient and then what `calibration`
+        gives. The address holds until the next call that runs blocks."""
         place = array("Q", bytes(24))
         self._asked("device_network_block_memory", *lend(place))
         return tuple(place)
