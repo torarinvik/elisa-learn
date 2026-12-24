@@ -88,6 +88,6 @@ module GpuTrainings:
                 error reason: raise refuse_memory(reason)
 
         # Give up both.
-        def released(training: GpuTraining) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def released(training: GpuTraining) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             DeviceNetworks::released(training.copy)
             forgotten(training.network)
