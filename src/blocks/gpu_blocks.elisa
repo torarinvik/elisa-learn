@@ -536,9 +536,10 @@ module GpuBlocks:
 
         # Take each sequence at a rate of its own.
         def each_sequence(work: GpuWork, rates: view[f64], losses: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            found: mutable darray[f32] = [0.0 for _ in 0..<losses.len]
-            _ = |found|
-                shares: darray[f32] = [rate.f32() for rate in rates]
-                return false if not all_sequences(work, 1.0, shares[:], found[:])
-            losses[:] <- [loss.f64() for loss in found]
+            _ = |losses|
+                found: mutable darray[f32] = [0.0 for _ in 0..<losses.len]
+                _ = |found|
+                    shares: darray[f32] = [rate.f32() for rate in rates]
+                    return false if not all_sequences(work, 1.0, shares[:], found[:])
+                losses[:] <- [loss.f64() for loss in found]
             true
