@@ -35,6 +35,7 @@ extend SuccessorInterface:
                     BlockError.Setting: Setting
                     BlockError.Cancelled: Cancelled
                     BlockError.Diverged: Diverged
+                    BlockError.Running: 56
                     error _: Device
 
 export fn elisa_learn_device_successor_learn(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, way: ElisaLearnReplayPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 = SuccessorInterface::learn_there

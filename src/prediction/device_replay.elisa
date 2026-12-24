@@ -62,6 +62,8 @@ error ReplayError:
     Cancelled
     Diverged
     Device
+    # A call on the same copy has not come back.
+    Running
 
 module DeviceReplays:
     private:
@@ -85,6 +87,7 @@ module DeviceReplays:
                 BlockError.Setting: ReplayError.Setting
                 BlockError.Cancelled: ReplayError.Cancelled
                 BlockError.Diverged: ReplayError.Diverged
+                BlockError.Running: ReplayError.Running
                 _: ReplayError.Device
 
         # How many numbers the compact targets take for each step of an example.

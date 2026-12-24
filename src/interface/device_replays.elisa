@@ -58,6 +58,7 @@ extend SuccessorInterface:
                 ReplayError.Cancelled: Cancelled
                 ReplayError.Diverged: Diverged
                 ReplayError.Device: Device
+                ReplayError.Running: 56
 
         def outcomes(features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32]) -> Outcomes:
             return Outcomes.Dense(features) if events.len == 0

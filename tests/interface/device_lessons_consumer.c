@@ -11,7 +11,7 @@
 
 enum { STEPS = 9, BATCH = 4, ROWS = STEPS * BATCH, INPUTS = 2, HIDDEN = 12, LAYERS = 2, TURNS = 3 };
 enum { ACTIONS = 3, FEATURES = 2, COEFFICIENTS = 2, COUNTS = 5 + 3 * LAYERS + 1 };
-enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, SETTING = 11, NO_SUCH = 24, EMPTY = 25 };
+enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, SETTING = 11, NO_SUCH = 24, EMPTY = 25, RUNNING = 56 };
 /* How a history says what followed. */
 enum { DENSE, EVENTS, LISTED, WAYS };
 
@@ -123,6 +123,44 @@ static void learns(ElisaLearnSuccessorPlan plan, int told, int composed, int tru
     REQUIRE(elisa_learn_network_disown(network) == 0 && elisa_learn_network_disown(other) == 0);
 }
 
+typedef struct {
+    uint64_t copy;
+    int asks;
+} Taught;
+
+/* Asks a copy that learns in blocks to learn from a history too. */
+static int32_t meddles(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
+    Taught *taught = context;
+    const ElisaLearnReplayPlan fastest = {0};
+    const History history = lived(1);
+    double loss = 7;
+    (void)kind, (void)block, (void)steps, (void)losses, (void)count;
+    REQUIRE(there(taught->copy, &whole, &fastest, &history, DENSE, 0, 0, &loss, NULL) == RUNNING && loss == 7);
+    REQUIRE(strcmp((const char *)message, "elisa_learn_device_network_train") == 0);
+    taught->asks++;
+    return 0;
+}
+
+/* A copy takes no lessons while it is learning from others. */
+static void takes_turns(void) {
+    static const float targets[ROWS * FEATURES * ACTIONS];
+    ElisaLearnNetworkRule dense = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.1, .eta = 0.01};
+    ElisaLearnBlockPlan plan = {.length = 3, .forgetting = 0.99, .damping = 0.1, .curvature_decay = 0.95, .step_bound = 0.02};
+    ElisaLearnBlockDetails details = {0};
+    const uint64_t network = owned(0);
+    const History history = lived(0);
+    const double rate = 0.01;
+    Taught taught = {0};
+    ElisaLearnBlockWatcher watcher = {.context = &taught, .paused = meddles, .watches = 1};
+    double loss;
+    REQUIRE(elisa_learn_device_network_open(network, device, &taught.copy, 1, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_train(taught.copy, &dense, &plan, &details, &rate, 1, history.observations, ROWS * INPUTS, targets,
+                                             ROWS * FEATURES * ACTIONS, &loss, 1, &watcher, message, sizeof message, NULL) == 0);
+    REQUIRE(taught.asks == STEPS / 3);
+    elisa_learn_device_network_close(taught.copy);
+    REQUIRE(elisa_learn_network_disown(network) == 0);
+}
+
 /* What the device cannot do, or does not fit, is refused before it learns anything. */
 static void refuses(void) {
     const ElisaLearnReplayPlan fastest = {0}, unknown = {.passes = 9};
@@ -172,6 +210,7 @@ int main(int count, char **values) {
     learns(rested, LISTED, 1, 0);
     learns(whole, DENSE, 0, 1);
     refuses();
+    takes_turns();
     elisa_learn_device_close(device);
     return 0;
 }
