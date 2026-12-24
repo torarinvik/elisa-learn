@@ -45,18 +45,18 @@ module OwnedNetworkInterface:
                 wider: return try NetworkHandles::replace(handle, move wider)
                 error _: 0
 
-        def lesson_of(chunk: ElisaLearnNetworkChunk&, signals: view[f32], losses: mutable view[f64]) -> Lesson error[NetworkError]:
-            return Lesson.Targets(signals, losses) if chunk.supervised != 0
+        def lesson_of(chunk: ElisaLearnNetworkChunk&, signals: view[f32], losses: mutable view[f64]) -> DenseNetworks::Lesson error[NetworkError]:
+            return DenseNetworks::Lesson.Targets(signals, losses) if chunk.supervised != 0
             raise NetworkError.Shape if losses.len != 0
-            Lesson.Signals(signals)
+            DenseNetworks::Lesson.Signals(signals)
 
-        def recording_of(chunk: ElisaLearnNetworkChunk&, rates: mutable view[f32]) -> Recording error[NetworkError]:
-            return Recording.Layer(chunk.recorded.usize() - 1, rates) if chunk.recorded != 0
+        def recording_of(chunk: ElisaLearnNetworkChunk&, rates: mutable view[f32]) -> DenseNetworks::Recording error[NetworkError]:
+            return DenseNetworks::Recording.Layer(chunk.recorded.usize() - 1, rates) if chunk.recorded != 0
             raise NetworkError.Shape if rates.len != 0
-            Recording.Nothing
+            DenseNetworks::Recording.Nothing
 
         # One number may stand for a population. Several stand for a network each.
-        def ran(handles: view[u64], rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def ran(handles: view[u64], rule: NetworkRule, inputs: view[f32], lesson: DenseNetworks::Lesson, recording: DenseNetworks::Recording) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if handles.len == 1:
                 try DenseNetworks::run(DenseNetworks::views(NetworkHandles::network(handles[0])), rule, inputs, lesson, recording)
                 return

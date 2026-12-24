@@ -82,7 +82,7 @@ enum ChunkFrames:
 struct DeviceChunk:
     frames: ChunkFrames
     supervised: bool
-    recording: Recording
+    recording: DenseNetworks::Recording
     pace: Pace
 
 module DeviceNetworks:
@@ -206,8 +206,8 @@ module DeviceNetworks:
 
         def recorded(chunk: DeviceChunk&) -> (layer: u32, rates: uintptr) can[Abort.Panic, Unsafe.PointerCast]:
             match chunk.recording:
-                Recording.Nothing: (layer: Unrecorded, rates: 0)
-                Recording.Layer(place, rates): (layer: place.u32(), rates: Views::address(rates))
+                DenseNetworks::Recording.Nothing: (layer: Unrecorded, rates: 0)
+                DenseNetworks::Recording.Layer(place, rates): (layer: place.u32(), rates: Views::address(rates))
 
         def timed(pace: Pace) -> bool:
             match pace:

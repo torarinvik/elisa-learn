@@ -30,19 +30,6 @@ struct DenseNetwork:
     # Each layer's parts, as `NetworkPart` orders them, one layer after another.
     cells: mutable view[f32]
 
-# What the last layer hears at every step, for one network after another.
-enum Lesson:
-    # The rates that it should have. LOSSES receives each network's mean squared error before each step's update.
-    Targets(rates: view[f32], losses: mutable view[f64])
-    # Its errors, where the caller works them out.
-    Signals(errors: view[f32])
-
-# Whose rates a chunk writes down at every step.
-enum Recording:
-    Nothing
-    # Those of the layer at this place, for every step and every network, one network after another.
-    Layer(place: usize, rates: mutable view[f32])
-
 # How the layers with learned feedback train the weights that carry their errors down, all zero to leave them.
 struct FeedbackRule:
     eta: f64
@@ -74,6 +61,20 @@ struct NetworkRule:
     vectorized: bool = false
 
 module DenseNetworks:
+    public:
+        # What the last layer hears at every step, for one network after another.
+        enum Lesson:
+            # The rates that it should have. LOSSES receives each network's mean squared error before each step's update.
+            Targets(rates: view[f32], losses: mutable view[f64])
+            # Its errors, where the caller works them out.
+            Signals(errors: view[f32])
+
+        # Whose rates a chunk writes down at every step.
+        enum Recording:
+            Nothing
+            # Those of the layer at this place, for every step and every network, one network after another.
+            Layer(place: usize, rates: mutable view[f32])
+
     private:
         const LargestWidth: u64 = 0xffffffff
         const LargestCells: u64 = 0x1fffffffffffff

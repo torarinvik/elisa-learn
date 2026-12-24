@@ -66,7 +66,7 @@ def taught(training: GpuTraining&, networks: usize, blocks: bool, message: mutab
                 catch DeviceNetworks::trained(GpuTrainings::copy(training), pace(), rule, BlockLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:]}, losses[0:networks], message):
                     _: return losses[0]
                     error _: raise Mishap.Refused
-    chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: Recording.Nothing, pace: Pace.Fastest}
+    chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: DenseNetworks::Recording.Nothing, pace: Pace.Fastest}
     catch DeviceNetworks::ran(GpuTrainings::copy(training), pace(), &chunk, found[0:networks], message):
         _: found[0].f64()
         error _: raise Mishap.Refused
