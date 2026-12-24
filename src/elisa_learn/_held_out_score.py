@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from copy import copy
 from ctypes import c_double, c_int64
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, SupportsIndex, Union
@@ -100,6 +101,14 @@ class HeldOutScore:
         if self.k > outputs:
             raise ValueError(f"k must lie between 1 and the {outputs} classes")
         self._packed = frames, (c_int64 * len(labels))(*labels), (c_double * len(targets)).from_buffer(targets)
+
+    def share(self, networks: range, batch: int, inputs: int, outputs: int) -> HeldOutScore:
+        """The same score of some networks of a population, once `prepare` has checked it for all of them."""
+        own = copy(self)
+        own._inputs = _separate(self._inputs)[networks.start:networks.stop]
+        own._answers = list(self._answers)[networks.start:networks.stop]
+        own.prepare(len(networks), batch, inputs, outputs)
+        return own
 
     def examination(self) -> tuple[array[float], Array[c_int64], Array[c_double]]:
         """The packed frames, labels and targets."""

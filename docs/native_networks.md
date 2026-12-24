@@ -118,6 +118,12 @@ scores networks by themselves, and the handler `ScoresHeldOut` lets
 `NetworkFitting::observed` do so after each pass.
 [`scored_fit.elisa`](../tests/networks/scored_fit.elisa) is a complete program.
 
+Networks in several places can take one fit together. A handler of `Companions`
+([`companions.elisa`](../src/networks/companions.elisa)) then carries the losses
+between the places, lets them agree after each pass on how the fit goes on, and
+brings all networks to the place that keeps the file of them. Elisa Distributed has
+one for the processes of a group. `Alone` is for a fit whose networks are all here.
+
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
 and so has a whole fit.
