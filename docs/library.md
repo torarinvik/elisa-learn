@@ -574,7 +574,8 @@ for which your program answers through the effect `RouteGuidance`, as [`goal_sea
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which
-other learners can share. Include
+other learners can share. To say yourself how errors go, call the functions
+whose names end in `_by` and handle the effect `CourseJudgement`. Include
 `src/exploration/horizon_choice.elisa` to learn which of several critics should
 teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
 `src/exploration/settings_tuner.elisa` finds which of several named settings works best.

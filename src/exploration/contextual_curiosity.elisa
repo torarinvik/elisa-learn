@@ -2,7 +2,8 @@
 Rewards an agent gives itself wherever it is: what `intrinsic_rewards.elisa` keeps for
 one context, for as many as there turn out to be, and how fast the others improve while
 one is practised. How the errors of its predictions go is a record of the caller's,
-which other learners may use too. A context is any number of the caller's.
+which other learners may use too, and `reward_by` and `run_by` ask `CourseJudgement` what
+to make of it. A context is any number of the caller's.
 """
 include "./contextual_progress.elisa"
 include "./intrinsic_rewards.elisa"
@@ -46,8 +47,14 @@ module ContextualCuriosities:
             curiosity.visits[place * ContextCell::Count:(place + 1) * ContextCell::Count]
 
         # What the others gain, where that counts.
-        def transfer(curiosity: ContextualCuriosity&, progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
-            ContextProgress::made_elsewhere(progress, context) if curiosity.weights.transfer != 0.0 else 0.0
+        def transfer(curiosity: ContextualCuriosity&, progress: ContextualProgress&, context: u64) -> f64 error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            return 0.0 if curiosity.weights.transfer == 0.0
+            try ContextProgress::made_elsewhere_by(progress, context)
+
+        # How far the errors that TRACK follows have fallen of late, where that counts.
+        def learned(curiosity: ContextualCuriosity&, track: view[f64], rule: ProgressRule, context: u64) -> f64 error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            return 0.0 if curiosity.weights.learning == 0.0
+            (try ContextProgress::judged_of(track, rule, context)).progress
 
         def fits(values: view[f64], steps: usize) -> bool:
             values.len == 0 or values.len == steps
@@ -89,13 +96,23 @@ module ContextualCuriosities:
         how fast the errors fall in the other contexts of PROGRESS, which takes in this one's.
         """
         def reward(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, found: Discovery) -> f64 can[Abort.Panic, Memory.Allocate]:
+            can CourseJudgement with AsRecorded:
+                catch reward_by(curiosity, progress, context, found):
+                    earned: return earned
+                    # A record always answers.
+                    error _: return 0.0
+
+        # The same by what `CourseJudgement` says. Where it gives up, the step was taken in and earned nothing.
+        def reward_by(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, found: Discovery) -> f64 error[JudgementError] can[CourseJudgement, Abort.Panic, Memory.Allocate]:
             earned: Progress::Contributions = |curiosity, progress|
                 own = visited(curiosity, context)
                 if found.error_seen == found.error_seen:
                     _ = ContextProgress::visited(progress, context)
-                step = Discovery{..found, transfer: transfer(curiosity, progress, context)}
                 fresh: mutable f64[Progress::SIZE] = []
-                get IntrinsicRewards::once(ContextProgress::tracker_or(progress, context, fresh[:]), ContextProgress::tracker(&curiosity.failures, own), context_at(curiosity, own), step, curiosity.weights) else return 0.0
+                followed = ContextProgress::tracker_or(progress, context, fresh[:])
+                return 0.0 if not IntrinsicRewards::take_in(followed, ContextProgress::tracker(&curiosity.failures, own), context_at(curiosity, own), found)
+                step = Discovery{..found, transfer: try transfer(curiosity, progress, context)}
+                IntrinsicRewards::earned(try learned(curiosity, followed.track, progress.rule, context), ContextProgress::tracker(&curiosity.failures, own), context_at(curiosity, own), step, curiosity.weights)
             curiosity.latest <- earned
             curiosity.totals <- together(curiosity.totals, earned)
             total(earned)
@@ -107,6 +124,11 @@ module ContextualCuriosities:
         def run(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, observed: Progress::Observations, rewards: mutable view[f64]) -> void error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
             raise CuriosityError.Shape if not fitting(observed, rewards.len)
             rewards[:] <- [reward(curiosity, progress, context, found_at(observed, step)) for step in 0..<rewards.len]
+
+        # The same by what `CourseJudgement` says. Where it gives up, the steps before that stay taken in.
+        def run_by(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, observed: Progress::Observations, rewards: mutable view[f64]) -> void error[CuriosityError, JudgementError] can[CourseJudgement, Abort.Panic, Memory.Allocate]:
+            raise CuriosityError.Shape if not fitting(observed, rewards.len)
+            rewards[:] <- [try reward_by(curiosity, progress, context, found_at(observed, step)) for step in 0..<rewards.len]
 
         # How many contexts were visited.
         def contexts(curiosity: ContextualCuriosity&) -> usize:

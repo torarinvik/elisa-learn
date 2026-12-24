@@ -88,7 +88,7 @@ class Learner:
 
 class OwnMethodsTest(unittest.TestCase):
     def test_records_of_progress_are_the_librarys(self) -> None:
-        for name in ("observe", "progress", "error", "noise", "count", "verdict"):
+        for name in ("observe", "verdict"):
             own = with_own(LearningProgress, name)()
             for made in (lambda own=own: PlasticityRegulator(low=0.1, progress=own),
                          lambda own=own: LearnedPlasticity(progress=own),
@@ -108,11 +108,67 @@ class OwnMethodsTest(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "verdict"):
             PlasticityRegulator(low=0.1, progress=progress)
 
-    def test_a_verdict_refuses_parts_that_it_would_not_ask(self) -> None:
-        own = with_own(LearningProgress, "error")()
-        self.assertEqual(own.observe(1.0), 0.0)
-        with self.assertRaisesRegex(TypeError, "error"):
-            own.verdict(low=0.1)
+    def test_learners_go_by_a_records_own_numbers(self) -> None:
+        class Known(LearningProgress):
+            """Has seen enough of every context but "new", where errors have come to stay at a half."""
+
+            def progress(self, key: object = None) -> float:
+                return 2.0 if key == "new" else 0.0
+
+            def error(self, key: object = None) -> float:
+                return 0.5
+
+            def noise(self, key: object = None) -> float:
+                return 0.0
+
+            def count(self, key: object = None) -> int:
+                return 1000
+
+        known = Known()
+        self.assertEqual([known.verdict(key, low=low) for key, low in (("new", 1.0), ("a", 1.0), ("a", 0.1))], ["learn", "preserve", "doubt"])
+        regulator = PlasticityRegulator(low=1.0, preserve=0.0, speed=1.0, progress=known)
+        self.assertEqual((regulator.observe(9.0, "new"), regulator.observe(9.0, "a"), regulator.verdict("a")), (1.0, 0.0, "preserve"))
+        shares = array("d", bytes(16))
+        regulator.observe_into([9.0, 9.0], shares, "a")
+        self.assertEqual(shares.tolist(), [0.0, 0.0])
+        curious = IntrinsicReward(learning=1.0, transfer=10.0, progress=known)
+        self.assertEqual((curious.reward("new", error=1.0), curious.reward("a", error=1.0)), (2.0, 20.0))
+        self.assertEqual(LearnedPlasticity(progress=known).decide("new")._situation.tolist(), [1.0, 1.0, 4.0, 0.0])
+
+    def test_a_records_own_methods_that_say_the_same_change_nothing(self) -> None:
+        plain, own = LearningProgress(quick=0.3, slow=0.05), with_own(LearningProgress, "progress", "error", "noise", "count")(quick=0.3, slow=0.05)
+        learners = [(PlasticityRegulator(low=0.1, progress=record), IntrinsicReward(learning=1.0, transfer=0.5, novelty=0.1, progress=record),
+                     LearnedPlasticity(progress=record, seed=3)) for record in (plain, own)]
+        for step in range(200):
+            key, found = step % 3, []
+            for regulator, curious, learned in learners:
+                share = learned.choose(key)
+                learned.report(share * (step % 5 - 2))
+                found.append((share, regulator.observe(1.0 / (1 + step), key), curious.reward(key, error=2.0 / (1 + step)), regulator.verdict(key)))
+            self.assertEqual(found[0], found[1])
+        shares = [array("d", bytes(8 * 100)) for _ in learners]
+        for (regulator, _, _), output in zip(learners, shares):
+            regulator.observe_into([1.0 / (1 + step) if step % 7 else 0.05 for step in range(100)], output, 0)
+        self.assertEqual(shares[0], shares[1])
+
+    def test_what_a_records_own_method_raises_comes_back(self) -> None:
+        class Broken(LearningProgress):
+            def progress(self, key: object = None) -> float:
+                raise KeyError(key)
+
+        regulator = PlasticityRegulator(low=0.1, progress=Broken())
+        with self.assertRaises(KeyError):
+            regulator.observe(1.0, "a")
+        self.assertEqual((regulator.progress.count("a"), regulator.share("a")), (1, 1.0))
+
+        class Learning(LearningProgress):
+            def progress(self, key: object = None) -> float:
+                return self.observe(1.0, key)
+
+        with self.assertRaisesRegex(RuntimeError, "while"):
+            Learning().verdict(low=0.1)
+
+    def test_a_regulator_refuses_a_verdict_of_its_own(self) -> None:
         with self.assertRaisesRegex(TypeError, "verdict"):
             with_own(PlasticityRegulator, "verdict")(low=0.1)
 

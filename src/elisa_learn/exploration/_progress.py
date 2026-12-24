@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, overload
+from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_double, c_int32, c_uint32, c_uint64, c_void_p
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, overload
 
-from .._callers import Closed, refuse_own
+from .._callers import Closed, own_methods, refuse_own
 from .._credit._buffers import flat
 from .._handles import Handle, done
-from .._library_calls import lend, quick, real, sizing, whole
+from .._library_calls import fields, lend, quick, real, sizing, whole
+from .._listener import ASKED, Listener
 
 SETTLE = 50
+# The methods that say how errors go, and where the library looks for what they answer.
+_MEASURED: Final = {"progress": "progress", "error": "error_now", "noise": "noise", "count": "count"}
 VERDICTS: Final[tuple[Verdict, Verdict, Verdict]] = ("learn", "preserve", "doubt")
 
 if TYPE_CHECKING:
@@ -21,6 +25,21 @@ if TYPE_CHECKING:
     from .._types import FilePath, Numbers
 
     Verdict = Literal["learn", "preserve", "doubt"]
+
+
+class _Course(Structure):
+    """`ElisaLearnErrorCourse`."""
+
+    _fields_ = [*fields(c_double, "progress", "error_now", "noise"), ("count", c_uint64)]
+
+
+_JUDGED = CFUNCTYPE(c_int32, c_void_p, c_uint64, POINTER(_Course))
+
+
+class _Judge(Structure):
+    """`ElisaLearnCourseJudge`."""
+
+    _fields_ = [("context", c_void_p), ("judged", _JUDGED), ("cancelled", ASKED), *fields(c_uint32, "heard", "reserved")]
 
 
 class _Measures(NamedTuple):
@@ -39,7 +58,13 @@ class LearningProgress(Closed):
     that only jump about make none. Give it errors on things that were not
     just learned from: those made before learning from them, or on examples
     kept back.
+
+    A class of yours may override progress(), error(), noise() and count().
+    What learns from the record goes by those too, and asks each time that it
+    looks, so they cannot take in errors themselves.
     """
+    # Whether the library is asking for numbers right now.
+    _asking = False
 
     def __init__(self, *, quick: float = 0.1, slow: float = 0.01, confidence: float = 2.5) -> None:
         try:
@@ -85,6 +110,7 @@ class LearningProgress(Closed):
 
     def observe(self, errors: float | Numbers, key: Hashable = None) -> float:
         """Take in one error or several in a row, and return the progress."""
+        self._refuse_while_asking()
         values = array("f", [errors]) if isinstance(errors, (int, float)) else flat(errors)
         done(quick("progress_take")(self._handle.number, self._context(key), *lend(values)))
         return self.progress(key)
@@ -116,10 +142,34 @@ class LearningProgress(Closed):
         "preserve" where the error is at most `low`, and "doubt" where it is
         higher and not falling: it may be noise, or more than the learner can hold.
         """
-        refuse_own(self, LearningProgress, ("progress", "error", "count"), "override verdict() too")
         found = array("I", (0,))
-        done(quick("progress_judge")(self._handle.number, self._context(key), real(low), whole(settle), *lend(found)))
+        done(self.told("progress_judge", self._handle.number, self._context(key), real(low), whole(settle), out=lend(found)))
         return VERDICTS[found[0]]
+
+    def _refuse_while_asking(self) -> None:
+        if self._asking:
+            raise RuntimeError("a LearningProgress cannot learn while something asks how its errors go")
+
+    def told(self, name: str, *arguments: object, out: tuple[object, ...]) -> int:
+        """Call a function of the library's that goes by this record, or by the methods of a class of the caller's own."""
+        self._refuse_while_asking()
+        own = own_methods(self, LearningProgress, _MEASURED)
+        if not own:
+            return quick(name)(*arguments, *out)
+        listener, keys = Listener(), self.keys
+
+        def judged(context: int, found: Any) -> None:  # noqa: ANN401 - a pointer to a _Course
+            for measure in own:
+                setattr(found.contents, _MEASURED[measure], getattr(self, measure)(keys[context]) or 0)
+
+        judge = _Judge(None, _JUDGED(listener.heeding(judged)), listener.native.cancelled, 1)
+        self._asking = True
+        try:
+            status = quick(f"{name}_by")(*arguments, byref(judge), *out)
+        finally:
+            self._asking = False
+        listener.raise_failure()
+        return status
 
 
 class SharedProgress:
@@ -135,6 +185,6 @@ class SharedProgress:
         return self if holder is None else holder._progress  # type: ignore[attr-defined]  # __set__ has put it there
 
     def __set__(self, holder: object, progress: LearningProgress) -> None:
-        refuse_own(progress, LearningProgress, ("observe", "progress", "error", "noise", "count", "verdict"),
-                   "give it a LearningProgress as it is, and do your own work before observe()")
+        refuse_own(progress, LearningProgress, ("observe", "verdict"),
+                   "do your own work before observe(), and override progress(), error() or count(), which a verdict goes by")
         holder._progress = progress  # type: ignore[attr-defined]  # each holder has room for it

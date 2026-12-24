@@ -3,7 +3,8 @@ How freely to learn in each of any number of contexts, from how learning goes th
 `PlasticityRegulators` follows a fixed rule: learn what is getting better, preserve what
 is known, and be wary of the rest. `PlasticityChoices` finds out by trial which share of
 a step serves best for each way that learning can go. How the errors go is a record of
-the caller's, which other learners may use too. A context is any number of the caller's.
+the caller's, which other learners may use too, and the functions whose names end in `_by`
+ask `CourseJudgement` what to make of it. A context is any number of the caller's.
 """
 include "../exploration/bandit_learner.elisa"
 include "../exploration/contextual_progress.elisa"
@@ -65,6 +66,17 @@ module PlasticityRegulators:
             rule = regulator.rule
             Progress::regulated(tracker.track, tracker.quick, tracker.slow, tracker.confidence, rule.settle.f64(), rule.low, rule.preserve, rule.doubt, rule.speed, share_at(regulator, own))
 
+        # One step from SHARE towards what a course of errors calls for. `Progress::regulated` states the same rule for a track of errors,
+        # and `Progress::verdict` what `ContextProgress::called_for` does. `test_a_records_own_methods_that_say_the_same_change_nothing` in tests/test_callers.py
+        # holds them together.
+        def moved_by(rule: RegulatorRule, course: ErrorCourse, share: f64) -> f64:
+            target =
+                match ContextProgress::called_for(course, rule.low, rule.settle):
+                    0: 1.0
+                    1: rule.preserve
+                    _: rule.doubt
+            share + rule.speed * (target - share)
+
         def keep(regulator: mutable PlasticityRegulator&, place: usize, share: f64) -> void can[Abort.Panic, Memory.Allocate]:
             while regulator.shares.count <= place |regulator|:
                 regulator.shares <- regulator.shares.push(1.0)
@@ -94,11 +106,23 @@ module PlasticityRegulators:
         def verdict(regulator: PlasticityRegulator&, progress: ContextualProgress&, context: u64) -> u32 can[Abort.Panic]:
             ContextProgress::verdict(progress, context, regulator.rule.low, regulator.rule.settle)
 
+        def verdict_by(regulator: PlasticityRegulator&, progress: ContextualProgress&, context: u64) -> u32 error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            try ContextProgress::verdict_by(progress, context, regulator.rule.low, regulator.rule.settle)
+
         # Take in the errors of one lesson in a context, made before learning from it, and answer the share of a step to take now.
         def lesson(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
             ContextProgress::observe(progress, context, errors)
             own = ContextProgress::visited(progress, context)
             keep(regulator, own, moved(regulator, ContextProgress::tracker(progress, own), own))
+            share_at(regulator, own)
+
+        # The same by what `CourseJudgement` says. Where it gives up, the errors were taken in and the share stays.
+        def lesson_by(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32]) -> f64 error[JudgementError] can[CourseJudgement, Abort.Panic, Memory.Allocate]:
+            ContextProgress::observe(progress, context, errors)
+            own = ContextProgress::visited(progress, context)
+            _ = |regulator|
+                course = try ContextProgress::judged_of(ContextProgress::tracker(progress, own).track, progress.rule, context)
+                keep(regulator, own, moved_by(regulator.rule, course, share_at(regulator, own)))
             share_at(regulator, own)
 
         """
@@ -112,6 +136,21 @@ module PlasticityRegulators:
             raise PlasticityError.Setting if not followed(regulator, ContextProgress::tracker(progress, own), own, errors, shares)
             keep(regulator, own, shares[shares.len - 1])
 
+        # The same by what `CourseJudgement` says. Where it gives up, the context keeps the share it had, and its record the errors up to there.
+        def observe_by(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32], shares: mutable view[f64]) -> void error[PlasticityError, JudgementError] can[CourseJudgement, Abort.Panic, Memory.Allocate]:
+            raise PlasticityError.Shape if shares.len != errors.len
+            return if errors.len == 0
+            own = ContextProgress::visited(progress, context)
+            _ = |progress, shares|
+                rule = regulator.rule
+                measure = progress.rule
+                tracker = ContextProgress::tracker(progress, own)
+                for step, value in errors.enumerate() |shares, share: f64 = share_at(regulator, own)|:
+                    Progress::take(tracker, value)
+                    share <- moved_by(rule, try ContextProgress::judged_of(tracker.track, measure, context), share)
+                    shares[step] <- share
+            keep(regulator, own, shares[shares.len - 1])
+
 module PlasticityChoices:
     private:
         const Features: usize = 4
@@ -122,12 +161,19 @@ module PlasticityChoices:
             BanditLearner{cells: chooser.bandit[:]}
 
         # One, the error and the progress as parts of the error and its noise, and whether something changed.
-        def situation(progress: ContextualProgress&, context: u64, changed: bool) -> f64[4] can[Abort.Panic]:
-            level = get ContextProgress::error_now(progress, context) else 0.0
+        def situation(course: ErrorCourse, changed: bool) -> f64[4]:
             scale =
-                around = level + ContextProgress::noise(progress, context)
+                around = course.error_now + course.noise
                 around if around != 0.0 else 1.0
-            [1.0, level / scale, ContextProgress::made(progress, context) / scale, 1.0 if changed else 0.0]
+            [1.0, course.error_now / scale, course.progress / scale, 1.0 if changed else 0.0]
+
+        def chosen(chooser: mutable PlasticityChooser&, situation: f64[4]) -> PlasticityChoice error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            option: u32 =
+                every: darray[u32] = []
+                catch BanditLearners::choose(bandit(chooser), situation[:], every[:]):
+                    option: option
+                    error _: raise PlasticityError.Shape
+            PlasticityChoice{option: option, share: chooser.shares[option.usize()], situation: situation}
 
     public:
         # Choose among SHARES. CONFIDENCE says how much to try what is not known well, and SEED settles ties.
@@ -151,13 +197,11 @@ module PlasticityChoices:
 
         # Choose the share of a step to take in a context. CHANGED says that something is known to have changed there.
         def choose(chooser: mutable PlasticityChooser&, progress: ContextualProgress&, context: u64, changed: bool) -> PlasticityChoice error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
-            situation: f64[4] = situation(progress, context, changed)
-            option: u32 =
-                every: darray[u32] = []
-                catch BanditLearners::choose(bandit(chooser), situation[:], every[:]):
-                    option: option
-                    error _: raise PlasticityError.Shape
-            PlasticityChoice{option: option, share: chooser.shares[option.usize()], situation: situation}
+            try chosen(chooser, situation(ContextProgress::recorded(progress, context), changed))
+
+        # The same by what `CourseJudgement` says.
+        def choose_by(chooser: mutable PlasticityChooser&, progress: ContextualProgress&, context: u64, changed: bool) -> PlasticityChoice error[PlasticityError, JudgementError] can[CourseJudgement, Abort.Panic, Memory.Allocate]:
+            try chosen(chooser, situation(try ContextProgress::judged(progress, context), changed))
 
         # Say how well a choice turned out, by any score that does not depend on the share itself.
         def report(chooser: mutable PlasticityChooser&, choice: PlasticityChoice, score: f64) -> void error[PlasticityError] can[Abort.Panic, Memory.Allocate]:

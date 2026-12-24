@@ -69,6 +69,44 @@ module CuriosityTests:
                 _: false
                 error reason: reason == CuriosityError.Shape and ContextualCuriosities::visits(curiosity, 5) == 40
 
+        # Knows better than any record: errors fall by so much wherever they were seen, and by nothing in a context that is forgotten.
+        handler static Knowing(fallen: f64, forgotten: u64) for CourseJudgement:
+            def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?:
+                ErrorCourse{..recorded, progress: 0.0 if context == forgotten else fallen}
+
+        handler static Speechless for CourseJudgement:
+            def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?:
+                null
+
+        # What is learned and what others gain goes by what the program says, with four contexts of which one counts for nothing.
+        def goes_by_what_is_known() -> bool error[CuriosityError, ProgressError, JudgementError] can[Abort.Panic, Memory.Allocate]:
+            curiosity: mutable ContextualCuriosity = try curious(1.0)
+            progress: mutable ContextualProgress = try followed()
+            can CourseJudgement with Knowing(0.5, 3):
+                for context in 0.u64()..<4 |curiosity, progress|:
+                    _ = try ContextualCuriosities::reward_by(&curiosity, &progress, context, wrong(1.0))
+                return false if curiosity.latest.learning != 0.0 or curiosity.latest.transfer != 1.5
+                _ = try ContextualCuriosities::reward_by(&curiosity, &progress, 0, wrong(1.0))
+                return curiosity.latest.learning == 0.5 and curiosity.latest.transfer == 1.0
+
+        def gives_up() -> bool error[CuriosityError, ProgressError, JudgementError] can[Abort.Panic, Memory.Allocate]:
+            curiosity: mutable ContextualCuriosity = try curious(1.0)
+            progress: mutable ContextualProgress = try followed()
+            can CourseJudgement with Speechless:
+                catch ContextualCuriosities::reward_by(&curiosity, &progress, 1, wrong(1.0)):
+                    _: return false
+                    error reason: return reason == JudgementError.GivenUp and curiosity.totals.novelty == 0.0 and ContextProgress::errors(&progress, 1) == 1
+
+        def judgements_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch goes_by_what_is_known():
+                good: good
+                error _: false
+
+        def giving_up_holds() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch gives_up():
+                good: good
+                error _: false
+
         def refuses_weights() -> bool error[ProgressError] can[Abort.Panic, Memory.Allocate]:
             catch ContextualCuriosities::begin(weights(Unseen), try followed()):
                 _: false
@@ -167,7 +205,7 @@ module CuriosityTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for place, good in outcomes[:].enumerate() |outcomes: bool[7] = [contexts_hold(), sources_hold(), runs_hold(), refuses_settings(), horizons_hold(), turns_hold(), kept_choices_hold()]| -> 0:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[9] = [judgements_hold(), giving_up_holds(), contexts_hold(), sources_hold(), runs_hold(), refuses_settings(), horizons_hold(), turns_hold(), kept_choices_hold()]| -> 0:
                 return place.i32() + 1 if not good
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

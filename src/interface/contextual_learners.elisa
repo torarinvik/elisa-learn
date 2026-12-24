@@ -42,6 +42,13 @@ how many are kept, `seen` how many there ever were, and `parts` how many parts o
 as if it had never stopped. The record of progress has a file of its own. A regulator
 knows contexts by their places there, so save both together.
 
+Each function whose name ends in `_by` does what the one without does, but goes by how
+errors go as a `judge` of the caller's says. It is asked each time that the learner looks:
+for the context at hand, and for `transfer` for each of the others. It may read the record
+but not add to it. Without a `judge` the record speaks for itself. A judge that answers
+anything but 0, or its listener, gives the call up, which is status 5. The record then keeps
+the errors that it took in up to there.
+
 Status 30 says that there is no example yet, 40 that a setting is outside its range, and
 52 that there is no memory for another learner.
 """
@@ -49,10 +56,39 @@ include "./owned_learners.elisa"
 include "../exploration/contextual_checkpoints.elisa"
 include "../plasticity/learning_on_checkpoints.elisa"
 
+# How errors go in one context, as `elisa_learn_progress_measure` has it, but that the error is 0 before the first.
+struct ElisaLearnErrorCourse layout(c):
+    progress: mutable f64
+    error_now: mutable f64
+    noise: mutable f64
+    count: mutable u64
+
+struct ElisaLearnCourseJudge layout(c):
+    # Handed to both callbacks as it is.
+    context: mutable void&?
+    # Change what the record says of a context to what the learner should go by.
+    judged: fn(mutable void&?, u64, mutable ElisaLearnErrorCourse&) -> i32
+    # A listener that is asked before `judged` each time: answers 0 to go on, or anything else to give the call up.
+    cancelled: fn(mutable void&?) -> i32
+    # Other than 0 where `cancelled` is there to be called.
+    heard: u32
+    reserved: u32
+
+# Asks the caller, or goes by the record where there is no judge.
+handler static CourseAsking(judge: ElisaLearnCourseJudge&?) for CourseJudgement:
+    def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?:
+        course: mutable ElisaLearnErrorCourse = ElisaLearnErrorCourse{progress: recorded.progress, error_now: recorded.error_now, noise: recorded.noise, count: recorded.count}
+        _ = |course|
+            asked: ElisaLearnCourseJudge& = get judge else return recorded
+            return null if asked.heard != 0 and asked.cancelled(asked.context) != 0
+            return null if asked.judged(asked.context, context, &course) != 0
+        ErrorCourse{progress: course.progress, error_now: course.error_now, noise: course.noise, count: course.count}
+
 module ContextualLearnerInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const GivenUp: i32 = 5
         const Empty: i32 = 30
         const Setting: i32 = 40
         const Sources: usize = 6
@@ -111,6 +147,16 @@ module ContextualLearnerInterface:
             verdict[0] <- ContextProgress::verdict(Handles::at[ContextualProgress](progress), context, low, settle.usize())
             Success
 
+        def judge_by(progress: u64, context: u64, low: f64, settle: u64, judge: ElisaLearnCourseJudge&?, verdict: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if progress == 0 or verdict.len != 1
+            can CourseJudgement with CourseAsking(judge):
+                catch ContextProgress::verdict_by(Handles::at[ContextualProgress](progress), context, low, settle.usize()):
+                    found:
+                        verdict[0] <- found
+                        Success
+                    error _:
+                        GivenUp
+
         # How many contexts a record has seen.
         def seen_contexts(progress: u64) -> u64 can[Unsafe.PointerCast]:
             return 0 if progress == 0
@@ -141,6 +187,17 @@ module ContextualLearnerInterface:
                 _: Success
                 error _: Shape
 
+        def reward_by(curiosity: u64, progress: u64, context: u64, errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], judge: ElisaLearnCourseJudge&?, rewards: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if curiosity == 0 or progress == 0
+            can CourseJudgement with CourseAsking(judge):
+                catch ContextualCuriosities::run_by(Handles::at[ContextualCuriosity](curiosity), Handles::at[ContextualProgress](progress), context, Progress::Observations{errors: errors, successes: successes, before: before, after: after, blind: blind_errors}, rewards):
+                    _: Success
+                    error reason:
+                        match reason:
+                            CuriosityError.Setting: Shape
+                            CuriosityError.Shape: Shape
+                            JudgementError.GivenUp: GivenUp
+
         def parts(curiosity: u64, found: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if curiosity == 0 or found.len != 3 * Sources
             written(found[0:Sources], Handles::at[ContextualCuriosity](curiosity).latest)
@@ -169,10 +226,31 @@ module ContextualLearnerInterface:
                 _: Success
                 error reason: regulating(reason)
 
+        def observe_by(regulator: u64, progress: u64, context: u64, errors: view[f32], judge: ElisaLearnCourseJudge&?, shares: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if regulator == 0 or progress == 0
+            can CourseJudgement with CourseAsking(judge):
+                catch PlasticityRegulators::observe_by(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context, errors, shares):
+                    _: Success
+                    error reason:
+                        match reason:
+                            PlasticityError.Setting: Setting
+                            PlasticityError.Shape: Shape
+                            JudgementError.GivenUp: GivenUp
+
         def lesson(regulator: u64, progress: u64, context: u64, errors: view[f32], share: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if regulator == 0 or progress == 0 or share.len != 1
             share[0] <- PlasticityRegulators::lesson(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context, errors)
             Success
+
+        def lesson_by(regulator: u64, progress: u64, context: u64, errors: view[f32], judge: ElisaLearnCourseJudge&?, share: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if regulator == 0 or progress == 0 or share.len != 1
+            can CourseJudgement with CourseAsking(judge):
+                catch PlasticityRegulators::lesson_by(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context, errors):
+                    found:
+                        share[0] <- found
+                        Success
+                    error _:
+                        GivenUp
 
         # The share, or a number below 0 without a regulator or a record.
         def share(regulator: u64, progress: u64, context: u64) -> f64 can[Abort.Panic, Unsafe.PointerCast]:
@@ -198,6 +276,21 @@ module ContextualLearnerInterface:
                     Success
                 error reason:
                     regulating(reason)
+
+        def choose_by(chooser: u64, progress: u64, context: u64, changed: u32, judge: ElisaLearnCourseJudge&?, option: mutable view[u32], chosen: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if chooser == 0 or progress == 0 or option.len != 1 or chosen.len != 5
+            can CourseJudgement with CourseAsking(judge):
+                catch PlasticityChoices::choose_by(Handles::at[PlasticityChooser](chooser), Handles::at[ContextualProgress](progress), context, changed != 0):
+                    choice:
+                        option[0] <- choice.option
+                        chosen[0] <- choice.share
+                        chosen[1:1 + choice.situation.len] <- choice.situation
+                        Success
+                    error reason:
+                        match reason:
+                            PlasticityError.Setting: Setting
+                            PlasticityError.Shape: Shape
+                            JudgementError.GivenUp: GivenUp
 
         def report(chooser: u64, option: u32, situation: view[f64], score: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if chooser == 0 or situation.len != 4
@@ -309,6 +402,16 @@ module ContextualLearnerInterface:
             verdict[0] <- PlasticityRegulators::verdict(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context)
             Success
 
+        def judge_regulated_by(regulator: u64, progress: u64, context: u64, judge: ElisaLearnCourseJudge&?, verdict: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if regulator == 0 or progress == 0 or verdict.len != 1
+            can CourseJudgement with CourseAsking(judge):
+                catch PlasticityRegulators::verdict_by(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context):
+                    found:
+                        verdict[0] <- found
+                        Success
+                    error _:
+                        GivenUp
+
         def parts_of(rehearsal: u64) -> u64 can[Unsafe.PointerCast]:
             return 0 if rehearsal == 0
             Handles::at[RehearsalStore](rehearsal).widths.count.u64()
@@ -323,21 +426,26 @@ export fn elisa_learn_progress_open(quick: f64, slow: f64, confidence: f64, hand
 export fn elisa_learn_progress_take(progress: u64, context: u64, errors: view[f32]) -> i32 = ContextualLearnerInterface::take
 export fn elisa_learn_progress_measure(progress: u64, context: u64, measures: mutable view[f64]) -> i32 = ContextualLearnerInterface::measure
 export fn elisa_learn_progress_judge(progress: u64, context: u64, low: f64, settle: u64, verdict: mutable view[u32]) -> i32 = ContextualLearnerInterface::judge
+export fn elisa_learn_progress_judge_by(progress: u64, context: u64, low: f64, settle: u64, judge: ElisaLearnCourseJudge&?, verdict: mutable view[u32]) -> i32 = ContextualLearnerInterface::judge_by
 export fn elisa_learn_progress_seen(progress: u64) -> u64 = ContextualLearnerInterface::seen_contexts
 export fn elisa_learn_progress_contexts(progress: u64, found: mutable view[u64]) -> i32 = ContextualLearnerInterface::contexts
 export fn elisa_learn_progress_close(progress: u64) -> i32 = ContextualLearnerInterface::close_progress
 export fn elisa_learn_curious_open(weights: view[f64], failures: view[f64], handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_curious
 export fn elisa_learn_curious_reward(curiosity: u64, progress: u64, context: u64, errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], rewards: mutable view[f64]) -> i32 = ContextualLearnerInterface::reward
+export fn elisa_learn_curious_reward_by(curiosity: u64, progress: u64, context: u64, errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], judge: ElisaLearnCourseJudge&?, rewards: mutable view[f64]) -> i32 = ContextualLearnerInterface::reward_by
 export fn elisa_learn_curious_parts(curiosity: u64, found: mutable view[f64]) -> i32 = ContextualLearnerInterface::parts
 export fn elisa_learn_curious_weigh(curiosity: u64, weights: view[f64]) -> i32 = ContextualLearnerInterface::weigh
 export fn elisa_learn_curious_close(curiosity: u64) -> i32 = ContextualLearnerInterface::close_curious
 export fn elisa_learn_regulator_open(low: f64, preserve: f64, doubt: f64, speed: f64, settle: u64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_regulator
 export fn elisa_learn_regulator_observe(regulator: u64, progress: u64, context: u64, errors: view[f32], shares: mutable view[f64]) -> i32 = ContextualLearnerInterface::observe
+export fn elisa_learn_regulator_observe_by(regulator: u64, progress: u64, context: u64, errors: view[f32], judge: ElisaLearnCourseJudge&?, shares: mutable view[f64]) -> i32 = ContextualLearnerInterface::observe_by
 export fn elisa_learn_regulator_lesson(regulator: u64, progress: u64, context: u64, errors: view[f32], share: mutable view[f64]) -> i32 = ContextualLearnerInterface::lesson
+export fn elisa_learn_regulator_lesson_by(regulator: u64, progress: u64, context: u64, errors: view[f32], judge: ElisaLearnCourseJudge&?, share: mutable view[f64]) -> i32 = ContextualLearnerInterface::lesson_by
 export fn elisa_learn_regulator_share(regulator: u64, progress: u64, context: u64) -> f64 = ContextualLearnerInterface::share
 export fn elisa_learn_regulator_close(regulator: u64) -> i32 = ContextualLearnerInterface::close_regulator
 export fn elisa_learn_share_chooser_open(shares: view[f64], confidence: f64, seed: u64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_chooser
 export fn elisa_learn_share_chooser_choose(chooser: u64, progress: u64, context: u64, changed: u32, option: mutable view[u32], chosen: mutable view[f64]) -> i32 = ContextualLearnerInterface::choose
+export fn elisa_learn_share_chooser_choose_by(chooser: u64, progress: u64, context: u64, changed: u32, judge: ElisaLearnCourseJudge&?, option: mutable view[u32], chosen: mutable view[f64]) -> i32 = ContextualLearnerInterface::choose_by
 export fn elisa_learn_share_chooser_report(chooser: u64, option: u32, situation: view[f64], score: f64) -> i32 = ContextualLearnerInterface::report
 export fn elisa_learn_share_chooser_close(chooser: u64) -> i32 = ContextualLearnerInterface::close_chooser
 export fn elisa_learn_rehearsal_open(capacity: u64, widths: view[u64], seed: u32, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_rehearsal
@@ -357,5 +465,6 @@ export fn elisa_learn_share_chooser_load(path: cstr, handle: mutable view[u64]) 
 export fn elisa_learn_rehearsal_save(rehearsal: u64, path: cstr) -> i32 = ContextualLearnerInterface::save_rehearsal
 export fn elisa_learn_rehearsal_load(path: cstr, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::load_rehearsal
 export fn elisa_learn_regulator_judge(regulator: u64, progress: u64, context: u64, verdict: mutable view[u32]) -> i32 = ContextualLearnerInterface::judge_regulated
+export fn elisa_learn_regulator_judge_by(regulator: u64, progress: u64, context: u64, judge: ElisaLearnCourseJudge&?, verdict: mutable view[u32]) -> i32 = ContextualLearnerInterface::judge_regulated_by
 export fn elisa_learn_rehearsal_parts(rehearsal: u64) -> u64 = ContextualLearnerInterface::parts_of
 export fn elisa_learn_rehearsal_widths(rehearsal: u64, found: mutable view[u64]) -> i32 = ContextualLearnerInterface::widths

@@ -46,6 +46,8 @@ module Progress:
                 current <- regulated(track, quick, slow, confidence, settle.f64(), low, preserve, doubt, speed, current)
                 shares[index] <- current
 
+        # `PlasticityRegulators::moved_by` states this rule and that of `verdict` again for a course of errors that a program judged,
+        # as this loop is faster on the track itself. `test_a_records_own_methods_that_say_the_same_change_nothing` in tests/test_callers.py holds the two together.
         # The share of a step to take after errors that TRACK has taken in: a part SPEED of the way from the share so far to what the errors call for.
         def regulated(track: view[f64], quick: f64, slow: f64, confidence: f64, settle: f64, low: f64, preserve: f64, doubt: f64, speed: f64, share: f64) -> f64:
             target =
@@ -137,6 +139,11 @@ module Progress:
                 output[step] <-
                     parts = summary.latest
                     parts.learning + parts.competence + parts.information + parts.novelty + parts.controllability + parts.transfer
+
+        # Takes in one error, unless it is not a number.
+        def take(tracker: Tracker, value: f32) -> void:
+            if value == value:
+                follow_one(tracker.track, value.f64(), tracker.quick, tracker.slow)
 
     private:
         def fits(values: view[f64], count: usize) -> bool:

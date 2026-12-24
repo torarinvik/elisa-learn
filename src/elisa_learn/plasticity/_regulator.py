@@ -56,8 +56,8 @@ class PlasticityRegulator(Closed):
         """Take in the errors of one lesson, made before learning from it, and return the share of a step to take."""
         values = array("f", [errors]) if isinstance(errors, (int, float)) else flat(errors)
         share, progress = array("d", (0.0,)), self.progress
-        done(quick("regulator_lesson")(self._handle.number, progress._handle.number, progress._context(key),
-                                       *lend(values), *lend(share)))
+        done(progress.told("regulator_lesson", self._handle.number, progress._handle.number, progress._context(key),
+                           *lend(values), out=lend(share)))
         return share[0]
 
     def observe_into(self, errors: Numbers, shares: Buffer, key: Hashable = None) -> None:
@@ -68,13 +68,13 @@ class PlasticityRegulator(Closed):
         if len(output) != len(values):
             raise ValueError("provide one share per error")
         progress = self.progress
-        done(quick("regulator_observe")(self._handle.number, progress._handle.number, progress._context(key),
-                                        *lend(values), *lend(output)))
+        done(progress.told("regulator_observe", self._handle.number, progress._handle.number, progress._context(key),
+                           *lend(values), out=lend(output)))
 
     def verdict(self, key: Hashable = None) -> Verdict:
         """ "learn", "preserve" or "doubt", as LearningProgress.verdict() says."""
         progress, found = self.progress, array("I", (0,))
-        done(quick("regulator_judge")(self._handle.number, progress._handle.number, progress._context(key), *lend(found)))
+        done(progress.told("regulator_judge", self._handle.number, progress._handle.number, progress._context(key), out=lend(found)))
         return VERDICTS[found[0]]
 
     def share(self, key: Hashable = None) -> float:
@@ -133,8 +133,8 @@ class LearnedPlasticity(Closed):
     def decide(self, key: Hashable = None, *, changed: bool = False) -> ShareDecision:
         """Return a share that takes its own score, however late that comes."""
         option, chosen, progress = array("I", [0]), array("d", bytes(40)), self.progress
-        done(quick("share_chooser_choose")(self._handle.number, progress._handle.number, progress._context(key),
-                                           choice(changed), *lend(option), *lend(chosen)))
+        done(progress.told("share_chooser_choose", self._handle.number, progress._handle.number, progress._context(key),
+                           choice(changed), out=(*lend(option), *lend(chosen))))
         return ShareDecision(self._handle, option[0], chosen)
 
     def choose(self, key: Hashable = None, *, changed: bool = False) -> float:

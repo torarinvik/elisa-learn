@@ -1,7 +1,8 @@
 """
 How errors go in each of any number of contexts, as `estimation/progress.elisa` follows
 them in one. Curiosity and plasticity both learn from this, and may share one record. A
-context is any number of the caller's.
+context is any number of the caller's. A program that knows better how errors go says so
+through `CourseJudgement`, which the functions ask whose names end in `_by`.
 """
 include "../estimation/progress.elisa"
 include "../prediction/key_tables.elisa"
@@ -13,9 +14,32 @@ struct ProgressRule:
     slow: f64
     confidence: f64
 
+# How errors go in one context. All of it is zero before the first.
+struct ErrorCourse:
+    # How far they have fallen of late, beyond what noise alone would show.
+    progress: f64
+    error_now: f64
+    # The standard deviation of the errors around their course.
+    noise: f64
+    count: u64
+
+# Performed by a function whose name ends in `_by`, each time that it goes by how errors go in a context.
+effect CourseJudgement:
+    # What to go by where the record says RECORDED, or null to give up. The record itself must not be added to meanwhile.
+    def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?
+
+# Goes by the record.
+handler static AsRecorded for CourseJudgement:
+    def judged(context: u64, recorded: ErrorCourse) -> ErrorCourse?:
+        recorded
+
 error ProgressError:
     # A rate or the confidence is outside its range.
     Setting
+
+error JudgementError:
+    # `CourseJudgement` did not say how the errors go.
+    GivenUp
 
 # Its memory goes with it, so it can be moved but not copied.
 struct ContextualProgress:
@@ -27,6 +51,8 @@ struct ContextualProgress:
 
 module ContextProgress:
     private:
+        const Nothing: ErrorCourse = ErrorCourse{progress: 0.0, error_now: 0.0, noise: 0.0, count: 0}
+
         def valid(rule: ProgressRule) -> bool:
             rule.slow > 0.0 and rule.slow < rule.quick and rule.quick <= 1.0 and rule.confidence >= 0.0 and rule.confidence < 1.0 / 0.0
 
@@ -35,6 +61,10 @@ module ContextProgress:
 
         def made_at(progress: ContextualProgress&, place: usize) -> f64 can[Abort.Panic]:
             Progress::made(course(progress, place), progress.rule.quick, progress.rule.slow, progress.rule.confidence)
+
+        def course_of(track: view[f64], rule: ProgressRule) -> ErrorCourse can[Abort.Panic]:
+            return Nothing if track.len != Progress::SIZE
+            ErrorCourse{progress: Progress::made(track, rule.quick, rule.slow, rule.confidence), error_now: track[0], noise: sqrt(track[2]), count: track[3].u64()}
 
     public:
         def begin(rule: ProgressRule) -> ContextualProgress error[ProgressError] can[Abort.Panic, Memory.Allocate]:
@@ -98,11 +128,29 @@ module ContextProgress:
             own: usize = get place(progress, context) else return 0.0
             made_at(progress, own)
 
+        # What the record says of a context.
+        def recorded(progress: ContextualProgress&, context: u64) -> ErrorCourse can[Abort.Panic]:
+            own: usize = get place(progress, context) else return Nothing
+            course_of(course(progress, own), progress.rule)
+
+        # How errors go in a context, by the record or by whoever knows better.
+        def judged(progress: ContextualProgress&, context: u64) -> ErrorCourse error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            get CourseJudgement.judged(context, recorded(progress, context)) else raise JudgementError.GivenUp
+
+        # The same for a context whose errors TRACK follows.
+        def judged_of(track: view[f64], rule: ProgressRule, context: u64) -> ErrorCourse error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            get CourseJudgement.judged(context, course_of(track, rule)) else raise JudgementError.GivenUp
+
         # How far they have fallen in all other contexts together.
         def made_elsewhere(progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
             for other in 0..<count(progress) |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
                 continue if progress.contexts.keys[other] == context
                 sum <- Linear::accumulate(sum, made_at(progress, other))
+
+        def made_elsewhere_by(progress: ContextualProgress&, context: u64) -> f64 error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            for other, key in progress.contexts.keys.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                continue if key == context
+                sum <- Linear::accumulate(sum, (try judged_of(course(progress, other), progress.rule, key)).progress)
 
         # The error now, or null before the first.
         def error_now(progress: ContextualProgress&, context: u64) -> f64? can[Abort.Panic]:
@@ -119,7 +167,18 @@ module ContextProgress:
             own: usize = get place(progress, context) else return 0
             course(progress, own)[3].u64()
 
+        # What a course of errors calls for: 0 to go on learning, where there is progress or fewer than SETTLE were seen, 1 to
+        # preserve what is known, where they are at most LOW, and 2 to doubt.
+        def called_for(course: ErrorCourse, low: f64, settle: usize) -> u32:
+            return 0 if course.progress > 0.0 or course.count < settle.u64()
+            1 if course.error_now <= low else 2
+
         # What the errors call for, as `Progress::verdict` says: to go on learning in a context that was never seen.
         def verdict(progress: ContextualProgress&, context: u64, low: f64, settle: usize) -> u32 can[Abort.Panic]:
             own: usize = get place(progress, context) else return 0
             Progress::verdict(course(progress, own), progress.rule.quick, progress.rule.slow, progress.rule.confidence, low, settle.f64())
+
+        def verdict_by(progress: ContextualProgress&, context: u64, low: f64, settle: usize) -> u32 error[JudgementError] can[CourseJudgement, Abort.Panic]:
+            own = try judged(progress, context)
+            return 0 if own.count == 0 and place(progress, context) is null
+            called_for(own, low, settle)
