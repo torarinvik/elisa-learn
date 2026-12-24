@@ -57,11 +57,15 @@ layer, its weights row by row and then its biases, and `replace_gradient` puts
 something else in its place. `boundary` and `replace_boundary` do the same with
 what the calibrated boundary keeps: every neuron's sum of products, then the
 sums of squares, then the gains. Both are of use in an `ElisaLearnBlockWatcher`.
+`factors` copies out the curvature of the network at INDEX. `block_sizes` answers in
+three numbers how many values each network has in its gradient, for the boundary, and
+in its factors.
 `train_with` is `train` with an `ElisaLearnBlockPartner` instead, which gets these
 numbers with every pause and is asked before every block whether to go on.
 `block_memory` answers where these lie on the device until the next blocks run:
 their address, how many floats there are for all networks, and the stream or
-command queue that orders the work on them.
+command queue that orders the work on them. Every network's gradient is followed by
+what the boundary keeps of it, and then by the next network's.
 
 Every call answers 0, 1 for arrays that do not fit, 5 for a training given up, 6
 where a file could not be read or written, 7 where it is no whole checkpoint, 11 for a setting out of range, 12 where a loss is infinite or not a number, 20
@@ -370,6 +374,12 @@ module DeviceNetworkInterface:
                 _: Success
                 error reason: BlockInterface::refused(reason)
 
+        def block_sizes(copy: u64, sizes: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if copy == 0 or sizes.len != 3
+            found = DeviceNetworks::block_sizes(DeviceNetworks::lying_at(copy))
+            sizes[:] <- [found.gradient.u64(), found.boundary.u64(), found.factors.u64()]
+            Success
+
         def factors(copy: u64, index: u64, values: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0
             catch DeviceNetworks::factors(DeviceNetworks::lying_at(copy), index.usize(), values, message):
@@ -412,6 +422,7 @@ export fn elisa_learn_device_network_replace_gradient(copy: u64, index: u64, val
 export fn elisa_learn_device_network_boundary(copy: u64, index: u64, values: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::boundary
 export fn elisa_learn_device_network_replace_boundary(copy: u64, index: u64, values: view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::replace_boundary
 export fn elisa_learn_device_network_block_memory(copy: u64, place: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::block_memory
+export fn elisa_learn_device_network_block_sizes(copy: u64, sizes: mutable view[u64]) -> i32 = DeviceNetworkInterface::block_sizes
 export fn elisa_learn_device_network_factors(copy: u64, index: u64, values: mutable view[f64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::factors
 export fn elisa_learn_device_network_dampings(copy: u64, values: mutable view[f64]) -> i32 = DeviceNetworkInterface::dampings
 export fn elisa_learn_device_network_save(copy: u64, path: cstr, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::save

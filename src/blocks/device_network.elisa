@@ -10,8 +10,16 @@ learned since the cells were last brought back is lost. Whatever is lost with a 
 the counts of steps go back to what the cells have learned.
 """
 include "./device_copy.elisa"
+include "./host_factors.elisa"
 include "../networks/network_handles.elisa"
 include "../handles/handles.elisa"
+
+# How many numbers a program can read, for each network, of what its blocks leave: its gradient, what the calibrated boundary
+# keeps, which follows the gradient on the device, and the factors of its curvature.
+struct BlockSizes:
+    gradient: usize
+    boundary: usize
+    factors: usize
 
 module DeviceNetworks:
     private:
@@ -294,21 +302,30 @@ module DeviceNetworks:
                 raise BlockError.Device if not GpuLibrary::loaded_blocks(device_of(held), held.trainer, message)
                 held.learns_blocks <- true
 
-        # How many numbers each network keeps in the block buffer: its gradient, and three for each neuron.
-        def kept(network: DenseNetwork) -> usize can[Abort.Panic]:
-            HostLayers::parameters(network.counts) + 3 * HostLayers::neurons(network.counts)
+        def sizes_of(network: DenseNetwork) -> BlockSizes can[Abort.Panic]:
+            BlockSizes{
+                gradient: HostLayers::parameters(network.counts),
+                boundary: 3 * HostLayers::neurons(network.counts),
+                factors: HostFactors::count(network.counts)
+            }
+
+        # The same for the network at INDEX, which the copy must have.
+        def sizes_at(held: DeviceNetwork&, index: usize) -> BlockSizes error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            network = network_of(held)
+            raise BlockError.Shape if index >= (try count_of(network))
+            sizes_of(network)
 
         # Where the gradient of the network at INDEX starts in the block buffer.
         def gradient_place(held: DeviceNetwork&, index: usize, length: usize) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
-            network = network_of(held)
-            raise BlockError.Shape if index >= (try count_of(network)) or length != HostLayers::parameters(network.counts)
-            index * kept(network)
+            sizes = try sizes_at(held, index)
+            raise BlockError.Shape if length != sizes.gradient
+            index * (sizes.gradient + sizes.boundary)
 
         # As `gradient_place`, for what the boundary keeps, which follows the gradient.
         def boundary_place(held: DeviceNetwork&, index: usize, length: usize) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
-            network = network_of(held)
-            raise BlockError.Shape if index >= (try count_of(network)) or length != 3 * HostLayers::neurons(network.counts)
-            index * kept(network) + HostLayers::parameters(network.counts)
+            sizes = try sizes_at(held, index)
+            raise BlockError.Shape if length != sizes.boundary
+            index * (sizes.gradient + sizes.boundary) + sizes.gradient
 
         def emptied(copy: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             _ =
@@ -551,6 +568,9 @@ module DeviceNetworks:
         # The bytes of every buffer that the copy holds on its device.
         def held_bytes(held: DeviceNetwork&) -> u64 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             GpuLibrary::entry(device_of(held), "elisa_gpu_held_bytes").call_as[fn(uintptr) -> u64](held.trainer) if held.trainer != 0 else 0
+
+        def block_sizes(held: DeviceNetwork&) -> BlockSizes can[Abort.Panic, Unsafe.PointerCast]:
+            sizes_of(network_of(held))
 
         # Where the block buffer lies until the next blocks run: its address, how many numbers it holds, and the stream or
         # command queue that orders work on it.

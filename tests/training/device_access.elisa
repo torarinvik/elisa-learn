@@ -195,6 +195,9 @@ module DeviceAccessTests:
             for _ in 0..<2:
                 try stepped(both.copy, calibrated(BlockRules::undivided()), message)
             try DeviceNetworks::boundary(there(both), 0, boundary[:], message)
+            sized =
+                sizes = DeviceNetworks::block_sizes(there(both))
+                sizes.gradient == Parameters and sizes.boundary == Kept and sizes.factors > 0
             # The sums of squares follow the sums of products.
             learned_some = any square in boundary[Neurons:2 * Neurons] where square > 0.0
             others: darray[f32] = [value + 1.0 for value in boundary]
@@ -206,7 +209,7 @@ module DeviceAccessTests:
                     _: false
                     error reason: reason == BlockError.Shape
             try let_go(both)
-            learned_some and same(others[:], again[:]) and refused and place[0] != 0 and place[1] >= (Parameters + Kept).u64()
+            sized and learned_some and same(others[:], again[:]) and refused and place[0] != 0 and place[1] >= (Parameters + Kept).u64()
 
         # A program breaks the row of blocks where its own work comes between two of them, and mends it. The gains go by that.
         def says_what_follows(device: uintptr, message: mutable view[u8]) -> bool error[NetworkError, NetworkHandleError, BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:

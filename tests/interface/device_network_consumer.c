@@ -1001,7 +1001,10 @@ static void shows_what_blocks_leave(void) {
     ElisaLearnBlockPlan plan = planned(2, 0.01);
     float kept[KEPT], again[KEPT];
     double loss, factors[FACTORS], traces = 0;
-    uint64_t place[3] = {0};
+    uint64_t place[3] = {0}, sizes[3] = {0};
+    REQUIRE(elisa_learn_device_network_block_sizes(copy, sizes, 2) == SHAPE && elisa_learn_device_network_block_sizes(0, sizes, 3) == SHAPE);
+    REQUIRE(elisa_learn_device_network_block_sizes(copy, sizes, 3) == 0);
+    REQUIRE(sizes[0] == PARAMETERS && sizes[1] == KEPT && sizes[2] == FACTORS);
     REQUIRE(elisa_learn_device_network_factors(copy, 0, factors, FACTORS, message, sizeof message) == SETTING);
     REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0);
     REQUIRE(elisa_learn_device_network_boundary(copy, 0, kept, KEPT - 1, message, sizeof message) == SHAPE);
