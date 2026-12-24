@@ -10,7 +10,7 @@ from ._blocks import _MASKED_TARGETS, _check_learns_blocks, _settings
 
 if TYPE_CHECKING:
     from .._network import MultilayerGLE
-    from .._types import DescentRule, Floats, MatrixPrecision, Optimizer
+    from .._types import Floats, MatrixPrecision, Optimizer
 
 
 def prediction_mode(model: MultilayerGLE, features: int, composed: bool) -> int:
@@ -38,15 +38,12 @@ def train_prediction(model: MultilayerGLE, frames: Floats, targets: Floats, *, b
     _, *integration = _step_parameters(1, dt, tau_m, tau_r, eta)
     settings = _settings(block, "zero", 1.0, 0.0, None, 0.0, integration[0], matrix_precision)
 
-    def descent(number: int) -> DescentRule:
-        return _descent(optimizer, 0.0, False, None, None, model._adam_steps + number)
-
-    momentum, _, adam = descent(0)
+    momentum, nesterov, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(momentum, adam))
     if start:
         model.reset_state()
-    loss = model._block_learner.train(frames, targets, batch, steps, (*integration, 1.0), settings, descent,
-                                     supervised=supervision)
+    loss = model._block_learner.train(frames, targets, batch, steps, (*integration, 1.0), settings,
+                                     (momentum, nesterov, adam), supervised=supervision)
     model._steps += steps
     if adam["stepping"]:
         model._adam_steps += -(-steps // block)

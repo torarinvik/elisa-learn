@@ -480,21 +480,6 @@ class StepBounds(TypedDict):
     step_bound: float | None
 
 
-class CurvatureSettings(StepBounds):
-    """What a learner's curvature steps are made from."""
-    curvature: BlockOptimizer
-    damping: float
-    curvature_decay: float
-    trust: bool
-    seed: int
-    probe_every: int
-    shapes: Sequence[Widths]
-    before_step: NotRequired[BeforeStep | None]
-    weight_decay: float
-    curvature_block: int
-    invert_every: int
-
-
 class Trained(Protocol):
     """What block learning needs of a network or of a population."""
     _gpu: GPUTraining | None

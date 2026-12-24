@@ -18,6 +18,7 @@ from .._live import as_view
 from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
 from ..networks._dense_network import NetworkError, Rule
+from ._curvature import Curvature, factor_values
 from ._native import _block_kernels, _check_number, _library
 from ._trainer import _ETA_SCALE_FIELD, Trainer, _float_bits
 
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 
     from .._layers import DenseGLE
     from .._types import AlignmentRule, DescentRule, Device, Floats, LayerParts, Losses
+    from ..networks._block_learner import BlockPlan
 
 _INVALID, _SETTING, _NO_MEMORY = 1, 11, 52
 # The backends that take a chunk that teaches nothing in blocks. The others keep the one launch their kernels were shaped for.
@@ -65,6 +67,10 @@ class _Work(Structure):
     """`ElisaLearnOutsideWork`."""
 
     _fields_ = [("steps", c_uint64), ("adam_steps", c_uint64), ("failed", c_uint32), ("reserved", c_uint32)]
+
+
+# How many counts the library keeps of what a copy has learned in blocks, and which says whether the next block follows the last.
+_PROGRESS, _CONTINUES = 8, 4
 
 
 @lru_cache(maxsize=1)
@@ -149,6 +155,7 @@ class GPUTraining(Trainer):
         self._layer_count = len(first)
         self.shape = (first[0].batch, (first[0].inputs, *(layer.outputs for layer in first)),
                       tuple(layer.activation for layer in first), tuple(map(_extras, first)))
+        self.has_backward_weights = any("backward_weights" in extras for extras in self.shape[3])
         self.parameter_count = sum((layer.inputs + 1) * layer.outputs for layer in first)
         self._block_kept = self.parameter_count + 3 * sum(layer.outputs for layer in first)
         self._room = self._own(networks, steps, adam_steps)
@@ -156,7 +163,8 @@ class GPUTraining(Trainer):
 
     def _own(self, networks: Sequence[Sequence[DenseGLE]], steps: int, adam_steps: int) -> _Room:
         """Give the library networks with what these layers have."""
-        moments = max(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layers in networks for layer in layers)
+        moments = max(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0
+                      for layers in networks for layer in layers)
         layout = _layout(*self.shape, moments)
         cells: memoryview[float] = memoryview(array("f", [0.0]) * (layout.cells * len(networks)))
         counts, number = array("Q", layout.counts), array("Q", (0,))
@@ -239,6 +247,78 @@ class GPUTraining(Trainer):
         _done(quick("device_network_report")(whole(self._copy_number), byref(report)))
         return report
 
+    def refused(self, status: int) -> None:
+        """Raise what a status means, in the device's words where it had any."""
+        _done(status, self._message)
+
+    def _asked(self, name: str, *arguments: Any) -> None:  # noqa: ANN401 - as the function takes them
+        """Ask the library for something of the copy, with room for the device's words."""
+        with self._lock:
+            _done(quick(f"device_network_{name}")(whole(self._copy_number), *arguments, *lend(self._message)), self._message)
+
+    def follow_on(self, continues: bool) -> None:
+        """Say whether the next block follows the last one in time."""
+        counts, dampings = self.progress()
+        counts[_CONTINUES] = continues
+        self.go_on(counts, dampings)
+
+    def settle(self, plan: BlockPlan) -> None:
+        """Get ready for blocks that the caller takes with the trainer itself by a plan, which gets what the first plan with a
+        curvature settled."""
+        self._asked("settle", byref(plan))
+
+    def progress(self) -> tuple[array[int], array[float]]:
+        """How far the networks' blocks have come, as the library counts it, and each network's damping."""
+        counts, dampings = array("Q", bytes(8 * _PROGRESS)), array("d", bytes(8 * self._networks))
+        _done(quick("device_network_progress")(whole(self._copy_number), *lend(counts), *lend(dampings)))
+        return counts, dampings
+
+    def go_on(self, counts: array[int], dampings: array[float]) -> None:
+        """Take over how far blocks have come that the caller took with the trainer itself, laid out as `progress` gives it."""
+        _done(quick("device_network_go_on")(whole(self._copy_number), *lend(counts), *lend(dampings)))
+
+    @property
+    def dampings(self) -> tuple[float, ...]:
+        """Each network's damping, which the trust region moves."""
+        return tuple(self.progress()[1])
+
+    def curvature(self, network: int = 0) -> Curvature:
+        """A network's curvature as it is now."""
+        batch, widths, *_ = self.shape
+        shapes = list(zip(widths[1:], widths))
+        factors = array("d", bytes(8 * factor_values(shapes)))
+        self._asked("factors", whole(network), *lend(factors))
+        return Curvature(shapes, factors, self.dampings[network], self._report().folds)
+
+    def gradient(self, network: int = 0) -> array[float]:
+        """A network's gradient from the last block: layer by layer, the weights' and then the biases'."""
+        values = array("f", bytes(4 * self.parameter_count))
+        self._asked("gradient", whole(network), *lend(values))
+        return values
+
+    def set_gradient(self, values: Floats, network: int = 0) -> None:
+        """Replace each of a network's gradients, for a block's step to move its parameters along."""
+        self._asked("replace_gradient", whole(network), *lend(as_view(values)))
+
+    def calibration(self, network: int = 0) -> array[float]:
+        """What a network keeps for the calibrated boundary: each neuron's running sum of products, then of squares,
+        then its gain, the neurons layer by layer."""
+        values = array("f", bytes(12 * self.neuron_count))
+        self._asked("boundary", whole(network), *lend(values))
+        return values
+
+    def set_calibration(self, values: Floats, network: int = 0) -> None:
+        """Replace what a network keeps for the calibrated boundary, laid out as `calibration` gives it."""
+        self._asked("replace_boundary", whole(network), *lend(as_view(values)))
+
+    def block_memory(self) -> tuple[int, ...]:
+        """Where the block buffer lies: its address, how many FP32 values it holds, and the stream, or on Metal the
+        command queue, that orders the work on it. Each network's values lie `block_stride` after the network's
+        before it. The address holds until the next call that runs blocks."""
+        place = array("Q", bytes(24))
+        self._asked("block_memory", *lend(place))
+        return tuple(place)
+
     def keeps_frames(self) -> bool:
         """Whether `keep_frames` can hold values on this backend's device."""
         return hasattr(self._library, "elisa_gpu_keep")
@@ -263,11 +343,6 @@ class GPUTraining(Trainer):
                 self._room = _Room(number)
                 self._holds_blocks = not hasattr(self._library, "elisa_gpu_load_blocks")
                 self._locate()
-
-    @property
-    def has_backward_weights(self) -> bool:
-        """Whether a layer carries errors to its inputs through weights of its own."""
-        return any("backward_weights" in extras for extras in self.shape[3])
 
     def set_eta_scale(self, position: int, scale: float) -> None:
         """Give layer `position` a new learning-rate scale for the chunks that follow."""
@@ -302,11 +377,24 @@ class GPUTraining(Trainer):
                 whole(self._copy_number), byref(rule), byref(chunk), *given, *lend(losses), *lend(trajectory),
                 *lend(self._message)), self._message)
             report = self._report()
-        self.seconds, self.settled_passes = report.seconds, report.passes
+        self.seconds = report.seconds
         self.phase_seconds = ((report.forward_seconds, report.feedback_seconds, report.learning_seconds) if chunk.timed else None)
         if not supervised:
             return None
         return tuple(losses) if self._networks > 1 else losses[0]
+
+    def answer_in_blocks(self, frames: Floats, steps: int, layer: int, length: int, integration: Sequence[float],
+                         passes: PassPlan) -> array[float]:
+        """A layer's rates at every step, for networks that learn nothing, in blocks of up to `length` steps whose layers do not
+        hear from the ones above."""
+        batch, widths, *_ = self.shape
+        rates = array("f", bytes(4 * steps * batch * widths[layer + 1] * self._networks))
+        silence = array("f", bytes(4 * steps * batch * widths[-1] * self._networks))
+        chunk = _Chunk(recorded=layer + 1, block=length, device=passes)
+        self._asked("run", byref(Rule(*integration)), byref(chunk), *lend(as_view(frames)), *lend(silence),
+                    *lend(array("f", bytes(4 * self._networks))), *lend(rates))
+        self.settled_passes = self._report().passes
+        return rates
 
     def reset(self) -> None:
         """Start a new trajectory on every network, keeping the weights and biases."""

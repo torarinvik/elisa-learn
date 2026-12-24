@@ -17,6 +17,7 @@ from itertools import chain
 from typing import TYPE_CHECKING, Literal, Union, overload
 
 from .._layers import _cpu_backend
+from ._block_calls import Picked
 from ._blocks import _check_learns_blocks
 from ._sequences import Packed, train_source
 from .._live import as_view
@@ -101,11 +102,13 @@ class _Gathered:
             indices._storage = self._storage  # type: ignore[attr-defined]  # a ctypes array takes attributes
         return (None, None), (frames.address, targets.address, len(self.examples), indices)
 
-    def rest(self, first: int) -> _Gathered:
-        """The sequences from sequence `first` on."""
-        if first == 0:
-            return self
-        return _Gathered(self.examples, self.numbers[first * self.batch:], self.batch, self._storage)
+    def lessons(self) -> tuple[Floats, Floats]:
+        """The frames and the targets of the examples, which the library gathers where the device does not."""
+        return self.examples._host
+
+    def picked(self) -> Picked:
+        """Which examples make up the sequences."""
+        return Picked(self.examples._kept, self.numbers)  # type: ignore[arg-type]  # numbers that `_numbers` packed
 
     def packed(self) -> Packed:
         """The sequences gathered on the host and packed as a call copies them to the device."""

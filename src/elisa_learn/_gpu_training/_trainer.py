@@ -9,7 +9,6 @@ from struct import Struct
 from typing import TYPE_CHECKING
 
 from .._descent import _QUIET_ADAM
-from ._curvature import DEVICE_DAMPING_FLOOR
 from ._native import _pointer, _view
 
 if TYPE_CHECKING:
@@ -48,10 +47,8 @@ class Trainer:
 
     # Whether spans may keep their tape of rates in half precision.
     keeps_half_rates = False
-    # The least damping floor under which the device takes a Gauss-Newton step's products.
-    least_damping_floor = DEVICE_DAMPING_FLOOR
-    # Whether a library of its own, which the C library finds by its handle, takes the calls.
-    is_a_backend = True
+    # Whether a layer carries errors to its inputs through weights of its own.
+    has_backward_weights: bool
     # How long each step of the latest curvature blocks took. None has been timed at first, so the first may be long.
     step_seconds = inf
     # The passes the last call of run_blocks settled on, as the backend numbers them, or None before one.

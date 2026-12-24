@@ -107,10 +107,6 @@ class ProcessorTraining(Trainer):
     copies them back after it. Matrix products use up to `threads` threads.
     """
 
-    # The processor keeps the factors in double precision, which covers every damping.
-    least_damping_floor = 0.0
-    is_a_backend = False
-
     def __init__(self, model: MultilayerGLE, threads: int = 1) -> None:
         self._handle, self._lock, self._library = None, Lock(), _entries()
         layers = model._layers
