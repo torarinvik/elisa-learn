@@ -1,0 +1,133 @@
+"""A tuner of settings: it settles on what works, takes late reports once and in any order, uses a context, and outlives the program."""
+include "../../src/exploration/tuner_checkpoint.elisa"
+
+module TunerTests:
+    private:
+        const Path: cstr = "build/test_tuner.checkpoint"
+        const Letters: sview = "slowfasthasty"
+        const Ends: u64[3] = [4, 8, 13]
+        const Rates: f64[3] = [0.01, 0.1, 0.9]
+
+        def rule(kind: usize, features: usize) -> BanditRule:
+            BanditRule{kind: kind, arms: 3, features: features, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 0.1, prior: 1.0, drift: 0.0}
+
+        def made(kind: usize, features: usize) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            letters: darray[u8] = [letter for letter in Letters]
+            try SettingsTuners::begin(Texts{bytes: letters[:], ends: Ends[:]}, rule(kind, features), 5)
+
+        def anywhere(tuner: mutable SettingsTuner&) -> TunerDecision error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            every: darray[u32] = []
+            nothing: darray[f64] = []
+            try SettingsTuners::decide(tuner, nothing[:], every[:])
+
+        # The middle rate does best, and is found by both bandits that need no context.
+        def settles(kind: usize) -> bool error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            tuner: mutable SettingsTuner = try made(kind, 0)
+            for turn in 0..<200 |tuner|:
+                decision = try anywhere(&tuner)
+                away = Rates[decision.option.usize()] - 0.1
+                swing = 0.05 if turn % 2 == 0 else -0.05
+                try SettingsTuners::report(&tuner, decision.ticket, swing - (away if away > 0.0 else 4.0 * -away), 0.0)
+            best = (try SettingsTuners::best(&tuner)).usize()
+            named = SettingsTuners::name(&tuner, best)
+            best == 1 and named.len == 4 and named[0] == 102 and SettingsTuners::count(&tuner, 1) > 150.0 and SettingsTuners::waiting(&tuner) == 0
+
+        def turned(tuner: mutable SettingsTuner&, ticket: u64) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch SettingsTuners::report(tuner, ticket, 1.0, 0.0):
+                _: false
+                error reason: reason == TunerError.Turn
+
+        # The later decision is reported on first, each only once, and one is given up. Their places are used again.
+        def waits() -> bool error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            tuner: mutable SettingsTuner = try made(BanditKind::Optimistic, 0)
+            _ = |tuner|
+                first = try anywhere(&tuner)
+                _ = |tuner|
+                    second = try anywhere(&tuner)
+                    return false if SettingsTuners::waiting(&tuner) != 2
+                    try SettingsTuners::report(&tuner, second.ticket, 4.0, 0.0)
+                    return false if not turned(&tuner, second.ticket) or not turned(&tuner, 0) or not turned(&tuner, 99)
+                _ = |tuner|
+                    third = try anywhere(&tuner)
+                    try SettingsTuners::forget(&tuner, third.ticket)
+                    return false if not turned(&tuner, third.ticket)
+                try SettingsTuners::report(&tuner, first.ticket, 9.0, 0.0)
+            SettingsTuners::waiting(&tuner) == 0 and tuner.tickets.count == 2 and SettingsTuners::count(&tuner, 0) + SettingsTuners::count(&tuner, 1) + SettingsTuners::count(&tuner, 2) == 2.0
+
+        # Which option is best depends on the context, that of the decision and not that of the report.
+        def follows() -> bool error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            tuner: mutable SettingsTuner = try made(BanditKind::Linear, 2)
+            right = for turn in 0..<300 |tuner, right: usize = 0| -> right:
+                good = try taught(&tuner, turn % 2 == 0)
+                right <- right + (1 if good and turn >= 200 else 0)
+            right >= 95
+
+        # Decide and report in one of two contexts, and say whether the best option for it was chosen.
+        def taught(tuner: mutable SettingsTuner&, even: bool) -> bool error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            context: f64[2] = [1.0, 0.0] if even else [0.0, 1.0]
+            every: darray[u32] = []
+            decision = try SettingsTuners::decide(tuner, context[:], every[:])
+            best: u32 = 0 if even else 2
+            try SettingsTuners::report(tuner, decision.ticket, 1.0 if decision.option == best else 0.0, 0.0)
+            decision.option == best
+
+        # One that was kept with a decision waiting takes its report, and goes on as the one it was.
+        def keeps() -> bool error[TunerError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            tuner: mutable SettingsTuner = try made(BanditKind::Sampled, 0)
+            _ = try anywhere(&tuner)
+            try TunerCheckpoints::save(&tuner, Path)
+            loaded: mutable SettingsTuner = try TunerCheckpoints::load(Path)
+            # The latest decision has the ticket that says how many there were.
+            try SettingsTuners::report(&tuner, tuner.decided, 0.5, 0.0)
+            try SettingsTuners::report(&loaded, loaded.decided, 0.5, 0.0)
+            for turn in 0..<50 |tuner, loaded|:
+                return false if (try scored(&tuner, turn.f64())) != (try scored(&loaded, turn.f64()))
+            not any place, cell in tuner.cells.enumerate() where cell != loaded.cells[place]
+
+        # The option that one more decision takes, which gets this score.
+        def scored(tuner: mutable SettingsTuner&, score: f64) -> u32 error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            decision = try anywhere(tuner)
+            try SettingsTuners::report(tuner, decision.ticket, score, 0.0)
+            decision.option
+
+        # Options with the same name, as many names as another bandit has options, and one that does not choose.
+        def refuses() -> bool can[Abort.Panic, Memory.Allocate]:
+            letters: darray[u8] = [97, 98, 97]
+            ends: darray[u64] = [1, 2, 3]
+            same =
+                catch SettingsTuners::begin(Texts{bytes: letters[:], ends: ends[:]}, rule(BanditKind::Sampled, 0), 1):
+                    _: false
+                    error reason: reason == TunerError.Name
+            fewer =
+                catch SettingsTuners::begin(Texts{bytes: letters[:2], ends: ends[:2]}, rule(BanditKind::Sampled, 0), 1):
+                    _: false
+                    error reason: reason == TunerError.Setting
+            silent =
+                catch made(BanditKind::None, 0):
+                    _: false
+                    error reason: reason == TunerError.Setting
+            same and fewer and silent
+
+        def tried(number: i32) -> bool error[TunerError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try settles(BanditKind::Optimistic)
+                2: try settles(BanditKind::Sampled)
+                3: try waits()
+                4: try follows()
+                5: try keeps()
+                _: refuses()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<7:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    TunerTests::run()

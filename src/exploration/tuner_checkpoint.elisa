@@ -1,0 +1,49 @@
+"""
+A checkpoint of a tuner of settings, in the format of `checkpoints/words.elisa`. What is
+resumed goes on as if it had never stopped, and takes reports on the decisions that waited.
+"""
+include "../checkpoints/words.elisa"
+include "./settings_tuner.elisa"
+
+module TunerCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELTUNER1"
+
+        # Words after how many there are, none of them above MOST.
+        def listed(left: mutable WordsLeft&, most: u64) -> view[u64] error[CheckpointError] can[Abort.Panic]:
+            words = try WordFiles::take(left, try WordFiles::one(left))
+            raise CheckpointError.Format if any word in words where word > most
+            words
+
+        def taken(left: mutable WordsLeft&) -> SettingsTuner error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            decided = try WordFiles::one(left)
+            names: darray[u8] = [letter.u8() for letter in (try listed(left, 255))]
+            ends = try listed(left, names.count.u64())
+            tickets = try listed(left, decided)
+            options: darray[u32] = [option.u32() for option in (try listed(left, 0xffffffff))]
+            contexts = try WordFiles::counted(left)
+            cells = try WordFiles::counted(left)
+            catch SettingsTuners::restored(Texts{bytes: names[:], ends: ends}, cells[:], WaitingDecisions{decided: decided, tickets: tickets, options: options[:], contexts: contexts[:]}):
+                tuner: return move tuner
+                error _: raise CheckpointError.Format
+
+        def words_of(tuner: SettingsTuner&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            waiting =
+                named =
+                    letters: darray[u64] = [letter.u64() for letter in tuner.names]
+                    WordFiles::with_words(WordFiles::with_words([tuner.decided], letters[:]), tuner.name_ends[:])
+                options: darray[u64] = [option.u64() for option in tuner.options]
+                WordFiles::with_words(WordFiles::with_words(named, tuner.tickets[:]), options[:])
+            WordFiles::with_counted(WordFiles::with_counted(waiting, tuner.contexts[:]), tuner.cells[:])
+
+    public:
+        def save(tuner: SettingsTuner&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words = words_of(tuner)
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> SettingsTuner error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            tuner = try taken(&left)
+            try WordFiles::finish(&left)
+            move tuner

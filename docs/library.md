@@ -547,6 +547,10 @@ errors go in each context, `src/exploration/contextual_progress.elisa`, which
 other learners can share. Include
 `src/exploration/horizon_choice.elisa` to learn which of several critics should
 teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
+`src/exploration/settings_tuner.elisa` finds which of several named settings works best.
+Each decision has a ticket, by which its result is reported whenever it is known, and
+`src/exploration/tuner_checkpoint.elisa` keeps the tuner with the decisions that wait, as
+[`tuner.elisa`](../tests/exploration/tuner.elisa) shows.
 To go on learning without losing what is known, include
 `src/plasticity/contextual_plasticity.elisa`, which says how large a share of a
 step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which

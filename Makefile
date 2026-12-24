@@ -65,6 +65,8 @@ test-native-estimation:
 	./build/test_plan_scores
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
 	./build/test_bandits
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_tuner tests/exploration/tuner.elisa
+	./build/test_tuner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_curiosity tests/exploration/curiosity.elisa
 	./build/test_curiosity
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on tests/plasticity/learning_on.elisa
@@ -79,10 +81,10 @@ test-native-estimation:
 	./build/test_fitted_contexts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_sample_sets tests/samples/sample_sets.elisa
 	./build/test_sample_sets
-
-.PHONY: test-native-matrices
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fit_history tests/networks/fit_history.elisa
 	./build/test_fit_history
+
+.PHONY: test-native-matrices
 test-native-matrices:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_matrices tests/matrices/system_library.elisa
@@ -342,7 +344,7 @@ CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interf
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
-	$(patsubst %,src/interface/%.elisa,contextual_learners horizons owned_learners) $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	$(patsubst %,src/interface/%.elisa,contextual_learners horizons owned_learners tuners) src/samples/labels.elisa $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
 	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity learning_on_checkpoints rehearsal rehearsal_store) \
 	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
@@ -468,9 +470,9 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/network_consumer \
 	build/owned_network_consumer \
 	build/observed_fit_consumer \
+	build/fit_history_consumer \
 	build/block_consumer \
 	build/device_fit_consumer \
-	build/fit_history_consumer \
 	build/device_network_consumer \
 	build/credit_consumer \
 	build/objective_consumer \
@@ -512,9 +514,9 @@ test-library: library $(LIBRARY_TESTS)
 	./build/network_consumer build/library_test/network
 	./build/owned_network_consumer
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
+	./build/fit_history_consumer build/library_test/fit_part build/library_test/history
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
-	./build/fit_history_consumer build/library_test/fit_part build/library_test/history
 	./build/device_network_consumer $(BUILT_GPU)
 	./build/credit_consumer $(BUILT_GPU)
 	./build/objective_consumer

@@ -7,7 +7,7 @@
 #include "elisa_learn.h"
 #include "elisa_learn_exploration.h"
 
-enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, FORMAT = 7, TURN = 33, SETTING = 40 };
+enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, FORMAT = 7, TURN = 33, REPORTED = 34, NAME = 35, SETTING = 40 };
 enum { REMEMBERS = 0, OPTIMISTIC = 1, SAMPLED = 2, LINEAR = 3, KINDS = 4 };
 enum { CURIOSITY = 35, LATEST = 23, TOTALS = 29 };
 
@@ -239,6 +239,36 @@ static void rehearsed(const char *path) {
     REQUIRE(elisa_learn_rehearsal_close(kept) == 0 && elisa_learn_rehearsal_close(rehearsal) == 0);
 }
 
+/* Three rates of learning, of which the second does best. Reports come late, once, and also after the tuner was in a file. */
+static void tuners(const char *path) {
+    static const uint8_t names[] = "slowfasthasty";
+    static const uint64_t ends[3] = {4, 8, 13}, alike[3] = {4, 8, 12};
+    ElisaLearnBanditRule rule = {.discount = 1, .cost_limit = INFINITY, .confidence = 1, .kind = OPTIMISTIC};
+    ElisaLearnDecision first, second;
+    uint64_t tuner = 0, kept = 0;
+    uint32_t option = 9, allowed = 2;
+    double counts[3], means[3];
+    REQUIRE(elisa_learn_tuner_open((const uint8_t *)"fastfastslow", 12, alike, 3, 0, &rule, 5, &tuner, 1) == NAME && tuner == 0);
+    REQUIRE(elisa_learn_tuner_open(names, 13, ends, 3, 0, &rule, 5, &tuner, 1) == 0 && elisa_learn_tuner_options(tuner) == 3);
+    REQUIRE(elisa_learn_tuner_find(tuner, (const uint8_t *)"fast", 4, &option, 1) == 0 && option == 1);
+    REQUIRE(elisa_learn_tuner_find(tuner, (const uint8_t *)"fas", 3, &option, 1) == SHAPE);
+    REQUIRE(elisa_learn_tuner_decide(tuner, NULL, 0, NULL, 0, &first) == 0);
+    REQUIRE(elisa_learn_tuner_decide(tuner, NULL, 0, &allowed, 1, &second) == 0 && second.option == 2);
+    REQUIRE(elisa_learn_tuner_report(tuner, second.ticket, 0, 0) == 0 && elisa_learn_tuner_report(tuner, second.ticket, 0, 0) == REPORTED);
+    REQUIRE(elisa_learn_tuner_report(tuner, first.ticket, NAN, 0) == NONFINITE && elisa_learn_tuner_waiting(tuner) == 1);
+    REQUIRE(elisa_learn_tuner_save(tuner, path) == 0 && elisa_learn_tuner_load(path, &kept, 1) == 0);
+    REQUIRE(elisa_learn_tuner_forget(tuner, first.ticket) == 0 && elisa_learn_tuner_waiting(tuner) == 0);
+    REQUIRE(elisa_learn_tuner_report(kept, first.ticket, first.option == 1, 0) == 0);
+    for (int step = 0; step < STEPS; step++) {
+        REQUIRE(elisa_learn_tuner_decide(kept, NULL, 0, NULL, 0, &first) == 0);
+        REQUIRE(elisa_learn_tuner_report(kept, first.ticket, first.option == 1, 0) == 0);
+    }
+    REQUIRE(elisa_learn_tuner_best(kept, &option, 1) == 0 && option == 1);
+    REQUIRE(elisa_learn_tuner_results(kept, counts, 3, means, 3) == 0 && counts[1] > STEPS / 2 && means[1] == 1 && means[0] == 0);
+    REQUIRE(counts[0] + counts[1] + counts[2] == STEPS + 2);
+    REQUIRE(elisa_learn_tuner_close(tuner) == 0 && elisa_learn_tuner_close(kept) == 0);
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
     REQUIRE(strstr(elisa_learn_status_text(SETTING), "bandit") != NULL);
@@ -248,5 +278,6 @@ int main(int count, char **values) {
     contextual(values[1]);
     horizons(values[1]);
     rehearsed(values[1]);
+    tuners(values[1]);
     return 0;
 }
