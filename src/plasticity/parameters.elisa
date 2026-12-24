@@ -41,8 +41,8 @@ extend DenseLayer:
         # The share of each step that a parameter takes, which is the smaller the more important it is.
         def guarded_shares(importance: view[f32], strength: f64, shares: mutable view[f32]) -> bool:
             return false if shares.len != importance.len
-            for place, value in importance.enumerate() |shares| -> true:
-                shares[place] <- (1.0 / (1.0 + strength * value.f64())).f32()
+            shares[:] <- [(1.0 / (1.0 + strength * value.f64())).f32() for value in importance]
+            true
 
         # Shortens the parameters' move since `before` to `limit` where it is longer, and returns how long it was.
         def limit_change(layers: darray[LayerBuffers], before: view[f32], limit: f32) -> f64:

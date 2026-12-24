@@ -24,8 +24,8 @@ extend DenseLayer:
         # The gates without noise. A score that is not a number shuts its gate.
         def settle_gates(scores: view[f32], gates: mutable view[f32]) -> bool:
             return false if scores.len == 0 or gates.len != scores.len
-            for gate, score in scores.enumerate() |gates| -> true:
-                gates[gate] <- Amounts::between(score, 0.0, 1.0) if score > 0.0 else 0.0
+            gates[:] <- [(Amounts::between(score, 0.0, 1.0) if score > 0.0 else 0.0) for score in scores]
+            true
 
         """
         Moves the scores along what each row asked of its gates, where those were
