@@ -100,8 +100,7 @@ module GpuFits:
             network.counts[0].usize() * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
 
         def emptied(losses: mutable view[f64]) -> void:
-            for index in 0..<losses.len |losses|:
-                losses[index] <- 0.0
+            losses[:] <- [0.0 for _ in losses]
 
         # How many steps a pass gathers at a time over all networks, or none where the device takes the one lesson as it is.
         def gathered(course: Passes::Course, steps: usize) -> usize:
