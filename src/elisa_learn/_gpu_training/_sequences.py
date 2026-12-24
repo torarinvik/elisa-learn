@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._block_calls import Lessons, taught
-from ._blocks import _block_plan, _on_device, _details, _half_rates, _rule, _settings
+from ._blocks import _block_plan, _checked, _half_rates, _on_device, _rule, _settings
 from .._layers import _sequence_buffer
 from .._live import as_view
 
@@ -83,9 +83,10 @@ def train_source(model: Trained, source: Packed | _Gathered, steps: int, *, dt: 
                          rates=_half_rates(tape_precision))
     plan = _block_plan(settings, optimizer, damping, curvature_decay, False, probe_seed, probe_every, damping_floor, step_bound,
                        curvature_block, invert_every, sequence=steps)
+    details = _checked(plan, settings, dt, model._layers[0].batch)
     rule = _rule((dt, tau_m, tau_r, 0.0), weight_decay, model, optimizer, momentum, nesterov, betas, epsilon)
     lessons = Lessons(*source.lessons(), steps * sequences, rates, True, source.picked())
-    losses = taught(gpu, rule, plan, _details(settings), lessons)
+    losses = taught(gpu, rule, plan, details, lessons)
     return tuple(_per_sequence(losses, gpu.networks))
 
 

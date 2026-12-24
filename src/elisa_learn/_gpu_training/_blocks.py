@@ -10,13 +10,16 @@ neuron that later blocks fit.
 from __future__ import annotations
 
 from array import array
+from ctypes import byref, c_double, create_string_buffer
 from operator import index
 from typing import TYPE_CHECKING, SupportsIndex
 
-from .._arguments import _finite_fp32, _step_parameters, _weight_keep
+from .._arguments import _step_parameters, _weight_keep
 from .._callers import Closed, Gone
 from .._descent import _descent, _wanted_moments
 from .._layers import _sequence_buffer
+from .._library_binding import library as opened
+from .._library_calls import whole
 from ..networks import _block_learner as library
 from ..networks._dense_network import Rule
 from ._block_calls import Lessons, taught
@@ -29,7 +32,7 @@ if TYPE_CHECKING:
 
     from .._population import GLEPopulation
     from .._types import (BeforeStep, BlockOptimizer, BlockSettings, Boundary, Floats, Losses,
-                          MatrixPrecision, NetworkFrames, PlanSettings, PopulationFrames, StepBounds, TapePrecision, Trained,
+                          MatrixPrecision, NetworkFrames, PlanSettings, PopulationFrames, TapePrecision, Trained,
                           Widths)
     from ._gpu import GPUTraining
 
@@ -48,26 +51,31 @@ _COUNTER_RANGE = 2**32
 def _settings(block: int, boundary: Boundary, forgetting: float, whiten: float, whiten_cut: float | None,
               whiten_band: float, dt: float, matrix_precision: MatrixPrecision, samples: tuple[int, int] = (0, 0),
               rates: int = _TAPE_PRECISIONS["single"]) -> PlanSettings:
-    """What every block of a call shares, checked: its length, boundary, whitening and matrix precision, where its
-    samples start in the whole batch the probes number, with that batch's size, zero for the call's own, and how a
-    span's tape keeps its rates, as `_half_rates` numbers it."""
-    if type(block) is not int or block < 1:
-        raise ValueError("block expects a positive number of steps")
+    """What every block of a call shares, by the numbers that the library has for the choices. `samples` says where the
+    call's samples start in the whole batch the probes number, with that batch's size, zero for the call's own, and `rates`
+    how a span's tape keeps its rates, as `_half_rates` numbers it. The library checks the numbers: see `_checked`."""
     if boundary not in _BOUNDARIES:
         raise ValueError(f"unknown boundary {boundary!r}; choose zero or calibrated")
     if matrix_precision not in _MATRIX_PRECISIONS:
         raise ValueError(f"unknown matrix_precision {matrix_precision!r}; choose single, half or plain_half")
-    numbers = {"forgetting": forgetting, "whiten": whiten, "whiten_band": whiten_band,
-               "whiten_cut": dt if whiten_cut is None else whiten_cut}
-    numbers = {name: _finite_fp32(value, name) for name, value in numbers.items()}
-    if not 0 <= numbers["forgetting"] <= 1:
-        raise ValueError("forgetting must lie between zero and one")
-    if min(numbers["whiten"], numbers["whiten_band"]) < 0 or numbers["whiten_cut"] <= 0:
-        raise ValueError("whiten and whiten_band must not be negative, and whiten_cut must be positive")
-    return {"length": block, "boundary": _BOUNDARIES[boundary], "forgetting": numbers["forgetting"],
-            "strength": numbers["whiten"], "cut": numbers["whiten_cut"], "band": numbers["whiten_band"],
+    return {"length": _counted(block, "block"), "boundary": _BOUNDARIES[boundary], "forgetting": forgetting, "strength": whiten,
+            "cut": dt if whiten_cut is None else _bounding(whiten_cut, "whiten_cut"), "band": whiten_band,
             "products": _MATRIX_PRECISIONS[matrix_precision], "first_sample": samples[0], "whole_batch": samples[1],
             "rates": rates}
+
+
+def _counted(value: int, name: str) -> int:
+    """A whole number as the library's 32-bit counts can take it. ctypes would cut one that has more digits."""
+    if type(value) is not int or not 0 <= value < _COUNTER_RANGE:
+        raise ValueError(f"{name} expects a whole number from 0 up, below 2^32")
+    return value
+
+
+def _bounding(value: float, name: str) -> float:
+    """A bound that is given as a number. In the library zero stands for none, for which Python has None."""
+    if value == 0:
+        raise ValueError(f"{name} must be above zero, or None")
+    return value
 
 
 def _half_rates(tape_precision: TapePrecision) -> int:
@@ -77,53 +85,13 @@ def _half_rates(tape_precision: TapePrecision) -> int:
     return _TAPE_PRECISIONS[tape_precision]
 
 
-def _samples(first_sample: int, whole_batch: int | None, batch: int) -> tuple[int, int]:
-    """Where a call's `batch` samples start in the whole batch its probes number, and that batch's size, checked;
-    zero for the size where the call's batch is the whole one."""
-    if whole_batch is None:
-        if first_sample != 0:
-            raise ValueError("first_sample places the batch in a whole batch, so it needs whole_batch")
-        return 0, 0
-    if type(first_sample) is not int or type(whole_batch) is not int:
+def _samples(first_sample: int, whole_batch: int | None) -> tuple[int, int]:
+    """Where a call's samples start in the whole batch its probes number, and that batch's size, zero for the call's own."""
+    if type(first_sample) is not int or (whole_batch is not None and type(whole_batch) is not int):
         raise TypeError("first_sample and whole_batch expect whole numbers")
-    if not 0 <= first_sample <= whole_batch - batch:
-        raise ValueError(f"a batch of {batch} samples from first_sample={first_sample} on must lie inside "
-                         f"whole_batch={whole_batch}")
-    if whole_batch >= _COUNTER_RANGE // batch:
-        raise ValueError("whole_batch is too large for the probes' 32-bit noise counters")
-    return first_sample, whole_batch
-
-
-def _curvature_block(curvature_block: int) -> int:
-    """The rows of each diagonal block of a Kronecker factor kept block-diagonal, checked; zero keeps factors
-    whole."""
-    if isinstance(curvature_block, bool) or not isinstance(curvature_block, int) or not 0 <= curvature_block < 2**31:
-        raise ValueError("curvature_block must be a whole number of rows from 0 up, zero for whole factors")
-    return curvature_block
-
-
-def _bounds(damping_floor: float, step_bound: float | None) -> StepBounds:
-    """The Gauss-Newton step's damping floor and step bound, checked."""
-    floor = _finite_fp32(damping_floor, "damping_floor")
-    if floor < 0:
-        raise ValueError("damping_floor must not be negative")
-    if step_bound is not None and _finite_fp32(step_bound, "step_bound") <= 0:
-        raise ValueError("step_bound must be positive, or None for no bound")
-    return {"damping_floor": floor, "step_bound": step_bound}
-
-
-def _inversion_interval(invert_every: int) -> int:
-    """How many probes apart the Gauss-Newton factors are inverted, checked."""
-    if type(invert_every) is not int or not 1 <= invert_every < 2**32:
-        raise ValueError("invert_every expects a positive number of probes")
-    return invert_every
-
-
-def _probe_interval(probe_every: int) -> int:
-    """How many blocks apart the Gauss-Newton probes lie, checked."""
-    if type(probe_every) is not int or not 1 <= probe_every < _COUNTER_RANGE:
-        raise ValueError("probe_every expects a positive number of blocks, below 2^32")
-    return probe_every
+    if whole_batch == 0:
+        raise ValueError("whole_batch must be above zero, or None for the call's own samples")
+    return _counted(first_sample, "first_sample"), 0 if whole_batch is None else _counted(whole_batch, "whole_batch")
 
 
 # How block passes run, as the backend numbers the choices: as it finds fastest, a layer at a time, as spans where
@@ -256,12 +224,12 @@ def _train(owner: Trained, frames: Floats, wanted: Floats, batch: int, steps: in
     if before_step is not None and not callable(before_step):
         raise TypeError("before_step expects a function that takes a BlockPause")
     settings = _settings(block, boundary, forgetting, whiten, whiten_cut, whiten_band, dt, matrix_precision,
-                         _samples(first_sample, whole_batch, batch),
-                         _half_rates(tape_precision))
+                         _samples(first_sample, whole_batch), _half_rates(tape_precision))
     plan = _block_plan(settings, optimizer, damping, curvature_decay, trust, probe_seed, probe_every, damping_floor, step_bound,
                        curvature_block, invert_every)
+    details = _checked(plan, settings, dt, batch)
     rule = _rule((dt, tau_m, tau_r, eta), weight_decay, owner, optimizer, momentum, nesterov, betas, epsilon)
-    losses = taught(gpu, rule, plan, _details(settings), Lessons(frames, wanted, steps, array("d", (eta,))), before_step)
+    losses = taught(gpu, rule, plan, details, Lessons(frames, wanted, steps, array("d", (eta,))), before_step)
     return tuple(losses) if gpu.networks > 1 else losses[0]
 
 
@@ -279,16 +247,16 @@ def _rule(integration: Sequence[float], weight_decay: float, owner: Trained, opt
 def _block_plan(settings: PlanSettings, optimizer: BlockOptimizer, damping: float, curvature_decay: float, trust: bool,
                 probe_seed: SupportsIndex, probe_every: int, damping_floor: float, step_bound: float | None, curvature_block: int,
                 invert_every: int, sequence: int = 0) -> library.BlockPlan:
-    """How the library takes blocks with these settings, which are checked."""
+    """How the library takes blocks with these settings."""
     plan = library.BlockPlan(settings["length"], sequence, settings["forgetting"], settings["strength"], settings["cut"],
                              settings["band"], calibrated=settings["boundary"])
     if optimizer in _CURVATURES:
-        bounds = _bounds(damping_floor, step_bound)
-        plan.damping, plan.damping_floor = damping, bounds["damping_floor"]
-        plan.curvature_decay, plan.step_bound = curvature_decay, bounds["step_bound"] or 0.0
+        plan.damping, plan.damping_floor, plan.curvature_decay = damping, damping_floor, curvature_decay
+        plan.step_bound = 0.0 if step_bound is None else _bounding(step_bound, "step_bound")
         plan.curvature, plan.trust = library._CURVATURES[optimizer], bool(trust)
-        plan.probe_every, plan.invert_every = _probe_interval(probe_every), _inversion_interval(invert_every)
-        plan.curvature_block, plan.probe_seed = _curvature_block(curvature_block), index(probe_seed) % _COUNTER_RANGE
+        plan.probe_every, plan.invert_every = _counted(probe_every, "probe_every"), _counted(invert_every, "invert_every")
+        plan.curvature_block = _counted(curvature_block, "curvature_block")
+        plan.probe_seed = index(probe_seed) % _COUNTER_RANGE
     return plan
 
 
@@ -299,6 +267,14 @@ def _passes(settings: PlanSettings) -> library.PassPlan:
 def _details(settings: PlanSettings) -> library.BlockDetails:
     """Which samples of a larger batch the call has, and how the device takes the blocks."""
     return library.BlockDetails(library.SampleRange(settings["first_sample"], settings["whole_batch"]), _passes(settings))
+
+
+def _checked(plan: library.BlockPlan, settings: PlanSettings, dt: float, batch: int) -> library.BlockDetails:
+    """What the plan has no room for, once the library has found nothing wrong with either for networks of `batch` samples."""
+    details, message = _details(settings), create_string_buffer(256)
+    if opened()["elisa_learn_blocks_check"](byref(plan), byref(details), c_double(dt), whole(batch), message, whole(len(message))):
+        raise ValueError(message.value.decode())
+    return details
 
 
 def _on_device(gpu: GPUTraining | None) -> GPUTraining:

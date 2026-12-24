@@ -396,7 +396,10 @@ module DeviceNetworks:
                 Pace.Steps:
                     try stepped(held, network, losses.len, rule, chunk, steps, losses, message)
                 Pace.Blocks(length, passing):
-                    raise BlockError.Setting if length == 0 or length.u64() > 0xffffffff or not still(rule) or not here(chunk.frames)
+                    if length == 0 or length.u64() > 0xffffffff:
+                        GpuLibrary::say(message, BlockRules::explained(BlockMistake.Length))
+                        raise BlockError.Setting
+                    raise BlockError.Setting if not still(rule) or not here(chunk.frames)
                     (try forward(held, network, losses.len, rule, forward_plan(length, passing, false, chunk), chunk, steps, losses, message)) can Time.Read
                 Pace.Fastest:
                     if still(rule) and here(chunk.frames) and device_of(held).compiled != 0:
