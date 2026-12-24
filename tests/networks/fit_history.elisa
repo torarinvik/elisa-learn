@@ -105,11 +105,13 @@ module HistoryTests:
         # A history by itself comes back from a file, and one with more room still knows its passes.
         def keeps() -> bool error[FitError, SampleError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             owned: mutable OwnedNetwork = try made()
-            history = try fitted(try begun(DenseNetworks::views(&owned), 4), DenseNetworks::views(&owned), 0)
+            history: mutable FitHistory = try fitted(try begun(DenseNetworks::views(&owned), 4), DenseNetworks::views(&owned), 0)
+            # As if the best pass had come before the last, so that a file which exchanged the two would be noticed.
+            history.passes[1] <- 2
             try HistoryCheckpoints::save(&history, Path)
             loaded: mutable FitHistory = try HistoryCheckpoints::load(Path)
             longer = try FitHistories::prolonged(&loaded, 9)
-            return false if longer.passes[1] != history.passes[1] or longer.seconds.count != 9 or longer.best_cells.count != owned.cells.count
+            return false if loaded.passes[0] != 4 or longer.passes[1] != 2 or longer.seconds.count != 9 or longer.best_cells.count != owned.cells.count
             same(FitHistories::losses(&longer), FitHistories::losses(&history)) and same(FitHistories::validation(&loaded), FitHistories::validation(&history))
 
         def tried(number: i32) -> bool error[FitError, SampleError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

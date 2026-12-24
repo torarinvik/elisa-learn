@@ -8,7 +8,8 @@ module NeuronLearningTests:
         const Rows: usize = 8
         const Steps: usize = 20
         const Eta: f64 = 0.001
-        const Rule: NeuronRule = NeuronRule{rate: 0.1, least: 0.1, full: 0.3}
+        # Three different numbers, so that a file which exchanged two of them would be noticed.
+        const Rule: NeuronRule = NeuronRule{rate: 0.1, least: 0.08, full: 0.3}
         const Decays: f32[4] = [0.0, 0.5, 0.75, 0.9]
 
         def path() -> cstr:
@@ -64,7 +65,7 @@ module NeuronLearningTests:
             twin: mutable OwnedNetwork = try made(3, NetworkExtra::Plasticity)
             shares = try shares_after(DenseNetworks::views(&own), false)
             again = try shares_after(DenseNetworks::views(&twin), true)
-            shares[0] > 0.99 and shares[1] < 0.5 and shares[1] >= 0.1 and shares[0] == again[0] and shares[1] == again[1] and not any place, cell in own.cells.enumerate() where cell != twin.cells[place]
+            shares[0] > 0.99 and shares[1] < 0.5 and shares[1] >= Rule.least and shares[0] == again[0] and shares[1] == again[1] and not any place, cell in own.cells.enumerate() where cell != twin.cells[place]
 
         # What is asked of the first neuron goes by the cue now, and of the second by the three cues before.
         def asked_for(cues: view[f32]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:

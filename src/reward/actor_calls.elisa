@@ -18,14 +18,6 @@ module ActorCalls:
         def actor(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64]) -> Actor:
             Actor{counts: counts, cells: cells, values: values}
 
-        # Whether an episode goes on, 0, has ended, 1, or was broken off, 2.
-        def ending_of(number: u32) -> ActorEnding?:
-            match number:
-                0: ActorEnding.Open
-                1: ActorEnding.Ended
-                2: ActorEnding.BrokenOff
-                _: null
-
     public:
         def refused(reason: PolicyError) -> i32:
             match reason:
@@ -104,7 +96,7 @@ module ActorCalls:
         # TAUGHT receives the error that taught the policy.
         def reward(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, rewards: view[f64], elapsed: f64, ending: u32, observations: view[f32], taught: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if taught.len != 1
-            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ending_of(ending) else return Setting}
+            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ActorEnding.from_value(ending) else return Setting}
             catch Actors::reward(actor(counts, cells, values), network(layers, models, threads), environment, outcome, observations):
                 delta:
                     taught[0] <- delta
@@ -145,7 +137,7 @@ module ActorCalls:
 
         def reward_shown(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, rewards: view[f64], elapsed: f64, ending: u32, rates: view[f64], effects: view[f64], taught: mutable view[f64]) -> i32 can[Abort.Panic]:
             return Shape if taught.len != 1
-            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ending_of(ending) else return Setting}
+            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ActorEnding.from_value(ending) else return Setting}
             catch Actors::reward_shown(actor(counts, cells, values), environment, outcome, ActorActivity{rates: rates, effects: effects}):
                 delta:
                     taught[0] <- delta

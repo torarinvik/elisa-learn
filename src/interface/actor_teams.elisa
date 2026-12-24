@@ -59,13 +59,6 @@ module ActorTeamInterface:
         def index(number: u64) -> usize:
             (number if number < 0xffffffff else 0xffffffff).usize()
 
-        def ending_of(number: u32) -> ActorEnding?:
-            match number:
-                0: ActorEnding.Open
-                1: ActorEnding.Ended
-                2: ActorEnding.BrokenOff
-                _: null
-
         def chosen_by(cells: mutable view[f64], environment: u64, members: view[TeamMember], scene: TeamScene, menu: view[u32], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             catch ActorTeams::choose(team(cells), members, index(environment), scene, menu):
                 choice:
@@ -92,7 +85,7 @@ module ActorTeamInterface:
 
         def reward(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], rewards: view[f64], charged: view[u32], elapsed: f64, ending: u32, found: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if found.len != 1 or not whole(members)
-            came = get ending_of(ending) else return Setting
+            came = get ActorEnding.from_value(ending) else return Setting
             catch members_of(members, threads):
                 lent: rewarded_by(cells, environment, lent[:], TeamScene{seen: observations, called: charged[0:0], amounts: rewards, charged: charged, elapsed: elapsed, ending: came}, found)
                 error _: Device
