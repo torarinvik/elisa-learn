@@ -49,7 +49,7 @@ class PredictionCheckpoints(unittest.TestCase):
         # Change only the native plan, after the public API has validated the inputs.
         for field, value in (("block", 0), ("features", 0), ("actions", 0),
                              ("features", 3), ("actions", 3), ("passes", 0)):
-            def invalid(*given: Any) -> Any:
+            def invalid(*given: Any) -> _indexed_training.Plan:
                 plan = plan_of(*given)
                 setattr(plan, field, value)
                 return plan
