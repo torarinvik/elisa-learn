@@ -63,7 +63,7 @@ extend DeviceNetworks:
             region memory(4096)
             values: mutable darray[f64] @memory = [0.0 for _ in 0..<count * (1 if apart else 1 + 2 * HostFactors::count(network.counts))]
             for index in 0..<count |values|:
-                values[index * (values.count / count) + BlockLearners::Damping] <- rule.damping if rule.damping > rule.floor else rule.floor
+                values[index * (values.count / count) + BlockLearners::Damping] <- BlockRules::first_damping(rule)
             progress: mutable darray[u64] @memory = [0.u64() for _ in 0..<BlockProgress::Count]
             progress[BlockProgress::Curved] <- BlockProgress::Apart if apart else BlockProgress::Beside
             progress[BlockProgress::Block] <- rule.block.u64()
@@ -80,10 +80,14 @@ extend DeviceNetworks:
         # Give the device what a checkpoint kept, and answer 0 where it refused.
         def arrived(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, apart: bool, message: mutable view[u8]) -> i32 error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             learner = learner_of(held)
-            if BlockRules::divides(rule.curvature) != BlockLearners::curved(learner) or (BlockLearners::curved(learner) and rule.curvature.block.u64() != learner.progress[BlockProgress::Block]):
+            if BlockLearners::curved(learner) and not BlockLearners::goes_on(learner, rule.curvature):
                 GpuLibrary::say(message, "the checkpoint goes on with the curvature that it was saved with")
                 raise BlockError.Setting
-            1 if crossed(held, learner, try count_of(learner.network), Crossing{network_rule: network_rule, rule: rule, apart: apart, brings: false}, message) else 0
+            # One that was saved without a curvature may begin one now.
+            crossing =
+                given = rule if BlockLearners::curved(learner) else BlockRule{..rule, curvature: BlockRules::undivided()}
+                Crossing{network_rule: network_rule, rule: given, apart: apart and BlockLearners::curved(learner), brings: false}
+            1 if crossed(held, learner, try count_of(learner.network), crossing, message) else 0
 
         # What goes on from LEARNER, whose curvature the device has where APART says so.
         def resuming(learner: BlockLearner, count: usize, rule: CurvatureRule, apart: bool) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
@@ -107,12 +111,6 @@ extend DeviceNetworks:
             work = GpuBlocks::over(&room, learner, crossing.network_rule, crossing.rule, BlockLessons{rates: rates[:], inputs: inputs[:], targets: targets[:]}, networks, held.device, held.trainer, seconds[:], message)
             GpuBlocks::gathered(work, crossing.apart) if crossing.brings else GpuBlocks::handed(work, crossing.apart)
 
-        # The rule with what the first step of the curvature settled.
-        def going_on(held: DeviceNetwork&, rule: BlockRule) -> BlockRule:
-            first = held.learning.curvature
-            return rule if not BlockRules::divides(rule.curvature)
-            BlockRule{..rule, curvature: CurvatureRule{..rule.curvature, damping: first.damping, floor: first.floor, decay: first.decay, bound: first.bound, invert_every: first.invert_every, block: first.block}}
-
         def usable_blocks(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             try between_blocks(held, message)
             try blocks_ready(held, message)
@@ -123,7 +121,7 @@ extend DeviceNetworks:
                 GpuLibrary::say(message, "blocks carry credit through the forward weights, which must be all that learns")
                 raise BlockError.Setting
             raise BlockError.Setting if not BlockRules::valid(rule) or not BlockRules::samples_fit(rule.samples, network.counts[0])
-            raise BlockError.Setting if BlockRules::divides(rule.curvature) and (network_rule.adam or network_rule.momentum != 0.0)
+            raise BlockError.Setting if not BlockLearners::suits(network_rule, rule)
             raise BlockError.Setting if any rate in rates where not DenseNetworks::rule_valid(network, NetworkRule{..network_rule, eta: rate})
 
         # Whether every sequence learns at a rate of its own.
@@ -196,7 +194,7 @@ extend DeviceNetworks:
             NetworkHandles::learns(held.network, true)
             defer block:
                 NetworkHandles::learns(held.network, false)
-            catch taught(held, network_rule, going_on(held, rule), lessons, order, steps, losses, message):
+            catch taught(held, network_rule, BlockRules::going_on(rule, held.learning.curvature), lessons, order, steps, losses, message):
                 _: pass
                 error reason:
                     if reason == BlockError.Device:

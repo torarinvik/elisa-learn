@@ -76,6 +76,10 @@ module BlockRules:
         def fastest() -> PassRule:
             PassRule{passes: BlockHost::Passes.Fastest, products: BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest, rates: ScanGroups::Rates.Single}
 
+        # Whether RULE keeps everything in single precision, as the processor does.
+        def whole(rule: PassRule) -> bool:
+            rule.products == BlockHost::Products.Single and rule.rates == ScanGroups::Rates.Single
+
         # No curvature.
         def undivided() -> CurvatureRule:
             CurvatureRule{source: CurvatureSource.Plain, damping: 0.0, floor: 0.0, decay: 0.0, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 0, trust: false}
@@ -99,6 +103,15 @@ module BlockRules:
             match rule.source:
                 CurvatureSource.Plain: false
                 _: true
+
+        # The damping that a curvature begins with.
+        def first_damping(rule: CurvatureRule) -> f64:
+            rule.damping if rule.damping > rule.floor else rule.floor
+
+        # A rule for more blocks along the curvature whose FIRST step settled what stays as it is.
+        def going_on(rule: BlockRule, first: CurvatureRule) -> BlockRule:
+            return rule if not divides(rule.curvature)
+            BlockRule{..rule, curvature: CurvatureRule{..rule.curvature, damping: first.damping, floor: first.floor, decay: first.decay, bound: first.bound, invert_every: first.invert_every, block: first.block}}
 
         def calibrated(rule: BlockRule) -> bool:
             rule.boundary == BlockLayout::Boundary.Calibrated

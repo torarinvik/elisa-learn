@@ -1,0 +1,72 @@
+"""
+What learning in blocks on the processor goes on from, kept from call to call as a
+network's copy on a GPU keeps it. The network's cells stay where they are. Plain
+blocks and blocks that a curvature divides may follow each other: the first of the
+second kind begins the curvature and settles its damping, floor, decay, bound,
+diagonal blocks and how often it is inverted.
+"""
+include "./host_device.elisa"
+
+struct HostLearning:
+    memory: owned region
+    # As a `BlockLearner` has them.
+    progress: mutable darray[u64] @memory
+    values: mutable darray[f64] @memory
+    # The rule of the first step that a curvature divided, or none yet.
+    curvature: mutable CurvatureRule
+
+module HostLearnings:
+    private:
+        # A learning that goes on from LEARNER. With a rule for a CURVATURE that the learner lacks, it begins one.
+        def following(learner: BlockLearner, networks: usize, curvature: CurvatureRule) -> HostLearning can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            progress: mutable darray[u64] @memory = [number for number in learner.progress]
+            values: mutable darray[f64] @memory = [0.0 for _ in 0..<networks * BlockLearners::stride(learner.network.counts, begins(learner, curvature) or BlockLearners::curved(learner))]
+            for index in 0..<networks |values, stride: usize = values.count / networks|:
+                own = BlockLearners::member(learner, index)
+                values[index * stride:index * stride + own.len] <- own
+                values[index * stride + BlockLearners::Damping] <- BlockRules::first_damping(curvature) if begins(learner, curvature) else own[BlockLearners::Damping]
+            if begins(learner, curvature):
+                progress[BlockProgress::Curved] <- 1
+                progress[BlockProgress::Block] <- curvature.block.u64()
+            HostLearning{memory: move memory, progress: move progress, values: move values, curvature: BlockRules::undivided()}
+
+        # Whether a curvature by this rule would be the LEARNER's first.
+        def begins(learner: BlockLearner, curvature: CurvatureRule) -> bool can[Abort.Panic]:
+            BlockRules::divides(curvature) and not BlockLearners::curved(learner)
+
+        # Have the curvature that RULE asks for, and answer the rule with what its first step settled.
+        def curved_by(held: mutable HostLearning&, network: DenseNetwork, networks: usize, rule: BlockRule) -> BlockRule error[BlockError] can[Abort.Panic, Memory.Allocate]:
+            return rule if not BlockRules::divides(rule.curvature)
+            if not BlockRules::divides(held.curvature):
+                held[0] <- following(learner(held, network), networks, rule.curvature) if held.progress[BlockProgress::Curved] == 0
+                raise BlockError.Setting if not BlockLearners::goes_on(learner(held, network), rule.curvature)
+                held.progress[BlockProgress::Block] <- rule.curvature.block.u64()
+                held.curvature <- rule.curvature
+            BlockRules::going_on(rule, held.curvature)
+
+    public:
+        # Nothing learned in blocks yet, by a network with these COUNTS or a population of NETWORKS.
+        def fresh(counts: view[u64], networks: usize) -> HostLearning error[BlockError] can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            progress: mutable darray[u64] @memory = [0 for _ in 0..<BlockProgress::Count]
+            values: mutable darray[f64] @memory = [0.0 for _ in 0..<(try BlockLearners::values(counts, networks, BlockRules::plain(1, 1.0)))]
+            HostLearning{memory: move memory, progress: move progress, values: move values, curvature: BlockRules::undivided()}
+
+        # Go on from what LEARNER keeps, such as one that came from a checkpoint. The next step along a curvature settles its rule.
+        def from(learner: BlockLearner) -> HostLearning error[BlockError] can[Abort.Panic, Memory.Allocate]:
+            following(learner, try BlockLearners::shaped(learner), BlockRules::undivided())
+
+        # NETWORK with what it goes on from.
+        def learner(held: mutable HostLearning&, network: DenseNetwork) -> BlockLearner can[Abort.Panic]:
+            BlockLearner{network: network, progress: held.progress[:], values: held.values[:]}
+
+        # Say whether the next block follows the last one in time. Only a block that does fits the gains of the calibrated boundary.
+        def follow_on(held: mutable HostLearning&, continues: bool) -> void can[Abort.Panic]:
+            held.progress[BlockProgress::Continues] <- 1 if continues else 0
+
+        # Take a pass over the lessons at each of their rates, as `HostBlocks::trained` does. Half precision is for GPUs, and refused.
+        def trained(held: mutable HostLearning&, network: DenseNetwork, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, BlockPauses, Cancellation]:
+            raise BlockError.Setting if not BlockRules::valid(rule) or not BlockRules::whole(rule.device) or not BlockLearners::suits(network_rule, rule)
+            settled = try curved_by(held, network, try BlockLearners::shaped(learner(held, network)), rule)
+            try HostBlocks::trained(learner(held, network), network_rule, settled, lessons, losses)

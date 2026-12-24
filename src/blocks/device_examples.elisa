@@ -45,7 +45,7 @@ extend DeviceNetworks:
 
         # Whether the device takes every sequence in one call, which it does not with a curvature that the processor has.
         def takes_sequences(held: DeviceNetwork&, rule: BlockRule) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            settled = going_on(held, rule) if curved(held) else rule
+            settled = BlockRules::going_on(rule, held.learning.curvature) if curved(held) else rule
             GpuBlocks::at_once(device_of(held), settled, GpuBlocks::keeps_curvature(device_of(held), held.trainer, settled.curvature))
 
         # Whether the backend has the kernels for such targets.

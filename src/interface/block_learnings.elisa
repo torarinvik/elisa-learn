@@ -1,0 +1,126 @@
+"""
+What a network's learning in blocks goes on from, through the C interface, for a
+caller who keeps a number and no arrays. A copy on a GPU has its own. On the
+processor `elisa_learn_block_learning_open` begins one for a network, or for a
+population, whose arrays or lent memory go along with every call.
+
+`train` is `elisa_learn_blocks_train_with` for such a learning, where a partner is
+NULL for nobody. Plain blocks and blocks along a curvature may follow each other: the
+first of the second kind begins the curvature and settles its damping, floor, decay,
+bound, diagonal blocks and how often it is inverted.
+
+`read` and `write` copy a learning as the progress and the values of a block learner,
+and `elisa_learn_device_network_learning_read` and `_learning_write` do that with a copy's, so what
+one device has learned goes on on any other. `values` says how many there are, and
+`read` leaves them out where it is given no room for them. The processor computes in
+single precision, so `train` refuses halves with the status 11.
+"""
+include "./blocks.elisa"
+include "./owned_learners.elisa"
+include "../blocks/device_checkpoint.elisa"
+include "../blocks/host_learning.elisa"
+
+module BlockLearningInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Running: i32 = 56
+
+        def lying_at(learning: u64) -> mutable HostLearning& can[Unsafe.PointerCast]:
+            Handles::at[HostLearning](learning)
+
+        # Learn while PARTNER takes part in every block.
+        def taught_with(held: mutable HostLearning&, network: DenseNetwork, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], partner: ElisaLearnBlockPartner&, cancelled: u32&?) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            room: mutable darray[f32] = [0.0 for _ in 0..<BlockTraining::numbers(network.counts, rule, try BlockLearners::shaped(HostLearnings::learner(held, network)))]
+            can Cancellation with AskingPartner(partner, cancelled):
+                can BlockPauses with MeetingPartner(partner, room[:]):
+                    try HostLearnings::trained(held, network, network_rule, rule, lessons, losses)
+
+        def taught(held: mutable HostLearning&, network: DenseNetwork, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], partner: ElisaLearnBlockPartner&?, cancelled: u32&?) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if partner != null:
+                try taught_with(held, network, network_rule, rule, lessons, losses, partner, cancelled)
+                return
+            can Cancellation with Flagged(cancelled):
+                can BlockPauses with Unwatched():
+                    try HostLearnings::trained(held, network, network_rule, rule, lessons, losses)
+
+    public:
+        def open(counts: view[u64], networks: u64, learning: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if learning.len != 1 or networks == 0
+            learning[0] <- 0
+            catch HostLearnings::fresh(counts, networks.usize()):
+                fresh: OwnedLearners::keep[HostLearning](move fresh, learning)
+                error reason: BlockInterface::refused(reason)
+
+        def close(learning: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[HostLearning](learning)
+
+        # A partner may call anything, but nothing that would change this learning before the blocks are taken.
+        def train(learning: u64, counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&?, cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if learning == 0
+            return Running if Handles::running(learning)
+            Handles::entered(learning, "elisa_learn_block_learning_train")
+            defer block:
+                _ = Handles::left(learning)
+            catch taught(lying_at(learning), DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), BlockPlans::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, partner, cancelled):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def follow_on(learning: u64, continues: u32) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if learning == 0
+            return Running if Handles::running(learning)
+            HostLearnings::follow_on(lying_at(learning), continues != 0)
+            Success
+
+        def values(learning: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if learning == 0
+            lying_at(learning).values.count.u64()
+
+        def read(learning: u64, progress: mutable view[u64], values: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if learning == 0
+            _ = |progress, values|
+                held = lying_at(learning)
+                return Shape if progress.len != held.progress.count or (values.len != 0 and values.len != held.values.count)
+                progress[:] <- held.progress[:]
+                values[:] <- held.values[0:values.len]
+            Success
+
+        def write(learning: u64, counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if learning == 0
+            return Running if Handles::running(learning)
+            catch HostLearnings::from(BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: values}):
+                found:
+                    _ =
+                        held = lying_at(learning)
+                        held[0] <- move found
+                    Success
+                error reason: BlockInterface::refused(reason)
+
+        def values_there(copy: u64) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if copy == 0
+            catch DeviceNetworks::learning_values(DeviceNetworks::lying_at(copy)):
+                count: count.u64()
+                error _: 0
+
+        def read_there(copy: u64, progress: mutable view[u64], values: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::learning_read(DeviceNetworks::lying_at(copy), progress, values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def write_there(copy: u64, progress: mutable view[u64], values: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::learning_written(DeviceNetworks::lying_at(copy), progress, values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+export fn elisa_learn_block_learning_open(counts: view[u64], networks: u64, learning: mutable view[u64]) -> i32 = BlockLearningInterface::open
+export fn elisa_learn_block_learning_close(learning: u64) -> i32 = BlockLearningInterface::close
+export fn elisa_learn_block_learning_train(learning: u64, counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], partner: ElisaLearnBlockPartner&?, cancelled: u32&?) -> i32 = BlockLearningInterface::train
+export fn elisa_learn_block_learning_follow_on(learning: u64, continues: u32) -> i32 = BlockLearningInterface::follow_on
+export fn elisa_learn_block_learning_values(learning: u64) -> u64 = BlockLearningInterface::values
+export fn elisa_learn_block_learning_read(learning: u64, progress: mutable view[u64], values: mutable view[f64]) -> i32 = BlockLearningInterface::read
+export fn elisa_learn_block_learning_write(learning: u64, counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64]) -> i32 = BlockLearningInterface::write
+export fn elisa_learn_device_network_learning_values(copy: u64) -> u64 = BlockLearningInterface::values_there
+export fn elisa_learn_device_network_learning_read(copy: u64, progress: mutable view[u64], values: mutable view[f64], message: mutable view[u8]) -> i32 = BlockLearningInterface::read_there
+export fn elisa_learn_device_network_learning_write(copy: u64, progress: mutable view[u64], values: mutable view[f64], message: mutable view[u8]) -> i32 = BlockLearningInterface::write_there

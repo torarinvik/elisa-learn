@@ -13,35 +13,28 @@ extend DeviceNetworks:
         def keeps_more(held: DeviceNetwork&) -> bool can[Abort.Panic]:
             held.learning.waiting.count > 0 or held.learning.calibrated or curved(held)
 
-        # What block learning has counted, as a learner on the processor has it.
-        def progress_there(held: DeviceNetwork&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            progress: mutable darray[u64] = held.learning.progress.clone()
-            progress[BlockProgress::Curved] <- 1 if curved(held) else 0
-            progress
-
         # The values of every network as a learner on the processor has them, without what only the device knows.
-        def values_there(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            stride = BlockLearners::stride(network.counts, curved(held))
+        def values_here(held: mutable DeviceNetwork&, values: mutable view[f64], count: usize) -> void can[Abort.Panic, Unsafe.PointerCast]:
             learner = learner_of(held)
-            for index in 0..<count |values: mutable darray[f64] = [0.0 for _ in 0..<count * stride]| -> values:
+            for index in 0..<count |values, stride: usize = values.len / count|:
                 own = BlockLearners::member(learner, index)
                 values[index * stride] <- own[BlockLearners::Damping]
                 # The factors and their inverses come last in both.
                 values[(index + 1) * stride - (own.len - 1):(index + 1) * stride] <- own[1:own.len]
 
-        def saved_whole(held: mutable DeviceNetwork&, network: DenseNetwork, path: cstr, message: mutable view[u8]) -> void error[BlockError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            if held.learning.waiting.count > 0:
-                try BlockCheckpoints::save(learner_of(held), path)
-                return
-            progress: mutable darray[u64] = progress_there(held)
-            values: mutable darray[f64] = values_there(held, network, try count_of(network_of(held)))
-            learner = BlockLearner{network: network, progress: progress[:], values: values[:]}
+        # What the latest blocks left on the device, for a learner that has the rest.
+        def values_there(held: mutable DeviceNetwork&, learner: BlockLearner, count: usize, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             match held.learning.latest:
                 LatestBlocks.Nobody: pass
                 LatestBlocks.Taken(network_rule, rule):
                     crossing = Crossing{network_rule: network_rule, rule: rule, apart: curvature_place(held) == 1, brings: true}
-                    try answered(held, 1 if crossed(held, learner, try count_of(network_of(held)), crossing, message) else 0)
-            try BlockCheckpoints::save(learner, path)
+                    try answered(held, 1 if crossed(held, learner, count, crossing, message) else 0)
+
+        def saved_whole(held: mutable DeviceNetwork&, network: DenseNetwork, path: cstr, message: mutable view[u8]) -> void error[BlockError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            progress: mutable darray[u64] = [0 for _ in 0..<BlockProgress::Count]
+            values: mutable darray[f64] = [0.0 for _ in 0..<(try learning_values(held))]
+            try learning_read(held, progress[:], values[:], message)
+            try BlockCheckpoints::save(BlockLearner{network: network, progress: progress[:], values: values[:]}, path)
 
         def unfinished(progress: view[u64], values: view[f64]) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
             region memory(4096)
@@ -51,6 +44,26 @@ extend DeviceNetworks:
             DeviceLearning{memory: move memory, progress: move own, values: move nothing, curvature: BlockRules::undivided(), latest: LatestBlocks.Nobody, calibrated: true, waiting: move waiting}
 
     public:
+        # How many values the networks' block learning has, as a learner on the processor keeps them.
+        def learning_values(held: mutable DeviceNetwork&) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            return held.learning.waiting.count if held.learning.waiting.count > 0
+            network = network_of(held)
+            (try count_of(network)) * BlockLearners::stride(network.counts, curved(held))
+
+        # Copy what block learning goes on from out of the device, as a learner on the processor has it. `learning_written` takes it back.
+        def learning_read(held: mutable DeviceNetwork&, progress: mutable view[u64], values: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try between_blocks(held, message)
+            raise BlockError.Shape if progress.len != BlockProgress::Count or values.len != (try learning_values(held))
+            progress[:] <- held.learning.progress[:]
+            if held.learning.waiting.count > 0:
+                values[:] <- held.learning.waiting[:]
+                return
+            progress[BlockProgress::Curved] <- 1 if curved(held) else 0
+            values[:] <- [0.0 for _ in values]
+            count = try count_of(network_of(held))
+            values_here(held, values, count)
+            try values_there(held, BlockLearner{network: counting(held), progress: progress, values: values}, count, message)
+
         # Write the networks to the file at PATH, with all that they need to go on as if they had never stopped. The next blocks
         # settle a curvature's floor, decay, bound and how often it is inverted anew, so they take the rule that it had.
         def saved(held: mutable DeviceNetwork&, path: cstr, message: mutable view[u8]) -> void error[BlockError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -60,6 +73,12 @@ extend DeviceNetworks:
                 try saved_whole(held, network, path, message)
             else:
                 try NetworkCheckpoints::save(network, path)
+
+        # `awaiting` for numbers of a caller who may have them from another network. The next blocks settle a curvature's rule anew.
+        def learning_written(held: mutable DeviceNetwork&, progress: mutable view[u64], values: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try between_blocks(held, message)
+            _ = try BlockLearners::shaped(BlockLearner{network: counting(held), progress: progress, values: values})
+            awaiting(held, progress, values)
 
         # Fill NETWORK and what its block learning goes on from. All have the sizes of the checkpoint at PATH, and there are no VALUES
         # where that holds nothing but a network.

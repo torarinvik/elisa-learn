@@ -43,6 +43,8 @@ const module BlockProgress:
     Block: usize = 7
     Count: usize = 8
 
+    # Under `Block`, of a learner whose checkpoint does not say. The next step along the curvature settles it.
+    Unsettled: u64 = 0xffffffffffffffff
     # Under `Curved`, of a learner whose device keeps its boundary and its curvature from call to call: the values are the dampings alone.
     Apart: u64 = 2
     # The same where the processor keeps the curvature: each network's values are its damping, its factors and their inverses.
@@ -125,7 +127,7 @@ module BlockLearners:
             learner.values[:] <- [0.0 for _ in learner.values]
             for index in 0..<networks:
                 values = member(learner, index)
-                values[Damping] <- rule.curvature.damping if rule.curvature.damping > rule.curvature.floor else rule.curvature.floor
+                values[Damping] <- BlockRules::first_damping(rule.curvature)
 
         # Whether the arrays fit each other and hold a learner. Answers how many networks it has.
         def shaped(learner: BlockLearner) -> usize error[BlockError] can[Abort.Panic]:
@@ -133,6 +135,15 @@ module BlockLearners:
             raise BlockError.Shape if learner.progress.len != BlockProgress::Count or learner.progress[BlockProgress::Curved] > 1 or not NetworkLayout::learns_weights_alone(learner.network.counts)
             raise BlockError.Shape if learner.values.len != networks * stride(learner.network.counts, curved(learner))
             networks
+
+        # Whether both rules go together: a curvature divides the gradient itself, and neither momentum nor Adam carries its steps on.
+        def suits(network_rule: NetworkRule, rule: BlockRule) -> bool:
+            not BlockRules::divides(rule.curvature) or not (network_rule.adam or network_rule.momentum != 0.0)
+
+        # Whether the learner has a curvature that RULE goes on with, in the same diagonal blocks.
+        def goes_on(learner: BlockLearner, rule: CurvatureRule) -> bool can[Abort.Panic]:
+            kept = learner.progress[BlockProgress::Block]
+            curved(learner) and BlockRules::divides(rule) and (kept == rule.block.u64() or kept == BlockProgress::Unsettled)
 
         # Whether the learner can follow both rules at the learning rate of the network's. Answers how many networks it has.
         def checked(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate]:
@@ -144,7 +155,7 @@ module BlockLearners:
                         NetworkError.Shape: raise BlockError.Shape
                         NetworkError.Setting: raise BlockError.Setting
             raise BlockError.Setting if not BlockRules::valid(rule) or not finite(network_rule.eta) or not BlockRules::samples_fit(rule.samples, learner.network.counts[0])
-            raise BlockError.Setting if BlockRules::divides(rule.curvature) != curved(learner)
-            if curved(learner):
-                raise BlockError.Setting if network_rule.adam or network_rule.momentum != 0.0 or rule.curvature.block.u64() != learner.progress[BlockProgress::Block]
+            raise BlockError.Setting if not suits(network_rule, rule)
+            # A learner that has a curvature may take plain blocks, which leave that as it is.
+            raise BlockError.Setting if BlockRules::divides(rule.curvature) and not goes_on(learner, rule.curvature)
             networks

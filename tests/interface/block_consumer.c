@@ -189,6 +189,93 @@ static void takes_part(void) {
     plan = curved;
 }
 
+typedef struct {
+    uint64_t learning;
+    Learner *learner;
+} Intruder;
+
+static int32_t kept_with(uint64_t learning, Learner *learner, ElisaLearnBlockPlan *asked, double *loss, ElisaLearnBlockPartner *partner) {
+    const ElisaLearnBlockDetails nothing = {0};
+    double rate = 0.05;
+    return elisa_learn_block_learning_train(learning, learner->counts, learner->length, learner->cells, learner->size, &rule, asked,
+                                            (ElisaLearnBlockDetails *)&nothing, &rate, 1, inputs, STEPS * BATCH * INPUTS, targets,
+                                            STEPS * BATCH, loss, 1, partner, NULL);
+}
+
+static int32_t never(void *context, uint32_t cancelled) {
+    (void)context, (void)cancelled;
+    return 0;
+}
+
+/* Nobody changes or frees a learning that a call is at work on. */
+static int32_t intrudes(void *context, uint32_t kind, uint64_t block, uint64_t steps, float *numbers, uint64_t count, double *losses,
+                        uint64_t networks) {
+    Intruder *intruder = context;
+    double loss;
+    (void)kind, (void)block, (void)steps, (void)numbers, (void)count, (void)losses, (void)networks;
+    REQUIRE(kept_with(intruder->learning, intruder->learner, &plan, &loss, NULL) == 56);
+    REQUIRE(elisa_learn_block_learning_follow_on(intruder->learning, 0) == 56);
+    REQUIRE(elisa_learn_block_learning_close(intruder->learning) == 56);
+    return 0;
+}
+
+/* A learning that the library keeps takes plain blocks and curved ones in turn, as a learner does that had its curvature from
+   the start, and what it goes on from can be copied into another. */
+static void keeps_learning(void) {
+    ElisaLearnBlockPlan plain = {.length = 10, .forgetting = 0.99, .calibrated = 1}, later = plan;
+    const double rate = 0.05;
+    Learner arrays = begun(), held = begun();
+    uint64_t learning = 0, other = 0, progress[PROGRESS];
+    double loss, expected, seconds[4];
+    REQUIRE(elisa_learn_block_learning_open(held.counts, held.length, 0, &learning, 1) == 1);
+    REQUIRE(elisa_learn_block_learning_open(held.counts, held.length, 1, &learning, 1) == 0 && learning != 0);
+    REQUIRE(elisa_learn_block_learning_open(held.counts, held.length, 1, &other, 1) == 0);
+    REQUIRE(elisa_learn_block_learning_values(learning) == elisa_learn_blocks_values(held.counts, held.length, 1, &plain));
+    for (int turn = 0; turn < 4; turn++) {
+        ElisaLearnBlockPlan *asked = turn == 1 || turn == 3 ? &later : &plain;
+        /* The first step along the curvature has settled these. */
+        if (turn == 3) later.damping_floor = 0.02, later.curvature_decay = 0.5, later.step_bound = 0.5, later.invert_every = 3;
+        REQUIRE(elisa_learn_blocks_train(arrays.counts, arrays.length, arrays.cells, arrays.size, arrays.progress, PROGRESS, arrays.values,
+                                         arrays.kept, &rule, asked == &later ? &plan : asked, &rate, 1, inputs, STEPS * BATCH * INPUTS,
+                                         targets, STEPS * BATCH, &expected, 1, seconds, 4, 0, NULL, 0, NULL) == 0);
+        REQUIRE(kept_with(learning, &held, asked, &loss, NULL) == 0 && loss == expected);
+        REQUIRE(memcmp(arrays.cells, held.cells, held.size * sizeof *held.cells) == 0);
+    }
+    const size_t kept = (size_t)elisa_learn_block_learning_values(learning);
+    double *values = calloc(kept, sizeof *values);
+    REQUIRE(values != NULL && kept == arrays.kept);
+    REQUIRE(elisa_learn_block_learning_read(learning, progress, PROGRESS, values, kept - 1) == 1);
+    REQUIRE(elisa_learn_block_learning_read(learning, progress, PROGRESS, values, kept) == 0);
+    REQUIRE(memcmp(values, arrays.values, kept * sizeof *values) == 0 && memcmp(progress, arrays.progress, sizeof progress) == 0);
+    REQUIRE(elisa_learn_block_learning_read(learning, progress, PROGRESS, NULL, 0) == 0 && progress[1] == arrays.progress[1]);
+
+    /* The processor has no half precision. */
+    ElisaLearnBlockPlan halves = plain;
+    halves.halves = 1;
+    REQUIRE(kept_with(learning, &held, &halves, &loss, NULL) == 11 && memcmp(arrays.cells, held.cells, held.size * sizeof *held.cells) == 0);
+
+    /* Another goes on from the copy, with a partner who leaves everything as it is. */
+    Learner next = begun();
+    memcpy(next.counts, held.counts, held.length * sizeof *held.counts);
+    memcpy(next.cells, held.cells, held.size * sizeof *held.cells);
+    REQUIRE(elisa_learn_block_learning_write(other, next.counts, next.length, next.cells, next.size, progress, PROGRESS, values, kept - 1) == 1);
+    REQUIRE(elisa_learn_block_learning_write(other, next.counts, next.length, next.cells, next.size, progress, PROGRESS, values, kept) == 0);
+    Part silent = {.scale = 1};
+    REQUIRE(kept_with(learning, &held, &plan, &expected, NULL) == 0);
+    REQUIRE(kept_with(other, &next, &plan, &loss, &(ElisaLearnBlockPartner){.context = &silent, .ends = asked, .paused = shared}) == 0);
+    REQUIRE(loss == expected && silent.kinds == 7 && memcmp(held.cells, next.cells, held.size * sizeof *held.cells) == 0);
+
+    Intruder intruder = {.learning = other, .learner = &next};
+    REQUIRE(kept_with(other, &next, &plan, &loss, &(ElisaLearnBlockPartner){.context = &intruder, .ends = never, .paused = intrudes}) == 0);
+    REQUIRE(elisa_learn_block_learning_follow_on(learning, 0) == 0 && elisa_learn_block_learning_read(learning, progress, PROGRESS, values, kept) == 0);
+    REQUIRE(progress[4] == 0 && elisa_learn_block_learning_train(0, NULL, 0, NULL, 0, &rule, &plan, NULL, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, NULL) == 1);
+    REQUIRE(elisa_learn_block_learning_close(learning) == 0 && elisa_learn_block_learning_close(other) == 0 && elisa_learn_block_learning_close(0) == 0);
+    free(values);
+    released(&arrays);
+    released(&held);
+    released(&next);
+}
+
 /* Networks that have taken different numbers of Adam steps learn in one call as each does in a call of its own, also after
    a checkpoint, which `saved_sizes` says the room for. */
 static void goes_as_alone(const char *path, uint64_t device) {
@@ -284,6 +371,7 @@ int main(int count, char **arguments) {
     stepped();
     chosen();
     takes_part();
+    keeps_learning();
 
     /* Half the passes, a checkpoint, and the rest end where all of them in one call do. */
     Learner whole = begun(), half = begun(), resumed = begun();

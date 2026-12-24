@@ -72,7 +72,7 @@ extend DeviceNetworks:
             # What saves the copy asks the device for what blocks by this rule have left there.
             held.learning.latest <- LatestBlocks.Taken(DenseNetworks::rule_for_rows(0.0, Descent.Plain), rule)
             held.learning.calibrated <- held.learning.calibrated or BlockRules::calibrated(rule)
-            going_on(held, rule)
+            BlockRules::going_on(rule, held.learning.curvature)
 
         # Take over how far a borrower's blocks came: PROGRESS as `progress` has it, and each network's damping.
         def went_on(held: mutable DeviceNetwork&, progress: view[u64], dampings: view[f64]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:

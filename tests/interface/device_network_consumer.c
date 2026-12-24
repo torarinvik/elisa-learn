@@ -372,6 +372,46 @@ static void learns_in_blocks(uint32_t curvature, double floor) {
     REQUIRE(elisa_learn_network_disown(other) == 0);
 }
 
+/* What a copy has learned goes on on another, and on the processor. */
+static void moves_learning(uint32_t curvature, double floor) {
+    const uint64_t network = owned(1), copy = copied(network);
+    ElisaLearnBlockPlan plan = planned(curvature, floor);
+    uint64_t other = 0, learning = 0, progress[PROGRESS];
+    double rate = 0.04, loss, expected, damping;
+    REQUIRE(taught(copy, &plan, 0.05, &loss, &nobody) == 0);
+    const Lent first = lent(network);
+    const size_t kept = (size_t)elisa_learn_device_network_learning_values(copy);
+    REQUIRE(kept == elisa_learn_blocks_values(first.counts, LENGTH, 1, &plan) && elisa_learn_device_network_learning_values(0) == 0);
+    double *values = calloc(kept, sizeof *values);
+    REQUIRE(values != NULL);
+    REQUIRE(elisa_learn_device_network_learning_read(copy, progress, PROGRESS, values, kept - 1, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_learning_read(copy, progress, PROGRESS, values, kept, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_network_own(first.counts, LENGTH, first.cells, first.size, &other, 1) == 0);
+    const uint64_t next = copied(other);
+    REQUIRE(elisa_learn_device_network_learning_write(next, progress, PROGRESS, values, kept - 1, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_learning_write(next, progress, PROGRESS, values, kept, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_dampings(next, &damping, 1) == 0 && damping == values[0]);
+
+    uint64_t counts[LENGTH];
+    float *cells = calloc(first.size, sizeof *cells);
+    REQUIRE(cells != NULL);
+    memcpy(counts, first.counts, sizeof counts);
+    memcpy(cells, first.cells, first.size * sizeof *cells);
+    REQUIRE(elisa_learn_block_learning_open(counts, LENGTH, 1, &learning, 1) == 0);
+    REQUIRE(elisa_learn_block_learning_write(learning, counts, LENGTH, cells, first.size, progress, PROGRESS, values, kept) == 0);
+    REQUIRE(taught(copy, &plan, rate, &expected, &nobody) == 0);
+    REQUIRE(taught(next, &plan, rate, &loss, &nobody) == 0 && loss == expected);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, first.size) == 0);
+    REQUIRE(elisa_learn_block_learning_train(learning, counts, LENGTH, cells, first.size, &rule, &plan, &nothing, &rate, 1, inputs, FRAMES * INPUTS,
+                                             targets, FRAMES, &loss, 1, NULL, NULL) == 0);
+    REQUIRE(fabs(loss - expected) < 1e-5 && furthest(lent(network).cells, cells, first.size) < 1e-4);
+    REQUIRE(elisa_learn_block_learning_close(learning) == 0);
+    free(cells);
+    free(values);
+    close_both(copy, network);
+    close_both(next, other);
+}
+
 /* A copy goes on from its file as it would have without, and the block learner here can read it. */
 static void goes_on_from(const char *path, uint32_t curvature, double floor) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -384,7 +424,7 @@ static void goes_on_from(const char *path, uint32_t curvature, double floor) {
     REQUIRE(elisa_learn_blocks_saved(path, sizes, 3) == 0 && sizes[0] == LAYERS && sizes[1] == lent(network).size);
     REQUIRE(elisa_learn_device_network_dampings(copy, &before, 1) == 0 && elisa_learn_device_network_dampings(numbers[1], &damping, 1) == 0);
     REQUIRE(damping == before);
-    REQUIRE(taught(numbers[1], &other, 0.05, &loss, &nobody) == SETTING);
+    REQUIRE(curvature == 0 || taught(numbers[1], &other, 0.05, &loss, &nobody) == SETTING);
     REQUIRE(taught(copy, &plan, 0.04, &expected, &nobody) == 0 && taught(numbers[1], &plan, 0.04, &loss, &nobody) == 0 && loss == expected);
     REQUIRE(furthest(lent(network).cells, lent(numbers[0]).cells, lent(network).size) == 0);
     close_both(copy, network);
@@ -886,6 +926,9 @@ int main(int count, char **values) {
     takes_part(0, 0);
     takes_part(1, 0.01);
     takes_part(1, 0.0001);
+    moves_learning(0, 0);
+    moves_learning(1, 0.01);
+    moves_learning(1, 0.0001);
     goes_on_from(values[3], 0, 0);
     goes_on_from(values[3], 1, 0.01);
     goes_on_from(values[3], 1, 0.0001);

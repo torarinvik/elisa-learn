@@ -166,6 +166,16 @@ resumed from `elisa_learn_blocks_save`'s checkpoint, ends in the same bits.
 [`blocks.elisa`](../src/interface/blocks.elisa) is the contract, and
 [`block_consumer.c`](../tests/interface/block_consumer.c) a complete program.
 
+A caller who would rather keep a number than the learner's two arrays opens a
+block learning: `elisa_learn_block_learning_open` begins one, and
+`elisa_learn_block_learning_train` takes it with the network's counts and cells.
+Plain blocks and blocks along a curvature may follow each other there. `read` and
+`write` copy it as the learner's arrays, and `elisa_learn_device_network_learning_read`
+and `elisa_learn_device_network_learning_write` do so for a network's copy on a GPU, so a
+training moves between the processor and a GPU in either direction. In Elisa that
+is [`HostLearnings`](../src/blocks/host_learning.elisa), and
+[`block_learnings.elisa`](../src/interface/block_learnings.elisa) is the contract.
+
 A caller that does something of its own between a block's gradient and its step,
 as Elisa Distributed does to add up the gradients of several processes, takes
 the block's phases apart. The functions named `elisa_learn_processor_` run them
