@@ -1,0 +1,231 @@
+"""
+An encoder that learns what matters on a line of places with a wall at each end, where half
+of what is seen is noise, and a habit of the ways that lead along it. What a lesson asks of
+the encoder is held against slopes that are measured.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/objectives/representations.elisa"
+include "../../src/prediction/codes/predictive_encoder.elisa"
+include "../../src/prediction/codes/goal_habits.elisa"
+
+error Failure:
+    Case(number: i32)
+
+# Keeps the codes apart, or gives the lesson up.
+handler static Spreading(width: usize, patient: bool) for CodeJudgement:
+    def judged(codes: view[f32], signals: mutable view[f32]) -> f64:
+        return 0.0 / 0.0 if not patient
+        Representations::variance_floor(codes, width, 1.0, 1.0, signals)
+
+module PredictiveEncoderTests:
+    private:
+        const Places: usize = 5
+        # The place that is seen, and as much noise beside it.
+        const Seen: usize = 10
+        const Rows: usize = 16
+        const Steps: usize = 8
+        const Width: usize = 4
+        const Moves: ActionForm = ActionForm{width: 3, guesses: 0, floor: 0.001}
+
+        # What a block brought: what was seen, and the steps between, counted from one: to the left, none, or to the right.
+        struct Walk:
+            observations: darray[f32]
+            choices: darray[u32]
+
+        # The networks of an encoder, one of each kind.
+        struct Networks:
+            encoder: mutable OwnedNetwork
+            forward: mutable OwnedNetwork
+            inverse: mutable OwnedNetwork
+            slow: mutable OwnedNetwork
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def made(rows: u64, inputs: usize, hidden: u64, outputs: usize, descent: Descent, seed: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: hidden, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: outputs.u64()}]
+            try DenseNetworks::made(rows, inputs.u64(), layers[:], descent, seed)
+
+        def adam() -> Descent:
+            Descent.Adam(0.9, 0.999, 1e-8)
+
+        def moved(place: usize, choice: u32) -> usize:
+            return place if choice == 2 or (choice == 1 and place == 0) or (choice == 3 and place == Places - 1)
+            place - 1 if choice == 1 else place + 1
+
+        def look(place: usize, seed: usize, step: usize, number: usize) -> f32 can[Abort.Panic]:
+            return (1.0 if number == place else 0.0) if number < Places
+            (Noise::chance(seed, step, number) - 0.5).f32() * 2.0
+
+        def walk(seed: usize) -> Walk can[Abort.Panic, Memory.Allocate]:
+            choices: darray[u32] = [(Noise::chance(seed, step, row) * 3.0).u32() + 1 for step in 0..<Steps for row in 0..<Rows]
+            places: mutable darray[usize] = [(Noise::chance(seed, Steps, row) * Places.f64()).usize() for row in 0..<Rows]
+            for choice in choices |places|:
+                places <- places.push(moved(places[places.count - Rows], choice))
+            Walk{observations: [look(place, seed, Steps + 1 + index, number) for index, place in places.enumerate() for number in 0..<Seen], choices: choices}
+
+        def plans() -> HeadPlan[2]:
+            [HeadPlan{task: HeadTask.Foresee}, HeadPlan{task: HeadTask.Infer}]
+
+        def rule_of(descent: Descent) -> EncoderRule:
+            rows = DenseNetworks::rule_for_rows(0.0, descent)
+            EncoderRule{encoder: rows, heads: rows, actions: Moves}
+
+        # What each place's code is, without noise.
+        def codes_of(network: DenseNetwork) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer =
+                exact: darray[f32] = []
+                try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.0, adam()), exact[:])
+            _ = |trainer|
+                sights: darray[f32] = [1.0 if number == place else 0.0 for place in 0..<Places for number in 0..<Seen]
+                try SignalTrainers::forward(&trainer, network, SignalBlock{inputs: sights[:], rows: Places, elapsed: sights[0:0], gates: sights[0:0], fresh: true})
+            SignalTrainers::answers(&trainer, network).clone()
+
+        def nearer(place: usize, goal: usize, choice: u32) -> bool:
+            choice == (1 if goal < place else 3) and goal != place
+
+        # How often a habit takes a step toward the goal, of all places and other goals.
+        def heads_for_goals(habit: mutable GoalHabit&, network: DenseNetwork, codes: view[f32]) -> usize error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            chosen =
+                starts: darray[f32] = [codes[start * Width + column] for start in 0..<Places for _ in 0..<Places for column in 0..<Width]
+                goals: darray[f32] = [codes[goal * Width + column] for _ in 0..<Places for goal in 0..<Places for column in 0..<Width]
+                try GoalHabits::choose(habit, network, starts[:], goals[:])
+            (count + (1 if nearer(pair / Places, pair % Places, choice) else 0) for pair, choice in chosen.choices.enumerate() with count: usize = 0)
+
+        # Learn from one way to the right end and one back from there, by turns, and answer the last loss as a part of the first.
+        def practised(habit: mutable GoalHabit&, network: DenseNetwork, codes: view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            way: darray[f32] =
+                places: usize[9] = [0, 1, 2, 3, 4, 3, 2, 1, 0]
+                [codes[place * Width + column] for place in places for column in 0..<Width]
+            steps: u32[8] = [3, 3, 3, 3, 1, 1, 1, 1]
+            first = try GoalHabits::practise(habit, network, way[0:5 * Width], WorldActions{choices: steps[0:4], vectors: codes[0:0]}, 0.02)
+            last = for _ in 0..<150 |loss: f64 = first| -> loss:
+                _ = try GoalHabits::practise(habit, network, way[0:5 * Width], WorldActions{choices: steps[0:4], vectors: codes[0:0]}, 0.02)
+                loss <- try GoalHabits::practise(habit, network, way[4 * Width:], WorldActions{choices: steps[4:], vectors: codes[0:0]}, 0.02)
+            last / first
+
+        def becomes_habit(codes: view[f32]) -> void error[Failure, NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedNetwork = try made(Rows.u64(), 2 * Width, 16, 3, adam(), 21)
+            network = DenseNetworks::views(&owned)
+            habit: mutable GoalHabit = try GoalHabits::begin(network, Width, 4, Moves, DenseNetworks::rule_for_rows(0.0, adam()))
+            try require((try practised(&habit, network, codes)) < 0.1, 21)
+            try require((try heads_for_goals(&habit, network, codes)) == Places * (Places - 1), 22)
+
+        # Where one can go any way at once, the habit of a step is the way that is left. Answers the steps from these starts to these goals.
+        def habitual(pushes: ActionForm, starts: view[f32], goals: view[f32]) -> darray[f32] error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedNetwork = try made(8, 2, 16, ActionForms::telling(pushes), adam(), 22)
+            habit: mutable GoalHabit = try GoalHabits::begin(DenseNetworks::views(&owned), 1, 1, pushes, DenseNetworks::rule_for_rows(0.0, adam()))
+            for way in 0..<400 |habit, owned|:
+                places: darray[f32] = [(Noise::chance(way, 0, step) - 0.5).f32() * 2.0 for step in 0..<9]
+                gone: darray[f32] = [places[step + 1] - places[step] for step in 0..<8]
+                nothing: darray[u32] = []
+                _ = try GoalHabits::practise(&habit, DenseNetworks::views(&owned), places[:], WorldActions{choices: nothing[:], vectors: gone[:]}, 0.01)
+            (try GoalHabits::choose(&habit, DenseNetworks::views(&owned), starts, goals)).vectors
+
+        def pushes_to_goals() -> bool error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            starts: f32[3] = [-0.5, 0.0, 0.5]
+            goals: f32[3] = [0.5, -0.4, 0.2]
+            pushes = try habitual(ActionForm{width: 1, guesses: 1}, starts[:], goals[:])
+            pushes.count == 3 and all place, push in pushes.enumerate() where fabs((starts[place] + push - goals[place]).f64()) < 0.15
+
+        # Learn from so many walks, and answer how well the last steps were told apart. Those into a wall look like none.
+        def lessons(learner: mutable PredictiveEncoder&, networks: EncoderNetworks, count: usize) -> f64 error[SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            can CodeJudgement with Spreading(Width, true):
+                return for lesson in 0..<count |loss: f64 = 0.0| -> loss:
+                    loss <-
+                        block = walk(lesson)
+                        (try PredictiveEncoders::learn(learner, networks, block.observations[:], WorldActions{choices: block.choices[:], vectors: block.observations[0:0]}, 0.005)).heads[1]
+
+        # Whether a lesson with these steps is refused as SignalError.Shape, or, by an impatient judge, as nobody's.
+        def refused(learner: mutable PredictiveEncoder&, networks: EncoderNetworks, choices: view[u32], patient: bool) -> bool can[Abort.Panic, Memory.Allocate]:
+            block = walk(1000)
+            can CodeJudgement with Spreading(Width, patient):
+                return
+                    catch PredictiveEncoders::learn(learner, networks, block.observations[:], WorldActions{choices: choices, vectors: block.observations[0:0]}, 0.005):
+                        _: false
+                        error reason: (reason == SignalError.Shape) if patient else (reason == EncoderError.Unjudged)
+
+        # A lesson whose steps are too few or not there does not even begin.
+        def refuses(learner: mutable PredictiveEncoder&, networks: EncoderNetworks) -> bool can[Abort.Panic, Memory.Allocate]:
+            before = networks.encoder.counts[2]
+            strange: darray[u32] = [4 for _ in 0..<Steps * Rows]
+            refused(learner, networks, strange[:], true) and refused(learner, networks, strange[1:], true) and networks.encoder.counts[2] == before
+
+        # One that is given up moves no weight.
+        def gives_up(learner: mutable PredictiveEncoder&, networks: EncoderNetworks) -> bool can[Abort.Panic, Memory.Allocate]:
+            before = DenseNetworks::lent_layers(networks.encoder)[0].weights.clone()
+            refused(learner, networks, walk(1000).choices[:], false) and all place, weight in DenseNetworks::lent_layers(networks.encoder)[0].weights.enumerate() where weight == before[place]
+
+        # The codes that an encoder learns with a head of each kind and a slow copy.
+        def learned() -> darray[f32] error[Failure, NetworkError, SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            encoder: mutable OwnedNetwork = try made(Rows.u64(), Seen, 16, Width, adam(), 1)
+            forward: mutable OwnedNetwork = try made(Rows.u64(), Width + 3, 16, Width, adam(), 2)
+            inverse: mutable OwnedNetwork = try made(Rows.u64(), 2 * Width, 16, 3, adam(), 3)
+            slow: mutable OwnedNetwork = try made(Rows.u64(), Seen, 16, Width, adam(), 1)
+            heads: DenseNetwork[2] = [DenseNetworks::views(&forward), DenseNetworks::views(&inverse)]
+            networks = EncoderNetworks{encoder: DenseNetworks::views(&encoder), heads: heads[:], slow: DenseNetworks::views(&slow)}
+            _ =
+                learner: mutable PredictiveEncoder =
+                    wishes = plans()
+                    try PredictiveEncoders::begin(networks, rule_of(adam()), wishes[:])
+                try require((try lessons(&learner, networks, 600)) < 0.35, 11)
+                try require(refuses(&learner, networks) and gives_up(&learner, networks), 12)
+            try codes_of(networks.encoder)
+
+        # The losses of one small lesson together, from heads that are always the same and a slow copy that says the same.
+        def lost(encoder: mutable OwnedNetwork&, form: ActionForm, actions: WorldActions, eta: f64) -> f64 error[NetworkError, SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            forward: mutable OwnedNetwork = try made(2, 2 + form.width, 5, 2, Descent.Plain, 6)
+            inverse: mutable OwnedNetwork = try made(2, 4, 5, ActionForms::telling(form), Descent.Plain, 7)
+            slow: mutable OwnedNetwork = try made(2, 3, 4, 2, Descent.Plain, 5)
+            heads: DenseNetwork[2] = [DenseNetworks::views(&forward), DenseNetworks::views(&inverse)]
+            networks = EncoderNetworks{encoder: DenseNetworks::views(encoder), heads: heads[:], slow: DenseNetworks::views(&slow)}
+            learner: mutable PredictiveEncoder =
+                wishes = plans()
+                plain = rule_of(Descent.Plain)
+                try PredictiveEncoders::begin(networks, EncoderRule{..plain, actions: form}, wishes[:])
+            observations: darray[f32] = [(Noise::chance(9, 1, number) - 0.5).f32() * 3.0 for number in 0..<24]
+            can CodeJudgement with Spreading(2, true):
+                losses = try PredictiveEncoders::learn(&learner, networks, observations[:], actions, eta)
+                return losses.codes + losses.heads[0] + losses.heads[1]
+
+        # The same with one weight of the encoder's first layer moved by CHANGE.
+        def lost_near(form: ActionForm, actions: WorldActions, number: usize, change: f32) -> f64 error[NetworkError, SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            encoder: mutable OwnedNetwork = try made(2, 3, 4, 2, Descent.Plain, 5)
+            _ = |encoder|
+                weights = DenseNetworks::lent_layers(DenseNetworks::views(&encoder))[0].weights
+                weights[number] <- weights[number] + change
+            try lost(&encoder, form, actions, 0.0)
+
+        # What a lesson of plain descent does to the encoder, against how the losses change with each weight of its first layer.
+        def slopes_agree(form: ActionForm, actions: WorldActions) -> bool error[NetworkError, SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            fresh: mutable OwnedNetwork = try made(2, 3, 4, 2, Descent.Plain, 5)
+            before = DenseNetworks::lent_layers(DenseNetworks::views(&fresh))[0].weights.clone()
+            _ = |fresh|
+                _ = try lost(&fresh, form, actions, 0.001)
+            for number, weight in DenseNetworks::lent_layers(DenseNetworks::views(&fresh))[0].weights.enumerate() |agree: bool = true| -> agree:
+                measured = ((try lost_near(form, actions, number, 0.01)) - (try lost_near(form, actions, number, -0.01))) / 0.02
+                agree <- agree and fabs((weight - before[number]).f64() / 0.001 + measured) < 0.02
+
+        def every() -> void error[Failure, NetworkError, SignalError, EncoderError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                choices: u32[6] = [1, 2, 2, 1, 2, 2]
+                pushes: f32[6] = [0.3, -0.2, 0.7, 0.0 / 0.0, 0.1, -0.9]
+                try require(try slopes_agree(ActionForm{width: 2, guesses: 0}, WorldActions{choices: choices[:], vectors: pushes[0:0]}), 1)
+                try require(try slopes_agree(ActionForm{width: 1, guesses: 2}, WorldActions{choices: choices[0:0], vectors: pushes[:]}), 2)
+            try require(try pushes_to_goals(), 23)
+            codes = try learned()
+            try becomes_habit(codes[:])
+
+    public:
+        # The number of the first check that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch every():
+                _: 0
+                error reason:
+                    match reason:
+                        Failure.Case(number): number
+                        _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    PredictiveEncoderTests::run()

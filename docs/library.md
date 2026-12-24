@@ -689,6 +689,12 @@ To look for a way to a goal, include `src/prediction/goal_search.elisa`. `RouteS
 goes by two models: one proposes what to try from each code, the other foresees where that
 leads. `route` takes a network for each. With `route_by`, either may be `RouteModel.Told`,
 for which your program answers through the effect `RouteGuidance`, as [`goal_search.elisa`](../tests/models/goal_search.elisa) shows.
+To learn the codes that such a search goes by, include
+`src/prediction/codes/predictive_encoder.elisa`. `PredictiveEncoders` teaches an encoder by heads
+that foresee the next code or infer what was done; what else the codes should be like
+answers through the effect `CodeJudgement`. `GoalHabits` of `src/prediction/codes/goal_habits.elisa`
+teaches a network to repeat the ways that worked, as
+[`predictive_encoder.elisa`](../tests/models/predictive_encoder.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which

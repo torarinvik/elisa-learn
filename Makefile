@@ -150,6 +150,8 @@ test-native-experts:
 	./build/test_world_planner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_goal_search tests/models/goal_search.elisa
 	./build/test_goal_search
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_predictive_encoder tests/models/predictive_encoder.elisa
+	./build/test_predictive_encoder
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
 	./build/test_actor_teams
 

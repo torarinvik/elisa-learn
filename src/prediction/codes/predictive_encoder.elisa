@@ -1,0 +1,224 @@
+"""
+Learning codes of what is seen from which it can be told what comes next, or what was
+done in between, and so keeping what matters and leaving out what does not.
+
+An encoder turns a block of observations into codes. Each head is a network of its own
+that answers rows: one that foresees reads a code and what was done and says the next
+code, one that infers reads a code and the next one and says what was done. All of them
+teach the one encoder. What the next code should have been is said by a slow copy of the
+encoder where there is one. Codes that only have to be foreseen could all become the
+same; what keeps them apart, such as `Representations`, answers through `CodeJudgement`.
+
+The networks stay the caller's, who lends them to every call and keeps them in files.
+"""
+include "../../credit/signal_trainer.elisa"
+include "./action_forms.elisa"
+
+enum HeadTask:
+    # Say the next code from a code and what was done.
+    Foresee
+    # Say what was done from a code and the next one: a score for each choice, or what `Outcomes::mixture` reads.
+    Infer
+
+struct HeadPlan:
+    task: HeadTask
+    # How much its loss counts for the encoder and for itself.
+    weight: f64 = 1.0
+
+struct EncoderRule:
+    # How the encoder runs and learns, and how the heads learn, which answer at once.
+    encoder: NetworkRule
+    heads: NetworkRule
+    actions: ActionForm
+    # How far the slow copy goes toward the encoder after each lesson.
+    slow_rate: f64 = 0.02
+
+struct EncoderNetworks:
+    encoder: DenseNetwork
+    # One for each plan, in their order.
+    heads: view[DenseNetwork]
+    # The copy of the encoder that follows it, if any.
+    slow: DenseNetwork?
+
+struct EncoderHead:
+    plan: HeadPlan
+    trainer: mutable SignalTrainer
+
+struct PredictiveEncoder:
+    rule: EncoderRule
+    trainer: mutable SignalTrainer
+    heads: mutable darray[EncoderHead]
+
+struct EncoderLosses:
+    # What `CodeJudgement` said, and the loss of each head.
+    codes: f64
+    heads: darray[f64]
+
+error EncoderError:
+    # Somebody judged the codes with a loss that is not a number. No weight has moved.
+    Unjudged
+
+# Performed once for each lesson, when the codes are known and nothing has been learned.
+effect CodeJudgement:
+    # Write how much better things would be for a little more of each number of CODES, and answer the loss. The signals are zero
+    # before, and count for each step as those of the heads do.
+    def judged(codes: view[f32], signals: mutable view[f32]) -> f64
+
+# Asks nothing of the codes but what the heads do.
+handler static AnyCodes for CodeJudgement:
+    def judged(codes: view[f32], signals: mutable view[f32]) -> f64:
+        0.0
+
+module PredictiveEncoders:
+    private:
+        # A lesson as the heads see it: codes, those one step later, what the later ones should have been, and what was done.
+        struct CodedLesson:
+            rows: usize
+            width: usize
+            now: view[f32]
+            later: view[f32]
+            wanted: view[f32]
+            # What was done as a network reads it, and one or more where it is known.
+            done: view[f32]
+            known: view[u32]
+            # The share of a head's signal, which is a mean over the rows, that each step of the encoder's block gets.
+            share: f32
+
+        def inputs_of(network: DenseNetwork) -> usize can[Abort.Panic]:
+            NetworkLayout::width(network.counts, 0).usize()
+
+        def outputs_of(network: DenseNetwork) -> usize can[Abort.Panic]:
+            NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
+
+        def head_fits(task: HeadTask, network: DenseNetwork, width: usize, actions: ActionForm) -> bool can[Abort.Panic]:
+            match task:
+                HeadTask.Foresee: inputs_of(network) == width + actions.width and outputs_of(network) == width
+                HeadTask.Infer: inputs_of(network) == 2 * width and outputs_of(network) == ActionForms::telling(actions)
+
+        def taught_of(network: DenseNetwork) -> TaughtNetwork can[Abort.Panic, Memory.Allocate]:
+            own = DenseNetworks::lent(network)
+            TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}
+
+        # What the later codes of a block should have been: what the slow copy says of it, or the codes themselves.
+        def wanted(encoder: PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32], codes: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            rates: mutable darray[f32] = [0.0 for _ in encoder.trainer.rates]
+            _ = |rates|
+                slow = get networks.slow else return codes.clone()
+                timing = SignalTrainers::latest_timing(&encoder.trainer, networks.encoder)
+                raise SignalError.Shape if not TaughtNetworks::run(taught_of(slow), observations, rates[:], DenseLayer::BlockTiming{..timing, fresh: true})
+            rates[rates.count - codes.len:].clone()
+
+        # What a head reads of a lesson.
+        def reads(task: HeadTask, lesson: CodedLesson, actions: ActionForm) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            match task:
+                HeadTask.Foresee: try ActionForms::beside(lesson.now, lesson.width, lesson.done, actions.width)
+                HeadTask.Infer: try ActionForms::beside(lesson.now, lesson.width, lesson.later, lesson.width)
+
+        # Write what a head's answers should have been like, and answer its loss.
+        def judge(plan: HeadPlan, lesson: CodedLesson, actions: ActionForm, answers: view[f32], signals: mutable view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            match plan.task:
+                HeadTask.Foresee:
+                    targets = try ActionForms::told(lesson.known, lesson.wanted)
+                    Outcomes::squared(answers, targets[:], targets[0:0], lesson.width, plan.weight.f32(), signals)
+                HeadTask.Infer: try ActionForms::judge(actions, lesson.done, lesson.known, answers, plan.weight.f32(), signals)
+
+        # Hand what a head asks of its inputs back to the codes among them.
+        def hand_back(task: HeadTask, lesson: CodedLesson, asked: mutable view[f32], signals: mutable view[f32]) -> bool can[Abort.Panic]:
+            stride = asked.len / lesson.rows
+            heard = GoalRoutes::hand_back(asked, stride, 0, lesson.width, lesson.share, signals[0:lesson.now.len])
+            match task:
+                HeadTask.Foresee: heard
+                HeadTask.Infer: heard and GoalRoutes::hand_back(asked, stride, lesson.width, lesson.width, 1.0, signals[signals.len - lesson.now.len:])
+
+        # Let a head answer a lesson, and say how well it did and what its answers should have been like.
+        def judged(head: mutable EncoderHead&, network: DenseNetwork, lesson: CodedLesson, actions: ActionForm) -> (loss: f64, signals: darray[f32]) error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |head|
+                inputs = try reads(head.plan.task, lesson, actions)
+                try SignalTrainers::forward(&head.trainer, network, SignalBlock{inputs: inputs[:], rows: lesson.rows, elapsed: inputs[0:0], gates: inputs[0:0], fresh: false})
+            signals: mutable darray[f32] = [0.0 for _ in SignalTrainers::answers(&head.trainer, network)]
+            loss = try judge(head.plan, lesson, actions, SignalTrainers::answers(&head.trainer, network), signals[:])
+            (loss: loss, signals: signals)
+
+        # Credit a head for its answers, and say what the signals ask of what it read.
+        def asked_by(head: mutable EncoderHead&, network: DenseNetwork, signals: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            asked: mutable darray[f32] = [0.0 for _ in head.trainer.inputs]
+            try SignalTrainers::backward(&head.trainer, network, signals, asked[:])
+            asked
+
+        # Credit a head for a lesson, add what it asks of the codes to SIGNALS, and answer its loss.
+        def taught(head: mutable EncoderHead&, network: DenseNetwork, lesson: CodedLesson, actions: ActionForm, signals: mutable view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            loss, asked = |head|
+                loss, wishes = try judged(head, network, lesson, actions)
+                (loss, try asked_by(head, network, wishes[:]))
+            raise SignalError.Shape if not hand_back(head.plan.task, lesson, asked[:], signals)
+            loss
+
+        # The lesson in a block's codes, whose steps have BATCH rows.
+        def lesson_of(codes: view[f32], wanted: view[f32], known: view[u32], done: view[f32], batch: usize) -> CodedLesson can[Abort.Panic]:
+            width = codes.len / (known.len + batch)
+            CodedLesson{
+                rows: known.len, width: width, now: codes[0:known.len * width], later: codes[batch * width:], wanted: wanted[batch * width:],
+                done: done, known: known, share: Amounts::ratio(batch.f64(), known.len.f64())
+            }
+
+        # Credit every head for the codes of a block, add what they ask of the codes to SIGNALS, and answer their losses.
+        def taught_heads(encoder: mutable PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32], actions: WorldActions, codes: view[f32], signals: mutable view[f32]) -> darray[f64] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            known = try ActionForms::known(actions, try rows_between(networks.encoder, observations))
+            done = try ActionForms::shown(encoder.rule.actions, actions)
+            targets = try wanted(encoder, networks, observations, codes)
+            lesson = lesson_of(codes, targets[:], known[:], done[:], networks.encoder.counts[0].usize())
+            [try taught(&encoder.heads[place], network, lesson, encoder.rule.actions, signals) for place, network in networks.heads.enumerate()]
+
+        # How many rows of actions a block needs, one for each row of observations but those of the last step.
+        def rows_between(network: DenseNetwork, observations: view[f32]) -> usize error[SignalError] can[Abort.Panic]:
+            frame = network.counts[0].usize() * inputs_of(network)
+            raise SignalError.Shape if observations.len <= frame or observations.len % frame != 0
+            (observations.len - frame) / inputs_of(network)
+
+        # Whether a slow copy has the encoder's shape.
+        def alike(slow: DenseNetwork?, encoder: DenseNetwork) -> bool can[Abort.Panic]:
+            own = get slow else return true
+            own.counts.len == encoder.counts.len and all place, count in own.counts.enumerate() where place in [2, 3, 4] or count == encoder.counts[place]
+
+    public:
+        # A learner for these networks, with a plan for each head. The rules have to find the moments that they need.
+        def begin(networks: EncoderNetworks, rule: EncoderRule, plans: view[HeadPlan]) -> PredictiveEncoder error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if rule.actions.width == 0 or plans.len != networks.heads.len or not alike(networks.slow, networks.encoder)
+            raise SignalError.Setting if not (rule.actions.floor > 0.0 and rule.slow_rate >= 0.0 and rule.slow_rate <= 1.0)
+            raise SignalError.Shape if any place, plan in plans.enumerate() where not head_fits(plan.task, networks.heads[place], outputs_of(networks.encoder), rule.actions)
+            exact: darray[f32] = []
+            heads: mutable darray[EncoderHead] = []
+            for place, plan in plans.enumerate() |heads|:
+                heads <- heads.push(EncoderHead{plan: plan, trainer: try SignalTrainers::begin(networks.heads[place], rule.heads, exact[:])})
+            PredictiveEncoder{rule: rule, trainer: try SignalTrainers::begin(networks.encoder, rule.encoder, exact[:]), heads: heads}
+
+        # The codes of a block of observations that starts from rest. They live until the next call.
+        def encode(encoder: mutable PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32]) -> view[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(&encoder.trainer, networks.encoder, SignalBlock{inputs: observations, rows: 0, elapsed: observations[0:0], gates: observations[0:0], fresh: true})
+            SignalTrainers::answers(&encoder.trainer, networks.encoder)
+
+        """
+        Teach every network from one block of observations, of which every environment has
+        one more than it has actions, and answer the losses. ACTIONS are those of a step
+        after those of the one before. Where one is not known, as between two episodes,
+        nothing connects what was seen before it to what came after.
+        """
+        def learn(encoder: mutable PredictiveEncoder&, networks: EncoderNetworks, observations: view[f32], actions: WorldActions, eta: f64) -> EncoderLosses error[SignalError, EncoderError] can[CodeJudgement, Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if networks.heads.len != encoder.heads.count or not ActionForms::sound(encoder.rule.actions, actions, try rows_between(networks.encoder, observations))
+            codes = (try encode(encoder, networks, observations)).clone()
+            signals: mutable darray[f32] = [0.0 for _ in codes]
+            worth = CodeJudgement.judged(codes[:], signals[:])
+            raise EncoderError.Unjudged if worth != worth
+            # The judge's signals are for each step of the block.
+            Amounts::scale(signals[:], Amounts::ratio(networks.encoder.counts[0].f64() * outputs_of(networks.encoder).f64(), codes.count.f64()))
+            losses = try taught_heads(encoder, networks, observations, actions, codes[:], signals[:])
+            try SignalTrainers::learn(&encoder.trainer, networks.encoder, signals[:], eta)
+            for place, network in networks.heads.enumerate() |encoder|:
+                try SignalTrainers::step(&encoder.heads[place].trainer, network, eta)
+            try follow(networks, encoder.rule.slow_rate)
+            EncoderLosses{codes: worth, heads: losses}
+
+        # Bring the slow copy, if there is one, this share of the way to the encoder.
+        def follow(networks: EncoderNetworks, share: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            slow = get networks.slow else return
+            raise SignalError.Shape if not TaughtNetworks::follow(DenseNetworks::lent_layers(slow), DenseNetworks::lent_layers(networks.encoder), share.f32())

@@ -1,0 +1,79 @@
+"""
+What can be done, as networks read it and say it: one of several choices, or a vector of
+numbers. A network reads a choice as a one in its own column. It says which choice is
+likely with a score for each, and which vector with guesses that `Outcomes::mixture` reads.
+"""
+include "../../credit/signal_trainer.elisa"
+include "../goal_routes.elisa"
+include "../world_frames.elisa"
+
+struct ActionForm:
+    # How many actions there are to choose from, or how many numbers one has.
+    width: usize
+    # How many guesses are made of an action's numbers, or 0 where an action is a choice.
+    guesses: usize
+    # What the variance of a guess is above.
+    floor: f64 = 0.001
+
+# Actions as `WorldActions` lends them, of which one is empty.
+struct ActionRows:
+    choices: darray[u32]
+    vectors: darray[f32]
+
+module ActionForms:
+    public:
+        # How many outputs tell of an action.
+        def telling(form: ActionForm) -> usize:
+            form.width if form.guesses == 0 else form.guesses * (1 + 2 * form.width)
+
+        # Whether there is one action of this form for each row.
+        def sound(form: ActionForm, actions: WorldActions, rows: usize) -> bool can[Abort.Panic]:
+            return actions.choices.len == 0 and actions.vectors.len == rows * form.width if form.guesses > 0
+            actions.vectors.len == 0 and actions.choices.len == rows and all choice in actions.choices where choice.usize() <= form.width
+
+        # Rows of two things side by side.
+        def beside(left: view[f32], left_width: usize, right: view[f32], right_width: usize) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            joined: mutable darray[f32] = [0.0 for _ in 0..<left.len + right.len]
+            raise SignalError.Shape if not Amounts::put_columns(left, left_width, joined[:], left_width + right_width, 0) or not Amounts::put_columns(right, right_width, joined[:], left_width + right_width, left_width)
+            joined
+
+        # One more than each choice, or one for each vector of which every number is known, and else zero.
+        def known(actions: WorldActions, rows: usize) -> darray[u32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            return actions.choices.clone() if actions.vectors.len == 0
+            marks: mutable darray[u32] = [0 for _ in 0..<rows]
+            raise SignalError.Shape if not Amounts::known_rows(actions.vectors, marks[:])
+            marks
+
+        # Actions as a network reads them, with zeros where they are not known.
+        def shown(form: ActionForm, actions: WorldActions) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            return [value if value == value else 0.0 for value in actions.vectors] if form.guesses > 0
+            marks: mutable darray[f32] = [0.0 for _ in 0..<actions.choices.len * form.width]
+            raise SignalError.Shape if not Amounts::mark(actions.choices, marks[:])
+            marks
+
+        # Copies of the rows that are known, with the others missing.
+        def told(known: view[u32], values: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            copy: mutable darray[f32] = [0.0 for _ in values]
+            raise SignalError.Shape if not Amounts::copy_known_rows(known, values, copy[:])
+            copy
+
+        # Add to SIGNALS what answers that tell of actions should have been like, given those as `shown` and `known` have them, and
+        # answer their loss.
+        def judge(form: ActionForm, done: view[f32], known: view[u32], answers: view[f32], weight: f32, signals: mutable view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            return Outcomes::choice(answers, done, form.width, false, weight, signals) if form.guesses == 0
+            targets = try told(known, done)
+            Outcomes::mixture(answers, targets[:], form.width, form.guesses, form.floor.f32(), weight, signals)
+
+        # The likeliest actions that each row of answers tells of, EACH of them and the likeliest first.
+        def leading(form: ActionForm, answers: view[f32], each: usize) -> ActionRows error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if each == 0 or each > (form.width if form.guesses == 0 else form.guesses)
+            rows = answers.len / telling(form)
+            if form.guesses > 0:
+                vectors: mutable darray[f32] = [0.0 for _ in 0..<rows * each * form.width]
+                raise SignalError.Shape if not GoalRoutes::vectors(answers, form.guesses, form.width, vectors[:])
+                ActionRows{choices: [], vectors: vectors}
+            else:
+                choices: mutable darray[u32] = [0 for _ in 0..<rows * each]
+                raise SignalError.Shape if not GoalRoutes::choices(answers, form.width, choices[:])
+                choices[:] += 1
+                ActionRows{choices: choices, vectors: []}

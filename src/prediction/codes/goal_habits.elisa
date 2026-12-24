@@ -1,0 +1,76 @@
+"""
+Making a habit of ways that worked: a network reads a code and a goal beside it, and
+says which action to take toward the goal. Every later code on a way is a goal that
+its actions reached, so one long way teaches many short ones.
+
+The network stays the caller's, who lends it to every call and keeps it in a file.
+"""
+include "./action_forms.elisa"
+
+struct GoalHabit:
+    actions: ActionForm
+    # How many numbers a code has, and how many actions later a code still counts as a goal.
+    width: usize
+    horizon: usize
+    trainer: mutable SignalTrainer
+
+module GoalHabits:
+    private:
+        # A way as rows for the network, and what was done at each of them.
+        struct WayRows:
+            read: darray[f32]
+            taken: ActionRows
+
+        def rows_of(form: ActionForm, width: usize, horizon: usize, codes: view[f32], actions: WorldActions) -> WayRows error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            pairs = GoalRoutes::paired(codes.len / width - 1, horizon)
+            read: mutable darray[f32] = [0.0 for _ in 0..<2 * pairs * width]
+            if form.guesses > 0:
+                vectors: mutable darray[f32] = [0.0 for _ in 0..<pairs * form.width]
+                raise SignalError.Shape if not GoalRoutes::pair_vectors(codes, width, actions.vectors, form.width, horizon, read[:], vectors[:])
+                WayRows{read: read, taken: ActionRows{choices: [], vectors: vectors}}
+            else:
+                choices: mutable darray[u32] = [0 for _ in 0..<pairs]
+                raise SignalError.Shape if not GoalRoutes::pair_choices(codes, width, actions.choices, 1, horizon, read[:], choices[:])
+                WayRows{read: read, taken: ActionRows{choices: choices, vectors: []}}
+
+        # Let the network answer rows of codes and goals.
+        def answer(habit: mutable GoalHabit&, network: DenseNetwork, read: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(&habit.trainer, network, SignalBlock{inputs: read, rows: read.len / (2 * habit.width), elapsed: read[0:0], gates: read[0:0], fresh: false})
+
+        # How well the network tells what was done at each row that it reads, and what that asks of its answers.
+        def judged(habit: mutable GoalHabit&, network: DenseNetwork, read: view[f32], taken: WorldActions) -> (loss: f64, signals: darray[f32]) error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try answer(habit, network, read)
+            signals: mutable darray[f32] = [0.0 for _ in SignalTrainers::answers(&habit.trainer, network)]
+            loss = |signals|
+                done = try ActionForms::shown(habit.actions, taken)
+                known = try ActionForms::known(taken, read.len / (2 * habit.width))
+                try ActionForms::judge(habit.actions, done[:], known[:], SignalTrainers::answers(&habit.trainer, network), 1.0, signals[:])
+            (loss: loss, signals: signals)
+
+    public:
+        # A habit for codes of WIDTH numbers. RULE says how the network learns, which answers each row at once.
+        def begin(network: DenseNetwork, width: usize, horizon: usize, actions: ActionForm, rule: NetworkRule) -> GoalHabit error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if horizon == 0 or not (actions.floor > 0.0)
+            raise SignalError.Shape if:
+                width == 0 or actions.width == 0
+                NetworkLayout::width(network.counts, 0).usize() != 2 * width
+                NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize() != ActionForms::telling(actions)
+            exact: darray[f32] = []
+            GoalHabit{actions: actions, width: width, horizon: horizon, trainer: try SignalTrainers::begin(network, rule, exact[:])}
+
+        # Learn from one way, a code before each action and one at the end, and answer the loss.
+        def practise(habit: mutable GoalHabit&, network: DenseNetwork, codes: view[f32], actions: WorldActions, eta: f64) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if codes.len % habit.width != 0 or codes.len < 2 * habit.width or not ActionForms::sound(habit.actions, actions, codes.len / habit.width - 1)
+            loss, signals =
+                way = try rows_of(habit.actions, habit.width, habit.horizon, codes, actions)
+                try judged(habit, network, way.read[:], WorldActions{choices: way.taken.choices[:], vectors: way.taken.vectors[:]})
+            try SignalTrainers::learn(&habit.trainer, network, signals[:], eta)
+            loss
+
+        # The action that most likely leads from each row of codes toward the goal in the same row, choices counted from one.
+        def choose(habit: mutable GoalHabit&, network: DenseNetwork, codes: view[f32], goals: view[f32]) -> ActionRows error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if codes.len == 0 or codes.len % habit.width != 0 or goals.len != codes.len
+            _ = |habit|
+                read = try ActionForms::beside(codes, habit.width, goals, habit.width)
+                try answer(habit, network, read[:])
+            try ActionForms::leading(habit.actions, SignalTrainers::answers(&habit.trainer, network), 1)
