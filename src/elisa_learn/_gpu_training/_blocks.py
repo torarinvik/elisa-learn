@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from array import array
 from operator import index
-from typing import TYPE_CHECKING, SupportsIndex, TypeVar
+from typing import TYPE_CHECKING, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from .._callers import Closed, Gone
@@ -21,7 +21,6 @@ from ..networks import _block_learner as library
 from ..networks._dense_network import Rule
 from ._block_calls import Lessons, taught
 from ._curvature import INSTEAD, Curvature
-from ._trainer import BlockPlan
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -33,27 +32,17 @@ if TYPE_CHECKING:
                           MatrixPrecision, NetworkFrames, PlanSettings, PopulationFrames, StepBounds, TapePrecision, Trained,
                           Widths)
     from ._gpu import GPUTraining
-    from ._trainer import Trainer
 
-    Holder = TypeVar("Holder", bound=Trainer)
-
-# The phases a block may run, as the backend numbers them.
-_TAPE, _REVERSE, _CALIBRATE, _WHITEN, _GRADIENT, _STEP = 1, 2, 4, 8, 16, 32
-_MASKED_TARGETS = 2
 _BOUNDARIES = {"zero": 0, "calibrated": 1}
 # How a span's matrix products take their terms, as the backend numbers the choices.
 _MATRIX_PRECISIONS = {"single": 0, "half": 1, "plain_half": 2}
 # How a span's tape keeps its rates, as the backend's `ScanGroups::Rates` numbers the choices.
 _TAPE_PRECISIONS = {"single": 0, "half": 1}
-# The fewest steps of a block that the GPU hosts run as a span, as the backend's `FastestSpan::STEPS` sets it.
-_SHORTEST_SPAN = 64
 # The optimizers that divide each layer's gradient by a Kronecker-factored curvature: probes, the block's reverse rerun on
 # random output errors, estimate the Gauss-Newton matrix; the outer products of the training gradient itself make the
 # empirical Fisher.
 _CURVATURES = ("gauss_newton", "empirical_fisher")
 _COUNTER_RANGE = 2**32
-# A recorded layer past every network's last: the block kernels record nothing.
-_NOTHING_RECORDED = 2**32 - 1
 
 
 def _settings(block: int, boundary: Boundary, forgetting: float, whiten: float, whiten_cut: float | None,
@@ -61,7 +50,7 @@ def _settings(block: int, boundary: Boundary, forgetting: float, whiten: float, 
               rates: int = _TAPE_PRECISIONS["single"]) -> PlanSettings:
     """What every block of a call shares, checked: its length, boundary, whitening and matrix precision, where its
     samples start in the whole batch the probes number, with that batch's size, zero for the call's own, and how a
-    span's tape keeps its rates, as `_tape_precision` numbers it."""
+    span's tape keeps its rates, as `_half_rates` numbers it."""
     if type(block) is not int or block < 1:
         raise ValueError("block expects a positive number of steps")
     if boundary not in _BOUNDARIES:
@@ -79,16 +68,6 @@ def _settings(block: int, boundary: Boundary, forgetting: float, whiten: float, 
             "strength": numbers["whiten"], "cut": numbers["whiten_cut"], "band": numbers["whiten_band"],
             "products": _MATRIX_PRECISIONS[matrix_precision], "first_sample": samples[0], "whole_batch": samples[1],
             "rates": rates}
-
-
-def _tape_precision(tape_precision: TapePrecision, matrix_precision: MatrixPrecision, block: int,
-                    gpu: Trainer) -> int:
-    """`_half_rates` for a caller that takes blocks with a trainer of its own, which the library refuses nothing."""
-    rates = _half_rates(tape_precision)
-    if rates and not (gpu.keeps_half_rates and matrix_precision in ("half", "plain_half") and block >= _SHORTEST_SPAN):
-        raise ValueError(f'tape_precision="half" needs a CUDA or ROCm device, matrix_precision="half" or "plain_half", and '
-                         f"blocks of at least {_SHORTEST_SPAN} steps, which run as spans")
-    return rates
 
 
 def _half_rates(tape_precision: TapePrecision) -> int:
@@ -158,22 +137,6 @@ _FASTEST_INPUT_HALVES, _KEPT_INPUT_HALVES, _SHARED_INPUT_HALVES = 0, 1, 2
 _INPUT_HALVES = _FASTEST_INPUT_HALVES
 
 
-def _plan(settings: PlanSettings, phases: int, continues: bool, probing: int = 0, seed: int = 0, *,
-          supervised: int = 1) -> BlockPlan:
-    """A plan for training blocks: the targets are the signals, nothing is recorded, and the hidden layers'
-    error neurons hear from above where the calibrated boundary reads them."""
-    return BlockPlan(phases=phases, continues=int(continues), probing=probing, seed=seed % _COUNTER_RANGE,
-                     feeds_back=int(settings["boundary"] == _BOUNDARIES["calibrated"]), supervised=supervised,
-                     record_layer=_NOTHING_RECORDED, passes=_PASSES, input_halves=_INPUT_HALVES, **settings)
-
-
-def _credit_phases(settings: PlanSettings) -> int:
-    """The phases that leave a block's gradient: tape, reverse, fit the gains, whiten, sum."""
-    calibrate = _CALIBRATE if settings["boundary"] else 0
-    whiten = _WHITEN if settings["strength"] or settings["band"] else 0
-    return _TAPE | _REVERSE | calibrate | whiten | _GRADIENT
-
-
 class BlockLearner(Closed):
     """What a network or a population on a GPU has learned in blocks, which the library keeps with its copy."""
 
@@ -241,8 +204,8 @@ def run_blocks(model: Trained, inputs: NetworkFrames, *, block: int, dt: float, 
                record_layer: SupportsIndex, matrix_precision: MatrixPrecision) -> memoryview[float]:
     """What `MultilayerGLE.run_blocks` does, for the model it is called on."""
     gpu, first = model._gpu, model._layers[0]
-    if gpu is None or not gpu.learns_blocks:
-        raise RuntimeError("block passes run on a GPU backend that has the block kernels")
+    if gpu is None:
+        raise RuntimeError("block passes run on a GPU")
     recorded = _recorded_layer(len(model._layers), record_layer)
     frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs", borrow=True)
     steps = len(frames) // (first.batch * first.inputs)
@@ -268,7 +231,7 @@ def train_population_blocks(population: GLEPopulation, inputs: PopulationFrames,
                             **options: Unpack[BlockSettings]) -> tuple[float, ...]:
     """What `GLEPopulation.train_blocks` does: every network in the same launches. Returns one loss per network."""
     if population._gpu is None:
-        raise RuntimeError("block learning runs on a GPU backend that has the block kernels")
+        raise RuntimeError("block learning runs on a GPU")
     batch, width, outputs = population._shape[0][0], population._shape[0][1], population._shape[-1][2]
     frames, wanted = population._packed(inputs, width, "inputs"), population._packed(targets, outputs, "targets")
     steps = len(frames) // (population._count * batch * width)
@@ -287,7 +250,7 @@ def _train(owner: Trained, frames: Floats, wanted: Floats, batch: int, steps: in
            curvature_block: int, invert_every: int, first_sample: int, whole_batch: int | None,
            before_step: BeforeStep | None) -> Losses:
     """Trains a network, or every network of a population, on frames and targets packed network by network."""
-    gpu = _check_learns_blocks(owner._gpu)
+    gpu = _on_device(owner._gpu)
     _, dt, tau_m, tau_r, eta = _step_parameters(1, dt, tau_m, tau_r, eta)
     _weight_keep(eta, weight_decay)
     if before_step is not None and not callable(before_step):
@@ -338,12 +301,8 @@ def _details(settings: PlanSettings) -> library.BlockDetails:
     return library.BlockDetails(library.SampleRange(settings["first_sample"], settings["whole_batch"]), _passes(settings))
 
 
-def _check_learns_blocks(gpu: Holder | None) -> Holder:
-    """Return `gpu`, or raise unless it is GPU state whose backend has the block kernels and whose layers take credit
-    through their forward weights."""
-    if gpu is None or not gpu.learns_blocks:
-        raise RuntimeError("block learning runs on a GPU backend that has the block kernels")
-    if gpu.has_backward_weights:
-        raise ValueError("block learning carries credit through the forward weights; the layers must have no "
-                         "backward weights")
+def _on_device(gpu: GPUTraining | None) -> GPUTraining:
+    """The networks' copy on a GPU, or an error where they are on the CPU."""
+    if gpu is None:
+        raise RuntimeError("block learning runs on a GPU")
     return gpu

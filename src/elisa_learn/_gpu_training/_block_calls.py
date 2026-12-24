@@ -88,7 +88,6 @@ def taught(gpu: GPUTraining, rule: Rule, plan: BlockPlan, details: BlockDetails,
                 *lend(losses), byref(watcher), *lend(gpu._message), flag(cancelled))
 
     status = watched(gpu, lessons.steps, once, taken)
-    gpu.settled_passes, gpu._holds_blocks = gpu._report().passes, gpu._holds_blocks or status == 0
     if errors:
         raise errors[0]
     if status == _UNSOLVED:

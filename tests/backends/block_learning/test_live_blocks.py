@@ -13,11 +13,9 @@ from backends.block_device import (
     NOT_BUILT,
     ON_DEVICE,
     ON_PROCESSOR,
-    covers,
     curvature_place,
-    damp,
-    factor_count,
 )
+from backends.bare_trainer import BareTrainer, covers, damp, factor_count
 from backends.block_learning.test_population_blocks import (
     BATCH,
     INTEGRATION,
@@ -53,7 +51,7 @@ def trained(whole: bool, count: int, damping: float | None = None,
     report = gpu._report()
     kept = covers(gpu) if place == ON_DEVICE else [gpu.curvature(network).factors.tobytes() for network in range(count)]
     counts = (report.blocks, report.folds, report.kept, report.refused, report.continues)
-    return losses, gpu.raw_state().tobytes(), counts, gpu.dampings, kept
+    return losses, BareTrainer(gpu).raw_state().tobytes(), counts, gpu.dampings, kept
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
@@ -93,7 +91,7 @@ class LiveBlocks(unittest.TestCase):
                 model.train_blocks(*lessons, block=1, eta=.1, optimizer="gauss_newton", trust=True, step_bound=None,
                                    damping=1.0, damping_floor=1.0, probe_every=64, **pause, **INTEGRATION)
                 dampings.append(model._gpu.dampings[0])
-            return dampings, model._gpu.raw_state().tobytes(), model._block_learner.judged
+            return dampings, BareTrainer(model._gpu).raw_state().tobytes(), model._block_learner.judged
 
         self.assertEqual(ended(), ended(before_step=lambda pause: None))
 
@@ -125,7 +123,7 @@ class LiveBlocks(unittest.TestCase):
             }
             population.train_blocks(*lessons, **options)
             gpu = population._gpu
-            gpu.write_curvature(array("f", bytes(4 * factor_count(gpu))), 0)
+            BareTrainer(gpu).write_curvature(array("f", bytes(4 * factor_count(gpu))), 0)
             damp(gpu, NETWORKS - 1, -1.0)
             with self.assertRaisesRegex(ArithmeticError, "Cannot invert the damped curvature"):
                 population.train_blocks(*lessons, **options)

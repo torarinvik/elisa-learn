@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from backends.bare_trainer import REVERSE, TAPE, BareTrainer, backend, block_plan, credit_phases
 from elisa_learn import GLEPopulation, MultilayerGLE
 from elisa_learn._gpu_training import _blocks
 
@@ -69,12 +70,11 @@ def taken_for(passes: int) -> int:
     return _blocks._WAVEFRONT_PASSES if passes == _blocks._SPAN_PASSES and not HAS_SPANS else passes
 
 
-def check_taken(gpu: GPUTraining | None, passes: int) -> None:
+def check_taken(taken: int | None, passes: int) -> None:
     """Fails unless the backend's last call took the passes a call asking for `passes` takes, so that a test of spans
     cannot pass on other passes where the span kernels or the matrix library are missing."""
-    assert gpu is not None
-    if gpu.settled_passes != taken_for(passes):
-        raise AssertionError(f"asked for passes {passes}, the backend took {gpu.settled_passes}")
+    if taken != taken_for(passes):
+        raise AssertionError(f"asked for passes {passes}, the backend took {taken}")
 
 
 def recorded(passes: int, block: int, record_layer: int, **options: Any) -> list[float]:
@@ -85,7 +85,7 @@ def recorded(passes: int, block: int, record_layer: int, **options: Any) -> list
         rates = [value for call in range(2) for step in model.run_blocks(inputs_of(call), block=block,
                                                                          record_layer=record_layer, **INTEGRATION).tolist()
                  for sample in step for value in sample]
-    check_taken(model._gpu, passes)
+    check_taken(model._gpu.settled_passes, passes)
     return rates
 
 
@@ -106,8 +106,8 @@ def credit_tapes(gpu: GPUTraining | None, block: int, spans: bool) -> list[float
     called = 4 * BATCH * neurons + BATCH + transposed + (parts * parameters if parts > 1 else 0)
     length = aligned(rows * neurons)
     values = array("f", [0.]) * (gpu.networks * length)
-    gpu._copy(gpu._library.elisa_gpu_read_blocks, values,
-              aligned(gpu.networks * (gpu._block_kept + called)) + gpu.networks * length)
+    BareTrainer(gpu).copied(backend().elisa_gpu_read_blocks, values,
+                            aligned(gpu.networks * (gpu.block_stride + called)) + gpu.networks * length)
     return [values[network * length + place] for network in range(gpu.networks) for place in range(rows * neurons)]
 
 
@@ -117,11 +117,11 @@ def reversed_credits(passes: int, block: int) -> list[float]:
     with mock.patch.object(_blocks, "_PASSES", passes):
         population = GLEPopulation.from_widths(NETWORKS, BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         settings = _blocks._settings(block, "zero", 1.0, 0.0, None, 0.0, INTEGRATION["dt"], "single")
-        population._gpu.run_blocks(population._packed([inputs_of(n) for n in range(NETWORKS)], WIDTHS[0], "inputs"),
-                                   population._packed([targets_of(n) for n in range(NETWORKS)], WIDTHS[-1], "targets"),
-                                   BATCH, STEPS, (*INTEGRATION.values(), 0.0, 1.0),
-                                   _blocks._plan(settings, _blocks._TAPE | _blocks._REVERSE, False))
-    check_taken(population._gpu, passes)
+        taken = BareTrainer(population._gpu).run_blocks(
+            population._packed([inputs_of(n) for n in range(NETWORKS)], WIDTHS[0], "inputs"),
+            population._packed([targets_of(n) for n in range(NETWORKS)], WIDTHS[-1], "targets"),
+            BATCH, STEPS, (*INTEGRATION.values(), 0.0, 1.0), block_plan(settings, TAPE | REVERSE))
+    check_taken(taken, passes)
     return credit_tapes(population._gpu, block, passes == _blocks._SPAN_PASSES)
 
 
@@ -133,12 +133,12 @@ def summed_gradients(passes: int, whiten: bool, widths: tuple[int, ...] = WIDTHS
         population = GLEPopulation.from_widths(NETWORKS, BATCH, widths, seed=0, device=BLOCK_DEVICE)
         settings = _blocks._settings(PARTED_STEPS, "zero", 1.0, 1.0 if whiten else 0.0, .2, .2 if whiten else 0.0,
                                      INTEGRATION["dt"], "single")
-        population._gpu.run_blocks(
+        taken = BareTrainer(population._gpu).run_blocks(
             population._packed([inputs_of(n, PARTED_STEPS) for n in range(NETWORKS)], WIDTHS[0], "inputs"),
             population._packed([targets_of(n, PARTED_STEPS) for n in range(NETWORKS)], WIDTHS[-1], "targets"),
             BATCH, PARTED_STEPS, (*INTEGRATION.values(), 0.0, 1.0),
-            _blocks._plan(settings, _blocks._credit_phases(settings), False))
-        check_taken(population._gpu, passes)
+            block_plan(settings, credit_phases(settings)))
+        check_taken(taken, passes)
         return [value for network in range(NETWORKS) for value in population._gpu.gradient(network)]
 
 
@@ -151,7 +151,7 @@ def trained(passes: int, block: int, choice: dict[str, Any], widths: tuple[int, 
             model.reset_state()
             losses.append(model.train_blocks(inputs_of(), targets_of(), block=block, boundary="zero", **choice,
                                              **INTEGRATION))
-    check_taken(model._gpu, passes)
+    check_taken(model._gpu.settled_passes, passes)
     return losses, parameters(model.state_dict())
 
 
@@ -280,7 +280,7 @@ class BlockSpans(unittest.TestCase):
                 separate = [model.train_blocks(inputs_of(n), targets_of(n), block=STEPS, eta=.05, boundary="zero",
                                                optimizer="adam", **INTEGRATION) for n, model in enumerate(alone)]
                 self.assert_close(together, separate, 6, "losses")
-            check_taken(population._gpu, _blocks._SPAN_PASSES)
+            check_taken(population._gpu.settled_passes, _blocks._SPAN_PASSES)
             for checkpoint, model in zip(population.state_dicts(), alone):
                 self.assert_close(parameters(checkpoint), parameters(model.state_dict()), 6, "parameters")
 

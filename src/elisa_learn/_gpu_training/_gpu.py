@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import sys
 from array import array
-from ctypes import Structure, byref, c_double, c_float, c_size_t, c_uint, c_uint32, c_uint64
-from functools import lru_cache
+from ctypes import Structure, byref, c_double, c_float, c_uint32, c_uint64
 from itertools import chain
+from math import inf
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final
 
 from .._callers import ShownArray
-from .._devices import _device_kind, _device_number
 from .._handles import RUNNING
 from .._layers import _MODEL_PARTS, _STATE_FIELDS
 from .._library_binding import explained
@@ -21,8 +19,6 @@ from .._owned import ADAM_STEPS, MOMENTS, STEPS, _extras, _layout, _Room, fill
 from ..networks._block_learner import PassPlan, _device
 from ..networks._dense_network import NetworkError, Rule, Trial, taken_by
 from ._curvature import INSTEAD, Curvature, factor_values
-from ._native import _block_kernels, _check_number, _library
-from ._trainer import _ETA_SCALE_FIELD, Trainer, _float_bits
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -31,14 +27,8 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._types import AlignmentRule, DescentRule, Device, DeviceMetrics, Dynamics, Floats, LayerParts, Losses
-    from ..networks._block_learner import BlockPlan
 
 _INVALID, _SETTING, _NO_MEMORY = 1, 11, 52
-# The backends whose spans may keep their tape of rates in half precision.
-_HALF_RATES: Final = ("cuda", "rocm")
-_PLATFORMS: Final = {"metal": ("darwin", "Metal requires macOS and a Metal-capable GPU"),
-                     "cuda": ("linux", "CUDA requires Linux with a compatible NVIDIA GPU and CUDA toolkit"),
-                     "rocm": ("linux", "ROCm requires Linux with a supported AMD GPU and ROCm's HIP, hipBLAS and rocSOLVER")}
 # The parts of a layer in the order that checkpoints list them.
 _PARTS: Final = (*_STATE_FIELDS, *(name for name in _MODEL_PARTS if name != "plasticity"))
 
@@ -55,30 +45,6 @@ class _Report(Structure):
     _fields_ = [*((name, c_double) for name in ("seconds", "forward_seconds", "feedback_seconds", "learning_seconds")),
                 *((name, c_uint64) for name in ("bytes", "blocks", "folds", "kept", "refused")),
                 *((name, c_uint32) for name in ("passes", "failed", "curvature", "continues"))]
-
-
-class _Lent(Structure):
-    """`ElisaLearnLentTrainer`."""
-
-    _fields_ = [(name, c_uint64) for name in ("library", "trainer", "state")]
-
-
-class _Work(Structure):
-    """`ElisaLearnOutsideWork`."""
-
-    _fields_ = [("steps", c_uint64), ("adam_steps", c_uint64), ("failed", c_uint32), ("reserved", c_uint32)]
-
-
-# How many counts the library keeps of what a copy has learned in blocks.
-_PROGRESS = 8
-
-
-@lru_cache(maxsize=1)
-def _width() -> Callable[[Any], int]:
-    """How many numbers describe the layers of a copy."""
-    found = quick("device_network_lent_words")
-    found.restype = c_uint64  # type: ignore[attr-defined]  # a function of ctypes
-    return found
 
 
 class DeviceFrames:
@@ -132,39 +98,26 @@ def _counting(counts: bytes, taken: Sequence[tuple[int, int]]) -> array[int]:
     return counting
 
 
-class GPUTraining(Trainer):
-    """Networks of one shape that the library has a copy of on a GPU.
-
-    The library holds the networks and takes them on; this class says where they are. What still drives the trainer from
-    here borrows it, and the library learns of it through `_check_state` and `_failed`.
-    """
+class GPUTraining:
+    """Networks of one shape that the library has a copy of on a GPU. It holds them and takes them on."""
 
     _copy_number = 0
+    # How long each step of the latest curvature blocks took. None has been timed at first, so the first may be long.
+    step_seconds = inf
 
     def __init__(self, device: Device, networks: Sequence[Sequence[DenseGLE]],
                  taken: Sequence[tuple[int, int]] = ((0, 0),)) -> None:
         if any(len(layer.plasticity) for layers in networks for layer in layers):
             raise ValueError("plasticity runs on the CPU; set_eta_scale() slows or freezes a layer on a GPU")
-        kind, number = _device_kind(device), _device_number(device)
-        platform, refusal = _PLATFORMS[kind]
-        if not sys.platform.startswith(platform):
-            raise RuntimeError(refusal)
-        self._library, library = _library(kind)
-        if number is not None:
-            _check_number(self._library, kind, number)
         self._device = device
-        self.keeps_half_rates = kind in _HALF_RATES
-        loads_apart = hasattr(self._library, "elisa_gpu_load_blocks")
-        self._has_blocks = not loads_apart or _block_kernels(kind, library) is not None
-        self._holds_blocks = not loads_apart
         self._lock, self._message = Lock(), array("B", bytes(1024))
-        self._networks, first = len(networks), networks[0]
-        self._layer_count = len(first)
+        self.networks, first = len(networks), networks[0]
         self.shape = (first[0].batch, (first[0].inputs, *(layer.outputs for layer in first)),
                       tuple(layer.activation for layer in first), tuple(map(_extras, first)))
-        self.has_backward_weights = any("backward_weights" in extras for extras in self.shape[3])
         self.parameter_count = sum((layer.inputs + 1) * layer.outputs for layer in first)
-        self._block_kept = self.parameter_count + 3 * sum(layer.outputs for layer in first)
+        self.neuron_count = sum(layer.outputs for layer in first)
+        # How many numbers each network keeps in the block buffer from call to call: its gradient, then what `calibration` gives.
+        self.block_stride = self.parameter_count + 3 * self.neuron_count
         self._room = self._own(networks, taken)
         self._open(device)
 
@@ -195,18 +148,8 @@ class GPUTraining(Trainer):
         self._locate()
 
     def _locate(self) -> None:
-        """Learn where the trainer and the networks' counts are, which hold until the networks keep more moments."""
+        """Learn where the networks' counts are, which holds until the networks keep more moments."""
         self.counts, _ = self._current()
-        self._layout = (c_uint * _width()(whole(self._copy_number)))()
-        self._dynamic = (c_uint * (2 * self._layer_count * self._networks))()
-        self._borrow(blocks=False)
-
-    def _borrow(self, *, blocks: bool) -> None:
-        lent = _Lent()
-        _done(quick("device_network_lend")(whole(self._copy_number), choice(blocks), byref(lent), byref(self._layout),
-                                           c_size_t(len(self._layout)), byref(self._dynamic), c_size_t(len(self._dynamic)),
-                                           *lend(self._message)), self._message)
-        self._handle, self._count = lent.trainer, lent.state
 
     def _current(self) -> tuple[memoryview[int], memoryview[float]]:
         """The networks' counts and cells with all that they have learned."""
@@ -230,39 +173,15 @@ class GPUTraining(Trainer):
         if self._copy_number:
             _close(whole(self._copy_number))
 
-    @property
-    def learns_blocks(self) -> bool:
-        """Whether the backend has the kernels of block learning."""
-        return self._has_blocks and hasattr(self._library, "elisa_gpu_run_blocks")
-
-    def _hold_blocks(self) -> None:
-        """Load the block kernels into the trainer, where its backend loads them apart and it does not hold them yet."""
-        if not self._holds_blocks:
-            self._borrow(blocks=True)
-            self._holds_blocks = True
-
-    @property
-    def _failed(self) -> bool:
-        """Whether the device has failed, after which nothing more comes from it."""
-        return bool(self._report().failed)
-
-    @_failed.setter
-    def _failed(self, failed: bool) -> None:
-        if failed:
-            self._returned(failed=1)
-
-    def _returned(self, failed: int = 0) -> None:
-        """Say that the networks on the device are ahead of the library's."""
-        _done(quick("device_network_return")(whole(self._copy_number), byref(_Work(failed=failed))))
-
-    def _check_state(self) -> None:
-        super()._check_state()
-        self._returned()
-
     def _report(self) -> _Report:
         report = _Report()
         _done(quick("device_network_report")(whole(self._copy_number), byref(report)))
         return report
+
+    @property
+    def settled_passes(self) -> int:
+        """The passes that the last blocks were taken in, as the backend numbers them."""
+        return self._report().passes
 
     def metrics(self) -> DeviceMetrics:
         """How long the last call kept the device, each phase's time where they were timed, and the memory held there."""
@@ -283,25 +202,12 @@ class GPUTraining(Trainer):
         """Say whether the next block follows the last one in time."""
         _done(quick("device_network_follow_on")(whole(self._copy_number), choice(continues), *lend(self._message)), self._message)
 
-    def settle(self, plan: BlockPlan) -> None:
-        """Get ready for blocks that the caller takes with the trainer itself by a plan, which gets what the first plan with a
-        curvature settled."""
-        self._asked("device_network_settle", byref(plan))
-
-    def progress(self) -> tuple[array[int], array[float]]:
-        """How far the networks' blocks have come, as the library counts it, and each network's damping."""
-        counts, dampings = array("Q", bytes(8 * _PROGRESS)), array("d", bytes(8 * self._networks))
-        _done(quick("device_network_progress")(whole(self._copy_number), *lend(counts), *lend(dampings)))
-        return counts, dampings
-
-    def go_on(self, counts: array[int], dampings: array[float]) -> None:
-        """Take over how far blocks have come that the caller took with the trainer itself, laid out as `progress` gives it."""
-        _done(quick("device_network_go_on")(whole(self._copy_number), *lend(counts), *lend(dampings)))
-
     @property
     def dampings(self) -> tuple[float, ...]:
         """Each network's damping, which the trust region moves."""
-        return tuple(self.progress()[1])
+        found = array("d", bytes(8 * self.networks))
+        _done(quick("device_network_dampings")(whole(self._copy_number), *lend(found)))
+        return tuple(found)
 
     def curvature(self, network: int = 0) -> Curvature:
         """A network's curvature as it is now."""
@@ -340,10 +246,6 @@ class GPUTraining(Trainer):
         self._asked("device_network_block_memory", *lend(place))
         return tuple(place)
 
-    def keeps_frames(self) -> bool:
-        """Whether `keep_frames` can hold values on this backend's device."""
-        return hasattr(self._library, "elisa_gpu_keep")
-
     def keep_frames(self, values: Floats) -> DeviceFrames:
         """`values` in device memory that `run` reads as its frames or signals, uploaded once."""
         number, message = array("Q", (0,)), array("B", bytes(1024))
@@ -374,7 +276,6 @@ class GPUTraining(Trainer):
                 # Whoever still reads the former cells has their memory, which goes with the last such view.
                 number, self._room.number = self._room.number, former[0]
                 self._room = _Room(number)
-                self._holds_blocks = not hasattr(self._library, "elisa_gpu_load_blocks")
                 self._locate()
 
     def set_eta_scale(self, position: int, scale: float) -> None:
@@ -382,8 +283,6 @@ class GPUTraining(Trainer):
         with self._lock:
             _done(quick("device_network_scale")(whole(self._copy_number), whole(position), c_double(scale), *lend(self._message)),
                   self._message)
-        width = len(self._layout) // self._layer_count
-        self._layout[(position + 1) * width - _ETA_SCALE_FIELD] = _float_bits(scale)
 
     def run(self, frames: Floats | DeviceFrames, signals: Floats | DeviceFrames, trajectory: array[float],
             record_layer: int, supervised: bool, parameters: Sequence[float], weight_decay: float,
@@ -403,7 +302,7 @@ class GPUTraining(Trainer):
                     alignment["deviation"], alignment["rate"], alignment["decay"], time_rate, nesterov, adam["stepping"], 1,
                     alignment["seed"])
         chunk = _Chunk(supervised, record_layer + 1 if len(trajectory) else 0, timed)
-        losses = array("f", bytes(4 * self._networks))
+        losses = array("f", bytes(4 * self.networks))
         given = ((whole(frames._number), whole(signals._number)) if kept  # type: ignore[union-attr]  # both are
                  else (*lend(as_view(frames)), *lend(as_view(signals))))  # type: ignore[arg-type]  # both are the host's
         with self._lock:
@@ -412,7 +311,7 @@ class GPUTraining(Trainer):
                 *lend(self._message)), self._message)
         if not supervised:
             return None
-        return tuple(losses) if self._networks > 1 else losses[0]
+        return tuple(losses) if self.networks > 1 else losses[0]
 
     def answers(self, frames: Floats, onward: bool, repeat: int, **time: Unpack[Dynamics]) -> memoryview[float]:
         """The last layer's rates at every step, network by network, with frames that last `repeat` steps, from rest or `onward`
@@ -421,12 +320,12 @@ class GPUTraining(Trainer):
         rates = array("f", bytes(4 * (len(frames) // widths[0] * repeat * widths[-1])))
         self._asked("device_network_answer", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
                     *lend(as_view(frames)), *lend(rates))
-        return memoryview(rates).cast("B").cast("f", (self._networks, len(rates) // (self._networks * batch * widths[-1]), batch,
+        return memoryview(rates).cast("B").cast("f", (self.networks, len(rates) // (self.networks * batch * widths[-1]), batch,
                                                       widths[-1])).toreadonly()
 
     def judged(self, frames: Floats, targets: Floats, onward: bool, repeat: int, **time: Unpack[Dynamics]) -> array[float]:
         """Each network's mean squared error, as `answers` runs the networks. Nothing changes."""
-        losses = array("d", bytes(8 * self._networks))
+        losses = array("d", bytes(8 * self.networks))
         self._asked("device_network_judge", byref(Rule(time["dt"], time["tau_m"], time["tau_r"])), byref(Trial(onward, 0, repeat)),
                     *lend(as_view(frames)), *lend(as_view(targets)), *lend(losses))
         return losses
@@ -436,11 +335,10 @@ class GPUTraining(Trainer):
         """A layer's rates at every step, for networks that learn nothing, in blocks of up to `length` steps whose layers do not
         hear from the ones above."""
         batch, widths, *_ = self.shape
-        rates = array("f", bytes(4 * steps * batch * widths[layer + 1] * self._networks))
+        rates = array("f", bytes(4 * steps * batch * widths[layer + 1] * self.networks))
         chunk = _Chunk(recorded=layer + 1, block=length, device=passes)
         self._asked("device_network_run", byref(Rule(*integration)), byref(chunk), *lend(as_view(frames)), *_NOTHING,
-                    *lend(array("f", bytes(4 * self._networks))), *lend(rates))
-        self.settled_passes = self._report().passes
+                    *lend(array("f", bytes(4 * self.networks))), *lend(rates))
         return rates
 
     def reset(self) -> None:

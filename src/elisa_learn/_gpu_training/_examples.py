@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 from ._block_calls import Picked
-from ._blocks import _check_learns_blocks
+from ._blocks import _on_device
 from ._sequences import train_source
 from .._live import as_view
 
@@ -76,9 +76,8 @@ class _Gathered:
 def keep_examples(model: Trained, inputs: Examples, targets: Examples) -> DeviceExamples:
     """What `MultilayerGLE.keep_examples` does, for the network it is called on."""
     gpu, first, last = model._gpu, model._layers[0], model._layers[-1]
-    if gpu is None or not gpu.learns_blocks:
-        raise RuntimeError("examples are kept for train_examples(), which runs on a GPU backend that has the block "
-                           "kernels")
+    if gpu is None:
+        raise RuntimeError("examples are kept for train_examples(), which runs on a GPU")
     frames, (count, steps) = _examples_of(inputs, first.inputs, "inputs")
     wanted, wanted_shape = _examples_of(targets, last.outputs, "targets")
     if wanted_shape != (count, steps):
@@ -90,7 +89,7 @@ def train_examples(model: Trained, examples: DeviceExamples, batches: Batches,
                    **options: Unpack[SequenceSettings]) -> tuple[Losses, ...]:
     """What `MultilayerGLE.train_examples` does, for the network it is called on."""
     first, last = model._layers[0], model._layers[-1]
-    _check_learns_blocks(model._gpu)
+    _on_device(model._gpu)
     if not isinstance(examples, DeviceExamples):
         raise TypeError("examples must be the DeviceExamples that keep_examples() returns")
     if examples.device != model.device:
