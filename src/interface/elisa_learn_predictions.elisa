@@ -7,6 +7,7 @@ threads and compatibility hold here too.
 include "./successors.elisa"
 include "./successor_predictors.elisa"
 include "./device_replays.elisa"
+include "./device_lessons.elisa"
 include "./outcomes.elisa"
 include "./corrections.elisa"
 include "./searches.elisa"

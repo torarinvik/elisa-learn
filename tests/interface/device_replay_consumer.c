@@ -11,7 +11,7 @@
 
 enum { EXAMPLES = 6, STEPS = 9, ROWS = EXAMPLES * STEPS, BATCH = 4, BATCHES = 5, INPUTS = 2, HIDDEN = 12, LAYERS = 2 };
 enum { ACTIONS = 3, FEATURES = 2, COEFFICIENTS = 2, COUNTS = 5 + 3 * LAYERS + 1 };
-enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, SETTING = 11, NO_SUCH = 24, EMPTY = 25 };
+enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, SETTING = 11, NO_SUCH = 24, EMPTY = 25, RUNNING = 56 };
 /* How a history says what followed. */
 enum { DENSE, EVENTS, LISTED, WAYS };
 
@@ -143,6 +143,11 @@ static void refuses(void) {
     wrong = history, memset(wrong.actions, 0, sizeof wrong.actions);
     REQUIRE(kept(&wrong, DENSE, 0, ROWS, &replay) == EMPTY && replay == 0);
     REQUIRE(kept(&history, DENSE, 0, ROWS, &replay) == 0);
+    REQUIRE(elisa_learn_device_replay_bytes(replay) == 4 * (1 + ROWS * (INPUTS + FEATURES + 1)) && elisa_learn_device_replay_bytes(0) == 0);
+    REQUIRE(elisa_learn_device_replay_check(replay, batches, BATCHES * BATCH, BATCH) == 0);
+    REQUIRE(elisa_learn_device_replay_check(replay, batches, BATCH - 1, BATCH) == SHAPE);
+    REQUIRE(elisa_learn_device_replay_check(replay, batches, BATCH, 0) == SHAPE && elisa_learn_device_replay_check(0, batches, BATCH, BATCH) == SHAPE);
+    REQUIRE(elisa_learn_device_replay_check(replay, beyond, BATCH, BATCH) == NO_SUCH);
     REQUIRE(elisa_learn_device_network_open(network, device, &copy, 1, message, sizeof message) == 0);
     REQUIRE(trained(0, replay, batches, BATCH, fastest, losses, NULL) == SHAPE && trained(copy, 0, batches, BATCH, fastest, losses, NULL) == SHAPE);
     REQUIRE(trained(copy, replay, batches, BATCH - 1, fastest, losses, NULL) == SHAPE);
@@ -157,6 +162,42 @@ static void refuses(void) {
     REQUIRE(elisa_learn_network_disown(network) == 0 && elisa_learn_network_disown(same) == 0);
 }
 
+typedef struct {
+    uint64_t copy, replay;
+    int asks;
+} Taught;
+
+/* Asks a copy that learns in blocks to learn from the replay too. */
+static int32_t meddles(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
+    Taught *taught_there = context;
+    double loss = 7;
+    (void)kind, (void)block, (void)steps, (void)losses, (void)count;
+    REQUIRE(trained(taught_there->copy, taught_there->replay, batches, BATCH, (ElisaLearnReplayPlan){0}, &loss, NULL) == RUNNING);
+    taught_there->asks++;
+    return 0;
+}
+
+/* A copy takes no replay while it is learning from something else. */
+static void takes_turns(void) {
+    static const float inputs[BATCH * INPUTS], targets[BATCH * FEATURES * ACTIONS];
+    ElisaLearnNetworkRule dense = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.1, .eta = 0.01};
+    ElisaLearnBlockPlan plan = {.length = 1, .forgetting = 0.99, .damping = 0.1, .curvature_decay = 0.95, .step_bound = 0.02};
+    ElisaLearnBlockDetails details = {0};
+    const uint64_t network = owned(0);
+    const double rate = 0.01;
+    Taught all = {0};
+    ElisaLearnBlockWatcher watcher = {.context = &all, .paused = meddles, .watches = 1};
+    double loss;
+    REQUIRE(elisa_learn_device_network_open(network, device, &all.copy, 1, message, sizeof message) == 0);
+    REQUIRE(kept(&history, DENSE, 0, ROWS, &all.replay) == 0);
+    REQUIRE(elisa_learn_device_network_train(all.copy, &dense, &plan, &details, &rate, 1, inputs, BATCH * INPUTS, targets,
+                                             BATCH * FEATURES * ACTIONS, &loss, 1, &watcher, message, sizeof message, NULL) == 0);
+    REQUIRE(all.asks == 1);
+    elisa_learn_device_replay_release(all.replay);
+    elisa_learn_device_network_close(all.copy);
+    REQUIRE(elisa_learn_network_disown(network) == 0);
+}
+
 int main(int count, char **values) {
     if (count < 3) return 0;
     remember();
@@ -164,6 +205,7 @@ int main(int count, char **values) {
     for (int way = 0; way < WAYS; way++)
         for (int composed = 0; composed < 2; composed++) learns(way, composed, way == DENSE ? 2 : 0);
     refuses();
+    takes_turns();
     elisa_learn_device_close(device);
     return 0;
 }

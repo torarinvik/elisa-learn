@@ -1,4 +1,4 @@
-"""CPU accounting for compact outcome training and host preparation of device targets."""
+"""CPU accounting for compact outcome training."""
 
 from __future__ import annotations
 
@@ -7,21 +7,15 @@ from statistics import median
 from time import perf_counter_ns
 from typing import TYPE_CHECKING, Any
 import tracemalloc
-from unittest.mock import patch
 
 from benchmarks import _library_budget
-from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
-from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
+from elisa_learn import OutcomeSuccessor, SuccessorEvent
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from ctypes import CDLL
-    from types import ModuleType
 
     from benchmarks._cpu_budget import Budget
-    from elisa_learn import EncodedOutcomes
-
-ENTRIES = ("schema_prediction_event_codes", "schema_replay_event_codes")
 
 
 def _measure(label: str, rows: int, run: Callable[[], object], verify: Callable[[], object] | None = None) -> None:
@@ -41,7 +35,7 @@ def _measure(label: str, rows: int, run: Callable[[], object], verify: Callable[
     print(f"  {label} installed wall ns {durations}, {1e9 * rows / median(durations):.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_outcomes(budget: Budget, extension: ModuleType, library_budget: Budget, clocks: CDLL) -> None:
+def measure_outcomes(budget: Budget, clocks: CDLL) -> None:
     steps, batch = 1024, 32
     catalog = tuple(SuccessorEvent((float(i),)) for i in range(8))
     schema = tuple((catalog[i], catalog[i + 3]) for i in range(5))
@@ -49,10 +43,8 @@ def measure_outcomes(budget: Budget, extension: ModuleType, library_budget: Budg
     events = [[None if a is None else schema[a][t % 2] for a in row] for t, row in enumerate(actions)]
     frames = memoryview(array("f", [0.25, 0.5, -0.25]) * (steps * batch)).cast("B").cast("f", (steps, batch, 3))
 
-    def model(composed: bool = False) -> OutcomeSuccessor:
-        descriptors = [(float(i), -1.) for i in range(5)] if composed else None
-        return OutcomeSuccessor.from_widths(batch, 3, (8,), schema, action_descriptors=descriptors,
-                                            seed=17, dt=.125, tau_m=.625, tau_r=.375)
+    def model() -> OutcomeSuccessor:
+        return OutcomeSuccessor.from_widths(batch, 3, (8,), schema, seed=17, dt=.125, tau_m=.625, tau_r=.375)
 
     reference = model()
     log = reference.encode(actions, events)
@@ -73,61 +65,6 @@ def measure_outcomes(budget: Budget, extension: ModuleType, library_budget: Budg
         with _library_budget.timed(clocks):
             measured = model()
             losses = [measured.train_blocks(*args, **options)]
-            library_budget.check(label, "successor_learn", lambda: losses.append(measured.train_blocks(*args, **options)), 5)
+            budget.check(label, "successor_learn", lambda: losses.append(measured.train_blocks(*args, **options)), 5)
         if losses != expected or measured.predictor.network.state_dict() != reference.predictor.network.state_dict():
             raise RuntimeError(f"{label} diverged from raw training")
-
-    for composed in (False, True):
-        predictor = model(composed)
-        for replay in (False, True):
-            history = predictor.encode(actions, events, example_major=replay)
-            _measure_targets(predictor, history, steps, batch, composed, replay, budget, extension)
-
-
-def _measure_targets(model: OutcomeSuccessor, log: EncodedOutcomes, steps: int, batch: int, composed: bool,
-                     replay: bool, budget: Budget, extension: ModuleType) -> None:
-    predictor = model.predictor
-    label = f"outcome host targets {composed=} {replay=}"
-    entry = "schema_replay_event_codes" if replay else "schema_prediction_event_codes"
-
-    def prepare() -> object:
-        actions, events, _, schema = model._target_transitions(log, None, None if replay else batch)
-        scratch = predictor.__dict__.pop("_replay_staging", None)
-        if replay:
-            packed, counts = _compact_targets(actions, None, steps, batch, predictor._feature_width,
-                                               predictor._actions, predictor._catalog,
-                                               scratch=scratch, events=events, event_schema=schema)
-        else:
-            packed, counts = predictor._targets(actions, None, steps, batch, scratch=scratch, events=events, event_schema=schema)
-        release_targets(predictor, scratch, packed)
-        return packed, counts
-
-    actions = log.actions.cast("B").cast("I", (steps, batch))
-    codes = log.events.cast("B").cast("I")
-    width = predictor._feature_width
-    features = array("f", (float(column == event) for event in codes for column in range(1, width + 1)))
-    if replay:
-        dense, expected = _compact_targets(actions, features, steps, batch, width, predictor._actions,
-                                            predictor._catalog, encoded_actions=True)
-    else:
-        dense, expected = predictor._targets(actions, features, steps, batch, encoded_actions=True)
-    snapshot = dense.tobytes()
-    original, counts = prepare()
-    if original.tobytes() != snapshot or counts != expected:
-        raise RuntimeError(f"installed {label} diverged from dense targets")
-    _measure(label, steps * batch, prepare)
-    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
-        # Recurring staging, with every schema validation, buffer checkout and publication inside
-        # the timer, is the sustained form; one preparation alone is a single step of it.
-        preparations = 64
-
-        def sustained() -> None:
-            for _ in range(preparations):
-                prepare()
-
-        series = f"{label} sustained ({preparations} preparations)"
-        budget.check(series, entry, sustained, 5, expected_calls={entry: preparations})
-        budget.check(label, entry, prepare, 5)
-        packed, counts = prepare()
-    if packed.tobytes() != snapshot or counts != expected:
-        raise RuntimeError(f"{label} diverged from dense targets")

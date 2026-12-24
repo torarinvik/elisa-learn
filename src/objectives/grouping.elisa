@@ -7,11 +7,6 @@ error ReplayTargetError:
     Empty
     Schema
 
-error ReplayScheduleError:
-    Shape
-    Example
-    Empty
-
 module Grouping:
     private:
         # Above one word Python consumes a full low word, then the needed
@@ -403,37 +398,12 @@ module Grouping:
                     can ReplayLayout with ComposedReplay(output, catalog, groups):
                         pack_replay(actions, width, observed)
 
-        # Keep device reporting in FP32 until the final normalization.
-        # Widen before multiplying to preserve the public FP64 result.
-        def replay_losses(raw: view[f32], scales: view[f64], output: mutable view[f64]) -> bool:
-            return false if raw.len != scales.len or raw.len != output.len
-            output[0:raw.len] <- [loss.f64() * scale for loss, scale in raw.zip(scales[0:raw.len])]
-            true
-
-        # Scratch belongs to the new schedule. Discard it on rejection.
-        # Check the exact value saved, including when the input is borrowed.
-        def snapshot_replay(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> bool:
-            return false if scratch.len != numbers.len
-            for index, number in numbers.enumerate() |scratch|:
-                return false if number.usize() >= observed.len
-                scratch[index] <- number
-            checked_scales(observed, scratch, batch, coordinates, features, scales)
-
-        # Only the checked schedule can publish scratch. Normalization
-        # reads the exact snapshot that will be submitted to the device.
-        def snapshot_wide_replay(observed: view[u32], numbers: view[u64], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> void error[ReplayScheduleError]:
-            raise ReplayScheduleError.Shape if scratch.len != numbers.len
-            _ =
-                limit: u64 = observed.len.u64() if observed.len.u64() < 4294967296 else 4294967296
-                raise ReplayScheduleError.Example if not narrow_example_indices(numbers, limit, scratch)
-            raise ReplayScheduleError.Empty if not checked_scales(observed, scratch, batch, coordinates, features, scales)
-
         def replay_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
             return false if not valid_examples(numbers, observed.len)
             checked_scales(observed, numbers, batch, coordinates, features, scales)
 
     private:
-        # Both entry points guarantee that every number indexes observed.
+        # Every number indexes observed.
         # Validate every batch before publishing any loss scales.
         def checked_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
             return false if:

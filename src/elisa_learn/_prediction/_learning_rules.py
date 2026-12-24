@@ -90,12 +90,6 @@ class LearningRules:
             raise ValueError("optimizer must be 'adam' or 'sgd'")
         return self._kept if self._kept is not None and self._kept.optimizer == optimizer else _DEFAULTS[optimizer]
 
-    def check_device(self, optimizer: str) -> None:
-        """Refuse settings that a GPU does not train predictors with."""
-        if self.rule(optimizer) != _DEFAULTS[optimizer]:
-            raise ValueError(f"this predictor's file has settings of its own for {optimizer}, which only the CPU trains "
-                             "a predictor with")
-
     def learned(self, optimizer: str, before: int, after: int) -> None:
         """A training call has taken the network from one count of Adam's steps to another."""
         rule = self.rule(optimizer)

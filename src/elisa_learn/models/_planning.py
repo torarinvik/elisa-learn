@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex
 
 from .._callers import Closed, refuse_own
 from .._credit._buffers import flat, frames_view
-from .._handles import Handle, done
+from .._handles import RUNNING, Handle, done
 from .._library_calls import fields, lend, quick, whole
 from .._listener import Listener
 from .._random_state import random_state
@@ -119,7 +119,7 @@ class BeliefPlanner(Closed):
     def _change(self, name: str, value: float) -> None:
         rule = self._rule
         setattr(rule, name, value)
-        done(quick("planner_change")(self._planner.number, byref(rule)))
+        done(quick("planner_change")(self._planner.number, byref(rule)), self._planner.key)
 
     @property
     def gamma(self) -> float:
@@ -197,7 +197,7 @@ class BeliefPlanner(Closed):
         judge = _Judge(self, rule, features)
         choices, vectors = array("I", bytes(4 * steps * kind.discrete)), array("d", bytes(8 * steps * kind.width * (not kind.discrete)))
         score, means = array("d", [0.0]), array("f", bytes(4 * len(self.models) * steps * features))
-        judge.answered(quick("planner_plan")(self._planner.number, *judge.models, byref(rule), whole(rounds), whole(features),
+        judge.answered(quick("planner_plan")(judge.held.number, *judge.models, byref(rule), whole(rounds), whole(features),
                                              *judge.asked, *lend(choices), *lend(vectors), *lend(score), *lend(means)))
         actions = _listed(choices, vectors, kind.width)
         # The library leaves out what a model of the caller's own expects.
@@ -228,7 +228,7 @@ class BeliefPlanner(Closed):
             rule = _Rule(size // count, own.actions.width, count, 1, own.actions.discrete)
             done = {"choices": taken["choices"], "vectors": array("d", taken["vectors"])}
         judge = _Judge(self, rule, features, plans, told)
-        judge.answered(quick("planner_score")(self._planner.number, *judge.models, byref(rule), *lend(done["choices"]),
+        judge.answered(quick("planner_score")(judge.held.number, *judge.models, byref(rule), *lend(done["choices"]),
                                               *lend(done["vectors"]), whole(features), *judge.asked, *lend(totals)))
 
 
@@ -247,6 +247,8 @@ class _Judge:
                  told: Imagined | None = None) -> None:
         self._planner, self._rule, self._features, self._plans, self._told = planner, rule, features, plans, told
         self._shape = rule.steps, rule.candidates, features
+        # The library's planner stays until the call is over, also where the caller loads another meanwhile.
+        self.held = planner._planner
         worlds = [_world(model) if _own(model) else _World() for model in planner.models]
         self._worlds = (_World * len(worlds))(*worlds)
         self.models = byref(self._worlds), whole(len(worlds))
@@ -258,6 +260,8 @@ class _Judge:
 
     def answered(self, status: int) -> None:
         self._listener.raise_failure()
+        if status == RUNNING:
+            done(status, self.held.key)
         if status in (_NOT_A_NUMBER, _UNFIT):
             raise ValueError("a plan's score is not a number" if status == _NOT_A_NUMBER
                              else "models must agree on forecast dimensions")

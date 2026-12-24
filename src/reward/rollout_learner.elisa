@@ -26,6 +26,8 @@ error RolloutError:
     Full
     # The device that runs the network refused or failed.
     Device
+    # A call on the same copy has not come back.
+    Running
 
 # How the network integrates while it acts and learns.
 struct RolloutTiming:

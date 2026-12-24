@@ -48,6 +48,7 @@ module PlannerInterface:
         const Shape: i32 = 1
         const Infinite: i32 = 2
         const Setting: i32 = 40
+        const Running: i32 = 56
 
         def refused(reason: WorldError) -> i32:
             match reason:
@@ -103,6 +104,7 @@ module PlannerInterface:
 
         def change(planner: u64, rule: ElisaLearnPlannerRule&) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if planner == 0
+            return Running if Handles::running(planner)
             catch WorldPlanners::change(planner_at(planner), rule_of(rule)):
                 _: Success
                 error reason: refused(reason)
@@ -119,11 +121,13 @@ module PlannerInterface:
 
         def pass_step(planner: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if planner == 0
+            return Running if Handles::running(planner)
             WorldPlanners::pass_step(planner_at(planner))
             Success
 
         def weigh(planner: u64, evidence: view[f64], together: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if planner == 0 or together.len != 1
+            return Running if Handles::running(planner)
             catch WorldPlanners::weigh(planner_at(planner), evidence):
                 score:
                     together[0] <- score
@@ -133,6 +137,10 @@ module PlannerInterface:
 
         def plan(planner: u64, worlds: view[ElisaLearnWorld], search: ElisaLearnPlanRule&, rounds: u64, features: u64, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?, choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64], means: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if planner == 0 or features > 0xffffffff or score.len != 1 or not PlanInterface::sized(search)
+            return Running if Handles::running(planner)
+            Handles::entered(planner, "elisa_learn_planner_plan")
+            defer block:
+                _ = Handles::left(planner)
             catch planned(planner_at(planner), worlds, PlanInterface::rule_of(search), rounds.usize(), features.usize(), judge, listener):
                 best:
                     return Shape if choices.len != best.choices.count or vectors.len != best.vectors.count or means.len != best.means.count
@@ -146,6 +154,9 @@ module PlannerInterface:
 
         def score(planner: u64, worlds: view[ElisaLearnWorld], plans: ElisaLearnPlanRule&, choices: mutable view[u32], vectors: mutable view[f64], features: u64, judge: ElisaLearnPlanJudge&?, listener: ElisaLearnListener&?, scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if planner == 0 or features > 0xffffffff or scores.len.u64() != plans.candidates or not PlanInterface::sized(plans)
+            Handles::entered(planner, "elisa_learn_planner_score")
+            defer block:
+                _ = Handles::left(planner)
             catch scored(planner_at(planner), worlds, PlanInterface::rule_of(plans), PlanRound{choices: choices, vectors: vectors}, features.usize(), judge, listener):
                 totals:
                     scores[:] <- totals[:]

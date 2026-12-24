@@ -173,6 +173,8 @@ test-native-devices:
 	./build/test_device_networks $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_replay tests/training/device_replay.elisa
 	./build/test_device_replay $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_lessons tests/prediction/device_lessons.elisa
+	./build/test_device_lessons $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_practice tests/training/device_practice.elisa
 	./build/test_device_practice $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_trials tests/training/device_trials.elisa
@@ -504,6 +506,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/prediction_consumer \
 	build/successor_predictor_consumer \
 	build/device_replay_consumer \
+	build/device_lessons_consumer \
 	build/correction_consumer \
 	build/search_consumer \
 	build/context_consumer \
@@ -552,6 +555,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/prediction_consumer build/library_test/prediction
 	./build/successor_predictor_consumer build/library_test/successor_predictor
 	./build/device_replay_consumer $(BUILT_GPU)
+	./build/device_lessons_consumer $(BUILT_GPU)
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer
 	./build/context_consumer

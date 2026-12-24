@@ -10,7 +10,7 @@
 #include "elisa_learn_policies.h"
 
 enum { ROOMS = 3, INPUTS = 3, HIDDEN = 8, ACTIONS = 3, CRITICS = 2, LAYERS = 2, WAIT = 3, EPISODES = 900, TURNS = 600 };
-enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33 };
+enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33, RUNNING = 56 };
 enum { ON = 0, ENDED = 1, BROKEN_OFF = 2 };
 
 #define REQUIRE(condition)                                            \
@@ -330,6 +330,89 @@ static void numbered(void) {
     released(&other);
 }
 
+typedef struct {
+    int taken, asked;
+    uint64_t agent, networks[ROOMS];
+    size_t network_length, size;
+} Meddler;
+
+/* The same light, whose answers first ask for all that the call around them has to refuse, and for what it allows. */
+static int32_t meddling(void *context, ElisaLearnTurn *turn) {
+    Meddler *meddler = context;
+    const uint64_t agent = meddler->agent, first = meddler->networks[0], own = meddler->networks[1], *networks = meddler->networks;
+    const double errors[CRITICS] = {0.5, -0.5};
+    const float seen[INPUTS] = {1};
+    ElisaLearnNetworkRule plain = {.dt = 0.125, .tau_m = 0.125, .tau_r = 0.125};
+    ElisaLearnNetworkChunk chunk = {0};
+    ElisaLearnEnvironment again = {.context = context, .answer = lit};
+    uint64_t found[6], turns, other = 0;
+    double delta, gained[ROOMS];
+    uint32_t action;
+    float signal = 0;
+#define HERE agent, first, own, 1
+    REQUIRE(strcmp(elisa_learn_running_call(agent), "elisa_learn_agent_practise") == 0);
+    REQUIRE(strcmp(elisa_learn_running_call(own), "elisa_learn_agent_practise") == 0);
+    REQUIRE(elisa_learn_agent_observe(HERE, 0, seen, INPUTS) == RUNNING);
+    REQUIRE(elisa_learn_agent_choose(HERE, 0, seen, INPUTS, menu, ACTIONS, NULL, 0, &action, 1) == RUNNING);
+    REQUIRE(elisa_learn_agent_reward(HERE, 0, errors, CRITICS, 1, ENDED, NULL, 0, &delta, 1) == RUNNING);
+    REQUIRE(elisa_learn_agent_teach(HERE, errors, CRITICS, 1, 0) == RUNNING);
+    REQUIRE(elisa_learn_agent_teach(agent, 0, 0, 1, errors, CRITICS, 1, 0) == RUNNING);
+    REQUIRE(elisa_learn_agent_fade(HERE, 0.5) == RUNNING);
+    REQUIRE(elisa_learn_agent_practise(agent, networks, ROOMS, 0, &again, gained, ROOMS, &turns, 1, NULL) == RUNNING);
+    REQUIRE(elisa_learn_agent_close(agent) == RUNNING);
+#undef HERE
+    REQUIRE(elisa_learn_networks_run(&own, 1, &plain, &chunk, seen, INPUTS, &signal, 1, NULL, 0, NULL, 0) == RUNNING);
+    REQUIRE(elisa_learn_network_remember(first, 2, &other, 1) == RUNNING && other == 0);
+    REQUIRE(elisa_learn_network_disown(own) == RUNNING);
+
+    REQUIRE(elisa_learn_agent_lend(agent, found, 6) == 0 && elisa_learn_network_lend(own, found, 4) == 0);
+    /* What the network has can go to another one, but no other's to it. */
+    uint64_t counts[16];
+    float *cells = zeros(meddler->size, sizeof *cells);
+    memcpy(counts, (void *)(uintptr_t)found[0], meddler->network_length * sizeof *counts);
+    REQUIRE(elisa_learn_networks_gather(&own, 1, counts, meddler->network_length, cells, meddler->size) == 0);
+    REQUIRE(elisa_learn_networks_scatter(counts, meddler->network_length, cells, meddler->size, &own, 1) == RUNNING);
+    free(cells);
+    meddler->asked++;
+    return lit(&meddler->taken, turn);
+}
+
+/* What an environment asks for does not disturb the practice that asks it, and is there to be had afterwards. */
+static void undisturbed(void) {
+    static double gained[2][20 * ROOMS];
+    Agent start = begun();
+    Meddler meddlers[2] = {{.taken = 0}, {.taken = 0}};
+    for (int which = 0; which < 2; which++) {
+        Meddler *meddler = meddlers + which;
+        uint64_t turns = 0;
+        meddler->network_length = start.network_length;
+        meddler->size = start.size / ROOMS;
+        REQUIRE(elisa_learn_agent_open(ACTOR(start), &meddler->agent, 1) == 0);
+        for (size_t room = 0; room < ROOMS; room++)
+            REQUIRE(elisa_learn_network_own(start.network, start.network_length, start.weights + room * meddler->size, meddler->size,
+                                            meddler->networks + room, 1) == 0);
+        ElisaLearnEnvironment environment = {.context = meddler, .answer = which ? lit : meddling};
+        REQUIRE(elisa_learn_agent_practise(meddler->agent, meddler->networks, ROOMS, 0, &environment, gained[which], 20 * ROOMS,
+                                           &turns, 1, NULL) == 0 && turns == 20);
+    }
+    REQUIRE(meddlers[0].asked == 21 && memcmp(gained[0], gained[1], sizeof gained[0]) == 0);
+    uint64_t found[2][6], former = 0;
+    REQUIRE(elisa_learn_agent_lend(meddlers[0].agent, found[0], 6) == 0 && elisa_learn_agent_lend(meddlers[1].agent, found[1], 6) == 0);
+    REQUIRE(memcmp((void *)(uintptr_t)found[0][4], (void *)(uintptr_t)found[1][4], start.value_count * sizeof(double)) == 0);
+    for (int room = 0; room < ROOMS; room++) {
+        for (int which = 0; which < 2; which++) REQUIRE(elisa_learn_network_lend(meddlers[which].networks[room], found[which], 4) == 0);
+        REQUIRE(memcmp((void *)(uintptr_t)found[0][2], (void *)(uintptr_t)found[1][2], start.size / ROOMS * sizeof(float)) == 0);
+    }
+    REQUIRE(strcmp(elisa_learn_running_call(meddlers[0].agent), "") == 0);
+    REQUIRE(elisa_learn_network_remember(meddlers[0].networks[0], 2, &former, 1) == 0 && former != 0);
+    REQUIRE(elisa_learn_network_disown(former) == 0);
+    for (int which = 0; which < 2; which++) {
+        for (int room = 0; room < ROOMS; room++) REQUIRE(elisa_learn_network_disown(meddlers[which].networks[room]) == 0);
+        REQUIRE(elisa_learn_agent_close(meddlers[which].agent) == 0);
+    }
+    released(&start);
+}
+
 /* Three experts and a router that the library owns take turns in the second room. A light says which action pays. */
 static void team(void) {
     enum { EXPERTS = 3, MEMBERS = EXPERTS + 1, STEPS = 1500 };
@@ -435,6 +518,7 @@ int main(int count, char **arguments) {
     released(&again);
     shown();
     practised();
+    undisturbed();
     numbered();
     return 0;
 }

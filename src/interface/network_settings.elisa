@@ -63,6 +63,7 @@ module NetworkSettings:
                 FitError.Parted: Parted
                 FitError.Refused: Cancelled
                 FitError.Device: Device
+                FitError.Running: 56
 
         def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
             NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, below: plan.below != 0, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}

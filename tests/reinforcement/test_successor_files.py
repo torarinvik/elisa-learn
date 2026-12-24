@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import Structure, byref, c_double, c_uint32, c_uint64
+from ctypes import byref, c_double
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,8 +12,10 @@ import unittest
 
 from elisa_learn import SuccessorPredictor
 from elisa_learn._handles import Handle, done
-from elisa_learn._library_calls import fields, lend, quick, sizing, whole
-from elisa_learn._prediction._successor_files import _Design, _Rule
+from elisa_learn._library_calls import lend, quick, sizing, whole
+from elisa_learn._prediction._indexed_training import Plan
+from elisa_learn._prediction._learning_rules import SuccessorRule
+from elisa_learn._prediction._successor_files import _Design
 from tests.backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 if TYPE_CHECKING:
@@ -26,23 +28,16 @@ AFTER = [[(0.7,), (0.3,)], [(0.2,), (0.1,)], [(-0.2,), (0.9,)]]
 DEFAULT_ADAM = tuple(array("f", (0.9, 0.999, 1e-8)))
 
 
-class _Plan(Structure):
-    """`ElisaLearnSuccessorPlan`."""
-
-    _fields_ = [*fields(c_uint64, "features", "actions", "block", "checkpoint", "passes"),
-                *fields(c_uint32, "start", "reset", "forward", "reserved")]
-
-
 def _learned(**settings: float) -> Handle:
     """A model of the library's own that learned once under these settings."""
     design = _Design(batch=2, inputs=1, actions=2, features=1, seed=9)
-    model = Handle("successor_predictor", byref(design), byref(_Rule(**TIMING, **settings)), *lend(array("Q", [3])), *lend(array("f")))
+    model = Handle("successor_predictor", byref(design), byref(SuccessorRule(**TIMING, **settings)), *lend(array("Q", [3])), *lend(array("f")))
     _teach(model)
     return model
 
 
 def _teach(model: Handle) -> None:
-    plan = _Plan(block=2, passes=1)
+    plan = Plan(block=2, passes=1)
     codes = array("I", (0 if action is None else action + 1 for row in ACTIONS for action in row))
     done(quick("successor_predictor_learn")(model.number, c_double(0.01), byref(plan), *lend(_flat(SEEN)), *lend(codes), *lend(_flat(AFTER)),
                                             *lend(array("I")), *lend(array("Q")), *lend(array("I")), *lend(array("f")), *lend(array("d", [0.0]))))
@@ -54,7 +49,7 @@ def _flat(steps: list[list[tuple[float]]]) -> array[float]:
 
 def _kept(path: Path) -> tuple[str, tuple[float, ...]]:
     """The optimizer in a file and its settings, as the library reads them."""
-    model, rule = Handle.load("successor_predictor", path), _Rule()
+    model, rule = Handle.load("successor_predictor", path), SuccessorRule()
     room = array("f", bytes(4 * sizing("successor_predictor_described")(model.number)))
     done(quick("successor_predictor_describe")(model.number, byref(_Design()), byref(rule), *lend(room)))
     return "adam" if rule.adam else "sgd", tuple(array("f", (rule.momentum, rule.second_decay, rule.epsilon)))
@@ -178,16 +173,34 @@ class SuccessorFileTests(unittest.TestCase):
                 self.assertEqual(_kept(self.path)[0], optimizer)
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-    def test_a_gpu_refuses_the_settings_that_it_would_not_follow(self) -> None:
-        _learned(adam=1, momentum=0.5, second_decay=0.75, epsilon=0.125).save(self.path)
-        found = SuccessorPredictor.load(self.path, device=BLOCK_DEVICE)  # type: ignore[arg-type]
-        with self.assertRaisesRegex(ValueError, "only the CPU"):
-            found.train_blocks(SEEN, ACTIONS, AFTER, block=3, eta=0.01, start=True)
-        found.train_blocks(SEEN, ACTIONS, AFTER, block=3, eta=0.01, start=True, optimizer="sgd")
+    def test_a_gpu_goes_on_by_the_settings_of_the_file(self) -> None:
+        device: Any = BLOCK_DEVICE
+        for optimizer, settings in (("adam", dict(adam=1, momentum=0.5, second_decay=0.75, epsilon=0.125)), ("sgd", dict(momentum=0.75))):
+            with self.subTest(optimizer=optimizer):
+                _learned(**settings).save(self.path)
+                kept = _kept(self.path)
+                here, there = SuccessorPredictor.load(self.path), SuccessorPredictor.load(self.path, device=device)
+                for start in (True, False, False, True):
+                    options: dict[str, Any] = dict(block=3, eta=0.05, optimizer=optimizer, start=start)
+                    self.assertAlmostEqual(there.train_blocks(SEEN, ACTIONS, AFTER, **options),
+                                           here.train_blocks(SEEN, ACTIONS, AFTER, **options), places=5)
+                for found, wanted in zip(there.encode(SEEN).tolist(), here.encode(SEEN).tolist()):
+                    for row, expected in zip(found, wanted):
+                        for value, other in zip(row, expected):
+                            self.assertAlmostEqual(value, other, places=5)
+                replay = there.keep_replay([[(0.1,), (0.2,)]] * 2, [(0, 1)] * 2, [[(0.3,), (0.1,)]] * 2)
+                found, = there.train_replay(replay, [(0, 1)], eta=0.05, optimizer=optimizer)  # type: ignore[arg-type]  # one of the two
+                wanted = here.train_blocks([[(0.1,)] * 2, [(0.2,)] * 2], [(0, 0), (1, 1)], [[(0.3,)] * 2, [(0.1,)] * 2],
+                                           **{**options, "block": 2, "start": True})
+                self.assertAlmostEqual(found, wanted, places=5)
+                self.assertAlmostEqual(there.train_blocks(SEEN, ACTIONS, AFTER, **options),
+                                       here.train_blocks(SEEN, ACTIONS, AFTER, **options), places=5)
+                there.save(self.path)
+                self.assertEqual(_kept(self.path), kept)
 
     def test_the_library_says_what_python_says_of_a_model_of_its_own(self) -> None:
         design = _Design(batch=2, inputs=1, actions=2, features=1, seed=9)
-        rule = _Rule(**TIMING, momentum=0.9, second_decay=0.999, epsilon=1e-8, adam=1)
+        rule = SuccessorRule(**TIMING, momentum=0.9, second_decay=0.999, epsilon=1e-8, adam=1)
         model = Handle("successor_predictor", byref(design), byref(rule), *lend(array("Q", [6])), *lend(array("f", [0.5, -1.0])))
         done(quick("successor_predictor_observe")(model.number, *lend(array("f", [value for step in SEEN for row in step for value in row]))))
         model.save(self.path)

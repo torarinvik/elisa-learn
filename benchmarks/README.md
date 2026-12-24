@@ -88,43 +88,6 @@ on each epoch, which is another call. The benchmark checks these calls,
 the losses and the final checkpoint. Only the training counts as time inside Elisa.
 The first call includes handing the network over and has a separate allocation control.
 
-Two host gathering controls start each sample with kept FP32 examples and
-32 different packed index schedules. They include allocation of the first
-output pair, snapshotting and checking each schedule, and gathering both
-frames and targets. The benchmark verifies 32 validation calls and 64 gathers
-per sample. These controls measure host preparation only. They do not
-exercise device transfers or GPU execution.
-
-Four replay controls alternate two distinct packed schedules for 16 calls
-per sample. Each call snapshots mutable input or shares a complete immutable
-buffer, checks the indices, counts observed successors and computes the
-per-batch loss scales. Each sample requires 16 native calls. The controls
-check scales against independent sums. They measure preparation
-of fresh schedules, excluding device submission and GPU training. A fifth
-control starts from signed 64-bit index buffers. Elisa narrows the words
-into owned 32-bit storage and validates and normalizes the schedule in
-one call per preparation. The same narrowing path accepts native-endian unsigned
-64-bit buffers.
-
-The FP32 replay history control calls `keep_replay` with contiguous
-immutable and mutable-backed histories and with strided mutable views.
-It includes shape checks,
-target staging and preparation of the pointers passed to the backend.
-A host fixture replaces device upload so the control can run without
-a GPU. For strided input the timer credits only the block copy itself,
-with buffer acquisition, bytes allocation and publication counted as host
-work. The contiguous mutable case warms the bounded input staging
-buffers before measurement, and includes both Elisa input copies on
-each preparation.
-
-To isolate timer cost, run
-`python3 -m benchmarks.multilayer --native-clocks --compare-replay-clocks`.
-This diagnostic links two bindings to the same optimized kernel object.
-Both time process CPU around each complete sample and thread CPU inside
-each kernel. One also reads process CPU before and after every crossing.
-It runs both orders and includes the first sample.
-No timer cost is subtracted from the results.
-
 The ridge control fits 512 packed observations with 64 features and eight
 outputs. It includes factor initialization, working copies, a batch update,
 a coefficient solve, prediction and variance. Each sample checks the result
@@ -156,9 +119,8 @@ For the two 4,096-row fixtures, materialized lists and tuples
 first make one Elisa call to check exact row types without invoking Python
 equality. The entire classification call counts as host CPU. Eight more
 calls encode 512 rows each. Each encoding call validates
-indices and encodes missing values in a slice of the final buffer. The replay target
-controls measure the same conversion before packing targets. It includes
-Python binding conversion and any row snapshots in the time outside Elisa. Bindings
+indices and encodes missing values in a slice of the final buffer. Python binding
+conversion and any row snapshots count as time outside Elisa. Bindings
 with `__elisa_stable_i64_rows__` read plain integer rows directly and
 snapshot mutable rows before an index callback. Older bindings receive
 tuple snapshots from the caller. The streaming control passes an iterator
@@ -169,33 +131,13 @@ Both installed and instrumented training runs must match all six
 losses and the final state of a list-based reference. A separate seventh
 update measures peak traced allocation on the warmed predictor.
 
-Six outcome controls use 32,768 transitions, five actions, eight distinct
-events and missing observations. Two compare raw event objects and compact
+Two outcome controls use 32,768 transitions, five actions, eight distinct
+events and missing observations. They compare raw event objects and compact
 codes through the public CPU training API on 1,024 steps of 32 examples.
 Both runs must reproduce six losses and the final state of raw training.
 After one warm-up, each measured call includes schema validation
 and training in one call of the library. Matching raw events to the
 immutable schema counts toward host CPU because it reads Python objects.
-
-The other four measure host preparation of direct and replay targets with
-a retained staging buffer. Replay uses 1,024 histories of 32 steps each.
-Both indexed and composed layouts must match dense one-hot targets byte
-for byte and produce identical observation counts. Each preparation
-validates the event schema and packs the targets in one native call. The compact controls
-start with immutable codes prepared once. They exclude device transfer
-and execution. The raw CPU control includes encoding on every update.
-Each layout is timed for 64 back-to-back preparations and for one alone.
-
-Eight direct GPU target controls measure host preparation for 1,024 steps
-of 32 examples, with five actions and eight features. They compare action
-lists and encoded inputs for both dense masks and interleaved coefficients.
-Each layout runs with fresh output allocation and with a retained staging
-buffer. Fresh expansion fills private bytearray storage before publishing it.
-The instrumented build times only the expansion kernel so allocation and
-publication remain host costs. Each sample includes one expansion call. Lists also
-require one row classification and two encoding calls; they are conversions of the encoded
-control of the same layout. Each layout is checked against independent
-per-action patterns. Device transfer and execution are outside these controls.
 
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
@@ -205,8 +147,6 @@ inline on the calling thread gets no second credit. Worker startup, teardown
 and unrelated threads remain in the residual. The report retains the
 calling-thread-only residual. Worker durations that, with the calling
 thread's CPU, exceed the sample's process CPU invalidate the sample.
-`--compare-replay-clocks` also reads the process clock around each call, a
-diagnostic whose clock reads are charged to the host.
 
 Wall times and median throughput use the installed extension. Separate calls on a fresh
 network measure peak Python-traced bytes per call, excluding allocations

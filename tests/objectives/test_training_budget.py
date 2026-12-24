@@ -1,4 +1,4 @@
-"""The CPU gate's checks of whole epochs, sequences and replays."""
+"""The CPU gate's checks of whole epochs and sequences."""
 
 from __future__ import annotations
 
@@ -82,28 +82,6 @@ class SequenceBudget(unittest.TestCase):
         with patch.object(OwnedNetwork, "run", wrong):
             for _ in range(repeats):
                 run()
-
-    def test_replay_gate_rejects_corrupt_snapshot_even_with_correct_scales(self) -> None:
-        from benchmarks.multilayer import measure_replay
-        from elisa_learn import _cpu
-
-        installed = _cpu.snapshot_replay
-
-        def corrupt(*args: Any) -> bool:
-            valid = installed(*args)
-            args[-2][0] ^= 1
-            return valid
-
-        def check(label: str, entry: str, run: Callable[..., Any], repeats: int, *,
-                  expected_calls: dict[str, int]) -> None:
-            self.assertEqual((entry, repeats, expected_calls), ("snapshot_replay", 5, {"snapshot_replay": 16}))
-            for _ in range(repeats):
-                run()
-
-        extension = Mock(snapshot_replay=corrupt, replay_scales=_cpu.replay_scales)
-        with self.assertRaisesRegex(RuntimeError, "index snapshot"):
-            measure_replay(16, 4, False, Mock(check=check), extension)
-        self.assertIs(_cpu.snapshot_replay, installed)
 
 
 if __name__ == "__main__":

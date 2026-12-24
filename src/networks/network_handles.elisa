@@ -5,12 +5,13 @@ network then outlives the copy, and `current` brings back what the copy has
 learned before anybody reads the cells. How that is done is up to whoever made
 the copy, who handles `NetworkCopies`. One thread at a time uses a network and
 its copy. Programs in Elisa hold an `OwnedNetwork` itself.
+
+A call that works in a network's cells while functions of its caller's run tells
+`Handles::entered`, as for everything behind a number. The cells then stay where they
+are, and nothing else may change them, until `Handles::left`.
 """
 include "./owned_network.elisa"
-
-# Memory a handle stands for, by its address.
-@link_name("calloc")
-extern take_network_room(count: usize, size: usize) -> uintptr
+include "../handles/handles.elisa"
 
 error NetworkHandleError:
     # There is no memory for another network.
@@ -19,6 +20,8 @@ error NetworkHandleError:
     Copy
     # The network still has a copy, which has to go first.
     Followed
+    # A call that works in the network's cells has not come back.
+    Running
 
 # Performed where somebody wants to read a network whose copy is ahead of it.
 effect NetworkCopies:
@@ -38,10 +41,9 @@ module NetworkHandles:
     public:
         # Keep a network until `release`, and answer the number that stands for it.
         def held(owned: OwnedNetwork) -> u64 error[NetworkHandleError] can[Unsafe.PointerCast]:
-            room = take_network_room(1, size_of(HeldNetwork))
-            raise NetworkHandleError.Memory if room == 0
-            fill(held_at(room.u64()), move owned)
-            room.u64()
+            catch Handles::keep[HeldNetwork](HeldNetwork{network: move owned, follower: 0, ahead: false, learning: false}):
+                number: number
+                error _: raise NetworkHandleError.Memory
 
         # The network as its cells are, for a copy of it. Everybody else asks for the `current` one.
         def network(handle: u64) -> mutable OwnedNetwork& can[Unsafe.PointerCast]:
@@ -74,6 +76,9 @@ module NetworkHandles:
             held = held_at(handle)
             held.ahead <- (ahead or held.learning) and held.follower != 0
 
+        def learning(handle: u64) -> bool can[Unsafe.PointerCast]:
+            held_at(handle).learning
+
         # Say whether the copy is learning now. From the beginning on it is ahead.
         def learns(handle: u64, learning: bool) -> void can[Unsafe.PointerCast]:
             _ =
@@ -91,36 +96,30 @@ module NetworkHandles:
         # Let SUCCESSOR take the network's place, and answer a number for what was there before: its cells stay where they are for
         # whoever still reads them, until `release`.
         def replace(handle: u64, successor: OwnedNetwork) -> u64 error[NetworkHandleError] can[Unsafe.PointerCast]:
+            raise NetworkHandleError.Running if Handles::running(handle)
             try succeeded(held_at(handle), move successor)
 
         # Give up the number of a network that has no copy, and answer the network.
         def taken(handle: u64) -> OwnedNetwork error[NetworkHandleError] can[Unsafe.PointerCast, Memory.Release]:
-            raise NetworkHandleError.Followed if followed(handle)
-            network: OwnedNetwork = taken_out(held_at(handle))
-            free(handle.uintptr().cast[heap void&])
-            move network
+            try idle(handle)
+            held: HeldNetwork = Handles::taken[HeldNetwork](handle)
+            move held.network
 
         # Free a network that has no copy, and its number with it.
         def release(handle: u64) -> void error[NetworkHandleError] can[Unsafe.PointerCast, Memory.Release]:
-            raise NetworkHandleError.Followed if followed(handle)
-            empty(held_at(handle))
-            free(handle.uintptr().cast[heap void&])
+            try idle(handle)
+            Handles::release[HeldNetwork](handle)
 
     private:
         def held_at(handle: u64) -> mutable HeldNetwork& can[Unsafe.PointerCast]:
-            handle.uintptr().cast[mutable HeldNetwork&]
+            Handles::at[HeldNetwork](handle)
+
+        # Refuse to give up a network that a copy or a call still needs.
+        def idle(handle: u64) -> void error[NetworkHandleError] can[Unsafe.PointerCast]:
+            raise NetworkHandleError.Running if Handles::running(handle)
+            raise NetworkHandleError.Followed if followed(handle)
 
         def succeeded(held: mutable HeldNetwork&, successor: OwnedNetwork) -> u64 error[NetworkHandleError] can[Unsafe.PointerCast]:
             former = try NetworkHandles::held(move held.network)
             held.network <- move successor
             former
-
-        def fill(held: mutable HeldNetwork&, owned: OwnedNetwork) -> void:
-            held[0] <- HeldNetwork{network: move owned, follower: 0, ahead: false, learning: false}
-
-        def taken_out(held: mutable HeldNetwork&) -> OwnedNetwork:
-            move held.network
-
-        def empty(held: mutable HeldNetwork&) -> void:
-            gone: OwnedNetwork = move held.network
-            destroy gone

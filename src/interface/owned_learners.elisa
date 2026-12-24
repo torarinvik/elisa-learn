@@ -13,6 +13,7 @@ module OwnedLearners:
         const Storage: i32 = 6
         const Format: i32 = 7
         const Memory: i32 = 52
+        const Running: i32 = 56
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -28,8 +29,9 @@ module OwnedLearners:
                 error _:
                     Memory
 
-        # Give back what a number stands for. Zero stands for nothing.
+        # Give back what a number stands for, unless a call on it has not come back. Zero stands for nothing.
         def close[Value](handle: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
             return Success if handle == 0
+            return Running if Handles::running(handle)
             Handles::release[Value](handle)
             Success

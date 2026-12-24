@@ -12,6 +12,7 @@ extend DeviceNetworks:
             match reason:
                 BlockError.Shape: FitError.Shape
                 BlockError.Setting: FitError.Setting
+                BlockError.Running: FitError.Running
                 _: FitError.Device
 
         # Bring the network's cells up to date before its fit.
@@ -25,7 +26,7 @@ extend DeviceNetworks:
 
         # Leave the copy as the fit left the network, whichever pass was the best.
         def settled(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            catch sent(held, message):
+            catch given(held, message):
                 _: pass
                 error reason: raise fit_refused(reason)
 
@@ -52,6 +53,12 @@ extend DeviceNetworks:
     public:
         # `NetworkFitting::observed` on the copy. CANCELLED is the address of the flag that ends a pass between its chunks, or zero.
         def fitted(held: mutable DeviceNetwork&, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, message: mutable view[u8], cancelled: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
+            catch between_blocks(held, message):
+                _: pass
+                error reason: raise fit_refused(reason)
+            begun(held, "elisa_learn_device_network_fit")
+            defer block:
+                ended(held)
             count = try counted(held, message)
             seconds: mutable f64[1] = [held.report.seconds]
             defer block:

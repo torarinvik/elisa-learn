@@ -118,6 +118,7 @@ module BlockInterface:
                 BlockError.Diverged: Diverged
                 BlockError.Unsolved: Unsolved
                 BlockError.Device: Device
+                BlockError.Running: 56
 
     private:
         def keeping(reason: CheckpointError) -> i32:

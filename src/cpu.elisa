@@ -183,49 +183,10 @@ def known_outcomes(actions: view[py::Object], events: view[py::Object], offered:
                 targets[position] <- code
     true
 
-extern PyByteArray_FromStringAndSize(data: u8&?, size: isize) -> py::Object?
-extern PyByteArray_AsString(storage: py::Object) -> mutable f32&?
 extern PyList_Append(items: py::Object, item: py::Object) -> i32
-
-effect TargetWriter:
-    def fill(output: mutable view[f32]) -> usize error[ReplayTargetError]
-
-handler static PredictionWriter(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32]) for TargetWriter:
-    def fill(output: mutable view[f32]) -> usize error[ReplayTargetError]:
-        try Grouping::expand_prediction_targets(actions, features, choices, catalog, output)
-
-handler static ReplayWriter(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], observed: mutable view[u32]) for TargetWriter:
-    def fill(output: mutable view[f32]) -> usize error[ReplayTargetError]:
-        try Grouping::replay_targets(actions, features, choices, catalog, output, observed)
-        observed.len
-
-def fresh_prediction_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], length: usize, result: py::Object) -> usize error[ReplayTargetError] can[Unsafe.PointerCast]:
-    can TargetWriter with PredictionWriter(actions, features, choices, catalog):
-        return try publish_targets(length, result)
-
-def fresh_replay_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], observed: mutable view[u32], length: usize, result: py::Object) -> usize error[ReplayTargetError] can[Unsafe.PointerCast]:
-    can TargetWriter with ReplayWriter(actions, features, choices, catalog, observed):
-        return try publish_targets(length, result)
-
-# Both writers initialize every float before the private bytearray is published.
-def publish_targets(length: usize, result: py::Object) -> usize error[ReplayTargetError] can[TargetWriter, Unsafe.PointerCast]:
-    raise ReplayTargetError.Shape if length == 0 or length > 0xFFFFFFFFFFFFFFFF.usize() / 8
-    storage: py::Object = get PyByteArray_FromStringAndSize(null, (length * 4).isize()) else return 0
-    defer block:
-        Py_DecRef(storage)
-    count: usize =
-        output: mutable view[f32] =
-            data: mutable f32& = get PyByteArray_AsString(storage) else return 0
-            DynArrayView{data: data, len: length}
-        try TargetWriter.fill(output)
-    return 0 if PyList_Append(result, storage) != 0
-    count
 
 export pymodule _cpu:
     fn snapshot_fp32_slabs
-    fn copy_replay_input
-    fn fresh_prediction_targets
-    fn fresh_replay_targets
     fn concrete_rows
     fn stream_actions
     fn known_outcomes
@@ -253,14 +214,11 @@ export pymodule _cpu:
     fn step_block = DenseLayer::step_block
     fn practise_rows
     fn practise_blocks
-    fn snapshot_replay = Grouping::snapshot_replay
-    fn snapshot_wide_replay = Grouping::snapshot_wide_replay
     fn encode_actions = Grouping::encode_actions
     fn replay_event_codes = Grouping::replay_event_codes
     fn schema_replay_event_codes = Grouping::schema_replay_event_codes
     fn replay_outcomes = Grouping::replay_outcomes
     fn replay_targets = Grouping::replay_targets
-    fn replay_losses = Grouping::replay_losses
     fn replay_scales = Grouping::replay_scales
     fn valid_examples = Grouping::valid_examples
     fn narrow_example_indices = Grouping::narrow_example_indices

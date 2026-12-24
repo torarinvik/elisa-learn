@@ -15,26 +15,25 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter, perf_counter_ns
 import tracemalloc
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from benchmarks import _library_budget
-from benchmarks.learning.preparation import _EXAMPLE_ENTRIES, measure_examples, measure_fit
+from benchmarks.learning.preparation import measure_fit
 from elisa_learn import DenseGLE, MultilayerGLE
 from elisa_learn._owned import OwnedNetwork
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from ctypes import CDLL
     from types import ModuleType
 
     from benchmarks._cpu_budget import Budget
-    from elisa_learn import ReplayBatches, SuccessorPredictor, SuccessorReplay
-    from elisa_learn._types import FilePath, Floats
+    from elisa_learn import SuccessorPredictor
 
 
 def worker_source(source: Path, directory: str) -> Path:
-    """Time worker loops and target expansion in a private copy of the backend."""
+    """Time worker loops and buffer copies in a private copy of the backend."""
     root = Path(directory) / "src"
     for file in source.parent.rglob("*.elisa"):
         target = root / file.relative_to(source.parent)
@@ -64,23 +63,16 @@ def worker_source(source: Path, directory: str) -> Path:
             raise ValueError(f"missing or ambiguous dense worker instrumentation site {marker!r}")
         text = text.replace(marker, replacement)
     bands.write_text(text)
-    binding = root / source.name
-    text = binding.read_text()
-    marker = "        try TargetWriter.fill(output)"
-    if text.count(marker) != 1:
-        raise ValueError("missing or ambiguous fresh target expansion")
-    # Credit only the expansion. Python allocation and publication stay outside.
-    timing = "        learn_start_target()\n        defer block:\n            learn_finish_target()\n"
-    binding.write_text("extern learn_start_target() -> void\nextern learn_finish_target() -> void\n" +
-                       text.replace(marker, timing + marker))
+    # Credit only the copy. Python allocation and publication stay outside.
     buffers = root / "python_buffer.elisa"
     text = buffers.read_text()
     marker = ("        copy_example_slabs(buffer.data, destination, buffer.length.usize() / slab, "
               "slab, buffer_dimensions(buffer.strides)[0].uintptr())")
     if text.count(marker) != 1:
         raise ValueError("missing or ambiguous FP32 slab copy")
-    buffers.write_text(text.replace(marker, "        learn_start_target()\n" + marker + "\n    learn_finish_target()"))
-    return binding
+    buffers.write_text("extern learn_start_target() -> void\nextern learn_finish_target() -> void\n" +
+                       text.replace(marker, "        learn_start_target()\n" + marker + "\n    learn_finish_target()"))
+    return root / source.name
 
 
 def _sequence_label(method: str, optimizer: str, record: int | None, batch: int, widths: tuple[int, int, int],
@@ -189,206 +181,6 @@ def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, super
           f"{(total - native.totaltime - normalization.totaltime) * 1000:.3f} ms")
 
 
-_REPLAY_ENTRIES = ("replay_scales", "snapshot_replay", "snapshot_wide_replay")
-_ACTION_ENTRIES = ("concrete_rows", "encode_actions", "stream_actions")
-
-
-def measure_replay(batch: int, blocks: int, immutable: bool, budget: Budget, extension: ModuleType, *,
-                   wide: bool = False) -> None:
-    """Check fresh schedules against a kept history without invoking a GPU."""
-    from elisa_learn import SuccessorPredictor, SuccessorReplay, _cpu
-
-    count, steps, inputs, actions, features = 4096, 64, 12, 5, 8
-    model = SuccessorPredictor(batch, inputs, (8,), actions, features, seed=177, device="cpu",
-                               dt=.125, tau_m=.625, tau_r=.375)
-    random = Random(7)
-    observed = array("I", (random.randrange(steps + 1) for _ in range(count)))
-    replay = SuccessorReplay("cpu", (count, steps, inputs, features), actions, None, (), observed)
-    schedules = []
-    for _ in range(2):
-        format_code = "q" if wide else "I"
-        values = array(format_code, (random.randrange(count) for _ in range(batch * blocks)))
-        data = memoryview(values.tobytes()) if immutable else memoryview(values).cast("B")
-        schedules.append(data.cast(format_code, (blocks, batch)))
-
-    def prepare() -> ReplayBatches:
-        for _ in range(8):
-            for schedule in schedules:
-                result = model.replay_batches(replay, schedule)
-        return result
-
-    label = f"replay schedule {batch=} {blocks=} {immutable=}" + (" signed64" if wide else "")
-    durations = []
-    for _ in range(5):
-        start = perf_counter_ns()
-        prepare()
-        durations.append(perf_counter_ns() - start)
-    tracemalloc.start()
-    try:
-        prepare()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _REPLAY_ENTRIES}):
-        entry = "snapshot_wide_replay" if wide else ("replay_scales" if immutable else "snapshot_replay")
-        budget.check(label, entry, prepare, 5, expected_calls={entry: 16})
-        for schedule in schedules:
-            result = model.replay_batches(replay, schedule)
-            rows = schedule.tolist()
-            if list(result._numbers) != [number for row in rows for number in row]:
-                raise RuntimeError(f"incorrect {label} index snapshot")
-            expected = [sum(observed[i] for i in row) for row in rows]
-            coordinates = batch * steps * features * actions
-            if list(result._scales) != [coordinates / (n * features) for n in expected]:
-                raise RuntimeError(f"incorrect {label} counts or normalization")
-    rate = 1e9 * 16 * blocks * batch / median(durations)
-    print(f"  {label} installed wall ns {durations}, {rate:.1f} selections/s, peak traced bytes {peak}")
-
-
-def measure_replay_targets(composed: bool, encoded: bool, reuse: bool, budget: Budget, extension: ModuleType) -> None:
-    """Measure host target preparation separately from observation snapshots and device upload."""
-    from elisa_learn import _cpu
-    from elisa_learn._gpu_training._prediction_replay import _compact_targets
-
-    count, steps, width, choices = 4096, 64, 8, 16
-    catalog = array("f", (v for i in range(choices) for v in (1., i / choices, -1.))) if composed else array("f")
-    features = array("f", range(width)) * (count * steps)
-    codes = array("I", range(choices + 1)) * (count * steps // (choices + 1) + 1)
-    view = memoryview(codes)[:count * steps].cast("B").cast("I", (count, steps))
-    rows = [[code - 1 if code else None for code in row] for row in view.tolist()]
-    args = features, count, steps, width, choices, catalog
-    expected, counts = _compact_targets(rows, *args)
-    scratch = memoryview(bytearray(expected)).cast("f") if reuse else None
-    actions = view if encoded else rows
-
-    def prepare() -> tuple[Floats, Sequence[int]]:
-        return _compact_targets(actions, *args, encoded_actions=encoded, scratch=scratch)
-
-    label = f"replay targets {composed=} {encoded=} {reuse=}"
-    durations = []
-    for _ in range(5):
-        start = perf_counter_ns()
-        prepare()
-        durations.append(perf_counter_ns() - start)
-    tracemalloc.start()
-    try:
-        prepare()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    entry = "replay_targets" if reuse else "fresh_replay_targets"
-    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in (*_ACTION_ENTRIES, entry)}):
-        # Action lists are encoded on every call; a sustained caller keeps encoded codes.
-        calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 8, entry: 1}
-        budget.check(label, entry, prepare, 5, expected_calls=calls)
-        packed, observed = prepare()
-        if observed != counts or packed.tobytes() != expected.tobytes():
-            raise RuntimeError(f"incorrect {label} observations or targets")
-    rate = 1e9 * count * steps / median(durations)
-    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
-
-
-def measure_replay_histories(budget: Budget, extension: ModuleType) -> None:
-    """Time the public replay API through host pointer preparation, with device upload excluded."""
-    from elisa_learn import SuccessorPredictor, _cpu
-    from elisa_learn._gpu_training import _prediction_replay
-    from elisa_learn._gpu_training._native import _view
-
-    count, steps, width = 4096, 64, 8
-    raw = (array("f", range(width)) * (count * steps)).tobytes()
-    actions = memoryview((array("I", [1, 2, 3, 0]) * (count * steps // 4)).tobytes()).cast("I", (count, steps))
-    model = SuccessorPredictor(32, width, (8,), 3, width, device="cpu", seed=17, dt=.125, tau_m=.625, tau_r=.375)
-
-    class HostPointers:
-        keep_frames = staticmethod(_view)
-
-    with patch.object(_prediction_replay, "_trainer", return_value=HostPointers()):
-        for immutable, strided in ((False, False), (True, False), (False, True)):
-            owner = raw if immutable else bytearray(raw)
-            frames = memoryview(owner).cast("f", (count, steps, width)).toreadonly()
-            if strided:
-                frames = frames[::-1]
-
-            def prepare() -> SuccessorReplay:
-                return model.keep_replay(frames, actions, frames, encoded_actions=True)
-
-            reference = prepare()
-            if list(reference._observed) != [3 * steps // 4] * count:
-                raise RuntimeError("incorrect replay observation counts")
-            if reference._kept[0][0].len != count * steps * width:
-                raise RuntimeError("incorrect replay observation view length")
-            with patch.multiple(_cpu, replay_targets=extension.replay_targets,
-                                snapshot_fp32_slabs=extension.snapshot_fp32_slabs,
-                                copy_replay_input=extension.copy_replay_input):
-                label = f"full FP32 replay host preparation {immutable=}" + (" strided" if strided else "")
-                calls = {"replay_targets": 1}
-                if not immutable:
-                    calls["snapshot_fp32_slabs" if strided else "copy_replay_input"] = 2
-                budget.check(label, "replay_targets", prepare, 5, expected_calls=calls)
-
-
-def measure_device_targets(composed: bool, encoded: bool, budget: Budget, extension: ModuleType, *,
-                           reuse: bool = False) -> None:
-    """Host preparation for direct GPU training, including the final target layout."""
-    from math import isnan
-    from elisa_learn import SuccessorPredictor, _cpu
-
-    steps, batch, width, choices = 1024, 32, 8, 5
-    descriptors = [(float(i), -1.) for i in range(choices)] if composed else None
-    model = SuccessorPredictor(batch, 3, (8,), choices, width, action_descriptors=descriptors,
-                               seed=17, dt=.125, tau_m=.625, tau_r=.375)
-    features = array("f", range(width)) * (steps * batch)
-    codes = array("I", (i % (choices + 1) for step in range(steps) for i in range(step, step + batch)))
-    view = memoryview(codes).cast("B").cast("I", (steps, batch))
-    actions = view if encoded else [[code - 1 if code else None for code in row] for row in view.tolist()]
-
-    from elisa_learn._gpu_training._prediction_replay import release_targets
-
-    def prepare() -> tuple[Floats, Any]:
-        scratch = model.__dict__.pop("_replay_staging", None)
-        packed, count = model._targets(actions, features, steps, batch, encoded, scratch)
-        if reuse:
-            release_targets(model, scratch, packed)
-        return packed, count
-
-    label = f"direct device targets {composed=} {encoded=} {reuse=}"
-    durations = []
-    for _ in range(5):
-        start = perf_counter_ns()
-        prepare()
-        durations.append(perf_counter_ns() - start)
-    tracemalloc.start()
-    try:
-        original, count = prepare()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    expected = original.tobytes()
-    entry = "expand_prediction_targets" if reuse else "fresh_prediction_targets"
-    with patch.multiple(_cpu, **{entry: getattr(extension, entry)},
-                        **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
-        calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 2, entry: 1}
-        budget.check(label, entry, prepare, 5, expected_calls=calls)
-        actual, observed = prepare()
-    if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
-        raise RuntimeError(f"incorrect {label} observations or targets")
-    missing = [float("nan")] * width
-    patterns = []
-    for code in range(choices + 1):
-        if composed:
-            row = [*range(width), 1., code - 1., -1.] if code else missing + [0.] * 3
-        else:
-            row = [x for group in range(choices) for x in (range(width) if group + 1 == code else missing)]
-        patterns.append(row)
-    stride = len(patterns[0])
-    if len(actual) != len(codes) * stride or any(
-            not (x == y or isnan(x) and isnan(y)) for i, code in enumerate(codes)
-            for x, y in zip(actual[i * stride:(i + 1) * stride], patterns[code])):
-        raise RuntimeError(f"incorrect {label} device layout")
-    rate = 1e9 * len(codes) / median(durations)
-    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
-
-
 def measure_successor(budget: Budget, clocks: CDLL) -> None:
     """Compare list conversion and direct codes, which count as time outside the library, through the full CPU training."""
     from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
@@ -492,35 +284,11 @@ def controls(measure: Callable[..., object]) -> None:
     measure(32, (256, 384, 64), 32, supervised=True, vectorized=True, packed=True)
 
 
-def compare_replay_clocks(compiler: str, directory: FilePath, source: Path) -> None:
-    """Isolate process-clock overhead without subtracting it from any sample."""
-    from benchmarks import _cpu_budget
-
-    obj, binding = _cpu_budget.compile_kernel(compiler, directory, source)
-    variants = []
-    for intervals in (True, False):
-        folder = Path(directory) / ("intervals" if intervals else "outer")
-        folder.mkdir()
-        extension, clock = _cpu_budget.load_binding(folder, obj, binding, "_cpu", _REPLAY_ENTRIES,
-                                                    process_interval=intervals)
-        variants.append((intervals, _cpu_budget.Budget(clock, process_interval=intervals), extension))
-    for order in (variants, reversed(variants)):
-        for intervals, budget, extension in order:
-            print(f"Replay diagnostic, per-crossing process clock {intervals}")
-            for immutable in (False, True):
-                measure_replay(16, 4096, immutable, budget, extension)
-                measure_replay(128, 1024, immutable, budget, extension)
-
-
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
-    parser.add_argument("--compare-replay-clocks", action="store_true",
-                        help="diagnose process-clock overhead on replay schedules only")
     args = parser.parse_args()
-    if args.compare_replay_clocks and not args.native_clocks:
-        parser.error("--compare-replay-clocks requires --native-clocks")
     print(platform.platform(), platform.python_version())
     if not args.native_clocks:
         controls(measure)
@@ -531,40 +299,19 @@ def main() -> None:
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
-        if args.compare_replay_clocks:
-            return compare_replay_clocks(args.compiler, directory, source)
         source = worker_source(source, directory)
-        extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
-                                              "expand_prediction_targets", "fresh_prediction_targets",
-                                              *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
-                                             worker_cpu=True)
+        extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", _RIDGE_ENTRIES, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, worker_cpu=True)
         clocks = _library_budget.build(directory)
         library_budget = _cpu_budget.Budget(clocks)
         controls(partial(measure, budget=library_budget, clocks=clocks))
         measure_fit(2, (2, 3, 1), 4096, library_budget, clocks)
         measure_fit(8, (16, 24, 4), 1024, library_budget, clocks)
-        measure_examples(32, 4, 2, 64, 32, budget, extension)
-        measure_examples(64, 64, 16, 16, 16, budget, extension)
-        for immutable in (False, True):
-            measure_replay(16, 4096, immutable, budget, extension)
-            measure_replay(128, 1024, immutable, budget, extension)
-        measure_replay(16, 4096, True, budget, extension, wide=True)
-        measure_replay_histories(budget, extension)
-        for composed in (False, True):
-            for encoded in (True, False):
-                for reuse in (False, True):
-                    measure_replay_targets(composed, encoded, reuse, budget, extension)
         measure_successor(library_budget, clocks)
         measure_adaptation(budget, extension)
         continual_adaptation.measure_menu(budget, extension)
         continual_adaptation.measure_menu(budget, extension, independent=True)
-        outcome_training.measure_outcomes(budget, extension, library_budget, clocks)
-        for composed in (False, True):
-            for encoded in (True, False):
-                for reuse in (False, True):
-                    measure_device_targets(composed, encoded, budget, extension, reuse=reuse)
+        outcome_training.measure_outcomes(library_budget, clocks)
 
 
 if __name__ == "__main__":

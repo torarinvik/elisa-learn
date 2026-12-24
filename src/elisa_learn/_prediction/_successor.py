@@ -9,10 +9,10 @@ from struct import iter_unpack
 from typing import TYPE_CHECKING, Literal, SupportsIndex
 
 from .._arguments import _matrix, _step_parameters
-from .._gpu_training._prediction import train_prediction
-from .._gpu_training._prediction_replay import keep_replay, release_targets, replay_batches, target_buffer, train_replay
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
+from ._device_replay import keep_replay, replay_batches, train_replay
+from ._device_training import Followed, Schedule, train_on_device
 from ._indexed_training import _executed_actions, train_indexed
 from ._learning_rules import LearningRules
 from ._successor_files import loaded, save, take_over
@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
-    from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
     from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, FilePath, Floats, Matrix,
                           MatrixPrecision, NetworkFrames, Optimizer)
+    from ._device_replay import ReplayBatches, SuccessorReplay
 
 # The library's status for an action there is none of.
 _NO_ACTION = 24
@@ -72,9 +72,6 @@ class SuccessorPredictor:
         self._wide_catalog = array("d", self._catalog)
         # The readout's weights and biases, once a forecast has asked for them.
         self._head: tuple[Floats, Floats] | None = None
-        # Buffers that uploads leave for the next one.
-        self._replay_staging: Floats
-        self._replay_input_staging: list[bytearray | None]
 
     @property
     def network(self) -> MultilayerGLE:
@@ -119,7 +116,7 @@ class SuccessorPredictor:
         """The predictor that `save`, or a program in Elisa or C, wrote.
 
         Training calls name their optimizer anew. The one that the file names keeps the file's settings, such as Adam's
-        decays; a GPU refuses to train with others than the default ones.
+        decays, on a GPU too.
         """
         model, settings, learning = loaded(path)
         predictor = cls(**settings)
@@ -186,11 +183,12 @@ class SuccessorPredictor:
         with no successor target. Set start=True for a fresh batch of episodes.
         A row may be padded without targets after its episode ends. Start a new
         batch to replace episodes so their state cannot cross a boundary.
-        On CPU, reset_each_block=True starts each block at rest so adjacent
+        reset_each_block=True starts each block at rest so adjacent
         blocks can hold independent batches of equal-length episodes.
+        On a GPU every block then has the same length.
         On CPU and GPU, encoded_actions=True takes contiguous native uint32 codes
         shaped (steps, batch), with zero for missing and action index plus one otherwise.
-        CPU passes repeat the ordered blocks in one call and return the
+        Several passes repeat the ordered blocks in one call and return the
         mean loss over their observed targets.
 
         On CPU, checkpoint_steps limits the length of the rate tape while
@@ -248,22 +246,10 @@ class SuccessorPredictor:
                                  forward=forward, reset_each_block=reset_each_block, passes=passes, precision=precision,
                                  encoded_actions=encoded_actions, event_schema=event_schema)
         else:
-            if reset_each_block or passes != 1:
-                raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
-            self._rules.check_device(optimizer)
-            scratch = self.__dict__.pop("_replay_staging", None)
-            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch, events,
-                                           event_schema=event_schema)
-            if precision:
-                loss = self._train_trusted(frames, targets, count, precision, steps, block, eta, optimizer,
-                                           matrix_precision, start)
-            else:
-                loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
-                                        matrix_precision=matrix_precision, start=start, composed=self._coefficients is not None,
-                                        features=self._feature_width, **self._timing)
-                groups = self._actions if self._coefficients is None else 1
-                loss *= (steps * first.batch * groups) / count
-            release_targets(self, scratch, targets)
+            executed: Codes = (actions if events is not None else  # type: ignore[assignment]  # codes come with codes
+                               _executed_actions(actions, steps, first.batch, self._actions, encoded_actions=encoded_actions))
+            loss = train_on_device(self, frames, Followed(executed, features, events, event_schema, precision),
+                                   Schedule(steps, block, passes, start, reset_each_block), eta, rule, matrix_precision)
         self._rules.learned(optimizer, before, self._network._adam_steps)
         self._head = None
         return loss
@@ -274,22 +260,6 @@ class SuccessorPredictor:
                                       or not all(isfinite(value) and value >= 0.0 for value in values)):
             raise ValueError("precision must give every feature a finite weight of at least zero")
         return values
-
-    def _train_trusted(self, frames: Floats, targets: Floats, count: int, precision: array[float],
-                       steps: int, block: int, eta: float, optimizer: Optimizer, matrix_precision: MatrixPrecision,
-                       start: bool) -> float:
-        """On a GPU, aim each output at its rate plus its trusted share of the error."""
-        if not start or steps > block or self._coefficients is not None:
-            raise ValueError("precision on a GPU needs one block with start=True and no action_descriptors")
-        layers = self._network._layers
-        self._network.reset_state()
-        shaped = memoryview(frames).cast("B").cast("f", (steps, layers[0].batch, layers[0].inputs))
-        rates = memoryview(self._network.run_blocks(shaped, block=block, **self._timing)).cast("B").cast("f")
-        squared = _cpu_backend().trust_targets(targets, rates, precision)
-        train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
-                         matrix_precision=matrix_precision, start=True, features=self._feature_width, **self._timing)
-        self._head = None
-        return squared / (self._feature_width * count)
 
     def keep_replay(self, observations: Examples, actions: Actions, next_features: Examples, *,
                     encoded_actions: bool = False) -> SuccessorReplay:
@@ -308,9 +278,8 @@ class SuccessorPredictor:
                      optimizer: Optimizer = "adam", matrix_precision: MatrixPrecision = "single",
                      max_batches: SupportsIndex | None = None) -> tuple[float, ...]:
         """Replay indexed GPU histories, with one update per batch and a loss per batch."""
-        self._rules.check_device(optimizer)
-        before = self._network._adam_steps
-        losses = train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
+        rule, before = self._rules.rule(optimizer), self._network._adam_steps
+        losses = train_replay(self, replay, batches, eta, rule, matrix_precision, max_batches)
         self._rules.learned(optimizer, before, self._network._adam_steps)
         return losses
 
@@ -326,45 +295,6 @@ class SuccessorPredictor:
                 or any(any(time != dt for time in (values if values is not None else (default,)))
                        for values, default in times)):
             raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
-
-    def _targets(self, actions: Actions, features: Floats, steps: int, batch: int, encoded_actions: bool = False,
-                 scratch: Floats | None = None, events: Codes | None = None, *,
-                 event_schema: EventSchema | None = None) -> tuple[Floats, int]:
-        """Write the final device layout directly, including any basis coefficients."""
-        if events is None:
-            codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
-        else:
-            codes: Codes = actions  # type: ignore[assignment]  # codes come with codes
-            if len(codes) != len(events):
-                raise ValueError("actions and events must have the same shape")
-        stride = (self._feature_width * self._actions if self._coefficients is None
-                  else self._feature_width + len(self._coefficients[0]))
-        length = steps * batch * stride
-        backend = _cpu_backend()
-        try:
-            if events is None and (scratch is None or len(scratch) < length):
-                result: list[bytearray] = []
-                count = backend.fresh_prediction_targets(codes, features, self._actions, self._catalog, length, result)
-                return memoryview(result[0]).cast("f"), count
-            targets = target_buffer(length, scratch)
-            if events is None:
-                count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
-            elif event_schema is None:
-                count = backend.prediction_event_codes(codes, events, self._actions, self._catalog,
-                                                        self._feature_width, targets)
-            else:
-                count = backend.schema_prediction_event_codes(codes, events, self._actions, self._catalog,
-                                                               self._feature_width, *event_schema, targets)
-        except backend.ReplayTargetError as error:
-            messages = {
-                "Action": "actions contains an index outside the predictor",
-                "Feature": "observed successor features must be finite",
-                "Empty": "a training chunk must contain an observed successor",
-                "Shape": "targets must match the predictor dimensions",
-                "Schema": "observed event is outside the action's event schema",
-            }
-            raise ValueError(messages[error.variant]) from error  # type: ignore[index]  # each refusal says which it is
-        return targets, count
 
 
 def _menu(actions: Iterable[int]) -> array[int]:

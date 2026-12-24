@@ -240,7 +240,7 @@ class PrecisionTests(unittest.TestCase):
         self.assertAlmostEqual(own[0], other[0], places=4)
         for left, right in zip(own[1], other[1]):
             self.assertAlmostEqual(left, right, places=4)
-        with self.assertRaisesRegex(ValueError, "one block"):
+        with self.assertRaisesRegex(ValueError, "single block"):
             other[2].train_blocks(self.OBSERVATIONS, self.ACTIONS, self.FEATURES, block=1, eta=0.1, start=True,
                                   precision=[1.0, 1.0])
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import sys
 from array import array
-from ctypes import POINTER, c_char_p, c_int32, c_uint32
+from ctypes import POINTER, c_char_p, c_int32, c_uint32, c_uint64
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -35,6 +35,8 @@ def library() -> ctypes.CDLL:
         raise ImportError(f"{path} does not have version {ABI_VERSION} of the interface: rebuild it")
     loaded.elisa_learn_status_text.argtypes = [c_int32]
     loaded.elisa_learn_status_text.restype = c_char_p
+    loaded.elisa_learn_running_call.argtypes = [c_uint64]
+    loaded.elisa_learn_running_call.restype = c_char_p
     return loaded
 
 

@@ -7,7 +7,7 @@
 #include "elisa_learn.h"
 #include "elisa_learn_exploration.h"
 
-enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, GIVEN_UP = 5, FORMAT = 7, TURN = 33, REPORTED = 34, NAME = 35, SETTING = 40 };
+enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, GIVEN_UP = 5, FORMAT = 7, TURN = 33, REPORTED = 34, NAME = 35, SETTING = 40, RUNNING = 56 };
 enum { REMEMBERS = 0, OPTIMISTIC = 1, SAMPLED = 2, LINEAR = 3, KINDS = 4 };
 enum { CURIOSITY = 35, LATEST = 23, TOTALS = 29 };
 
@@ -177,6 +177,80 @@ static void judged(void) {
     REQUIRE(elisa_learn_curious_close(curious) == 0 && elisa_learn_progress_close(progress) == 0);
 }
 
+typedef struct {
+    uint64_t progress, curious, regulator, chooser;
+    const char *call;
+    int asks;
+} Learners;
+
+static int is_running(uint64_t learner, const char *call) {
+    return strcmp((const char *)elisa_learn_running_call(learner), call) == 0;
+}
+
+/* A judge that asks for changes to whatever is running, which are refused, and for what is known, which is answered. */
+static int32_t meddling(void *context, uint64_t at, ElisaLearnErrorCourse *course) {
+    Learners *all = context;
+    const float errors[1] = {1};
+    double measures[4], shares[1];
+    REQUIRE(course->count > 0 && is_running(all->progress, all->call));
+    REQUIRE(elisa_learn_progress_take(all->progress, at, errors, 1) == RUNNING && elisa_learn_progress_close(all->progress) == RUNNING);
+    REQUIRE(elisa_learn_regulator_lesson(all->regulator, all->progress, at, errors, 1, shares, 1) == RUNNING);
+    REQUIRE(elisa_learn_progress_measure(all->progress, at, measures, 4) == 0 && (uint64_t)measures[3] == course->count);
+    all->asks++;
+    return 0;
+}
+
+static int32_t meddling_with_curiosity(void *context, uint64_t at, ElisaLearnErrorCourse *course) {
+    Learners *all = context;
+    const double weights[6] = {0, 1, 0, 0, 0, 0}, error = 1;
+    double reward = 7, parts[18];
+    REQUIRE(is_running(all->curious, all->call) && elisa_learn_curious_close(all->curious) == RUNNING);
+    REQUIRE(elisa_learn_curious_weigh(all->curious, weights, 6) == RUNNING && elisa_learn_curious_parts(all->curious, parts, 18) == 0);
+    REQUIRE(elisa_learn_curious_reward(all->curious, all->progress, at, &error, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &reward, 1) == RUNNING);
+    REQUIRE(reward == 7);
+    return meddling(context, at, course);
+}
+
+static int32_t meddling_with_shares(void *context, uint64_t at, ElisaLearnErrorCourse *course) {
+    Learners *all = context;
+    const double situation[4] = {0, 0, 0, 0};
+    REQUIRE(is_running(all->regulator, all->call) != is_running(all->chooser, all->call));
+    if (is_running(all->regulator, all->call)) REQUIRE(elisa_learn_regulator_close(all->regulator) == RUNNING);
+    else REQUIRE(elisa_learn_share_chooser_close(all->chooser) == RUNNING
+                 && elisa_learn_share_chooser_report(all->chooser, 0, situation, 4, 1) == RUNNING);
+    return meddling(context, at, course);
+}
+
+/* A learner that asks its caller something keeps still until the call is over, however that ends. */
+static void meanwhile(void) {
+    Learners all = {.call = "elisa_learn_curious_reward_by"};
+    ElisaLearnCourseJudge judge = {.context = &all, .judged = meddling_with_curiosity};
+    const ElisaLearnCourseJudge silent = {.judged = speechless};
+    const double weights[6] = {1, 0, 0, 0, 0, 1}, failures[3] = {0.1, 0.01, 2.5}, offered[2] = {0, 1}, error = 1;
+    const float errors[3] = {9, 9, 9};
+    double reward, shares[3], chosen[5];
+    uint32_t verdict, option;
+    REQUIRE(elisa_learn_progress_open(0.1, 0.01, 2.5, &all.progress, 1) == 0 && elisa_learn_curious_open(weights, 6, failures, 3, &all.curious, 1) == 0);
+    REQUIRE(elisa_learn_regulator_open(0.1, 0, 0.3, 1, 50, &all.regulator, 1) == 0 && elisa_learn_share_chooser_open(offered, 2, 1, 5, &all.chooser, 1) == 0);
+    REQUIRE(elisa_learn_progress_take(all.progress, 7, errors, 3) == 0);
+#define REWARDED_BY(judge) elisa_learn_curious_reward_by(all.curious, all.progress, 7, &error, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, judge, &reward, 1)
+    REQUIRE(REWARDED_BY(&judge) == 0 && all.asks > 0 && REWARDED_BY(&silent) == GIVEN_UP && is_running(all.curious, ""));
+    judge.judged = meddling_with_shares;
+    all.call = "elisa_learn_regulator_observe_by";
+    REQUIRE(elisa_learn_regulator_observe_by(all.regulator, all.progress, 7, errors, 3, &judge, shares, 3) == 0);
+    all.call = "elisa_learn_regulator_lesson_by";
+    REQUIRE(elisa_learn_regulator_lesson_by(all.regulator, all.progress, 7, errors, 3, &judge, shares, 1) == 0);
+    all.call = "elisa_learn_regulator_judge_by";
+    REQUIRE(elisa_learn_regulator_judge_by(all.regulator, all.progress, 7, &judge, &verdict, 1) == 0);
+    all.call = "elisa_learn_share_chooser_choose_by";
+    REQUIRE(elisa_learn_share_chooser_choose_by(all.chooser, all.progress, 7, 0, &judge, &option, 1, chosen, 5) == 0);
+    judge.judged = meddling;
+    all.call = "elisa_learn_progress_judge_by";
+    REQUIRE(elisa_learn_progress_judge_by(all.progress, 7, 0.1, 50, &judge, &verdict, 1) == 0);
+    REQUIRE(elisa_learn_share_chooser_close(all.chooser) == 0 && elisa_learn_regulator_close(all.regulator) == 0);
+    REQUIRE(elisa_learn_curious_close(all.curious) == 0 && elisa_learn_progress_close(all.progress) == 0);
+}
+
 /* Learners that the library owns: one record of errors serves curiosity, a regulator and a chooser. */
 static void contextual(const char *path) {
     uint64_t progress = 0, curious = 0, regulator = 0, chooser = 0;
@@ -331,6 +405,7 @@ int main(int count, char **values) {
     curiosity();
     contextual(values[1]);
     judged();
+    meanwhile();
     horizons(values[1]);
     rehearsed(values[1]);
     tuners(values[1]);

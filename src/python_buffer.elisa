@@ -72,14 +72,3 @@ def snapshot_fp32_slabs(source: py::Object, result: py::Object) -> i64 can[Unsaf
     defer block:
         Py_DecRef(bytes)
     1 if PyList_Append(result, bytes) == 0 else 0
-
-# Two buffer exports can refer to the same allocation.
-extern memmove(destination: mutable void&, source: void&, length: usize) -> mutable void&
-
-def copy_replay_input(source: view[u8], destination: mutable view[u8]) -> bool can[Unsafe.PointerCast]:
-    return false if source.len != destination.len
-    if source.len != 0:
-        write: mutable void& = (&destination[0]).cast[mutable void&] can Unsafe.PointerCast
-        read: void& = (&source[0]).cast[void&] can Unsafe.PointerCast
-        _ = memmove(write, read, source.len)
-    true

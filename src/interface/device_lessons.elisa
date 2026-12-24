@@ -1,0 +1,41 @@
+"""
+Learning on a GPU what actions lead to from histories that the caller has, as part of
+`elisa_learn_predictions.elisa`. `successors.elisa` has the rules for what the arrays
+hold, and `device_replays.elisa` learns from histories that the device keeps.
+
+`learn` does on a copy that `elisa_learn_device_network_open` made what
+`elisa_learn_successor_learn` does on a network, and LOSS receives the same mean squared
+error. Of WAY all but `most` counts. The device cannot do these, for which the status is
+11 and MESSAGE says why: credit forward in time, a `checkpoint`, blocks that each start
+from rest where the last is shorter, and `precision` with descriptors, with more than one
+block or pass, or without a start from rest.
+
+The other statuses are those of `elisa_learn_device_replay_train`. After 5, 12 and 21 the
+copy may have learned from some of the blocks.
+"""
+include "./device_replays.elisa"
+include "../prediction/device_lessons.elisa"
+
+extend SuccessorInterface:
+    public:
+        def learn_there(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, way: ElisaLearnReplayPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0 or loss.len != 1
+            return Setting if not PassNumbers::known(way.passes, way.products, way.input_halves)
+            can Cancellation with Flagged(cancelled):
+                catch DeviceLessons::learn(DeviceNetworks::lying_at(copy), ruled(rule), plan_of(plan), PassNumbers::rule(way.passes, way.products, way.input_halves, way.half_rates), observations, DenseLayer::IndexedTargets{actions: actions, events: events, features: features, catalog: catalog, precision: precision, event_offsets: offsets, allowed_events: allowed}, message):
+                    result:
+                        loss[0] <- result
+                        Success
+                    SuccessorLearningError.Shape: Shape
+                    SuccessorLearningError.Setting: Setting
+                    SuccessorLearningError.Nonfinite: Nonfinite
+                    SuccessorLearningError.Action: Action
+                    SuccessorLearningError.Empty: Empty
+                    BlockError.Shape: Shape
+                    BlockError.Setting: Setting
+                    BlockError.Cancelled: Cancelled
+                    BlockError.Diverged: Diverged
+                    BlockError.Running: 56
+                    error _: Device
+
+export fn elisa_learn_device_successor_learn(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, way: ElisaLearnReplayPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 = SuccessorInterface::learn_there

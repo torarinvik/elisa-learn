@@ -15,6 +15,9 @@ BATCHES has the number of each row's example, counted from 0, one batch after an
 Every batch starts from rest and takes one step of the weights. LOSSES receives each
 batch's mean squared error of the features that somebody saw.
 
+`check` answers what `train` would to batches of BATCH examples that it cannot take, and
+0 to others. `bytes` says how much of the device's memory a history takes.
+
 The statuses are those of the other functions here: 1 for arrays that do not fit each
 other or the network, 2 for features that are not finite, 5 for a training given up, 11
 for a setting out of range, 12 where a loss is infinite or not a number, 24 where there is
@@ -55,6 +58,7 @@ extend SuccessorInterface:
                 ReplayError.Cancelled: Cancelled
                 ReplayError.Diverged: Diverged
                 ReplayError.Device: Device
+                ReplayError.Running: 56
 
         def outcomes(features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32]) -> Outcomes:
             return Outcomes.Dense(features) if events.len == 0
@@ -88,6 +92,16 @@ extend SuccessorInterface:
                 DeviceReplays::released(Handles::at[DeviceReplay](replay))
                 Handles::release[DeviceReplay](replay)
 
+        def bytes(replay: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if replay == 0
+            DeviceReplays::bytes(Handles::at[DeviceReplay](replay))
+
+        def check(replay: u64, batches: view[u32], batch: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if replay == 0
+            catch DeviceReplays::checked(Handles::at[DeviceReplay](replay), batches, batch.usize()):
+                _: Success
+                error reason: unreplayed(reason)
+
         def train(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnReplayPlan&, replay: u64, batches: view[u32], losses: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if copy == 0 or replay == 0
             return Setting if not PassNumbers::known(plan.passes, plan.products, plan.input_halves)
@@ -98,4 +112,6 @@ extend SuccessorInterface:
 
 export fn elisa_learn_device_replay_keep(device: u64, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], replay: mutable view[u64], message: mutable view[u8]) -> i32 = SuccessorInterface::keep
 export fn elisa_learn_device_replay_release(replay: u64) -> void = SuccessorInterface::release
+export fn elisa_learn_device_replay_bytes(replay: u64) -> u64 = SuccessorInterface::bytes
+export fn elisa_learn_device_replay_check(replay: u64, batches: view[u32], batch: u64) -> i32 = SuccessorInterface::check
 export fn elisa_learn_device_replay_train(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnReplayPlan&, replay: u64, batches: view[u32], losses: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 = SuccessorInterface::train

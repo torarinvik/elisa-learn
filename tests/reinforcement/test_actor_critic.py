@@ -278,6 +278,36 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
         self.assertEqual(agents[0].actor_weights, agents[1].actor_weights)
         self.assertEqual(agents[0].critic_weights, agents[1].critic_weights)
 
+    def test_an_environment_cannot_change_who_practises_in_it(self) -> None:
+        """It is refused, by the name of the call, and the practice goes on as if it had not asked."""
+        def begun() -> ActorCritic:
+            return ActorCritic(MultilayerGLE.from_widths(1, (2, 3, 1), seed=2, activation="tanh"), 2, **TIMING,
+                               actor_learning_rate=0.5, critic_learning_rate=0.1, hidden_learning_rate=0.1, seed=4)
+
+        def quiet(turn: EnvironmentTurn) -> None:
+            turn.observations[0], turn.observations[1] = 1.0, 0.5 * turn.number
+            if turn.number:
+                turn.rewards[0], turn.ended[0] = 1.0, False
+
+        agents, seen, refused = [begun(), begun()], [[1.0, 0.5]], []
+
+        def meddling(turn: EnvironmentTurn) -> None:
+            agent, network = agents[0], agents[0]._models[0]
+            for change in (lambda: agent.select_action(seen), lambda: agent.report_reward(1.0, seen),
+                           lambda: network.run(seen, [[0.0]], eta=0.0, **TIMING),
+                           lambda: network.train(seen, [[0.0]], eta=0.1, optimizer="adam", **TIMING)):
+                with self.assertRaisesRegex(RuntimeError, "agent_practise is still running|has not come back"):
+                    change()
+                refused.append(change)
+            quiet(turn)
+
+        gained = [list(agent.practise(PythonEnvironment(answer), 3).cast("B").cast("d"))
+                  for agent, answer in zip(agents, (meddling, quiet))]
+        self.assertEqual((len(refused), gained[0]), (16, gained[1]))
+        self.assertEqual(agents[0].actor_weights, agents[1].actor_weights)
+        self.assertEqual(agents[0]._models[0].state_dict(), agents[1]._models[0].state_dict())
+        agents[0]._models[0].train(seen, [[0.0]], eta=0.1, optimizer="adam", **TIMING)
+
     def test_fused_actor_observes_replaced_weights_and_validates_edited_timings(self) -> None:
         hidden = DenseGLE(1, 1, 1, [1.0], tau_m=(0.125,))
         model = MultilayerGLE([hidden, DenseGLE(1, 1, 1, [1.0])])

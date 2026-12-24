@@ -6,13 +6,13 @@ from array import array
 from collections.abc import Callable, Iterable, Mapping
 from ctypes import c_void_p
 from math import isfinite
-from operator import index
+from operator import attrgetter, index
 from random import Random
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .._arguments import _step_parameters, _thread_count
 from .._callers import Closed, refuse_own
-from .._handles import Handle, done
+from .._handles import RUNNING, Handle, done, still_running
 from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
 from .._library_binding import explained
 from .._library_calls import _NOTHING as _LENT_NOTHING, choice, lend, measuring, quick, real, sizing, whole
@@ -41,6 +41,7 @@ _OPEN, _ENDED, _BROKEN_OFF = 0, 1, 2
 # Those of the actor's parts that are read or written here.
 _SETTINGS, _WEIGHTS, _ERRORS, _RANDOM, _ACTOR, _CRITIC, _FEATURES, _PROBABILITIES = 0, 4, 5, 6, 7, 8, 11, 13
 _CANCELLED, _SETTING = 5, 11
+_OWNED: Final = attrgetter("_owned")
 
 
 class ActionDecision(NamedTuple):
@@ -259,6 +260,8 @@ class ActorCritic(Closed):
     def _teachable(self) -> bool:
         """Whether rewards can teach the first network's layers as the actor says that they should."""
         status = quick("agent_fits")(*self._here(0)[:2])
+        if status == RUNNING:
+            done(status, self._numbers(0)[1])
         if status == _SETTING:
             self._models[0]._cpu_bindings(self._timing["dt"], recheck=True)
         return not status
@@ -350,10 +353,15 @@ class ActorCritic(Closed):
             raise RuntimeError("select an action before reading its hidden activity")
         return environment
 
-    @staticmethod
-    def _checked(status: int, call: str = "") -> None:
+    def _checked(self, status: int, call: str = "") -> None:
+        if status == RUNNING:
+            done(status, self._agent.key)
         if status:
             raise refusal(status, call)
+
+    def _out_of_turn(self, status: int, call: str) -> Exception:
+        """What to raise where the stage does not allow a call: a call that is still running is the reason, if there is one."""
+        return still_running(self._agent.key) or refusal(status, call)
 
     def _went(self, status: int, environment: int, call: str = "") -> None:
         """Go on after a call that ran this environment's network, or say why it could not."""
@@ -453,11 +461,11 @@ class ActorCritic(Closed):
         environment = self._place(environment)
         stage = self._stage(environment)
         if stage == _PENDING:
-            raise refusal(EARLY, "choose")
+            raise self._out_of_turn(EARLY, "choose")
         available = self._available(available_actions)
         if stage == _IDLE:
             if inputs is None:
-                raise refusal(UNSTARTED, "choose")
+                raise self._out_of_turn(UNSTARTED, "choose")
         elif inputs is not None:
             raise ValueError("the next observation was already advanced; select_action() reuses its activity")
         model = self._models[environment]
@@ -482,7 +490,7 @@ class ActorCritic(Closed):
         """Let the network see an observation that calls for no action here."""
         environment = self._place(environment)
         if self._stage(environment) != _IDLE:
-            raise refusal(EARLY, "watch")
+            raise self._out_of_turn(EARLY, "watch")
         self._observe(environment, inputs)
         self._checked(quick("actor_rest")(*self._lent_actor, whole(environment)))
 
@@ -490,7 +498,7 @@ class ActorCritic(Closed):
         """Leave an episode to another learner for now. The next select_action() then takes the observation."""
         environment = self._place(environment)
         if self._stage(environment) == _PENDING:
-            raise refusal(EARLY, "rest")
+            raise self._out_of_turn(EARLY, "rest")
         self._checked(quick("actor_rest")(*self._lent_actor, whole(environment)))
 
     def keep_activity(self, share: float, *, environment: SupportsIndex = 0) -> None:
@@ -539,8 +547,9 @@ class ActorCritic(Closed):
         if self._action_features is not None or not all(map(_lends_layers, self._models)):
             raise ValueError("practise() needs networks and action features that the library can run")
         networks = array("Q", (self._numbers(row)[2] for row in range(rows)))
-        gained, taken = array("d", bytes(8 * turns * rows)), array("Q", (0,))
-        status = quick("agent_practise")(self._agent.number, *lend(networks), choice(self._threads), c_void_p(environment.address),
+        # The environment's own code may give the agent or its networks others. These stay until the call is over.
+        held, gained, taken = (self._agent, *map(_OWNED, self._models)), array("d", bytes(8 * turns * rows)), array("Q", (0,))
+        status = quick("agent_practise")(held[0].number, *lend(networks), choice(self._threads), c_void_p(environment.address),
                                          *lend(gained), *lend(taken), None)
         for model in self._models:
             model._block_learner.continues = False
@@ -548,9 +557,9 @@ class ActorCritic(Closed):
         if status == _SETTING:
             for model in self._models:
                 model._cpu_bindings(self._timing["dt"], recheck=True)
-        if status not in (0, _CANCELLED, DIVERGED):
+        if status not in (0, _CANCELLED, DIVERGED, RUNNING):
             raise ValueError(f"the environments must match the agent and give finite rewards: {explained(status)}")
-        if status == DIVERGED:
+        if status in (DIVERGED, RUNNING):
             self._checked(status)
         return turns_taken(gained, taken[0], rows)
 
@@ -574,7 +583,7 @@ class ActorCritic(Closed):
         """
         environment = self._place(environment)
         if self._stage(environment) != _PENDING:
-            raise refusal(UNSTARTED, "reward")
+            raise self._out_of_turn(UNSTARTED, "reward")
         rewards, elapsed = self._critics.rewards(reward, streams), elapsed_time(elapsed)
         if not terminated and next_inputs is None:
             raise ValueError("next_inputs are required to bootstrap the transition")

@@ -24,30 +24,16 @@ replay = predictor.keep_replay(observations, executed_actions, successor_feature
 batch_losses = predictor.train_replay(replay, [(0, 1), (1, 0), (0, 0)], eta=0.003)
 ```
 
-Contiguous FP32 histories backed by immutable bytes can be borrowed for
-host preparation. Mutable histories, including read-only views over
-mutable storage, are snapshotted before action conversion. Buffer
-snapshots are compact FP32 bytes. When the steps and features of each
-example are contiguous, Elisa copies whole examples in logical order,
-including reversed or gapped example axes. Other layouts use the
-general Python buffer snapshot. A predictor can retain up to 64 MiB of
-combined observation and successor input storage for contiguous mutable
-histories. Reentrant uploads use separate staging storage, and reuse
-begins after the upload returns.
+`keep_replay` reads the histories before it converts the actions, so a caller's
+own index objects cannot change what is kept.
 
 For an existing numeric action log, pass `encoded_actions=True` to
 `keep_replay` and supply a contiguous native unsigned 32-bit buffer of
 shape `(examples, steps)`. Zero means missing and code `k + 1` selects
 action `k`. The default remains zero-based indices with `None` for missing
-actions. The Elisa CPU backend validates the log and observed features,
-counts observations per example, and packs the device targets before
-upload. It ignores feature values at missing steps. The two target layouts
-use static handlers selected once per upload. For dense features, Elisa
-fills fresh storage directly and publishes it only after validation and
-packing succeed. After a successful upload,
-the predictor may retain one host target buffer of up to 64 MiB for reuse.
-Smaller uploads reuse only the required prefix and retain the full capacity.
-Device histories and their observation counts remain independent.
+actions. The library validates the log and the observed features, counts the
+observations of each example and packs the targets for the device. It ignores
+feature values at missing steps.
 
 For `N` examples with `T` steps, input width `I` and feature width `F`,
 independent heads store one action index and one feature vector per
@@ -73,45 +59,24 @@ each submission. The setting leaves the
 order of the updates and the returned losses intact. Reported losses
 are mean squared error over the observed coordinates in each batch,
 using the same gradient normalization as ordinary predictive training.
-Device submissions append FP32 losses in schedule order. After the last
-submission, the Elisa CPU backend widens each loss to FP64 and applies
-the corresponding scale before Python constructs the result tuple.
+Each update follows the predictor's own optimizer settings, such as those of
+the file it was loaded from.
 
-Elisa checks the indices and computes one loss scale per batch in a single
-native call. For a borrowed contiguous schedule, Elisa checks each index
-as it copies it into the schedule's private buffer. Failed checks discard
-that buffer and preserve the previous schedule. Python still packs general
-iterables.
+The library checks all indices before the first update, and refuses a schedule
+with an example that does not exist or a batch without an observed successor.
 For a stream of batches, each row is converted to unsigned indices and
 checked for width before the next row is requested. A producer can reuse
 its row buffer and index objects between yields.
-A contiguous native unsigned 32-bit buffer of shape (sequences, batch)
-backed by an entire immutable bytes object shares that storage until the
-first device submission needs a writable address. Each checked schedule
-owns one index buffer at submission time. Changing `max_batches` partitions
-that buffer into views without copying the indices again.
-
-A replay can retain one spare pair of index and scale buffers, up to
-64 MiB combined. Scales can be reused alone when a private index snapshot
-would exceed the remaining space. Shared immutable indices never count
-against this limit. A schedule releases its buffers only when its last owner
-is gone. Copies, pending submissions, their remaining slices and exported
-device-call indices all retain the storage until released. A new schedule
-reuses matching sizes and checks the incoming
-indices again before replacing the cached schedule.
 
 For repeated training, pass the result of
-`predictor.replay_batches(replay, batches)` to `train_replay`. The schedule
-belongs to that replay and batch size and holds neither the history nor
-the network alive. The replay caches the last successful schedule. Reusing a
-contiguous mutable buffer still requires a content comparison, but a match
-against either immutable or writable storage avoids another copy. Passing the checked
-schedule directly skips the comparison too. The history stores the signal width
-and number of coordinates per sequence once. A checked schedule allocates
-its cache of device submissions only when training first needs it.
+`predictor.replay_batches(replay, batches)` to `train_replay`, which spares
+converting the numbers again. The schedule has its own copy of them, belongs to
+that replay and batch size, and holds neither the history nor the network alive.
 
-Each device submission also has a fixed cost in Python, so list several
-passes in one checked schedule instead of calling once per pass.
+Each call has a fixed cost in Python, so list several passes in one schedule
+instead of calling once per pass. Elisa programs keep and train on histories with
+[`device_replay.elisa`](../src/prediction/device_replay.elisa), and C programs with
+[`device_replays.elisa`](../src/interface/device_replays.elisa).
 
 ```sh
 PYTHONPATH=src python3 -m benchmarks.prediction.device_replay --device cuda --seeds 3

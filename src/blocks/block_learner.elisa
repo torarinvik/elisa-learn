@@ -23,6 +23,8 @@ error BlockError:
     Unsolved
     # The device refused or failed.
     Device
+    # A call on the same copy has not come back, such as the one that is asking.
+    Running
 
 # What the counts of progress hold.
 const module BlockProgress:

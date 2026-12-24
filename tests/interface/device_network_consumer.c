@@ -12,7 +12,7 @@
 
 enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, NETWORKS = 2, PROGRESS = 8 };
 enum { LENGTH = 5 + 3 * LAYERS + 1, FRAMES = STEPS * BATCH, PARAMETERS = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS };
-enum { SHAPE = 1, CANCELLED = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, DEVICE = 21, FOLLOWED = 53 };
+enum { SHAPE = 1, CANCELLED = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, DIVERGED = 12, DEVICE = 21, FOLLOWED = 53, RUNNING = 56 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -368,11 +368,10 @@ static void picks_examples(uint32_t curvature) {
     close_both(plain, other);
 }
 
-/* Fits the network, or its likeness behind COPY where that is not 0, and answers the status. */
-static int32_t fitted(uint64_t copy, Lent network, double *losses, double *validation, uint64_t *best) {
+/* Fits the network, or its likeness behind COPY where that is not 0, as OBSERVER watches, and answers the status. */
+static int32_t fitted_by(ElisaLearnFitObserver observer, uint64_t copy, Lent network, double *losses, double *validation, uint64_t *best) {
     const double rates[3] = {0.05, 0.02, 0.01};
     ElisaLearnFitPlan plan = {.copies = 2, .hold = 1, .rested = 1, .restored = 1};
-    ElisaLearnFitObserver observer = {.hold = 1};
     ElisaLearnFitPlace place = {0};
     uint64_t best_counts[LENGTH], passes[2];
     double seconds[3];
@@ -389,6 +388,87 @@ static int32_t fitted(uint64_t copy, Lent network, double *losses, double *valid
     free(best_cells);
     *best = passes[1];
     return status;
+}
+
+static int32_t fitted(uint64_t copy, Lent network, double *losses, double *validation, uint64_t *best) {
+    return fitted_by((ElisaLearnFitObserver){.hold = 1}, copy, network, losses, validation, best);
+}
+
+typedef struct {
+    uint64_t copy, network;
+    int asks, last, closes;
+} Meanwhile;
+
+/* Asks a copy that learns in blocks for changes, which are refused, and for answers, which it gives. */
+static int32_t meddles(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
+    Meanwhile *all = context;
+    ElisaLearnBlockPlan plan = planned(0, 0);
+    ElisaLearnDeviceChunk chunk = {.supervised = 1};
+    const ElisaLearnNetworkTrial trial = {.copies = 1};
+    double loss = 7, validation[3], damping;
+    static double unread[3];
+    float found = 7;
+    uint64_t former = 7, best, progress[PROGRESS];
+    (void)kind, (void)block, (void)steps, (void)losses, (void)count;
+    memset(message, 0, sizeof message);
+    REQUIRE(taught(all->copy, &plan, 0.02, &loss, &nobody) == RUNNING && loss == 7);
+    REQUIRE(strcmp((const char *)message, "elisa_learn_device_network_train") == 0);
+    REQUIRE(strcmp((const char *)elisa_learn_running_call(all->copy), "elisa_learn_device_network_train") == 0);
+    REQUIRE(ran(all->copy, &rule, chunk, 1, &found, NULL, 0) == RUNNING && found == 7);
+    REQUIRE(elisa_learn_device_network_rest(all->copy, message, sizeof message) == RUNNING);
+    REQUIRE(elisa_learn_device_network_send(all->copy, message, sizeof message) == RUNNING);
+    REQUIRE(elisa_learn_device_network_remember(all->copy, 2, &former, 1, message, sizeof message) == RUNNING && former == 0);
+    REQUIRE(fitted(all->copy, lent(all->network), unread, validation, &best) == RUNNING);
+    REQUIRE(elisa_learn_device_network_progress(all->copy, progress, PROGRESS, &damping, 1) == 0);
+    REQUIRE(elisa_learn_device_network_go_on(all->copy, progress, PROGRESS, &damping, 1) == RUNNING);
+    REQUIRE(elisa_learn_network_disown(all->network) == FOLLOWED);
+    REQUIRE(elisa_learn_device_network_judge(all->copy, &rule, &trial, inputs, FRAMES * INPUTS, targets, FRAMES, &loss, 1, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_device_network_scale(all->copy, 0, 1, message, sizeof message) == 0);
+    if (all->closes) elisa_learn_device_network_close(all->copy);
+    return ++all->asks == all->last;
+}
+
+/* Between the passes of a fit the copy may do anything but go, or change its shape. */
+static int32_t uses(void *context, uint64_t pass, uint32_t stage, double *numbers, uint64_t count) {
+    Meanwhile *all = context;
+    ElisaLearnBlockPlan plan = planned(0, 0);
+    uint64_t former = 7;
+    float found;
+    double loss;
+    (void)pass, (void)stage, (void)numbers, (void)count;
+    REQUIRE(elisa_learn_device_network_remember(all->copy, 2, &former, 1, message, sizeof message) == RUNNING);
+    REQUIRE(strcmp((const char *)message, "elisa_learn_device_network_fit") == 0);
+    REQUIRE(ran(all->copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, 1, &found, NULL, 0) == 0);
+    REQUIRE(taught(all->copy, &plan, 0.02, &loss, &nobody) == 0 && elisa_learn_device_network_rest(all->copy, message, sizeof message) == 0);
+    REQUIRE(strcmp((const char *)elisa_learn_running_call(all->copy), "elisa_learn_device_network_fit") == 0);
+    if (all->closes) elisa_learn_device_network_close(all->copy);
+    all->asks++;
+    return 0;
+}
+
+/* A copy that runs a function of its caller's is neither changed nor lost, and closes at the end where it was asked to. */
+static void is_used_meanwhile(uint32_t curvature) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    ElisaLearnBlockPlan plan = planned(curvature, 0.01);
+    Meanwhile all = {.copy = copy, .network = network};
+    ElisaLearnBlockWatcher watcher = {.context = &all, .paused = meddles, .watches = 1};
+    double loss, expected, losses[3], validation[3];
+    uint64_t best;
+    REQUIRE(taught(copy, &plan, 0.02, &loss, &watcher) == 0 && taught(plain, &plan, 0.02, &expected, &nobody) == 0);
+    REQUIRE(all.asks > 0 && fabs(loss - expected) < 1e-5 && furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    /* The copy is free again after a call that was given up, and after one whose loss grew beyond all numbers. */
+    all.last = all.asks + 1;
+    REQUIRE(taught(copy, &plan, 0.02, &loss, &watcher) == CANCELLED && taught(copy, &plan, 0.02, &loss, &nobody) == 0);
+    REQUIRE(elisa_learn_device_network_rest(copy, message, sizeof message) == 0);
+    const ElisaLearnFitObserver observer = {.context = &all, .hold = 1, .watch = uses, .stages = 1};
+    all.asks = 0;
+    REQUIRE(fitted_by(observer, copy, lent(network), losses, validation, &best) == 0 && all.asks == 3);
+    REQUIRE(elisa_learn_network_disown(network) == FOLLOWED);
+    all.closes = 1, all.last = 0;
+    if (curvature) REQUIRE(taught(copy, &plan, 0.02, &loss, &watcher) == 0);
+    else REQUIRE(fitted_by(observer, copy, lent(network), losses, validation, &best) == 0);
+    REQUIRE(elisa_learn_network_disown(network) == 0);
+    close_both(plain, other);
 }
 
 /* A fit ends as on the processor, with the best pass's network on both sides. */
@@ -566,6 +646,8 @@ int main(int count, char **values) {
     refuses_files(values[3]);
     is_watched();
     is_read();
+    is_used_meanwhile(0);
+    is_used_meanwhile(1);
     takes_each_sequence(0);
     takes_each_sequence(1);
     picks_examples(0);

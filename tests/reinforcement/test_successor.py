@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_learn import ActorCritic, SuccessorPredictor
+from elisa_learn import ActorCritic, BlockPause, SuccessorPredictor
 from elisa_learn._gpu_training import _blocks
 from elisa_learn._prediction._indexed_training import _executed_actions
 
@@ -174,25 +174,41 @@ class SuccessorInference(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SuccessorTraining(unittest.TestCase):
-    def test_reused_device_targets_replace_masks_and_keep_capacity(self) -> None:
+    def test_one_call_leaves_no_targets_for_the_next(self) -> None:
         for descriptors in (None, ((0.,), (1.,))):
             def predictor() -> SuccessorPredictor:
                 return SuccessorPredictor(1, 1, (2,), 2, 1, device=BLOCK_DEVICE, seed=12,
                                           action_descriptors=descriptors, **TIMING)
 
-            reused, fresh = predictor(), predictor()
-            storage = None
+            here, there = predictor().with_batch(1, device="cpu"), predictor()
             for actions in ([(0,), (1,), (0,)], [(None,), (0,)], [(1,), (None,), (1,)]):
-                frames = [(1.,)] * len(actions)
-                features = [(2.,)] * len(actions)
-                fresh.__dict__.pop("_replay_staging", None)
-                expected = fresh.train_blocks(frames, actions, features, block=2, eta=.01, start=True)
-                actual = reused.train_blocks(frames, actions, features, block=2, eta=.01, start=True)
-                self.assertEqual(actual, expected)
-                if storage is None:
-                    storage = reused._replay_staging
-                self.assertIs(reused._replay_staging, storage)
-            self.assertEqual(reused.network.state_dict(), fresh.network.state_dict())
+                history = [(1.,)] * len(actions), actions, [(2.,)] * len(actions)
+                self.assertAlmostEqual(there.train_blocks(*history, block=2, eta=.01, start=True),
+                                       here.train_blocks(*history, block=2, eta=.01, start=True), places=5)
+
+    def test_a_gpu_cuts_histories_into_updates_as_the_processor_does(self) -> None:
+        frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,), (0.4,)]
+        actions = [(None,), (0,), (None,), (1,), (0,), (1,)]
+        targets = [(0.0,), (0.3,), (0.0,), (-0.4,), (0.25,), (0.1,)]
+        for options in (dict(reset_each_block=True, passes=3), dict(passes=2), dict(passes=2, start=True)):
+            for optimizer in ("sgd", "adam"):
+                with self.subTest(optimizer=optimizer, **options):
+                    here, there = model("cpu"), model(BLOCK_DEVICE)
+                    given: dict[str, Any] = dict(block=2, eta=0.015, optimizer=optimizer, **options)
+                    for _ in range(2):
+                        self.assertAlmostEqual(there.train_blocks(frames, actions, targets, **given),
+                                               here.train_blocks(frames, actions, targets, **given), places=5)
+                    self.assertEqual(there.network._steps, here.network._steps)
+                    self.assertEqual(there.network._adam_steps, here.network._adam_steps)
+                    for learned, wanted in zip(there.network.state_dict()["layers"], here.network.state_dict()["layers"]):
+                        for name in ("weights", "bias"):
+                            for value, expected in zip(learned[name], wanted[name]):
+                                self.assertAlmostEqual(value, expected, places=5)
+        there, untaught = model(BLOCK_DEVICE), model(BLOCK_DEVICE)
+        with self.assertRaisesRegex(ValueError, "equally long"):
+            there.train_blocks(frames, actions, targets, block=4, eta=0.015, reset_each_block=True)
+        for layer, before in zip(there.network.state_dict()["layers"], untaught.network.state_dict()["layers"]):
+            self.assertEqual((layer["weights"], layer["bias"]), (before["weights"], before["bias"]))
 
     def test_device_encoded_actions_match_lists_and_reject_invalid_late_codes(self) -> None:
         for descriptors in (None, ((0.,), (1.,))):
@@ -271,31 +287,6 @@ class CPUSuccessorTraining(unittest.TestCase):
                                                    catalog, output)
                 self.assertEqual(caught.exception.variant, reason)
                 self.assertEqual(list(output), [-7.] * len(output))
-                published = []
-                with self.assertRaises(_cpu.ReplayTargetError) as caught:
-                    _cpu.fresh_prediction_targets(array("I", codes), array("f", features), choices,
-                                                  catalog, len(output), published)
-                self.assertEqual(caught.exception.variant, reason)
-                self.assertEqual(published, [])
-
-    def test_fresh_targets_publish_only_complete_independent_storage(self) -> None:
-        from elisa_learn import _cpu
-
-        codes = array("I", [0, 2, 1])
-        features = array("f", [float("nan"), -1., 3., 4., 5., 6.])
-        for catalog, stride in ((array("f"), 4), (array("f", [1., 2.]), 3)):
-            expected = array("f", [-7.]) * (len(codes) * stride)
-            args = codes, features, 2, catalog
-            self.assertEqual(_cpu.expand_prediction_targets(*args, expected), 2)
-            published = []
-            for size in (0, len(expected) - 1, len(expected) + 1, 1 << 61):
-                with self.assertRaises(_cpu.ReplayTargetError):
-                    _cpu.fresh_prediction_targets(*args, size, published)
-                self.assertEqual(published, [])
-            for _ in range(2):
-                self.assertEqual(_cpu.fresh_prediction_targets(*args, len(expected), published), 2)
-            self.assertEqual(published, [expected.tobytes()] * 2)
-            self.assertIsNot(published[0], published[1])
 
     def test_native_block_schedule_matches_separately_reset_calls(self) -> None:
         frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,)]
@@ -393,6 +384,39 @@ class CPUSuccessorTraining(unittest.TestCase):
                 for field in ("weights", "bias", "soma", "rates", "velocity", "second_moment"):
                     for actual, expected in zip(local[field], remote[field]):
                         self.assertAlmostEqual(actual, expected, places=5, msg=field)
+
+
+class LessonsInsideACall(unittest.TestCase):
+    """A predictor may be taught by a function that a call on its network runs, where that call allows it."""
+
+    FRAMES, SIGNALS = [[[0.5]], [[-0.25]]], [[[0.1, 0.2]], [[0.3, -0.1]]]
+
+    def teach(self, predictor: SuccessorPredictor) -> float:
+        return predictor.train_blocks(self.FRAMES, [[1], [0]], [[[0.4]], [[-0.2]]], block=2, eta=0.02, start=True)
+
+    def test_what_it_learns_between_two_passes_of_a_fit_counts(self) -> None:
+        fitted, stepped = model("cpu"), model("cpu")
+        fitted.network.fit(self.FRAMES, self.SIGNALS, epochs=3, eta=0.01, callback=lambda *_: self.teach(fitted) and None, **TIMING)
+        for _ in range(3):
+            stepped.network.reset_state()
+            stepped.network.train(self.FRAMES, self.SIGNALS, eta=0.01, **TIMING)
+            self.teach(stepped)
+        self.assertEqual(fitted.network.state_dict(), stepped.network.state_dict())
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_blocks_that_learn_on_a_device_refuse_it(self) -> None:
+        predictor, undisturbed, refused = model(BLOCK_DEVICE), model(BLOCK_DEVICE), []
+
+        def meddle(_: BlockPause) -> None:
+            with self.assertRaisesRegex(RuntimeError, "device_network_train is still running"):
+                self.teach(predictor)
+            refused.append(True)
+
+        for trained, pause in ((predictor, meddle), (undisturbed, lambda _: None)):
+            trained.network.train_blocks(self.FRAMES, self.SIGNALS, block=1, eta=0.01, before_step=pause, **TIMING)
+        self.assertEqual(len(refused), 2)
+        for changed, expected in zip(predictor.network.layers, undisturbed.network.layers):
+            self.assertEqual(list(changed.weights), list(expected.weights))
 
 
 class CompositionalSuccessor(unittest.TestCase):

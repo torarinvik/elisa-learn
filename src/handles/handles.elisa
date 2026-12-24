@@ -2,6 +2,11 @@
 Values that the library keeps for a program that holds only a number for each, as one
 in C or Python does. Programs in Elisa hold the value itself. The value has to own its
 memory, which goes with it on `release`. One thread at a time uses a value.
+
+A call that runs a function of its caller's is `entered` until it has `left`. Whatever
+changes or frees the value asks first whether such a call is `running`, since that
+function may call anything. Programs in Elisa that hold the value itself need none of
+this: the compiler refuses a handler that borrows the owner of a running call.
 """
 include "std:elisacore_runtime_prelude.elisa"
 
@@ -13,7 +18,17 @@ error HandleError:
     # There is no memory for another value.
     Memory
 
-struct HandleRoom[Value]:
+# The calls on a value that have not come back.
+struct HandleUse layout(c):
+    # What the outermost of them is called, if there is any.
+    call: mutable cstr
+    calls: mutable u32
+    # Other than 0 where the value goes once they have come back.
+    closing: mutable u32
+
+# Every room begins with its use, so that a number alone tells whether something is running.
+struct HandleRoom[Value] layout(c):
+    use: mutable HandleUse
     value: mutable Value
 
 module Handles:
@@ -22,11 +37,17 @@ module Handles:
             handle.uintptr().cast[mutable HandleRoom[Value]&]
 
         def fill[Value](room: mutable HandleRoom[Value]&, value: Value) -> void:
-            room[0] <- HandleRoom[Value]{value: move value}
+            room[0] <- HandleRoom[Value]{use: HandleUse{call: "", calls: 0, closing: 0}, value: move value}
 
         def empty[Value](room: mutable HandleRoom[Value]&) -> void:
             gone: Value = move room.value
             destroy gone
+
+        def vacated[Value](room: mutable HandleRoom[Value]&) -> Value:
+            move room.value
+
+        def use_of(handle: u64) -> mutable HandleUse& can[Unsafe.PointerCast]:
+            handle.uintptr().cast[mutable HandleUse&]
 
     public:
         # Keep a value until `release`, and answer the number that stands for it, which is never 0.
@@ -45,3 +66,43 @@ module Handles:
             requires handle != 0
             empty[Value](room_at[Value](handle))
             free(handle.uintptr().cast[heap void&])
+
+        # Give up the number, and answer the value.
+        def taken[Value](handle: u64) -> Value can[Unsafe.PointerCast, Memory.Release]:
+            requires handle != 0
+            value: Value = vacated[Value](room_at[Value](handle))
+            free(handle.uintptr().cast[heap void&])
+            move value
+
+        # Whether a call on the value has not come back, so that nothing else may change or free it.
+        def running(handle: u64) -> bool can[Unsafe.PointerCast]:
+            requires handle != 0
+            use_of(handle).calls != 0
+
+        # What the outermost of those calls is called, or nothing.
+        def call(handle: u64) -> cstr can[Unsafe.PointerCast]:
+            requires handle != 0
+            use_of(handle).call
+
+        # A call begins that goes by this name, and goes on until `left`. One that changes the value has asked before whether another
+        # is `running`.
+        def entered(handle: u64, call: cstr) -> void can[Unsafe.PointerCast]:
+            requires handle != 0
+            use = use_of(handle)
+            use.call <- call if use.calls == 0 else use.call
+            use.calls <- use.calls + 1
+
+        # A call that began has come to its end. Answers whether the value has to go now, because of `closes_later`.
+        def left(handle: u64) -> bool can[Unsafe.PointerCast]:
+            requires handle != 0 and running(handle)
+            use = use_of(handle)
+            use.calls <- use.calls - 1
+            use.call <- use.call if use.calls != 0 else ""
+            use.calls == 0 and use.closing != 0
+
+        # Have a value go when the outermost call on it has come back, for a caller who cannot be told to wait.
+        def closes_later(handle: u64) -> void can[Unsafe.PointerCast]:
+            requires handle != 0 and running(handle)
+            _ =
+                use = use_of(handle)
+                use.closing <- 1

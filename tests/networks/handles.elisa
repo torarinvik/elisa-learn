@@ -69,9 +69,29 @@ def stays_behind(handle: u64) -> bool error[NetworkHandleError] can[Abort.Panic,
     NetworkHandles::leave(handle)
     refused
 
+def refuses_changes(handle: u64) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+    released =
+        catch NetworkHandles::release(handle):
+            _: false
+            error reason: reason == NetworkHandleError.Running
+    released and catch widened(handle):
+        _: false
+        error reason: reason == NetworkHandleError.Running
+
+# The cells stay where they are while a call works in them, and until the last one has come back.
+def stays_put(handle: u64) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+    Handles::entered(handle, "outer")
+    Handles::entered(handle, "inner")
+    before = refuses_changes(handle)
+    _ = Handles::left(handle)
+    after = refuses_changes(handle)
+    _ = Handles::left(handle)
+    before and after and not Handles::running(handle)
+
 def checked() -> i32 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
     handle = try kept()
     return 1 if not try follows(handle)
+    return 5 if not stays_put(handle)
     return 2 if not try widened(handle)
     return 3 if not try stays_behind(handle)
     catch NetworkHandles::release(handle):
