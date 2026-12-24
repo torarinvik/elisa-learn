@@ -1,0 +1,133 @@
+"""
+The part of the C interface for actors that the library owns together with their
+networks. `elisa_learn_policies.elisa` includes it, and `actors.elisa` describes what
+each call does: these are the same ones for numbers in the place of arrays.
+
+`agent` is what `elisa_learn_agent_open` wrote, and `first` and `own` are what
+`elisa_learn_network_own` wrote for two networks of one row: the first environment's, whose
+weights all environments use in the layers that rewards teach, and that of the call's
+environment, which may be the same. A network on a GPU is brought up to date first. The
+networks count the steps that they run.
+
+`observe` begins an episode, as `choose` and `watch` do together. `fits` answers 0
+where rewards can teach this network as the actor says that they should. `teach` takes 0
+for both networks where the caller runs them, which rewards then do not teach. `practise`
+takes the network of every environment, the first one's first.
+
+Status 11 also says that a network has a time constant shorter than a step of the actor's,
+and 21 that a network's copy on a GPU could not be read.
+"""
+include "../reward/numbered_agents.elisa"
+include "../reward/actor_calls.elisa"
+include "./flag.elisa"
+
+module NumberedAgentInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+        const Device: i32 = 21
+        const Diverged: i32 = 31
+
+        def named(agent: u64, first: u64, own: u64) -> bool:
+            agent != 0 and first != 0 and own != 0
+
+        # Count the steps of a call that ran the network, which one that found the policy diverged did too.
+        def counted(acting: Acting, observations: view[f32], status: i32) -> i32 can[Abort.Panic]:
+            if status == Success or status == Diverged:
+                ActorNetworks::count_steps(acting.own, observations)
+            status
+
+    public:
+        def fits(agent: u64, own: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if not named(agent, own, own)
+            catch NumberedAgents::acting(agent, own, own, 1):
+                here: Success if NumberedAgents::runs(here) and Actors::fits(here.actor, here.network) else Setting
+                error _: Device
+
+        def observe(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if not named(agent, first, own)
+            catch NumberedAgents::acting(agent, first, own, threads.usize()):
+                here:
+                    return Setting if not NumberedAgents::runs(here)
+                    catch Actors::observe(here.actor, here.network, environment.usize(), observations):
+                        _: counted(here, observations, Success)
+                        error reason: counted(here, observations, ActorCalls::refused(reason))
+                error _:
+                    Device
+
+        def choose(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32], menu: view[u32], features: view[f64], action: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if action.len != 1 or not named(agent, first, own)
+            catch NumberedAgents::acting(agent, first, own, threads.usize()):
+                here:
+                    return Setting if not NumberedAgents::runs(here)
+                    catch Actors::choose(here.actor, here.network, environment.usize(), observations, menu, features):
+                        chosen:
+                            action[0] <- chosen
+                            counted(here, observations, Success)
+                        error reason:
+                            counted(here, observations, ActorCalls::refused(reason))
+                error _:
+                    Device
+
+        def reward(agent: u64, first: u64, own: u64, environment: u64, threads: u32, rewards: view[f64], elapsed: f64, ending: u32, observations: view[f32], delta: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if delta.len != 1 or not named(agent, first, own)
+            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ActorEnding.from_value(ending) else return Setting}
+            seen = observations if outcome.ending != ActorEnding.Ended else observations[0:0]
+            catch NumberedAgents::acting(agent, first, own, threads.usize()):
+                here:
+                    return Setting if not NumberedAgents::runs(here)
+                    catch Actors::reward(here.actor, here.network, environment.usize(), outcome, observations):
+                        taught:
+                            delta[0] <- taught
+                            counted(here, seen, Success)
+                        error reason:
+                            counted(here, seen, ActorCalls::refused(reason))
+                error _:
+                    Device
+
+        def teach(agent: u64, first: u64, own: u64, environment: u64, errors: view[f64], elapsed: f64, ended: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if agent != 0 and first == 0 and own == 0:
+                return catch Actors::learn_from(NumberedAgents::actor(agent), ActorNetwork{layers: [], models: [], threads: 1}, environment.usize(), errors, elapsed, ended != 0):
+                    _: Success
+                    error reason: ActorCalls::refused(reason)
+            return Shape if not named(agent, first, own)
+            catch NumberedAgents::acting(agent, first, own, 1):
+                here:
+                    catch Actors::learn_from(here.actor, here.network, environment.usize(), errors, elapsed, ended != 0):
+                        _: Success
+                        error reason: ActorCalls::refused(reason)
+                error _: Device
+
+        def fade(agent: u64, first: u64, own: u64, environment: u64, share: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if not named(agent, first, own)
+            catch NumberedAgents::acting(agent, first, own, 1):
+                here:
+                    catch Actors::keep_activity(here.actor, here.network, environment.usize(), share):
+                        _: Success
+                        error reason: ActorCalls::refused(reason)
+                error _: Device
+
+        def practise(agent: u64, networks: view[u64], threads: u32, environment: ElisaLearnEnvironment&, gained: mutable view[f64], turns: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if agent == 0 or networks.len == 0 or any number in networks where number == 0
+            catch NumberedAgents::everywhere(agent, networks, threads.usize()):
+                here:
+                    return Setting if any acting in here where not NumberedAgents::runs(acting)
+                    can Cancellation with Flagged(cancelled):
+                        shown: mutable darray[u64] = [0 for _ in here]
+                        actor = here[0].actor
+                        lent: darray[ActorNetwork] = [acting.network for acting in here]
+                        status = ActorCalls::practise(lent, actor.counts, actor.cells, actor.values, environment, gained, shown[:], turns)
+                        for place, acting in here.enumerate():
+                            acting.own.counts[2] <- acting.own.counts[2] + shown[place]
+                        return status
+                error _:
+                    Device
+
+export fn elisa_learn_agent_fits(agent: u64, own: u64) -> i32 = NumberedAgentInterface::fits
+export fn elisa_learn_agent_observe(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32]) -> i32 = NumberedAgentInterface::observe
+export fn elisa_learn_agent_choose(agent: u64, first: u64, own: u64, environment: u64, threads: u32, observations: view[f32], menu: view[u32], features: view[f64], action: mutable view[u32]) -> i32 = NumberedAgentInterface::choose
+export fn elisa_learn_agent_reward(agent: u64, first: u64, own: u64, environment: u64, threads: u32, rewards: view[f64], elapsed: f64, ending: u32, observations: view[f32], delta: mutable view[f64]) -> i32 = NumberedAgentInterface::reward
+export fn elisa_learn_agent_teach(agent: u64, first: u64, own: u64, environment: u64, errors: view[f64], elapsed: f64, ended: u32) -> i32 = NumberedAgentInterface::teach
+export fn elisa_learn_agent_fade(agent: u64, first: u64, own: u64, environment: u64, share: f64) -> i32 = NumberedAgentInterface::fade
+export fn elisa_learn_agent_practise(agent: u64, networks: view[u64], threads: u32, environment: ElisaLearnEnvironment&, gained: mutable view[f64], turns: mutable view[u64], cancelled: u32&?) -> i32 = NumberedAgentInterface::practise

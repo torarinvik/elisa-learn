@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterable, Mapping
-from itertools import chain
+from ctypes import c_void_p
 from math import isfinite
 from operator import index
 from random import Random
@@ -15,11 +15,12 @@ from .._callers import Closed, refuse_own
 from .._handles import Handle, done
 from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
 from .._library_binding import explained
-from .._library_calls import lend, measuring, quick
+from .._library_calls import _NOTHING as _LENT_NOTHING, choice, lend, measuring, quick, real, sizing, whole
 from .._network import MultilayerGLE
 from .._owned import at_home
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
 from ._environment import turns_taken
+from ._refusals import DIVERGED, EARLY, UNSTARTED, refusal
 
 if TYPE_CHECKING:
     from typing import SupportsIndex
@@ -27,24 +28,19 @@ if TYPE_CHECKING:
     from typing_extensions import TypeGuard
 
     from .._layers import DenseGLE
-    from .._types import Dynamics, FilePath, Floats, LentRecord, NetworkFrames
+    from .._types import Dynamics, FilePath, NetworkFrames
     from ._environment import NativeEnvironment
 
     Scored = Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
 
 _NOTHING: Final = array("d")
-_NO_FRAMES: Final = array("f")
 # How many layers rewards teach, and how far each environment has got, beside its latest action, as `actor_layout.elisa` says.
 _TAUGHT, _STAGES = 7, 10
 _IDLE, _PENDING = 0, 2
 _OPEN, _ENDED, _BROKEN_OFF = 0, 1, 2
 # Those of the actor's parts that are read or written here.
 _SETTINGS, _WEIGHTS, _ERRORS, _RANDOM, _ACTOR, _CRITIC, _FEATURES, _PROBABILITIES = 0, 4, 5, 6, 7, 8, 11, 13
-_NONFINITE, _CANCELLED, _UNSTARTED, _DIVERGED, _EARLY = 2, 5, 30, 31, 33
-# What a call that comes out of turn is told.
-_TURNS: Final = {"choose": "report the previous action's reward before selecting another action",
-                 "reward": "select an action before reporting its reward", "watch": "only a resting learner watches",
-                 "rest": "report the previous action's reward before resting"}
+_CANCELLED, _SETTING = 5, 11
 
 
 class ActionDecision(NamedTuple):
@@ -52,21 +48,6 @@ class ActionDecision(NamedTuple):
 
     action: int
     probabilities: tuple[float, ...]
-
-
-def refusal(status: int, call: str = "") -> Exception:
-    """What an actor raises where the library refuses to `choose`, `reward`, `learn`, `watch` or `rest`."""
-    if call == "choose" and status == _UNSTARTED:
-        return ValueError("inputs are required for the first action of an episode")
-    if status in (_UNSTARTED, _EARLY):
-        return RuntimeError(_TURNS.get(call, "the call comes out of turn"))
-    if call == "reward":
-        return ValueError("reward must be finite" if status == _NONFINITE else
-                          "state and observation buffers must match layer dimensions and give a defined TD error")
-    if status == _DIVERGED:
-        return FloatingPointError("the actor could not form finite action probabilities")
-    return ValueError("the learner must keep the shape it had when learning began" if call == "learn" else
-                      "state and observation buffers must match layer dimensions")
 
 
 def _lends_layers(model: object) -> TypeGuard[MultilayerGLE]:
@@ -139,11 +120,11 @@ class ActorCritic(Closed):
             taught = model._layers[:read + 1]
         self._begin(environments, taught, array("d", (dt, tau_m, tau_r, actor_rate, actor_decay, hidden_rate, hidden_decay,
                                                       limit)), Random(seed))
+        self._attend(model, environments)
         if taught and (not _lends_layers(model) or self._action_features is not None
-                       or not _cpu_backend().actor_fits(*model._cpu_bindings(dt), *self._actor)):
+                       or not self._teachable()):
             raise ValueError("hidden_learning_rate requires the native CPU backend and a policy that reads the network "
                              "through layers without softmax or time constants of their own")
-        self._attend(model, environments)
 
     def _attend(self, model: MultilayerGLE, environments: int) -> None:
         """Give each environment after the first a copy of the network at rest."""
@@ -179,12 +160,13 @@ class ActorCritic(Closed):
 
     def _begin(self, environments: int, taught: tuple[DenseGLE, ...], settings: array[float], source: Random) -> None:
         backend = _cpu_backend()
-        counts, cells, values = array("Q", bytes(8 * backend.actor_counts(environments))), array("Q", (0,)), array("Q", (0,))
+        counts = array("Q", bytes(8 * sizing("actor_counts")(whole(environments))))
+        cells, values = array("Q", (0,)), array("Q", (0,))
         shape = array("Q", (environments, self._width, self._actions, self._shown, len(self._critics), self._record_layer,
                             0 if self._effect_layer is None else self._effect_layer + 1, len(taught),
                             sum(layer.inputs + 1 for layer in taught),
                             sum((layer.inputs + 1) * layer.outputs for layer in taught)))
-        if backend.actor_describe(counts, shape) or backend.actor_sizes(counts, cells, values):
+        if backend.actor_describe(counts, shape) or quick("actor_sizes")(*lend(counts), *lend(cells), *lend(values)):
             raise ValueError("an actor cannot have these dimensions")
         actor = counts, array("f", bytes(4 * cells[0])), array("d", bytes(8 * values[0]))
         if backend.actor_begin(*actor, settings, self._critics.settings, 0):
@@ -202,19 +184,25 @@ class ActorCritic(Closed):
         """Keep the library's actor, and live views of what every step reads."""
         counts, cells, values = agent.lent("Qfd")
         self._agent, self._counts, self._actor = agent, counts, (counts, cells, values)
+        # The same as the library's functions for an actor's arrays take them.
+        self._lent_actor: tuple[Any, ...] = (*lend(counts), *lend(cells), *lend(values))
         self._features, self._probabilities = self._part(_FEATURES), self._part(_PROBABILITIES)
         self._chosen, self._delta = array("I", (0,)), array("d", (0.0,))
+        self._lent_menu, self._lent_chosen, self._lent_delta = map(lend, (self._menu, self._chosen, self._delta))
+        # What _here() last answered for each environment, and for which numbers.
+        self._known: dict[int, tuple[tuple[int, int, int], tuple[Any, ...]]] = {}
 
     def _part(self, number: int) -> memoryview[float]:
         """The live values of one of the actor's parts, as the library numbers them."""
         found = array("Q", (0, 0))
-        if _cpu_backend().actor_place(self._counts, number, found):
+        if quick("actor_place")(*lend(self._counts), whole(number), *lend(found)):
             raise ValueError("there is no such part")
         return self._actor[2][found[0]:found[0] + found[1]]
 
     def __getstate__(self) -> dict[str, Any]:
         state = dict(self.__dict__)
-        for view in ("_agent", "_features", "_probabilities", "_counts", "_chosen", "_delta"):
+        for view in ("_agent", "_lent_actor", "_features", "_probabilities", "_counts", "_chosen", "_delta", "_lent_menu",
+                     "_lent_chosen", "_lent_delta", "_known"):
             del state[view]
         counts, cells, values = self._actor
         return {**state, "_actor": (array("Q", counts.tobytes()), array("f", cells.tobytes()), array("d", values.tobytes()))}
@@ -248,20 +236,39 @@ class ActorCritic(Closed):
 
     def _lent(self, environment: int) -> tuple[int, int, int] | None:
         """The library's numbers for the actor, the first network and this environment's, or None where it cannot run them all."""
-        first, model = self._models[0], self._models[environment]
-        if type(self) is not ActorCritic or self._action_features is not None or not (_lends_layers(first) and _lends_layers(model)):
+        if type(self) is not ActorCritic or self._action_features is not None or not (
+                _lends_layers(self._models[0]) and _lends_layers(self._models[environment])):
             return None
-        shared = at_home(first)
-        # Each network is taken in where it was not, and its time constants are checked, before the first one's weights are shared.
-        first._cpu_bindings(self._timing["dt"])
-        model._cpu_bindings(self._timing["dt"])
-        if environment and self._counts[_TAUGHT]:
-            self._share_taught()
+        return self._numbers(environment)
+
+    def _numbers(self, environment: int) -> tuple[int, int, int]:
+        """The same for networks known to lend their layers, which are at home then and have told their scales."""
+        model, shared = self._models[environment], at_home(self._models[0])
+        shared.lent()
+        if not environment:
+            return self._agent.key, shared._room.number, shared._room.number
         own = model._owned
-        assert own is not None  # taken in above
-        shared.scaled()
-        own.scaled()
+        # A network that shows the first one's weights in some layers still has a place for its own.
+        if own is None or not self._counts[_TAUGHT]:
+            own = at_home(model)
+        if self._counts[_TAUGHT]:
+            self._share_taught()
+        own.lent()
         return self._agent.key, shared._room.number, own._room.number
+
+    def _teachable(self) -> bool:
+        """Whether rewards can teach the first network's layers as the actor says that they should."""
+        status = quick("agent_fits")(*self._here(0)[:2])
+        if status == _SETTING:
+            self._models[0]._cpu_bindings(self._timing["dt"], recheck=True)
+        return not status
+
+    def _here(self, environment: int) -> tuple[Any, ...]:
+        """The numbers and the environment, as the library's functions for an actor in one of them take them."""
+        numbers, known = self._numbers(environment), self._known.get(environment)
+        if known is None or known[0] != numbers:
+            known = self._known[environment] = numbers, tuple(map(whole, (*numbers, environment)))
+        return known[1]
 
     def _ran_elsewhere(self, environment: int) -> None:
         """Note that a call of the library's has run this environment's network and counted its steps."""
@@ -306,14 +313,14 @@ class ActorCritic(Closed):
     def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
         changed = self._critics.reweighed(self._part(_WEIGHTS), weights)
-        done(quick("actor_reweigh")(*lend(self._actor[0]), *lend(self._actor[1]), *lend(self._actor[2]), *lend(changed)))
+        done(quick("actor_reweigh")(*self._lent_actor, *lend(changed)))
 
     def critic_values(self, *, environment: SupportsIndex = 0) -> dict[str, float]:
         """What each critic, by name, predicts from the pending decision's hidden activity."""
         refuse_own(self, ActorCritic, ("decision_features",), "override critic_values() too")
         environment = self._pending(environment)
         values = array("d", bytes(8 * len(self._critics)))
-        self._checked(_cpu_backend().actor_predict(*self._actor, environment, values))
+        self._checked(quick("actor_predict")(*self._lent_actor, whole(environment), *lend(values)))
         return dict(zip(self._critics.names, values))
 
     @property
@@ -347,6 +354,16 @@ class ActorCritic(Closed):
     def _checked(status: int, call: str = "") -> None:
         if status:
             raise refusal(status, call)
+
+    def _went(self, status: int, environment: int, call: str = "") -> None:
+        """Go on after a call that ran this environment's network, or say why it could not."""
+        model = self._models[environment]
+        # A policy that diverged did so after the network ran.
+        if status in (0, DIVERGED):
+            model._block_learner.continues = False
+        if status == _SETTING:
+            model._refused(self._timing["dt"])
+        self._checked(status, call)
 
     def _available(self, actions: Iterable[SupportsIndex] | None) -> array[int]:
         if actions is None:
@@ -391,20 +408,17 @@ class ActorCritic(Closed):
         else:
             shown = self._scored(tuple(features), available)
         probabilities = array("d", bytes(8 * self._actions))
-        self._checked(_cpu_backend().actor_weigh(*self._actor, features, available, shown, probabilities))
+        self._checked(quick("actor_weigh")(*self._lent_actor, *lend(features), *lend(available), *lend(shown), *lend(probabilities)))
         return tuple(probabilities)
 
-    def _frames(self, model: MultilayerGLE, inputs: NetworkFrames) -> Floats:
+    def _frames(self, model: MultilayerGLE, inputs: NetworkFrames | None) -> tuple[Any, ...]:
+        """The observations as the library's functions take them, or none."""
+        if inputs is None:
+            return _LENT_NOTHING
         frames = _sequence_buffer(inputs, 1, model._layers[0].inputs, "inputs")
         if not len(frames):
             raise ValueError("inputs must contain at least one frame")
-        return frames
-
-    @staticmethod
-    def _ran(model: MultilayerGLE, frames: Floats) -> None:
-        """Note that the library has run the network."""
-        model._steps += len(frames) // model._layers[0].inputs
-        model._block_learner.continues = False
+        return lend(frames)
 
     def _run(self, model: MultilayerGLE, inputs: NetworkFrames) -> tuple[array[float], array[float]]:
         """Run a network that the library cannot, and return the rates it reads and what a layer shows of the actions."""
@@ -418,17 +432,19 @@ class ActorCritic(Closed):
             rates = model.run_blocks(inputs, block=self._block, record_layer=self._record_layer, **self._timing)
         return array("d", memoryview(rates).cast("B").cast("f")[-self._width:]), _NOTHING
 
+    def _shown_by(self, model: MultilayerGLE, inputs: NetworkFrames) -> tuple[Any, ...]:
+        """What _run() finds, as the library's functions take it."""
+        rates, effects = self._run(model, inputs)
+        return *lend(rates), *lend(effects)
+
     def _observe(self, environment: int, inputs: NetworkFrames) -> None:
         """Show an environment the first observation of an episode."""
-        backend, model = _cpu_backend(), self._models[environment]
+        model = self._models[environment]
         if _lends_layers(model):
-            frames = self._frames(model, inputs)
-            status = backend.actor_observe(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor, environment,
-                                           frames)
-            self._checked(status)
-            self._ran(model, frames)
+            self._went(quick("agent_observe")(*self._here(environment), choice(self._threads),
+                                              *self._frames(model, inputs)), environment)
         else:
-            self._checked(backend.actor_show(*self._actor, environment, *self._run(model, inputs)))
+            self._checked(quick("actor_show")(*self._lent_actor, whole(environment), *self._shown_by(model, inputs)))
 
     def select_action(self, inputs: NetworkFrames | None = None, *,
                       available_actions: Iterable[SupportsIndex] | None = None,
@@ -437,47 +453,45 @@ class ActorCritic(Closed):
         environment = self._place(environment)
         stage = self._stage(environment)
         if stage == _PENDING:
-            raise refusal(_EARLY, "choose")
+            raise refusal(EARLY, "choose")
         available = self._available(available_actions)
         if stage == _IDLE:
             if inputs is None:
-                raise refusal(_UNSTARTED, "choose")
+                raise refusal(UNSTARTED, "choose")
         elif inputs is not None:
             raise ValueError("the next observation was already advanced; select_action() reuses its activity")
         model = self._models[environment]
         # A policy over frozen layers chooses by what was seen before, and needs no network for that.
         runs = inputs is not None or self._counts[_TAUGHT]
         if runs and self._action_features is None and _lends_layers(model):
-            frames = _NO_FRAMES if inputs is None else self._frames(model, inputs)
-            status = _cpu_backend().actor_choose(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor,
-                                                 environment, frames, available, _NOTHING, self._chosen)
-            # A policy that diverged did so after the network ran.
-            if inputs is not None and status in (0, _DIVERGED):
-                self._ran(model, frames)
-            self._checked(status)
+            menu = self._lent_menu if available_actions is None else lend(available)
+            self._went(quick("agent_choose")(*self._here(environment), choice(self._threads), *self._frames(model, inputs),
+                                             *menu, *_LENT_NOTHING, *self._lent_chosen), environment)
         else:
             if inputs is not None:
                 self._observe(environment, inputs)
             shown = _NOTHING
             if self._action_features is not None:
                 shown = self._scored(self._seen(environment), available)
-            self._checked(_cpu_backend().actor_choose_shown(*self._actor, environment, available, shown, self._chosen))
+            # Without a network or an observation, the choice goes by what was shown before.
+            self._checked(quick("actor_choose")(*_LENT_NOTHING, *_LENT_NOTHING, *self._lent_actor, whole(environment), *_LENT_NOTHING,
+                                                *lend(available), *lend(shown), choice(0), *self._lent_chosen))
         return self._decided(environment)
 
     def watch(self, inputs: NetworkFrames, *, environment: SupportsIndex = 0) -> None:
         """Let the network see an observation that calls for no action here."""
         environment = self._place(environment)
         if self._stage(environment) != _IDLE:
-            raise refusal(_EARLY, "watch")
+            raise refusal(EARLY, "watch")
         self._observe(environment, inputs)
-        self._checked(_cpu_backend().actor_rest(*self._actor, environment))
+        self._checked(quick("actor_rest")(*self._lent_actor, whole(environment)))
 
     def rest(self, *, environment: SupportsIndex = 0) -> None:
         """Leave an episode to another learner for now. The next select_action() then takes the observation."""
         environment = self._place(environment)
         if self._stage(environment) == _PENDING:
-            raise refusal(_EARLY, "rest")
-        self._checked(_cpu_backend().actor_rest(*self._actor, environment))
+            raise refusal(EARLY, "rest")
+        self._checked(quick("actor_rest")(*self._lent_actor, whole(environment)))
 
     def keep_activity(self, share: float, *, environment: SupportsIndex = 0) -> None:
         """Let only a share of the network's activity last, as when time has passed unseen; none at zero."""
@@ -485,8 +499,7 @@ class ActorCritic(Closed):
         model, share = self._models[environment], unit_interval(share, "share")
         if model.device != "cpu":
             raise ValueError("keep_activity() takes a CPU network")
-        self._checked(_cpu_backend().actor_keep_activity(*model._cpu_bindings(self._timing["dt"]), *self._actor, environment,
-                                                         share))
+        self._checked(quick("agent_fade")(*self._here(environment), real(share)))
 
     def learn_from(self, errors: float | Mapping[str, float], *, elapsed: float = 1.0, ended: bool = False,
                    environment: SupportsIndex = 0) -> None:
@@ -503,10 +516,9 @@ class ActorCritic(Closed):
         if not all(map(isfinite, values)):
             raise ValueError("errors must be finite")
         model = self._models[environment]
-        lent = _lends_layers(model)
-        bound = model._cpu_bindings(self._timing["dt"]) if lent else ([], [])
-        self._checked(_cpu_backend().actor_learn_from(*bound, *self._actor, environment, values, elapsed_time(elapsed),
-                                                      bool(ended)), "learn")
+        here = self._here(environment) if _lends_layers(model) else (self._agent.number, whole(0), whole(0), whole(environment))
+        self._checked(quick("agent_teach")(*here, *lend(values), real(elapsed_time(elapsed)),
+                                           choice(bool(ended))), "learn")
         if ended:
             model.reset_state()
 
@@ -526,24 +538,19 @@ class ActorCritic(Closed):
             raise ValueError("turns must be positive")
         if self._action_features is not None or not all(map(_lends_layers, self._models)):
             raise ValueError("practise() needs networks and action features that the library can run")
-        self._share_taught()
-        bound = [model._cpu_bindings(self._timing["dt"]) for model in self._models]
-        # The layers that rewards teach have one set of weights, which only the first environment's network lends.
-        taught, lent = self._counts[_TAUGHT], {"weights": _NO_FRAMES, "bias": _NO_FRAMES}
-        borrowed, models = (list(chain.from_iterable(half)) for half in zip(*bound))
-        deep = len(borrowed) // rows
-        layers: list[LentRecord] = [{**layer, **lent} if place >= deep and place % deep < taught else layer
-                  for place, layer in enumerate(borrowed)]
-        gained, shown, taken = array("d", bytes(8 * turns * rows)), array("Q", bytes(8 * rows)), array("Q", (0,))
-        status = _cpu_backend().actor_practise(layers, models, self._threads, *self._actor, environment.address, gained, shown,
-                                               taken)
-        for model, frames in zip(self._models, shown):
-            model._steps += frames
+        networks = array("Q", (self._numbers(row)[2] for row in range(rows)))
+        gained, taken = array("d", bytes(8 * turns * rows)), array("Q", (0,))
+        status = quick("agent_practise")(self._agent.number, *lend(networks), choice(self._threads), c_void_p(environment.address),
+                                         *lend(gained), *lend(taken), None)
+        for model in self._models:
             model._block_learner.continues = False
         environment.raise_failure()
-        if status not in (0, _CANCELLED, _DIVERGED):
+        if status == _SETTING:
+            for model in self._models:
+                model._cpu_bindings(self._timing["dt"], recheck=True)
+        if status not in (0, _CANCELLED, DIVERGED):
             raise ValueError(f"the environments must match the agent and give finite rewards: {explained(status)}")
-        if status == _DIVERGED:
+        if status == DIVERGED:
             self._checked(status)
         return turns_taken(gained, taken[0], rows)
 
@@ -567,22 +574,21 @@ class ActorCritic(Closed):
         """
         environment = self._place(environment)
         if self._stage(environment) != _PENDING:
-            raise refusal(_UNSTARTED, "reward")
+            raise refusal(UNSTARTED, "reward")
         rewards, elapsed = self._critics.rewards(reward, streams), elapsed_time(elapsed)
         if not terminated and next_inputs is None:
             raise ValueError("next_inputs are required to bootstrap the transition")
         ending = _ENDED if terminated else _BROKEN_OFF if truncated else _OPEN
-        backend, model = _cpu_backend(), self._models[environment]
+        model = self._models[environment]
         if _lends_layers(model):
-            frames = _NO_FRAMES if next_inputs is None or terminated else self._frames(model, next_inputs)
-            status = backend.actor_reward(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor, environment,
-                                          rewards, elapsed, ending, frames, self._delta)
-            if not status:
-                self._ran(model, frames)
+            self._went(quick("agent_reward")(
+                *self._here(environment), choice(self._threads), *lend(rewards), real(elapsed), choice(ending),
+                *self._frames(model, None if terminated else next_inputs), *self._lent_delta), environment, "reward")
         else:
-            activity = (_NOTHING, _NOTHING) if next_inputs is None or terminated else self._run(model, next_inputs)
-            status = backend.actor_reward_shown(*self._actor, environment, rewards, elapsed, ending, *activity, self._delta)
+            activity = (*_LENT_NOTHING, *_LENT_NOTHING) if next_inputs is None or terminated else self._shown_by(model, next_inputs)
+            status = quick("actor_reward_shown")(*self._lent_actor, whole(environment), *lend(rewards), real(elapsed), choice(ending),
+                                                 *activity, *self._lent_delta)
             if not status and ending != _OPEN:
                 model.reset_state()
-        self._checked(status, "reward")
+            self._checked(status, "reward")
         return self._delta[0]

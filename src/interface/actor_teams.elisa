@@ -24,9 +24,7 @@ why. What was done before in the call stays.
 """
 include "../experts/actor_teams.elisa"
 include "../reward/actor_calls.elisa"
-include "../reward/owned_actor.elisa"
-include "../blocks/device_network.elisa"
-include "../handles/handles.elisa"
+include "../reward/numbered_agents.elisa"
 
 module ActorTeamInterface:
     private:
@@ -40,14 +38,9 @@ module ActorTeamInterface:
         def team(cells: mutable view[f64]) -> Team:
             Team{cells: cells}
 
-        def network(number: u64) -> DenseNetwork error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            untold: mutable u8[1] = []
-            DenseNetworks::views(try DeviceNetworks::up_to_date(number, untold[0:0]))
-
         def member(numbers: view[u64], threads: u32) -> TeamMember error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            actor = OwnedActors::lent(Handles::at[OwnedActor](numbers[0]))
-            own = try network(numbers[2])
-            TeamMember{actor: actor, own: own, network: ActorNetworks::shared(try network(numbers[1]), own, actor, threads.usize())}
+            here = try NumberedAgents::acting(numbers[0], numbers[1], numbers[2], threads.usize())
+            TeamMember{actor: here.actor, own: here.own, network: here.network}
 
         def members_of(numbers: view[u64], threads: u32) -> darray[TeamMember] error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             for place in 0..<numbers.len / Numbers |all: mutable darray[TeamMember] = []| -> all:

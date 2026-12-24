@@ -78,11 +78,6 @@ module ActorCalls:
                 _: Success
                 error reason: refused(reason)
 
-        def observe(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch Actors::observe(actor(counts, cells, values), network(layers, models, threads), environment, observations):
-                _: Success
-                error reason: refused(reason)
-
         # Show the first observation of an episode, unless OBSERVATIONS is empty, and choose. CHOSEN receives the action.
         def choose(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, observations: view[f32], menu: view[u32], effects: view[f64], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if chosen.len != 1

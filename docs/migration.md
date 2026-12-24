@@ -130,3 +130,7 @@ over one that you have overridden, it says so with a `TypeError`.
 | The `accepted` and `rejected` steps of block learning | `judged` has both numbers. |
 | `QuantileCritic.choose(explore=...)` took any number, and a `knee` of 0 or less was only refused by the first `learn()` | `explore` must be a probability, and `QuantileCritic(...)` refuses such a `knee` at once. |
 | A `QuantileCritic` also learned from what `critic.trainer.backward()` had asked and no `step()` had taken yet | That stays for the trainer's next `step()`. |
+| `ActorCritic.practise()` refused a network whose layers were all linear and had no parts of their own | It runs it, as `select_action()` and `report_reward()` always did. |
+| `ActorCritic` with a `hidden_learning_rate` and several environments: an `eta_scale` set on one of the network's taught layers after the agent was made counted only for rewards in the first environment, and the others went on at the scale from before | **Results change.** The environments share these layers' weights, so the scale holds for rewards in all of them. Nothing changes with one environment, without a `hidden_learning_rate`, or where the scale was set before the agent was made and stays. |
+| `ActorCritic.keep_activity()` and `learn_from()` refused a network with a time constant shorter than `dt` | They run no step, so they take it. Whatever does run one still refuses it. |
+| A policy that diverged on a reward left the network's steps uncounted, though it had run | They count. |

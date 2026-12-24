@@ -124,10 +124,16 @@ class CriticSet(Closed):
 
     def rewards(self, reward: float, streams: Mapping[str, float] | None) -> array[float]:
         """Each critic's reward, from the task's and the named streams'. A stream not given pays nothing."""
+        if not streams and len(self.names) == 1 and isfinite(reward):
+            return array("d", (reward,))
+        return self._shared(self._paid(reward, streams), 1)
+
+    def _paid(self, reward: float, streams: Mapping[str, float] | None) -> array[float]:
+        """What each stream paid, by its number."""
         paid = array("d", bytes(8 * len(self._numbers)))
         for stream, value in self._given(reward, streams).items():
             paid[self._numbers[stream]] = value
-        return self._shared(paid, 1)
+        return paid
 
     def packed_rewards(self, rewards: Iterable[float], streams: Mapping[str, Iterable[float]] | None,
                        rows: int) -> array[float]:

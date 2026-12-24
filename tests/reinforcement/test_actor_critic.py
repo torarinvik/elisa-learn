@@ -13,12 +13,13 @@ import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_learn import ActorCritic, Critic, DenseGLE, MultilayerGLE, _cpu_backend
+from elisa_learn import ActorCritic, Critic, DenseGLE, MultilayerGLE, PythonEnvironment, _cpu_backend
 from reinforcement.reference_actor import POLICY, ReferenceActor
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from elisa_learn import EnvironmentTurn
     from elisa_learn._types import Device, Dynamics
 
 TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
@@ -249,6 +250,34 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
                 for seen, rate in zip(agent.decision_features(environment=1), shown.cast("B").cast("f")[-4:]):
                     self.assertAlmostEqual(seen, rate, places=6)
 
+    def test_a_scale_set_on_the_network_holds_in_every_environment(self) -> None:
+        """The layers that rewards teach have one set of weights, and so one scale of learning."""
+        for scale in (0.0, 1.0):
+            model = MultilayerGLE.from_widths(1, (2, 4, 1), seed=2, activation="tanh")
+            agent = ActorCritic(model, 2, **TIMING, actor_learning_rate=0.5, critic_learning_rate=0.1,
+                                hidden_learning_rate=0.1, environments=2)
+            model.layers[0].eta_scale = scale
+            before = list(model.layers[0].weights)
+            for _ in range(4):
+                agent.select_action([[1.0, -0.5]], environment=1)
+                agent.report_reward(1.0, terminated=True, environment=1)
+            self.assertEqual(list(model.layers[0].weights) == before, not scale)
+
+    def test_plain_layers_practise_too(self) -> None:
+        """Every turn is the one that select_action() and report_reward() would take."""
+        def answer(turn: EnvironmentTurn) -> None:
+            turn.observations[0], turn.observations[1] = 1.0, 0.5 * turn.number
+            if turn.number:
+                turn.rewards[0], turn.ended[0] = 1.0, False
+        agents = [ActorCritic(MultilayerGLE.from_widths(1, (2, 3, 1), seed=2, activation="linear"), 2, **TIMING,
+                              actor_learning_rate=0.5, critic_learning_rate=0.1, seed=4) for _ in range(2)]
+        agents[0].practise(PythonEnvironment(answer), 3)
+        for turn in range(3):
+            agents[1].select_action([[1.0, 0.5 * turn]] if not turn else None)
+            agents[1].report_reward(1.0, [[1.0, 0.5 * (turn + 1)]])
+        self.assertEqual(agents[0].actor_weights, agents[1].actor_weights)
+        self.assertEqual(agents[0].critic_weights, agents[1].critic_weights)
+
     def test_fused_actor_observes_replaced_weights_and_validates_edited_timings(self) -> None:
         hidden = DenseGLE(1, 1, 1, [1.0], tau_m=(0.125,))
         model = MultilayerGLE([hidden, DenseGLE(1, 1, 1, [1.0])])
@@ -261,7 +290,7 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
         self.assertEqual(agent.decision_features(), (2.0,))
         state = model.state_dict()
         hidden.tau_m[0] = 0.0625
-        with self.assertRaisesRegex(ValueError, "state and observation"):
+        with self.assertRaisesRegex(ValueError, "tau_m must be at least dt"):
             agent.report_reward(1.0, CHOICE)
         self.assertEqual(model.state_dict()["steps"], state["steps"])
         hidden.tau_m[0] = 0.125

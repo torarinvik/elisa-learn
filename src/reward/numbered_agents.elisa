@@ -1,0 +1,45 @@
+"""
+An actor of the library's in one environment, found by the numbers that stand for it
+and for two networks: the first environment's, whose weights all use in the layers that
+rewards teach, and this environment's own, which may be the same.
+"""
+include "./actor_networks.elisa"
+include "./owned_actor.elisa"
+include "../blocks/device_network.elisa"
+include "../handles/handles.elisa"
+
+# An actor, and what it reads in one environment.
+struct Acting:
+    actor: Actor
+    # Where the network counts its steps, and what its layers lend.
+    own: DenseNetwork
+    network: ActorNetwork
+
+module NumberedAgents:
+    private:
+        def network(number: u64) -> DenseNetwork error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            untold: mutable u8[1] = []
+            DenseNetworks::views(try DeviceNetworks::up_to_date(number, untold[0:0]))
+
+    public:
+        def actor(number: u64) -> Actor can[Abort.Panic, Unsafe.PointerCast]:
+            requires number != 0
+            OwnedActors::lent(Handles::at[OwnedActor](number))
+
+        # Neither network may be 0.
+        def acting(agent: u64, first: u64, own: u64, threads: usize) -> Acting error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            requires agent != 0 and first != 0 and own != 0
+            lent = actor(agent)
+            here = try network(own)
+            Acting{actor: lent, own: here, network: ActorNetworks::shared(here if own == first else (try network(first)), here, lent, threads)}
+
+        # The same in every environment, whose networks NUMBERS names in turn.
+        def everywhere(agent: u64, numbers: view[u64], threads: usize) -> darray[Acting] error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            requires agent != 0 and numbers.len > 0 and not any number in numbers where number == 0
+            for number in numbers |all: mutable darray[Acting] = []| -> all:
+                all <- all.push(try acting(agent, numbers[0], number, threads))
+
+        # Whether the network can run by the time constants that the actor goes by.
+        def runs(acting: Acting) -> bool can[Abort.Panic, Memory.Allocate]:
+            settings = acting.actor.values
+            settings.len > PolicySetting::Count and DenseNetworks::runs_at(acting.own, settings[0], settings[1], settings[2])

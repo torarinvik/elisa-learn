@@ -274,6 +274,62 @@ static void practised(void) {
     released(&other);
 }
 
+/* An actor and its networks by their numbers do what the same ones do where they lie in the caller's arrays. */
+static void numbered(void) {
+    static double gained[2][50 * ROOMS];
+    Agent other = begun();
+    const size_t size = other.size / ROOMS;
+    const double errors[CRITICS] = {0.5, -0.5};
+    uint64_t agent = 0, networks[ROOMS] = {0}, found[6], turns[2], steps = 0;
+    int taken[2] = {0};
+    REQUIRE(elisa_learn_agent_open(ACTOR(other), &agent, 1) == 0);
+    for (size_t room = 0; room < ROOMS; room++)
+        REQUIRE(elisa_learn_network_own(other.network, other.network_length, other.weights + room * size, size, networks + room, 1) == 0);
+#define HERE(room) agent, networks[0], networks[room], (uint64_t)(room)
+    REQUIRE(elisa_learn_agent_fits(agent, networks[0]) == 0 && elisa_learn_agent_fits(agent, 0) == SHAPE);
+    for (int turn = 0; turn < 60; turn++) {
+        const int room = turn % ROOMS;
+        float seen[INPUTS] = {0};
+        uint32_t action[2];
+        double delta[2];
+        seen[light_of(turn)] = 1;
+        REQUIRE(elisa_learn_agent_reward(HERE(room), 0, errors, CRITICS, 1, ENDED, NULL, 0, delta, 1) == UNSTARTED);
+        /* An observation can come before the choice, or with it. */
+        if (turn % 2) REQUIRE(elisa_learn_agent_observe(HERE(room), 0, seen, INPUTS) == 0);
+        REQUIRE(elisa_learn_agent_choose(HERE(room), 0, seen, turn % 2 ? 0 : INPUTS, menu, ACTIONS, NULL, 0, action, 1) == 0);
+        REQUIRE(choose(&other, (uint64_t)room, seen, menu, ACTIONS, action + 1) == 0 && action[0] == action[1]);
+        const double rewards[CRITICS] = {action[0] == light_of(turn), 0.25};
+        REQUIRE(elisa_learn_agent_reward(HERE(room), 0, rewards, CRITICS, 2, ENDED, NULL, 0, delta, 1) == 0);
+        REQUIRE(elisa_learn_actor_reward(NETWORKS(other), ACTOR(other), (uint64_t)room, rewards, CRITICS, 2, ENDED, NULL, 0, 0, delta + 1, 1) == 0);
+        REQUIRE(delta[0] == delta[1]);
+    }
+    REQUIRE(elisa_learn_agent_teach(HERE(1), errors, CRITICS, 1, 0) == 0);
+    REQUIRE(elisa_learn_actor_teach(NETWORKS(other), ACTOR(other), 1, errors, CRITICS, 1, 0) == 0);
+    REQUIRE(elisa_learn_agent_fade(HERE(2), 0.5) == 0 && elisa_learn_agent_fade(HERE(2), 2) == SETTING);
+    REQUIRE(elisa_learn_actor_fade(NETWORKS(other), ACTOR(other), 2, 0.5) == 0);
+    /* Rewards teach a layer here, which takes a network. */
+    REQUIRE(elisa_learn_agent_teach(agent, 0, 0, 1, errors, CRITICS, 1, 0) == SHAPE);
+
+    ElisaLearnEnvironment environments[2] = {{.context = taken, .answer = lit}, {.context = taken + 1, .answer = lit}};
+    REQUIRE(elisa_learn_agent_practise(agent, networks, ROOMS - 1, 0, environments, gained[0], 50 * ROOMS, turns, 1, NULL) == SHAPE);
+    REQUIRE(elisa_learn_agent_practise(agent, networks, ROOMS, 0, environments, gained[0], 50 * ROOMS, turns, 1, NULL) == 0);
+    REQUIRE(elisa_learn_actor_practise(NETWORKS(other), ACTOR(other), environments + 1, 0, gained[1], 50 * ROOMS, turns + 1, 1, NULL) == 0);
+    REQUIRE(turns[0] == 50 && turns[1] == 50 && memcmp(gained[0], gained[1], sizeof gained[0]) == 0);
+#undef HERE
+    REQUIRE(elisa_learn_agent_lend(agent, found, 6) == 0);
+    REQUIRE(memcmp((void *)(uintptr_t)found[0], other.counts, other.length * sizeof *other.counts) == 0);
+    REQUIRE(memcmp((void *)(uintptr_t)found[2], other.cells, other.cell_count * sizeof *other.cells) == 0);
+    REQUIRE(memcmp((void *)(uintptr_t)found[4], other.values, other.value_count * sizeof *other.values) == 0);
+    for (size_t room = 0; room < ROOMS; room++) {
+        REQUIRE(elisa_learn_network_lend(networks[room], found, 4) == 0);
+        REQUIRE(memcmp((void *)(uintptr_t)found[2], other.weights + room * size, size * sizeof *other.weights) == 0);
+        steps += ((uint64_t *)(uintptr_t)found[0])[2];
+        REQUIRE(elisa_learn_network_disown(networks[room]) == 0);
+    }
+    REQUIRE(steps == other.network[2] && elisa_learn_agent_close(agent) == 0);
+    released(&other);
+}
+
 /* Three experts and a router that the library owns take turns in the second room. A light says which action pays. */
 static void team(void) {
     enum { EXPERTS = 3, MEMBERS = EXPERTS + 1, STEPS = 1500 };
@@ -379,5 +435,6 @@ int main(int count, char **arguments) {
     released(&again);
     shown();
     practised();
+    numbered();
     return 0;
 }
