@@ -63,6 +63,14 @@ module CheckpointFiles:
             raise CheckpointError.Storage if end < 0
             end.usize()
 
+        # Whether the file at PATH begins with MAGIC. It may be damaged further on.
+        def named(path: cstr, magic: sview) -> bool error[CheckpointError] can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise CheckpointError.Storage
+            defer block:
+                _ = fclose(stream)
+            found: mutable u8[8] = []
+            fread((&found[0]).cast[mutable void&], 1, found.len, stream) == magic.len and all place, byte in found[:].enumerate() where byte == magic[place]
+
         # Fill BYTES with the file at PATH, which has exactly as many.
         def read_into(path: cstr, bytes: mutable view[u8]) -> void error[CheckpointError] can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
             raise CheckpointError.Format if (try size(path)) != bytes.len

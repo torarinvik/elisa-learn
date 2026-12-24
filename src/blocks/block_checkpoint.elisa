@@ -62,6 +62,10 @@ module BlockCheckpoints:
             bytes
 
     public:
+        # Whether the file at PATH says that it is a block learner's checkpoint, whole or not.
+        def named(path: cstr) -> bool error[CheckpointError] can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+            try CheckpointFiles::named(path, magic())
+
         # How many layers a checkpoint's networks have, and how many cells and values it holds.
         def sizes(path: cstr) -> (layers: u64, cells: u64, values: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             bytes = try CheckpointFiles::read(path)

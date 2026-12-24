@@ -134,6 +134,8 @@ test-native-devices:
 	./build/test_device_replay $(BUILT_GPU)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_practice tests/training/device_practice.elisa
 	./build/test_device_practice $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_gpu_training tests/training/gpu_training.elisa
+	./build/test_gpu_training $(BUILT_GPU) build/gpu_training.bin
 
 .PHONY: test-native-rows
 test-native-rows:
@@ -507,7 +509,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
-	./build/device_network_consumer $(BUILT_GPU)
+	./build/device_network_consumer $(BUILT_GPU) build/library_test/training
 	./build/credit_consumer $(BUILT_GPU)
 	./build/objective_consumer
 	./build/protection_consumer

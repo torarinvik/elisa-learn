@@ -251,6 +251,25 @@ with the copy. What else a copy can do is spread over these files:
 | [`device_practice.elisa`](../src/blocks/device_practice.elisa) | brings its outputs nearer to any aim that the processor judges |
 | [`device_replay.elisa`](../src/prediction/device_replay.elisa) | learns to predict what actions lead to, from a history kept on the device |
 | [`copy_rollouts.elisa`](../src/reward/copy_rollouts.elisa) | acts in an environment and learns from the rewards |
+| [`device_checkpoint.elisa`](../src/blocks/device_checkpoint.elisa) | saves the network with all that it needs to go on |
+
+[`GpuTraining`](../src/blocks/gpu_training.elisa) is the network and its copy as one
+value, for a program that has no other use for their numbers:
+
+```elisa
+training = try GpuTrainings::loaded("model.bin", device, message)
+defer block:
+    GpuTrainings::released(training)
+try DeviceNetworks::trained(GpuTrainings::copy(&training), rule, blocks, lessons, losses, message)
+try DeviceNetworks::saved(GpuTrainings::copy(&training), "model.bin", message)
+```
+
+`GpuTrainings::made` begins with an `OwnedNetwork`, and `returned` gives it back with
+what it learned. The file is one of `BlockCheckpoints` once the copy has learned in
+blocks with a curvature or the calibrated boundary, and else one of
+`NetworkCheckpoints`. So the processor can go on from it, and the GPU from what the
+processor saved. On the same device a training goes on from its file bit for bit as
+it would have without, if it takes the same rule.
 
 From C, `elisa_learn_device_network_open` answers a number for the copy, which the
 functions of the same prefix take, and those of `elisa_learn_device_replay` for a

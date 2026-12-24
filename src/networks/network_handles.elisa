@@ -78,6 +78,13 @@ module NetworkHandles:
         def replace(handle: u64, successor: OwnedNetwork) -> u64 error[NetworkHandleError] can[Unsafe.PointerCast]:
             try succeeded(held_at(handle), move successor)
 
+        # Give up the number of a network that has no copy, and answer the network.
+        def taken(handle: u64) -> OwnedNetwork error[NetworkHandleError] can[Unsafe.PointerCast, Memory.Release]:
+            raise NetworkHandleError.Followed if followed(handle)
+            network: OwnedNetwork = taken_out(held_at(handle))
+            free(handle.uintptr().cast[heap void&])
+            move network
+
         # Free a network that has no copy, and its number with it.
         def release(handle: u64) -> void error[NetworkHandleError] can[Unsafe.PointerCast, Memory.Release]:
             raise NetworkHandleError.Followed if followed(handle)
@@ -101,6 +108,9 @@ module NetworkHandles:
 
         def fill(held: mutable HeldNetwork&, owned: OwnedNetwork) -> void:
             held[0] <- HeldNetwork{network: move owned, follower: nobody(), ahead: false}
+
+        def taken_out(held: mutable HeldNetwork&) -> OwnedNetwork:
+            move held.network
 
         def empty(held: mutable HeldNetwork&) -> void:
             gone: OwnedNetwork = move held.network
