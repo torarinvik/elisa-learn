@@ -119,3 +119,5 @@ over one that you have overridden, it says so with a `TypeError`.
 | `curious.weights["novelty"] = 0.0` | Refused. Write `curious.weigh(novelty=0.0)`. `latest` and `totals` are copies too, which refuse to be written. |
 | `OutcomeSuccessor` called an overridden `train_blocks()` or `keep_replay()` of its predictor, and `teach()` an overridden `run()` or `reset_state()` of the network | Refused. Override the `OutcomeSuccessor`'s, or do your own work around `teach()`. |
 | `WorldModel.network` and `.timed` could be assigned | They can only be read. Load weights with `model.network.load_state_dict(...)`. `floor` and `withhold` can still be changed, and are checked. |
+| Setting `damping`, `decay`, `step_bound`, `damping_floor` or `invert_every` of a network's curvature, or writing its `left` and `right`, changed the steps that followed | Refused: what is shown is a copy. A network keeps what its first `train_blocks()` with a curvature was given; `network.copy()` starts another curvature, with the settings of its own first call. |
+| The `accepted` and `rejected` steps of block learning | `judged` has both numbers. |

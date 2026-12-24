@@ -9,7 +9,7 @@ include "./host_phases.elisa"
 
 # The memory of a learner at work on the processor.
 struct HostRoom:
-    layers: darray[HostLayers::Layer]
+    layers: mutable darray[HostLayers::Layer]
     rates: mutable darray[f32]
     credits: mutable darray[f32]
     shown: mutable darray[f32]
@@ -26,7 +26,7 @@ struct HostWork:
     lessons: BlockLessons
     networks: usize
     # Every network's layers, one network after another.
-    layers: view[HostLayers::Layer]
+    layers: mutable view[HostLayers::Layer]
     # Each network's tape of rates, and one tape of credits and one to work in, which the networks take in turn.
     rates: mutable view[f32]
     credits: mutable view[f32]
@@ -46,7 +46,7 @@ module HostBlocks:
         def batch(work: HostWork) -> usize can[Abort.Panic]:
             work.learner.network.counts[0].usize()
 
-        def layers_of(work: HostWork, index: usize) -> view[HostLayers::Layer] can[Abort.Panic]:
+        def layers_of(work: HostWork, index: usize) -> mutable view[HostLayers::Layer] can[Abort.Panic]:
             count = work.layers.len / work.networks
             work.layers[index * count:(index + 1) * count]
 
@@ -233,8 +233,10 @@ module HostBlocks:
             for index in 0..<work.networks:
                 HostFactors::divide(shapes_of(work)[:], share(work.held, work.networks, index), inverses_of(work.learner, index), share(work.gradients, work.networks, index), told(work.rule.curvature.bound))
 
+        # Whoever watched the block may have changed how fast a layer learns.
         def step(work: HostWork, block: Stretch, eta: f64) -> void can[Abort.Panic]:
-            for index in 0..<work.networks:
+            for index in 0..<work.networks |size: usize = work.learner.network.cells.len / work.networks|:
+                HostLayers::rescaled(layers_of(work, index), DenseNetwork{counts: work.learner.network.counts, cells: work.learner.network.cells[index * size:(index + 1) * size]})
                 HostDescent::step(layers_of(work, index), share(work.gradients, work.networks, index), descent_of(work, eta, adam_step(work, block.first)))
 
         # The gradient that the last block, or its probe, left of the network at INDEX: layer by layer, its weights row by row and then its biases.

@@ -184,6 +184,17 @@ class BlockPauses(unittest.TestCase):
         twice = trained(doubled, boundary="zero")
         self.assertEqual(weights_of(twice[1]), weights_of(trained(eta=.1, boundary="zero")[1]))
 
+    def test_a_layer_slowed_in_a_pause_takes_the_waiting_step_at_its_new_rate(self) -> None:
+        for optimizer in ("sgd", "gauss_newton"):
+            with self.subTest(optimizer=optimizer):
+                model = network()
+                before = weights_of(model.state_dict())
+                model.train_blocks(INPUTS, TARGETS, block=BLOCK, eta=.05, optimizer=optimizer, **INTEGRATION,
+                                   before_step=lambda pause: model.set_eta_scale(0, 0.0))
+                after = weights_of(model.state_dict())
+                self.assertEqual(after[:2], before[:2])
+                self.assertNotEqual(after[2:], before[2:])
+
     def test_the_losses_a_pause_leaves_are_what_the_call_reports(self) -> None:
         def constant(pause: BlockPause) -> None:
             pause.losses = [0.25]

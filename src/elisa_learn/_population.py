@@ -25,7 +25,7 @@ from ._history import _fit_history
 from ._schedules import foreseeable
 from .networks import _native_fit
 from .networks._dense_network import WIDE_SEED
-from ._workflow import _FITTED_BY, _chunk, _fitting_threads, _repeat
+from ._workflow import _FITTED_BY, _RUN_BY, _chunk, _fitting_threads, _repeat
 from ._live import as_view
 from ._owned import ADAM_STEPS, STEPS
 
@@ -215,6 +215,10 @@ class GLEPopulation(PopulationFitting):
         for layer in self._layers:
             _check_time_constants(layer, dt)
         return integration, noise, rule
+
+    def _runs_itself(self) -> bool:
+        """Whether no method of the caller's runs the population where it does not learn."""
+        return type(self) is GLEPopulation and _RUN_BY.isdisjoint(vars(self))
 
     def _fits_natively(self) -> bool:
         """Whether the library may take a fit's passes. A population with one of a fit's methods of its own is trained
@@ -424,10 +428,10 @@ class GLEPopulation(PopulationFitting):
         if "between" not in plan and (self._gpu is not None or not (schedule is None or foreseeable(schedule))):
             return None
         if validation is not None:
-            *held, count = self._sequences(*validation)
-            if count == 0:
-                raise ValueError("targets must contain at least one frame")
-            validation = self._joined(validation, held)
+            from .networks._between_passes import held_out
+            validation, read_again = held_out(partial(self._held_out, validation))
+            if "between" in plan:
+                plan["between"].read_again = read_again
         if self._gpu is not None:
             from ._gpu_training._fits import device_fit
             native = device_fit(self, epochs, schedule, plan["seed"], steps, timing, settings, population=True)
@@ -439,6 +443,13 @@ class GLEPopulation(PopulationFitting):
         if not native:
             return None
         return partial(native.run, *self._joined(lessons, sequences), validation, **plan)
+
+    def _held_out(self, lessons: tuple[PopulationFrames, PopulationFrames]) -> tuple[Floats, Floats]:
+        """Inputs and targets of at least one frame as two flat buffers."""
+        *held, count = self._sequences(*lessons)
+        if count == 0:
+            raise ValueError("targets must contain at least one frame")
+        return self._joined(lessons, held)
 
     def _joined(self, lessons: tuple[PopulationFrames, PopulationFrames],
                 sequences: Sequence[Sequence[Floats]]) -> tuple[Floats, Floats]:
@@ -509,17 +520,16 @@ class GLEPopulation(PopulationFitting):
         repeat = _repeat(repeat)
         batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
         kept = isinstance(inputs, DeviceChunk) or isinstance(targets, DeviceChunk)
-        if repeat > 1 or self._gpu is not None and not kept:
+        judged = self._gpu is not None and self._runs_itself()
+        if repeat > 1 or judged and not kept:
             sources, wanted, given = self._sequences(inputs, targets)
-            if self._gpu is not None and given:
+            if judged and given:
                 lessons = self._joined((inputs, targets), (sources, wanted))
-                return tuple(self._gpu.judged(*lessons, not from_rest, repeat, **self._time(dt, tau_m, tau_r)))
+                return tuple(self._gpu.judged(  # type: ignore[union-attr]  # it has one
+                    *lessons, not from_rest, repeat, **self._time(dt, tau_m, tau_r)))
             inputs = [_chunk(source, 0, given * repeat, batch, width, repeat) for source in sources]
             targets = [_chunk(target, 0, given * repeat, batch, outputs, repeat) for target in wanted]
-        trial = self.copy()
-        if from_rest:
-            trial.reset_state()
-        return trial.train(inputs, targets, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=0.0, threads=threads)
+        return self._trial(from_rest).train(inputs, targets, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=0.0, threads=threads)
 
     def predict(self, inputs: PopulationFrames, *, dt: float, tau_m: float, tau_r: float, from_rest: bool = False,
                 threads: SupportsIndex | None = None, repeat: SupportsIndex = 1) -> list[memoryview[float]]:
@@ -537,15 +547,29 @@ class GLEPopulation(PopulationFitting):
         given = len(sources[0]) // (batch * width)
         if any(len(source) != given * batch * width for source in sources):
             raise ValueError("every network's inputs must hold the same number of frames")
-        if self._gpu is None:
+        runner, from_rest = self._runner(from_rest)
+        if runner._gpu is None:
             return [member.predict(_chunk(source, 0, given, batch, width), dt=dt, tau_m=tau_m, tau_r=tau_r, from_rest=from_rest,
-                                   threads=threads, repeat=repeat) for member, source in zip(self._members, sources)]
+                                   threads=threads, repeat=repeat) for member, source in zip(runner._members, sources)]
         if not given:
             raise ValueError("inputs must contain at least one frame")
-        frames = self._in_one(inputs, sources, width, "inputs")
-        rates = self._gpu.answers(frames, not from_rest, repeat, **self._time(dt, tau_m, tau_r))
-        shape, size = rates.shape[1:], len(rates.cast("B")) // self._count
-        return [rates.cast("B")[network * size:(network + 1) * size].cast("f", shape) for network in range(self._count)]
+        frames = runner._in_one(inputs, sources, width, "inputs")
+        rates = runner._gpu.answers(frames, not from_rest, repeat, **runner._time(dt, tau_m, tau_r))
+        shape, size = rates.shape[1:], len(rates.cast("B")) // runner._count
+        return [rates.cast("B")[network * size:(network + 1) * size].cast("f", shape) for network in range(runner._count)]
+
+    def _runner(self, from_rest: bool) -> tuple[Self, bool]:
+        """What runs where the population does not learn, and whether from rest: a copy where a method of the caller's does."""
+        if self._runs_itself():
+            return self, from_rest
+        return self._trial(from_rest), False
+
+    def _trial(self, from_rest: bool) -> Self:
+        """A copy to run, from rest or from where the networks are."""
+        trial = self.copy()
+        if from_rest:
+            trial.reset_state()
+        return trial
 
     def _time(self, dt: float, tau_m: float, tau_r: float) -> Dynamics:
         """The step and the time constants, checked."""

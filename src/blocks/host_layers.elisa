@@ -59,7 +59,15 @@ module HostLayers:
                 neurons <- neurons + outputs
                 parameters <- parameters + outputs * (inputs + 1)
 
-        # The same for a network of BATCH samples whose parts lie in STATE where a device is told.
+        # Give the layers of a NETWORK the learning scales it has now, which a caller may have changed since `of`.
+        def rescaled(layers: mutable view[Layer], network: DenseNetwork) -> void can[Abort.Panic]:
+            for index in 0..<layers.len |layers, first: usize = 0|:
+                place = NetworkLayout::placed(NetworkLayout::shape(network.counts, index), first)
+                layer = layers[index]
+                layers[index] <- Layer{..layer, scale: network.cells[place.starts[NetworkPart::LearningScale]]}
+                first <- place.starts[NetworkPart::Count]
+
+        # What `of` answers, for a network of BATCH samples whose parts lie in STATE where a device is told.
         def laid(layout: view[Layout::LayerLayout], state: mutable view[f32], batch: usize) -> darray[Layer] can[Abort.Panic, Memory.Allocate]:
             for place in layout |found: darray[Layer] = [], neurons: usize = 0, parameters: usize = 0| -> found:
                 inputs = place.inputs.usize()

@@ -26,6 +26,16 @@ struct Crossing:
     # Whether it comes from the device rather than going there.
     brings: bool
 
+# Whoever watches a block may change how fast a layer learns, which the step that waits then heeds.
+handler static Heeding(work: GpuWork) for BlockPauses:
+    def watched() -> BlockWatch can[BlockPauses]:
+        BlockPauses.watched()
+
+    def paused(pause: BlockPause, losses: mutable view[f64]) -> bool can[BlockPauses]:
+        onward = BlockPauses.paused(pause, losses)
+        GpuBlocks::set_scales(work)
+        onward
+
 extend DeviceNetworks:
     private:
         # The networks with what the processor has of their block learning.
@@ -147,10 +157,11 @@ extend DeviceNetworks:
             defer block:
                 held.report <- DeviceReport{..held.report, seconds: work.seconds[0], phases: [0.0, 0.0, 0.0], passes: work.settled[0]}
             can BlockDevice with OnBackend(work):
-                if separate(order):
-                    try BlockTraining::train_each(learner, rule, network_rule.adam, lessons.rates, losses)
-                else:
-                    try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, steps, losses)
+                can BlockPauses with Heeding(work):
+                    if separate(order):
+                        try BlockTraining::train_each(learner, rule, network_rule.adam, lessons.rates, losses)
+                    else:
+                        try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, steps, losses)
 
         # Take the lessons, and note where the device failed.
         def learned(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, order: LessonOrder, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:

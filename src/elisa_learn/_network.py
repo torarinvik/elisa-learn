@@ -16,7 +16,7 @@ from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
 from ._owned import ADAM_STEPS, STEPS, OwnedNetwork
-from ._layers import (DenseGLE, _ACTIVATIONS, _STATE_FIELDS, _borrowed, _cpu_backend, _host_parts, _latest_change,
+from ._layers import (DenseGLE, _STATE_FIELDS, _cpu_backend, _host_parts, _latest_change,
                       _layer_checkpoint, _model_options, _record, _sequence_buffer, _templates)
 from ._workflow import NetworkWorkflow
 

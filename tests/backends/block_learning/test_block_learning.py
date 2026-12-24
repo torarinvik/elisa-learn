@@ -172,6 +172,26 @@ class BlockLearning(unittest.TestCase):
         blocks = 3 * -(-STEPS // 4)
         self.assertEqual(model._block_learner.curvature.probes, -(-blocks // 3))
 
+    def test_a_shown_curvature_refuses_to_be_set_or_written(self) -> None:
+        model = network()
+        model.train_blocks(INPUTS, TARGETS, block=4, eta=1.0, optimizer="gauss_newton", **INTEGRATION)
+        learner = model._block_learner
+        shown = learner.curvature
+        assert shown is not None
+        for name in ("damping", "decay", "probes", "damping_floor", "step_bound", "invert_every", "block", "shapes", "left"):
+            with self.assertRaisesRegex(AttributeError, f"Curvature.{name} cannot be set.*first train_blocks"):
+                setattr(shown, name, 1.0)
+        for factor in (*shown.left, *shown.right):
+            with self.assertRaises(TypeError):
+                factor[0, 0] = 1.0
+        with self.assertRaisesRegex(TypeError, "changes nothing"):
+            shown.factors[0] = 1.0
+        for name in ("curvatures", "accepted", "rejected"):
+            with self.assertRaisesRegex(AttributeError, f"BlockLearner.{name} is gone"):
+                setattr(learner, name, 0)
+        with self.assertRaisesRegex(AttributeError, "would not heed it"):
+            learner.probes = 0  # type: ignore[attr-defined]
+
     def test_the_wavefronts_give_the_bits_of_the_passes_a_layer_at_a_time(self) -> None:
         """The zero boundary takes both wavefronts, the calibrated one the reverse's, and a Gauss-Newton probe the
         reverse's on noise; taking the layers one at a time gives the same losses and parameters."""
