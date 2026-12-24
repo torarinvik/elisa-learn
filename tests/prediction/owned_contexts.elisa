@@ -1,0 +1,199 @@
+"""
+Which of several worlds an agent is in, found by what its actions lead to: each world has a
+correction of its own, the belief finds the one that holds or that none does, says which
+action tells the most, and goes on from a file as if it had never stopped. What a correction
+has learned can be copied out and into another. It writes its file into `build`.
+"""
+include "../../src/dense.elisa"
+include "../../src/prediction/owned_contexts.elisa"
+include "../../src/prediction/owned_corrections.elisa"
+
+# What was seen at the steps of a stretch, before each action and after it.
+struct Recorded:
+    hidden: darray[f32]
+    rates: darray[f32]
+    actions: darray[u64]
+    features: darray[f64]
+
+module OwnedContextTests:
+    private:
+        const Path: cstr = "build/owned_context"
+        const Hidden: u64[1] = [8]
+        const Actions: usize = 3
+        const Features: usize = 2
+        # The first and the last action do the opposite in the other world. The one between them does the same.
+        const Here: f64[Actions] = [-0.5, 0.0, 0.5]
+        const There: f64[Actions] = [0.5, 0.0, -0.5]
+        const Elsewhere: f64[Actions] = [3.0, 3.0, 3.0]
+        const One: f32[1] = [1.0]
+        const All: u64[Actions] = [0, 1, 2]
+        const Equal: f64[2] = [1.0, 1.0]
+        const Unlikely: f64[2] = [0.0, 0.0]
+        const Rule: ContextRule = ContextRule{switch: 0.05, unknown: 0.05, noise: 0.01, broad: 4.0}
+
+        def predictor() -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            try SuccessorPredictors::made(SuccessorDesign{batch: 1, inputs: 1, hidden: Hidden[:], actions: Actions, features: Features, descriptors: One[0:0], timing: SuccessorTiming{dt: 0.1, membrane: 0.1, prospective: 0.1}, descent: Descent.Plain, seed: 3})
+
+        def seen(step: usize) -> f32:
+            (step * 5 % 17).f32() / 8.0 - 1.0
+
+        # A walk through the world with these EFFECTS, in which the actions take turns.
+        def walked(effects: view[f64], steps: usize) -> Recorded error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            hidden, rates =
+                model: mutable SuccessorPredictor = try predictor()
+                for step in 0..<steps |model, hidden: mutable darray[f32] = [], rates: mutable darray[f32] = []| -> (hidden, rates):
+                    now: f32[1] = [seen(step)]
+                    try SuccessorPredictors::observe(&model, now[:])
+                    activity = try SuccessorPredictors::activity(&model, 0)
+                    hidden <- hidden.extend(activity.hidden)
+                    rates <- rates.extend(activity.rates)
+            actions: darray[u64] = [(step % Actions).u64() for step in 0..<steps]
+            features: darray[f64] = [(seen(place / Features).f64() + effects[place / Features % Actions] if place % Features == 0 else -seen(place / Features).f64()) for place in 0..<steps * Features]
+            Recorded{hidden: hidden, rates: rates, actions: actions, features: features}
+
+        def singles(rows: darray[f32]&) -> RecordedRows can[Abort.Panic]:
+            RecordedRows{singles: rows[:], doubles: Here[0:0]}
+
+        def doubles(rows: view[f64]) -> RecordedRows can[Abort.Panic]:
+            RecordedRows{singles: One[0:0], doubles: rows}
+
+        # What a correction makes of the world with these EFFECTS, that reads the first READ of the hidden rates.
+        def learned(effects: view[f64], precision: f64, read: usize) -> Owned[Correction] error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            owned: mutable Owned[Correction] =
+                model: mutable SuccessorPredictor = try predictor()
+                selected: darray[u64] = [place.u64() for place in 0..<read]
+                try OwnedCorrections::made_for(&model, selected[:], CorrectionRule{precision: precision, noise: 0.01})
+            _ = |owned|
+                walk = try walked(effects, 60)
+                taken: mutable u64[1] = []
+                try OwnedCorrections::follow(&owned, CorrectionStretch{hidden: singles(&walk.hidden), rates: singles(&walk.rates), actions: walk.actions[:], features: doubles(walk.features[:])}, taken[:])
+            move owned
+
+        # The chances after every step of a walk, the unknown world's last.
+        def believed(belief: mutable Owned[ContextBelief]&, worlds: view[Correction], walk: Recorded&) -> darray[f64] error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            chances: mutable darray[f64] = [0.0 for _ in 0..<walk.actions.count * (worlds.len + 1)]
+            try ContextFilters::follow(OwnedValues::lent[ContextBelief](belief).cells, worlds, ContextStretch{hidden: singles(&walk.hidden), rates: singles(&walk.rates), actions: walk.actions[:], features: doubles(walk.features[:])}, chances[:])
+            chances
+
+        # The world that holds most likely after a walk through the one with these EFFECTS.
+        def recognized(worlds: view[Correction], effects: view[f64]) -> usize error[ContextError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            chances =
+                belief: mutable Owned[ContextBelief] = try OwnedContexts::made(Rule, Equal[:])
+                walk = try walked(effects, 12)
+                try believed(&belief, worlds, &walk)
+            for place, chance in chances[chances.count - 3:].enumerate() |found: usize = 3| -> found:
+                found <- place if chance > 0.9
+
+        # How much each action would tell. What KEPT remembers changes nothing.
+        def scored(belief: view[f64], worlds: view[Correction], kept: mutable view[f64]) -> f64[Actions] error[ContextError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            walk = try walked(Here[:], 1)
+            scores: mutable f64[Actions] = []
+            try ContextFilters::probe(belief, worlds, singles(&walk.hidden), All[:], kept, scores[:])
+            scores
+
+        # The action that does the same in both worlds tells the least.
+        def probes(worlds: view[Correction]) -> bool error[ContextError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            belief: mutable Owned[ContextBelief] = try OwnedContexts::made(Rule, Equal[:])
+            scores = try scored(OwnedValues::lent[ContextBelief](&belief).cells, worlds, belief.doubles[0:0])
+            scores[1] < scores[0] and scores[1] < scores[2]
+
+        # Forecasts that do not depend on what is seen are worked out once.
+        def remembers() -> bool error[ContextError, CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            here: mutable Owned[Correction] = try learned(Here[:], 0.001, 0)
+            there: mutable Owned[Correction] = try learned(There[:], 0.001, 0)
+            worlds: Correction[2] = [OwnedValues::lent[Correction](&here), OwnedValues::lent[Correction](&there)]
+            belief: mutable Owned[ContextBelief] = try OwnedContexts::made(Rule, Equal[:])
+            cells = OwnedValues::lent[ContextBelief](&belief).cells
+            kept: mutable darray[f64] = [0.0 / 0.0 for _ in 0..<Actions * ContextBeliefs::pairs(cells)]
+            fresh = try scored(cells, worlds[:], kept[0:0])
+            first = try scored(cells, worlds[:], kept[:])
+            second = try scored(cells, worlds[:], kept[:])
+            all place, score in fresh[:].enumerate() where first[place] == second[place] and near(score, first[place])
+
+        def near(one: f64, other: f64) -> bool:
+            one - other < 0.000000001 and other - one < 0.000000001
+
+        # Go on through WALK with a belief from the file, and say whether the chances are these.
+        def resumed(worlds: view[Correction], walk: Recorded&, chances: view[f64]) -> bool error[ContextError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            belief: mutable Owned[ContextBelief] = try OwnedValues::load[ContextBelief](Path)
+            again(try believed(&belief, worlds, walk), chances)
+
+        def again(found: darray[f64], chances: view[f64]) -> bool can[Abort.Panic]:
+            found.count == chances.len and all place, chance in found.enumerate() where chance == chances[place]
+
+        def goes_on(worlds: view[Correction]) -> bool error[ContextError, SuccessorLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            walk = try walked(There[:], 2)
+            before, after =
+                belief: mutable Owned[ContextBelief] = try OwnedContexts::made(Rule, Equal[:])
+                early = try believed(&belief, worlds, &walk)
+                try OwnedValues::save[ContextBelief](&belief, Path)
+                (early, try believed(&belief, worlds, &walk))
+            before[4] > before[3] and (try resumed(worlds, &walk, after[:]))
+
+        # A correction like SOURCE that has learned nothing.
+        def blank(source: Correction) -> Owned[Correction] error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            copy: mutable Owned[Correction] = OwnedValues::empty[Correction](ArraySizes{counts: source.counts.len, doubles: source.values.len})
+            _ = |copy|
+                described = CorrectionCount::Fixed + CorrectionLayout::selected(source.counts).len
+                copy.counts[0:described] <- [(0 if place in [CorrectionCount::Heads, CorrectionCount::Revision] else count) for place, count in source.counts[0:described].enumerate()]
+            copy.doubles[0:CorrectionLayout::Settings] <- source.values[0:CorrectionLayout::Settings]
+            move copy
+
+        # What a correction has learned can be copied out and into one that has learned nothing.
+        def copies(source: Correction) -> bool error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            copy: mutable Owned[Correction] = try blank(source)
+            _ = |copy|
+                factor, block = try Corrections::rows(source.counts)
+                owners: mutable darray[u64] = [0 for _ in 0..<source.counts[CorrectionCount::Heads].usize()]
+                factors: mutable darray[f64] = [0.0 for _ in 0..<owners.count * factor]
+                targets: mutable darray[f64] = [0.0 for _ in 0..<owners.count * block]
+                heads = CorrectionHeads{owners: owners[:], factors: factors[:], targets: targets[:]}
+                try Corrections::shown(source, heads)
+                try Corrections::filled(OwnedValues::lent[Correction](&copy), heads)
+            taken = OwnedValues::lent[Correction](&copy)
+            return false if not (try Corrections::alike(source, taken))
+            all action in All[:] where same(try foreseen(source, action), try foreseen(taken, action))
+
+        # The features that a correction foresees of an action, and then their variance.
+        def foreseen(correction: Correction, action: u64) -> f64[Features + 1] error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            means: mutable f64[Features] = []
+            variance: mutable f64[1] = []
+            _ =
+                hidden: darray[f64] = [0.25 for _ in 0..<Hidden[0].usize()]
+                rates: darray[f64] = [0.0 for _ in 0..<Actions * Features]
+                try Corrections::predict_one(correction, hidden[:], rates[:], action, means[:], variance[:])
+            [means[0], means[1], variance[0]]
+
+        def same(one: f64[Features + 1], other: f64[Features + 1]) -> bool:
+            all place, value in one[:].enumerate() where value == other[place]
+
+        def refused(rule: ContextRule, weights: view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch OwnedContexts::made(rule, weights):
+                _: false
+                error reason: reason == ContextError.Setting
+
+        # A correction is alike to one that learned something else, but not to one with another prior.
+        def compares(worlds: view[Correction]) -> bool error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            other: mutable Owned[Correction] = try learned(Here[:], 0.002, 8)
+            (try Corrections::alike(worlds[0], worlds[1])) and not (try Corrections::alike(worlds[0], OwnedValues::lent[Correction](&other)))
+
+        def every() -> i32 error[ContextError, CorrectionError, SuccessorLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not refused(ContextRule{..Rule, unknown: 1.0}, Equal[:]) or not refused(Rule, Unlikely[:])
+            here: mutable Owned[Correction] = try learned(Here[:], 0.001, 8)
+            there: mutable Owned[Correction] = try learned(There[:], 0.001, 8)
+            worlds: Correction[2] = [OwnedValues::lent[Correction](&here), OwnedValues::lent[Correction](&there)]
+            return 2 if (try recognized(worlds[:], Here[:])) != 0 or (try recognized(worlds[:], There[:])) != 1
+            return 3 if (try recognized(worlds[:], Elsewhere[:])) != 2
+            return 4 if not (try probes(worlds[:])) or not (try remembers())
+            return 5 if not (try goes_on(worlds[:]))
+            return 6 if not (try compares(worlds[:]))
+            0 if (try copies(worlds[0])) else 7
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 8
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedContextTests::run()

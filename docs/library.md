@@ -300,6 +300,9 @@ again = try OwnedValues::load[BanditLearner]("bandit")
 
 `Owned` of [`owned_values.elisa`](../src/handles/owned_values.elisa) does this for every kind
 of value that implements `LiesInArrays`, also for one of your own.
+`OwnedDrives` of [`owned_drives.elisa`](../src/exploration/owned_drives.elisa) makes an
+exploration rate and the rewards for what is found out in one context, as
+[`drives.elisa`](../tests/exploration/drives.elisa) shows.
 
 ## Estimation from C
 
@@ -411,6 +414,10 @@ among them are yours.
 callbacks that say how each learner chooses, learns and rests, and it calls them in
 the right order. Python's `ExpertTeam` is made of these calls.
 [`turn_consumer.c`](../tests/interface/turn_consumer.c) shows every call.
+In Elisa your answer to the effect `Learners` takes the place of the callbacks, and `OwnedTeams` of
+[`owned_teams.elisa`](../src/experts/owned_teams.elisa) makes a team that holds its own memory,
+and the record that says when a team needs another expert, as
+[`owned_teams.elisa`](../tests/experts/owned_teams.elisa) shows.
 
 Where the experts and the router are all actors that the library owns,
 `elisa_learn_actor_teams_choose` and `elisa_learn_actor_teams_reward` take a whole turn
@@ -529,7 +536,10 @@ context an agent may be in, `elisa_learn_context_observe` works out which holds,
 and `elisa_learn_context_spread` which action would tell.
 `elisa_learn_context_follow` and `elisa_learn_context_probe` ask the corrections
 themselves, for a whole stretch of steps at once and in either precision, as
-[`SuccessorContextFilter`](context_recognition.md) does.
+[`SuccessorContextFilter`](context_recognition.md) does. In Elisa, `OwnedContexts::made` of
+[`owned_contexts.elisa`](../src/prediction/owned_contexts.elisa) makes the belief, which holds its
+own memory, and `ContextFilters` takes it with a view of the corrections, as
+[`owned_contexts.elisa`](../tests/prediction/owned_contexts.elisa) shows.
 
 A [`WorldModel`](world_models.md) learns how a world goes on that is seen in
 part and now and then. From C it is a network and one array of doubles.
@@ -616,9 +626,11 @@ costs less than one through the shared library.
 
 ## From Elisa
 
-Include `src/estimation/ridge_checkpoint.elisa` and lend `RidgeLearner` two
-arrays. [`ridge_direct.elisa`](../tests/interface/ridge_direct.elisa) trains,
-saves, resumes and evaluates one. For networks, include
+Include `src/estimation/owned_ridges.elisa`: `OwnedRidges::made` makes a `RidgeLearner` that
+holds its own memory, and `OwnedValues` lends, saves and loads it, as
+[`owned_ridges.elisa`](../tests/estimation/owned_ridges.elisa) shows. To lend it two arrays of
+yours, include `src/estimation/ridge_checkpoint.elisa`, as
+[`ridge_direct.elisa`](../tests/interface/ridge_direct.elisa) does. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.

@@ -1,0 +1,133 @@
+"""
+Ridge learners that own their memory: they find the coefficients behind rows, two that shared
+one prior and saw half the rows each know together what one knows that saw them all, and one
+from a file goes on as if it had never stopped. It writes its file into `build`.
+"""
+include "../../src/estimation/owned_ridges.elisa"
+
+module OwnedRidgeTests:
+    private:
+        const Path: cstr = "build/owned_ridge"
+        const Width: usize = 3
+        const Outputs: usize = 2
+        const Rows: usize = 60
+        # A row for each feature.
+        const True: f64[Width * Outputs] = [1.5, -0.5, 0.25, 2.0, -1.0, 0.75]
+
+        def feature(row: usize, column: usize) -> f64:
+            1.0 if column == 0 else (row * (3 + 4 * column) % 17).f64() / 8.0 - 1.0
+
+        def features(first: usize, last: usize) -> darray[f64] can[Memory.Allocate]:
+            [feature(first + place / Width, place % Width) for place in 0..<(last - first) * Width]
+
+        def response(row: usize, output: usize) -> f64:
+            (total + feature(row, column) * True[column * Outputs + output] for column in 0..<Width with total: f64 = 0.0)
+
+        def responses(first: usize, last: usize) -> darray[f64] can[Memory.Allocate]:
+            [response(first + place / Outputs, place % Outputs) for place in 0..<(last - first) * Outputs]
+
+        def begun(rounding: Rounding) -> Owned[RidgeLearner] error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            try OwnedRidges::made(Width.u64(), Outputs.u64(), 0.000001, rounding)
+
+        # Teach the rows from FIRST to LAST, and answer how many it has seen in all.
+        def taught(owned: mutable Owned[RidgeLearner]&, first: usize, last: usize) -> u64 error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            rows = features(first, last)
+            wanted = responses(first, last)
+            can Cancellation with Uncancelled:
+                try RidgeLearners::observe(OwnedValues::lent[RidgeLearner](owned), rows[:], wanted[:])
+            owned.counts[2]
+
+        def solved(owned: mutable Owned[RidgeLearner]&) -> darray[f64] error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            found: mutable darray[f64] = [0.0 for _ in 0..<Width * Outputs]
+            _ = |found|
+                learner = OwnedValues::lent[RidgeLearner](owned)
+                try RidgeLearners::solve(learner)
+                try RidgeLearners::coefficients(learner, found[:])
+            found
+
+        def near(one: view[f64], other: view[f64], most: f64) -> bool can[Abort.Panic]:
+            one.len == other.len and all place, value in one.enumerate() where value - other[place] < most and other[place] - value < most
+
+        def same(one: Owned[RidgeLearner]&, other: Owned[RidgeLearner]&) -> bool can[Abort.Panic]:
+            return false if one.doubles.count != other.doubles.count
+            (all place, number in one.counts.enumerate() where number == other.counts[place]) and all place, value in one.doubles.enumerate() where value == other.doubles[place]
+
+        # Whether rows that it has not seen are foreseen.
+        def foresees(owned: mutable Owned[RidgeLearner]&) -> bool error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            learner = OwnedValues::lent[RidgeLearner](owned)
+            unseen = features(Rows, Rows + 5)
+            wanted = responses(Rows, Rows + 5)
+            foreseen: mutable darray[f64] = [0.0 for _ in wanted]
+            try RidgeLearners::predict(learner, unseen[:], foreseen[:])
+            near(foreseen[:], wanted[:], 0.0001) and (try RidgeLearners::evaluate(learner, unseen[:], wanted[:])) < 0.00000001
+
+        def learns(rounding: Rounding) -> bool error[LearnerError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[RidgeLearner] = try begun(rounding)
+            return false if (try taught(&first, 0, Rows / 2)) != Rows.u64() / 2
+            try OwnedValues::save[RidgeLearner](&first, Path)
+            second: mutable Owned[RidgeLearner] = try OwnedValues::load[RidgeLearner](Path)
+            return false if not same(&first, &second) or RidgeLearners::rounding(OwnedValues::lent[RidgeLearner](&second)) != rounding
+            return false if (try taught(&first, Rows / 2, Rows)) != (try taught(&second, Rows / 2, Rows))
+            _ = |first, second|
+                found = try solved(&first)
+                again = try solved(&second)
+                return false if not near(found[:], True[:], 0.0001) or found.count != again.count
+            same(&first, &second) and (try foresees(&second))
+
+        # A learner that has its share of the prior and has seen the rows from FIRST to LAST.
+        def shared(rounding: Rounding, first: usize, last: usize) -> Owned[RidgeLearner] error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[RidgeLearner] = try begun(rounding)
+            _ = |owned|
+                try RidgeLearners::share(OwnedValues::lent[RidgeLearner](&owned), 2)
+                _ = try taught(&owned, first, last)
+            move owned
+
+        def alone(rounding: Rounding) -> darray[f64] error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            whole: mutable Owned[RidgeLearner] = try begun(rounding)
+            _ = try taught(&whole, 0, Rows)
+            try solved(&whole)
+
+        def merges(rounding: Rounding) -> bool error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            one: mutable Owned[RidgeLearner] = try shared(rounding, 0, Rows / 2)
+            _ =
+                other: mutable Owned[RidgeLearner] = try shared(rounding, Rows / 2, Rows)
+                try RidgeLearners::merge(OwnedValues::lent[RidgeLearner](&one), OwnedValues::lent[RidgeLearner](&other))
+            together = try solved(&one)
+            wanted = try alone(rounding)
+            one.counts[2] == Rows.u64() and near(together[:], wanted[:], 0.000000001)
+
+        # Coefficients that do not know every row yet are not given out.
+        def withholds() -> bool error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[RidgeLearner] = try begun(Rounding.Dropped)
+            _ = try taught(&owned, 0, 5)
+            found: mutable f64[Width * Outputs] = []
+            catch RidgeLearners::coefficients(OwnedValues::lent[RidgeLearner](&owned), found[:]):
+                _: false
+                error reason: reason == LearnerError.Unsolved
+
+        def refuses() -> bool error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            unlike =
+                dropping: mutable Owned[RidgeLearner] = try begun(Rounding.Dropped)
+                keeping: mutable Owned[RidgeLearner] = try begun(Rounding.Kept)
+                catch RidgeLearners::merge(OwnedValues::lent[RidgeLearner](&dropping), OwnedValues::lent[RidgeLearner](&keeping)):
+                    _: false
+                    error reason: reason == LearnerError.Rounding
+            free =
+                catch OwnedRidges::made(3, 2, 0.0, Rounding.Dropped):
+                    _: false
+                    error reason: reason == LearnerError.Diagonal
+            unlike and free and (try withholds())
+
+        def every() -> i32 error[LearnerError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try learns(Rounding.Dropped)) or not (try learns(Rounding.Kept))
+            return 2 if not (try merges(Rounding.Dropped)) or not (try merges(Rounding.Kept))
+            0 if (try refuses()) else 3
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 4
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedRidgeTests::run()

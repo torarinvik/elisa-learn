@@ -31,6 +31,10 @@ module ExplorationRates:
             true
 
     public:
+        # Whether these cells hold a rate that can go on.
+        def sound(cells: view[f64]) -> bool can[Abort.Panic]:
+            valid(cells) and cells[RateCell::Rate] >= 0.0 and cells[RateCell::Rate] <= 1.0
+
         def begin(cells: mutable view[f64], low: f64, high: f64, speed: f64, patience: f64) -> bool can[Abort.Panic]:
             return false if cells.len != RateCell::Count
             for index, value in started[:].enumerate() |started: f64[RateCell::Count] = [low, high, speed, patience, patience, high]|:

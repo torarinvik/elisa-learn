@@ -76,6 +76,10 @@ module IntrinsicRewards:
                 context[ContextCell::Mean] - doubt
             least if least > 0.0 else 0.0
 
+        # Whether two averages can forget at these rates, and progress be told from noise with this CONFIDENCE.
+        def averaged(quick: f64, slow: f64, confidence: f64) -> bool:
+            slow > 0.0 and slow < quick and quick <= 1.0 and confidence >= 0.0
+
         def contributions(cells: view[f64], first: usize) -> Progress::Contributions can[Abort.Panic]:
             Progress::Contributions{learning: cells[first], competence: cells[first + 1], information: cells[first + 2], novelty: cells[first + 3], controllability: cells[first + 4], transfer: cells[first + 5]}
 
@@ -116,10 +120,17 @@ module IntrinsicRewards:
             return null if not take_in(prediction, failures, context, step)
             earned(Progress::made(prediction.track, prediction.quick, prediction.slow, prediction.confidence), failures, context, step, weights)
 
+        # Whether these cells hold what a context's rewards can go on from.
+        def sound(cells: view[f64]) -> bool can[Abort.Panic]:
+            return false if cells.len != CuriosityCell::Count or (any cell in cells where cell - cell != 0.0)
+            return false if not averaged(cells[CuriosityCell::Quick], cells[CuriosityCell::Slow], cells[CuriosityCell::Confidence])
+            return false if cells[CuriosityCell::Errors + 2] < 0.0 or cells[CuriosityCell::Failures + 2] < 0.0
+            all place in [ContextCell::Visits, ContextCell::Seen, ContextCell::Spread][:] where cells[CuriosityCell::Context + place] >= 0.0
+
         # Start with nothing seen. WEIGHTS holds one number for each source.
         def begin(cells: mutable view[f64], quick: f64, slow: f64, confidence: f64, weights: view[f64]) -> bool can[Abort.Panic]:
             return false if cells.len != CuriosityCell::Count or weights.len != 6
-            return false if not (slow > 0.0 and slow < quick and quick <= 1.0 and confidence >= 0.0)
+            return false if not averaged(quick, slow, confidence)
             cells[:] <- [0.0 for _ in cells]
             cells[CuriosityCell::Quick] <- quick
             cells[CuriosityCell::Slow] <- slow

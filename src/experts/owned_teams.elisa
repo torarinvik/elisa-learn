@@ -1,0 +1,62 @@
+"""
+Who acts in a team and who sleeps, and what says when a team needs another expert, with
+memory of their own: made, lent, kept in a file and loaded. The learners themselves are the
+caller's.
+"""
+include "../handles/owned_values.elisa"
+include "./teams.elisa"
+include "./specialists.elisa"
+
+# The state of `Specialists`.
+struct SpecialistRecord:
+    cells: mutable view[f64]
+
+impl LiesInArrays for Team:
+    def over(arrays: LentArrays) -> Team can[Abort.Panic]:
+        Team{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try TeamCheckpoints::cells(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try TeamCheckpoints::load(Team{cells: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try TeamCheckpoints::save(self, path)
+
+impl LiesInArrays for SpecialistRecord:
+    def over(arrays: LentArrays) -> SpecialistRecord can[Abort.Panic]:
+        SpecialistRecord{cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{doubles: try DoubleFiles::count(OwnedTeams::record_magic(), path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try DoubleFiles::load(arrays.doubles, OwnedTeams::record_magic(), path)
+        raise CheckpointError.Format if not Specialists::sound(arrays.doubles)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        raise CheckpointError.Format if not Specialists::sound(self.cells)
+        try DoubleFiles::save(self.cells, OwnedTeams::record_magic(), path)
+
+module OwnedTeams:
+    public:
+        def record_magic() -> sview:
+            "ELSPECI1"
+
+        # A team in which nobody has acted yet, as `Teams::begin` says.
+        def made(ways: view[u32], prices: view[f64], environments: usize, half_life: f64, slowdown: f64) -> Owned[Team] error[TeamError] can[Abort.Panic, Memory.Allocate]:
+            raise TeamError.Shape if ways.len == 0 or environments == 0
+            owned: mutable Owned[Team] = OwnedValues::empty[Team](ArraySizes{doubles: Teams::cells(ways.len, environments)})
+            _ = |owned|
+                try Teams::begin(OwnedValues::lent[Team](&owned), ways, prices, environments, half_life, slowdown)
+            move owned
+
+        # Follow a team that has so many EXPERTS now, and by RULE may come to have more.
+        def record(experts: usize, rule: SpecialistRule) -> Owned[SpecialistRecord] error[TeamError] can[Abort.Panic, Memory.Allocate]:
+            raise TeamError.Setting if not (rule.most >= 0.0 and rule.most <= 65535.0)
+            owned: mutable Owned[SpecialistRecord] =
+                most = rule.most.usize() if rule.most.usize() > experts else experts
+                OwnedValues::empty[SpecialistRecord](ArraySizes{doubles: Specialists::cells(most)})
+            raise TeamError.Setting if not Specialists::begin(owned.doubles[:], experts, rule) or not Specialists::sound(owned.doubles[:])
+            move owned

@@ -1,0 +1,25 @@
+"""A ridge learner with memory of its own: made, lent, kept in a file and loaded."""
+include "../handles/owned_values.elisa"
+include "./ridge_checkpoint.elisa"
+
+impl LiesInArrays for RidgeLearner:
+    def over(arrays: LentArrays) -> RidgeLearner can[Abort.Panic]:
+        RidgeLearner{counts: arrays.counts, cells: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        ArraySizes{counts: RidgeLearners::Counts, doubles: try RidgeCheckpoints::needed(path)}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try RidgeCheckpoints::resume(RidgeLearner{counts: arrays.counts, cells: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try RidgeCheckpoints::save(self, path)
+
+module OwnedRidges:
+    public:
+        # One that has seen nothing and expects coefficients of nought, as strongly as PENALTY says.
+        def made(width: u64, outputs: u64, penalty: f64, rounding: Rounding) -> Owned[RidgeLearner] error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[RidgeLearner] = OwnedValues::empty[RidgeLearner](ArraySizes{counts: RidgeLearners::Counts, doubles: try RidgeLearners::cells(width, outputs, rounding)})
+            _ = |owned|
+                try RidgeLearners::begin(OwnedValues::lent[RidgeLearner](&owned), width, outputs, penalty, rounding)
+            move owned

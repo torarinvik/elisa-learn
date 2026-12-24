@@ -60,6 +60,12 @@ module ContextBeliefs:
         def checked(belief: view[f64]) -> void error[ContextError] can[Abort.Panic]:
             raise ContextError.Shape if belief.len < ContextSetting::Count + 4 or belief.len % 2 != 0
 
+        # Whether CHANCES are parts of one whole, but for rounding.
+        def shares(chances: view[f64]) -> bool can[Abort.Panic]:
+            return false if any chance in chances where not (chance >= 0.0 and chance <= 1.0)
+            total = ExactSum::of(chances)
+            total > 0.999999 and total < 1.000001
+
         def fitting(belief: view[f64], forecasts: ContextForecasts) -> void error[ContextError] can[Abort.Panic]:
             try checked(belief)
             raise ContextError.Shape if:
@@ -146,6 +152,13 @@ module ContextBeliefs:
         def length(contexts: u64) -> u64:
             return 0 if contexts == 0 or contexts > 576460752303423487
             ContextSetting::Count.u64() + 2 * (contexts + 1)
+
+        # Whether these cells hold a belief that observations can go on from.
+        def sound(belief: view[f64]) -> bool can[Abort.Panic]:
+            return false if belief.len < ContextSetting::Count + 4 or belief.len % 2 != 0
+            return false if not (belief[ContextSetting::Switch] >= 0.0 and belief[ContextSetting::Switch] <= 1.0 and belief[ContextSetting::Unknown] >= 0.0 and belief[ContextSetting::Unknown] < 1.0)
+            return false if not (belief[ContextSetting::Noise] > 0.0 and belief[ContextSetting::Broad] >= belief[ContextSetting::Noise]) or not finite(belief[ContextSetting::Broad])
+            shares(belief[ContextSetting::Count:ContextSetting::Count + candidates(belief)]) and shares(belief[ContextSetting::Count + candidates(belief):])
 
         # How many pairs of candidates `distances` tells of.
         def pairs(belief: view[f64]) -> usize can[Abort.Panic]:

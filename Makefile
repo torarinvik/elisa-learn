@@ -44,6 +44,8 @@ test-native-estimation:
 	./build/test_owned_estimates
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_beliefs tests/estimation/owned_beliefs.elisa
 	./build/test_owned_beliefs
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_ridges tests/estimation/owned_ridges.elisa
+	./build/test_owned_ridges
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_keeping tests/estimation/keeping.elisa
 	./build/test_keeping
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
@@ -76,6 +78,8 @@ test-native-estimation:
 	./build/test_tuner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_curiosity tests/exploration/curiosity.elisa
 	./build/test_curiosity
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_drives tests/exploration/drives.elisa
+	./build/test_drives
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on tests/plasticity/learning_on.elisa
 	./build/test_learning_on
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on_checkpoints tests/plasticity/learning_on_checkpoints.elisa
@@ -94,6 +98,8 @@ test-native-estimation:
 	./build/test_successor_predictor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_corrections tests/prediction/owned_corrections.elisa
 	./build/test_owned_corrections
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_contexts tests/prediction/owned_contexts.elisa
+	./build/test_owned_contexts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_contingent_planner tests/prediction/contingent_planner.elisa
 	./build/test_contingent_planner
 
@@ -116,6 +122,8 @@ test-native-experts:
 	./build/test_expert_mixtures
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_teams tests/experts/teams.elisa
 	./build/test_teams
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_owned_teams tests/experts/owned_teams.elisa
+	./build/test_owned_teams
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_actor tests/reinforcement/owned_actor.elisa
 	./build/test_owned_actor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_own_environment tests/reinforcement/own_environment.elisa

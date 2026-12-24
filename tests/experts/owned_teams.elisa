@@ -1,0 +1,115 @@
+"""
+A team that owns its memory, and a record that says when to split an expert or take one out:
+both go on from a file as if they had never stopped. It writes its files into `build`.
+"""
+include "../../src/credit/rows.elisa"
+include "../../src/reward/actor_credit.elisa"
+include "../../src/reward/actor_batch.elisa"
+include "../../src/reward/hidden_credit.elisa"
+include "../../src/credit/amounts.elisa"
+include "../../src/experts/routing.elisa"
+include "../../src/experts/owned_teams.elisa"
+
+# Learners that do whatever they are asked. The router takes CHOICE.
+handler static Willing(choice: u32) for Learners:
+    def chosen(learner: usize, _environment: usize, _menu: view[u32], _fresh: bool) -> u32?:
+        choice if learner == 2 else 5
+
+    def rewarded(_learner: usize, _environment: usize, _cost: f64, _step: TeamStep) -> f64?:
+        0.25
+
+    def taught(_learner: usize, _teacher: usize, _environment: usize, _step: TeamStep) -> bool:
+        true
+
+    def watched(_learner: usize, _environment: usize) -> bool:
+        true
+
+    def rested(_learner: usize, _environment: usize) -> bool:
+        true
+
+    def kept(_learner: usize, _environment: usize, _share: f64) -> bool:
+        true
+
+    def fading(_learner: usize) -> f64?:
+        0.9
+
+    def wanted(_learner: usize, _environment: usize) -> bool?:
+        false
+
+module OwnedTeamTests:
+    private:
+        const Path: cstr = "build/owned_team"
+        const Free: f64[2] = [0.0, 0.0]
+        # Two experts now and three at most, looked at after ten lessons.
+        const Rule: SpecialistRule = SpecialistRule{good: 0.01, gain: 0.05, idle: 0.01, most: 3.0, settle: 10.0, least: 1.0}
+
+        # Let each expert act in turn for so many steps, and answer how many steps the first has acted for in all.
+        def acted(owned: mutable Owned[Team]&, steps: usize) -> f64 error[TeamError] can[Abort.Panic, Memory.Allocate]:
+            team = OwnedValues::lent[Team](owned)
+            for step in 0..<steps |first: f64 = 0.0| -> first:
+                can Learners with Willing((step % 2).u32()):
+                    _ =
+                        choice = try Teams::choose(team, 1, [0.u32()][0:0])
+                        raise TeamError.Refused if choice.expert != step % 2 or choice.action != 5
+                    _ = try Teams::reward(team, 1, TeamStep{elapsed: 1.0, ended: false})
+                first <- Teams::usage(team)[0]
+
+        def same(one: view[f64], other: view[f64]) -> bool can[Abort.Panic]:
+            one.len == other.len and all place, value in one.enumerate() where value == other[place]
+
+        def acts() -> bool error[TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[Team] = try OwnedTeams::made([SleepWay::Decay, SleepWay::Slow][:], Free[:], 2, 2.0, 2.0)
+            return false if (try acted(&first, 5)) != 3.0
+            try OwnedValues::save[Team](&first, Path)
+            second: mutable Owned[Team] = try OwnedValues::load[Team](Path)
+            (try acted(&first, 4)) == 5.0 and (try acted(&second, 4)) == 5.0 and same(first.doubles[:], second.doubles[:])
+
+        # A lesson from four rows, of which the first expert took three and missed by more.
+        def lesson(record: mutable Owned[SpecialistRecord]&) -> SpecialistChange? can[Abort.Panic]:
+            rows: mutable f32[2] = [3.0, 1.0]
+            misses: mutable f32[2] = [1.5, 0.25]
+            Specialists::follow(OwnedValues::lent[SpecialistRecord](record).cells, Rivalry::Takings{rows: rows[:], misses: misses[:]}, 4, 1, 0.5)
+
+        # The lesson, counted from one, after which the record asks for a change, and which. An error that stays the same does before long.
+        def asked(record: mutable Owned[SpecialistRecord]&, lessons: usize) -> (lesson: usize, change: SpecialistChange) can[Abort.Panic]:
+            for number in 1..=lessons |record, found: (lesson: usize, change: SpecialistChange) = (lesson: 0, change: SpecialistChange{advice: SpecialistAdvice::Nothing, expert: 0})| -> found:
+                change = get lesson(record) else return found
+                return (lesson: number, change: change) if change.advice != SpecialistAdvice::Nothing
+
+        def splits() -> bool error[TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            first: mutable Owned[SpecialistRecord] = try OwnedTeams::record(2, Rule)
+            return false if asked(&first, 9).lesson != 0
+            try OwnedValues::save[SpecialistRecord](&first, Path)
+            second: mutable Owned[SpecialistRecord] = try OwnedValues::load[SpecialistRecord](Path)
+            one = asked(&first, 1000)
+            other = asked(&second, 1000)
+            one.lesson != 0 and one.lesson == other.lesson and one.change.advice == SpecialistAdvice::Split and one.change.expert == 0 and same(first.doubles[:], second.doubles[:])
+
+        def refuses() -> bool can[Abort.Panic, Memory.Allocate]:
+            nobody =
+                catch OwnedTeams::made([0.u32()][0:0], Free[0:0], 1, 2.0, 2.0):
+                    _: false
+                    error reason: reason == TeamError.Shape
+            hasty =
+                catch OwnedTeams::record(2, SpecialistRule{..Rule, settle: 0.0}):
+                    _: false
+                    error reason: reason == TeamError.Setting
+            endless =
+                catch OwnedTeams::record(2, SpecialistRule{..Rule, most: 1.0 / 0.0}):
+                    _: false
+                    error reason: reason == TeamError.Setting
+            nobody and hasty and endless
+
+        def every() -> i32 error[TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return 1 if not (try acts())
+            return 2 if not (try splits())
+            0 if refuses() else 3
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                failed: failed
+                error _: 4
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    OwnedTeamTests::run()
