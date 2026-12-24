@@ -43,6 +43,8 @@ turns were learned from. An environment that answers anything but 0, or a
 `cancelled` that another thread sets to other than 0, ends the call with status 5,
 and the next call carries on. `elisa_learn_recording_begin` sets an environment up
 that answers from an `ElisaLearnRecording`, which has to stay where it is.
+`elisa_learn_environment_heard` sets one up that asks a listener before each turn
+of another, and ends the call where that answers anything but 0.
 
 `reweigh` changes how much each critic's error counts in what teaches the policy.
 
@@ -65,6 +67,7 @@ include "./rollouts.elisa"
 include "./actors.elisa"
 include "./critic_sets.elisa"
 include "./quantiles.elisa"
+include "./heard_environment.elisa"
 
 # How a policy learns. Its rates may be zero, and no decay is more than one.
 struct ElisaLearnPolicyRule layout(c):

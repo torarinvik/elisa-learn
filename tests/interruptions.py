@@ -18,4 +18,4 @@ needs_signals = unittest.skipIf(_RAISE is None, "the C library cannot be asked t
 def interrupt_in(callbacks: Structure, name: str) -> None:
     """Have the callback `name` send Ctrl-C from C in place of answering, so that Python learns of it in the next one."""
     callbacks.context = SIGINT
-    setattr(callbacks, name, cast(_RAISE, type(getattr(callbacks, name))))
+    setattr(callbacks, name, cast(_RAISE, dict(callbacks._fields_)[name]))

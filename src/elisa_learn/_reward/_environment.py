@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Final
 
 from .._credit._buffers import flat
 from .._library_binding import explained, functions
+from .._listener import Listener, NativeListener
 from .._live import as_view
 
 if TYPE_CHECKING:
@@ -51,6 +52,12 @@ class _Recording(Structure):
 
     _fields_ = [("observations", c_void_p), ("payoffs", c_void_p), ("ended", c_void_p),
                 *((name, c_uint64) for name in ("turns", "environments", "inputs", "actions", "critics", "position"))]
+
+
+class _HeardEnvironment(Structure):
+    """`ElisaLearnHeardEnvironment`."""
+
+    _fields_ = [("environment", _Environment), ("listener", NativeListener)]
 
 
 _Answer: Final = CFUNCTYPE(c_int32, c_void_p, POINTER(EnvironmentTurn))
@@ -101,11 +108,20 @@ class PythonEnvironment(NativeEnvironment):
             return 0
 
         super().__init__(_Answer(answered))
+        # A signal that arrives while the library works would be lost as `answered` begins. The listener keeps it.
+        self._heard = _HeardEnvironment(self._native)
+        self._listen()
+        functions("environment_", {"heard": (POINTER(_HeardEnvironment), POINTER(_Environment))}, c_int32)["heard"](
+            byref(self._heard), byref(self._native))
+
+    def _listen(self) -> None:
+        self._listener = Listener()
+        self._heard.listener = self._listener.native
 
     def raise_failure(self) -> None:
-        failure, self._failure = self._failure, None
-        if failure is not None:
-            raise failure
+        failure, listener, self._failure = self._failure, self._listener, None
+        self._listen()
+        listener.raise_failure(failure)
 
 
 def _doubles(values: Buffer | Iterable[float]) -> array[float]:

@@ -85,8 +85,9 @@ helps to try an environment out, but Python then runs in every turn.
 `elisa_learn_rollout_practise_device` runs the network on a GPU. They take an
 `ElisaLearnEnvironment`, which holds the function and its context, or which
 `elisa_learn_recording_begin` fills in for a recording, and a flag that ends the
-call from another thread. The consumers in [`tests/interface`](../tests/interface)
-use all of them. Elisa programs include `src/reward/environment.elisa`.
+call from another thread. `elisa_learn_environment_heard` lets a function of yours
+end the call from the same thread: it is asked before every turn. The consumers in
+[`tests/interface`](../tests/interface) use all of them. Elisa programs include `src/reward/environment.elisa`.
 
 ## What it saves
 

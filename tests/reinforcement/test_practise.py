@@ -22,6 +22,7 @@ from elisa_learn import (
 from elisa_learn.networks import DenseNetwork, RolloutLearner
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from tests.interruptions import interrupt_in, needs_signals
 
 if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
@@ -176,6 +177,17 @@ class PractiseTest(unittest.TestCase):
         kind = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(EnvironmentTurn))
         self.assertEqual(len(agent.practise(NativeEnvironment(kind(lambda _context, _turn: 1)), TURNS)), 0)
         self.assertEqual(held(agent), held(single))
+
+    @needs_signals
+    def test_ctrl_c_right_before_a_turn_ends_the_call(self) -> None:
+        agent, environment = batch(), PythonEnvironment(World().answer)
+        inner = environment._heard.environment
+        answer = inner.answer
+        interrupt_in(inner, "answer")
+        with self.assertRaises(KeyboardInterrupt):
+            agent.practise(environment, TURNS)
+        inner.context, inner.answer = None, answer
+        self.assertEqual(len(agent.practise(environment, 5)), 5)
 
     def test_a_recording_teaches_what_would_have_paid(self) -> None:
         # Environment and turn say which of two lights is on, and its action pays.

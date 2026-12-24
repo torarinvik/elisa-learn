@@ -13,14 +13,14 @@ _GO_ON, _GIVE_UP = 0, 1
 _ASKED: Final = CFUNCTYPE(c_int32, c_void_p)
 
 
-class _Listener(Structure):
+class NativeListener(Structure):
     """`ElisaLearnListener`."""
 
     _fields_ = [("context", c_void_p), ("cancelled", _ASKED)]
 
 
 # What a function that declares its parameters takes for a listener.
-LISTENER: Final = POINTER(_Listener)
+LISTENER: Final = POINTER(NativeListener)
 
 
 def _answers(errors: list[BaseException]) -> Generator[int, None, None]:
@@ -41,17 +41,17 @@ def _answers(errors: list[BaseException]) -> Generator[int, None, None]:
 class Listener:
     """Lets the library ask between pieces of one call, so that Ctrl-C ends it. Keep it until the call has returned."""
 
-    __slots__ = ("_errors", "_listener")
+    __slots__ = ("_errors", "native")
 
     def __init__(self) -> None:
         self._errors: list[BaseException] = []
         answers = _answers(self._errors)
         next(answers)
         # The library calls `send` itself, as a function of Python's would lose a signal that arrived before.
-        self._listener = _Listener(None, _ASKED(answers.send))
+        self.native = NativeListener(None, _ASKED(answers.send))
 
     def lent(self) -> Any:  # noqa: ANN401 - what ctypes passes as it is
-        return byref(self._listener)
+        return byref(self.native)
 
     def raise_failure(self, earlier: BaseException | None = None) -> None:
         """Raise what ended the call, if anything did: `earlier`, which a callback raised, or what came between callbacks."""
