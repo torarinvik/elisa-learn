@@ -110,7 +110,7 @@ extend DenseLayer:
                 steps: usize = run.steps
                 count: usize = steps - first if steps - first < work.piece_steps else work.piece_steps
                 return total if batch == 0 or steps == 0 or count == 0
-                Chunk{inputs: piece_of(run.inputs, network, run.network_count, steps, first, count), signals: piece_of(run.targets, network, run.network_count, steps, first, count), trajectory: layers[0].feedback[0:0], record_layer: layers.count, batch: batch, steps: count, rule: rule_from(run.rule, first)}
+                Chunk{inputs: piece_of(run.inputs, network, run.network_count, steps, first, count), signals: piece_of(run.targets, network, run.network_count, steps, first, count), trajectory: layers[0].feedback[0:0], record_layer: layers.count, batch: batch, steps: count, rule: rule_from(run.rules[rule_place(run, network)], first)}
             run_frames(layers, network_models(run, network), chunk, 1, false, total)
 
         # Steps the claimed network through its next piece, then counts the piece done and lets the network go.

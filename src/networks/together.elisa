@@ -1,0 +1,35 @@
+"""
+Networks that each own their memory, taken through a chunk together. They have the
+same batch and widths, as the networks of a population do, but may differ in their
+activations and in what else their layers have.
+"""
+include "std:collections.elisa"
+include "./network.elisa"
+
+extend DenseNetworks:
+    private:
+        # Whether two networks take the same frames.
+        def goes_beside(first: DenseNetwork, other: DenseNetwork) -> bool can[Abort.Panic]:
+            return false if other.counts[0] != first.counts[0] or other.counts[1] != first.counts[1]
+            all layer in 0..=NetworkLayout::layers(first.counts) where NetworkLayout::width(other.counts, layer) == NetworkLayout::width(first.counts, layer)
+
+        # Whether no network is given twice, which would have two threads write the same cells.
+        def all_apart(group: view[DenseNetwork]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for one in group |seen: dict[u64, bool] = {}|:
+                place = (&one.cells[0]).uintptr().u64()
+                return false if seen.contains(place)
+                _ = seen.put(place, true)
+            true
+
+    public:
+        # Take each of these networks through a chunk of frames of its own, as `run` does with those of a population. Each
+        # learns as it would alone, from the steps that it has taken itself. A refused chunk changes nothing.
+        def run_together(group: view[DenseNetwork], rule: NetworkRule, inputs: view[f32], lesson: Lesson, recording: Recording = Recording.Nothing) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise NetworkError.Shape if group.len == 0
+            for one in group:
+                raise NetworkError.Shape if (try networks(one)) != 1 or not goes_beside(group[0], one)
+                try checked(one, rule)
+            raise NetworkError.Shape if not all_apart(group)
+            steps = try taken(group, false, rule, inputs, lesson, recording)
+            for one in group:
+                counted(one, rule, steps)

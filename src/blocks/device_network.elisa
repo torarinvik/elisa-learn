@@ -59,12 +59,6 @@ struct DeviceNetwork:
     learning: mutable DeviceLearning
     report: mutable DeviceReport
 
-# Whose rates a chunk writes down at every step.
-enum Recording:
-    Nothing
-    # Those of the layer at this place, for every step and every network, one network after another.
-    Layer(place: usize, rates: mutable view[f32])
-
 # How a device takes a chunk.
 enum Pace:
     # In blocks where nothing learns and every trainer shares the kernels of blocks, and else a step at a time. Both answer alike.
@@ -207,14 +201,8 @@ module DeviceNetworks:
         # How many steps a chunk has for each network, once it is known to fit.
         def steps_of(network: DenseNetwork, count: usize, chunk: DeviceChunk&) -> usize error[BlockError] can[Abort.Panic]:
             steps = sizes_of(chunk.frames).inputs / (count * input_frame(network))
-            raise BlockError.Shape if steps == 0 or steps.u64() > 0xfffffffe or not whole(network, steps * count, chunk.frames) or not records(network, steps * count, chunk.recording)
+            raise BlockError.Shape if steps == 0 or steps.u64() > 0xfffffffe or not whole(network, steps * count, chunk.frames) or not DenseNetworks::records(network, steps * count, chunk.recording)
             steps
-
-        # Whether what a chunk of so many FRAMES writes down fits.
-        def records(network: DenseNetwork, frames: usize, recording: Recording) -> bool can[Abort.Panic]:
-            match recording:
-                Recording.Nothing: true
-                Recording.Layer(place, rates): place < NetworkLayout::layers(network.counts) and rates.len == frames * output_frame(network, place)
 
         def recorded(chunk: DeviceChunk&) -> (layer: u32, rates: uintptr) can[Abort.Panic, Unsafe.PointerCast]:
             match chunk.recording:
