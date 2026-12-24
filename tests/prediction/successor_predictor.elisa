@@ -1,0 +1,149 @@
+"""A model of what actions lead to: it learns effects and events, foresees actions it never saw, refuses what does not fit, and outlives the program."""
+include "../../src/dense.elisa"
+include "../../src/prediction/successor_checkpoint.elisa"
+
+module SuccessorTests:
+    private:
+        const Path: cstr = "build/test_successor.checkpoint"
+        const Batch: usize = 8
+        const Steps: usize = 6
+        const Rows: usize = Batch * Steps
+        const Hidden: u64[1] = [16]
+        const Timing: SuccessorTiming = SuccessorTiming{dt: 0.1, membrane: 0.1, prospective: 0.1}
+        # What each of three actions adds to what is seen.
+        const Effects: f32[3] = [-0.5, 0.0, 0.5]
+        const Plan: SuccessorPlan = SuccessorPlan{features: 1, actions: 1, block: Steps, checkpoint: 0, start: true, reset: true, forward: false, passes: 1}
+
+        # Histories in which every row sees a number that lasts, and one of ACTIONS actions is taken at each step.
+        struct Histories:
+            seen: darray[f32]
+            actions: darray[u32]
+
+        def histories(actions: usize) -> Histories can[Abort.Panic, Memory.Allocate]:
+            Histories{seen: [(row % Batch).f32() / 4.0 - 0.875 for row in 0..<Rows], actions: [((row / Batch + row) % actions).u32() + 1 for row in 0..<Rows]}
+
+        def made(actions: usize, features: usize, descriptors: view[f32]) -> SuccessorPredictor error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            try SuccessorPredictors::made(SuccessorDesign{batch: Batch.u64(), inputs: 1, hidden: Hidden[:], actions: actions, features: features, descriptors: descriptors, timing: Timing, descent: Descent.Adam(0.9, 0.999, 1e-8), seed: 3})
+
+        def distant(one: f64, other: f64) -> bool:
+            one - other > 0.1 or other - one > 0.1
+
+        # Teach what follows: what is seen and the action's effect. Answers the last loss.
+        def taught(model: mutable SuccessorPredictor&, turns: usize) -> f64 error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            shown = histories(3)
+            after: darray[f32] = [seen + Effects[shown.actions[row].usize() - 1] for row, seen in shown.seen.enumerate()]
+            for _ in 0..<turns |model, loss: f64 = 0.0| -> loss:
+                loss <- try SuccessorPredictors::learn(model, 0.01, Plan, SuccessorLessons{observations: shown.seen[:], actions: shown.actions[:], followed: Followed.Features(after[:]), precision: after[0:0]})
+
+        # Whether the model foresees each action's effect on what the first history shows.
+        def foresees(model: mutable SuccessorPredictor&) -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            _ = |model|
+                shown = histories(3)
+                try SuccessorPredictors::rest(model)
+                try SuccessorPredictors::observe(model, shown.seen[:])
+            every: u64[3] = [0, 1, 2]
+            expected = try SuccessorPredictors::expected(model, 0, every[:])
+            not any action, value in expected.enumerate() where distant(value, Effects[action].f64() - 0.875)
+
+        def improves(model: mutable SuccessorPredictor&) -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first = try taught(model, 1)
+            (try taught(model, 1500)) < 0.05 * first
+
+        def learns(described: bool) -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try made(3, 1, Effects[:] if described else Effects[0:0])
+            return false if not (try improves(&model)) or not (try foresees(&model))
+            return true if not described
+            # An action between two that it knows.
+            between: f32[1] = [0.25]
+            not distant((try SuccessorPredictors::expected_of(&model, 0, between[:]))[0], -0.625)
+
+        # One kept in the middle of learning goes on as the one it was.
+        def keeps() -> bool error[SuccessorLearningError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try made(3, 1, Effects[:])
+            _ = try taught(&model, 20)
+            try SuccessorCheckpoints::save(&model, Path)
+            loaded: mutable SuccessorPredictor = try SuccessorCheckpoints::load(Path)
+            return false if (try taught(&model, 20)) != (try taught(&loaded, 20))
+            not any place, cell in model.network.cells.enumerate() where cell != loaded.network.cells[place]
+
+        def refuses() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try made(3, 1, Effects[0:0])
+            unknown: u64[1] = [3]
+            stranger =
+                catch SuccessorPredictors::expected(&model, 0, unknown[:]):
+                    _: false
+                    error reason: reason == SuccessorLearningError.Action
+            undescribed =
+                catch SuccessorPredictors::expected_of(&model, 0, Effects[:]):
+                    _: false
+                    error reason: reason == SuccessorLearningError.Shape
+            timeless =
+                catch SuccessorPredictors::made(SuccessorDesign{batch: 1, inputs: 1, hidden: Hidden[:], actions: 1, features: 1, descriptors: Effects[0:0], timing: SuccessorTiming{dt: 0.0, membrane: 0.1, prospective: 0.1}, descent: Descent.Plain, seed: 3}):
+                    _: false
+                    error reason: reason == SuccessorLearningError.Setting
+            stranger and undescribed and timeless
+
+        # The first action always leads to the same event. The second leads to the end and a reward where what is seen is positive, and else to nothing new.
+        def schema() -> OutcomeSchema error[OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            shown: f64[3] = [0.0, 1.0, 0.0]
+            widths: u64[3] = [1, 1, 1]
+            rewards: f64[3] = [0.0, 1.0, 0.0]
+            ends: u32[3] = [0, 1, 0]
+            offered: u64[2] = [1, 2]
+            try OutcomeSchemas::of(EventRows{observations: shown[:], widths: widths[:], rewards: rewards[:], terminals: ends[:]}, offered[:])
+
+        # The codes of what follows in these histories.
+        def outcomes(events: OutcomeSchema&, shown: Histories&) -> darray[u32] error[OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            ends: darray[u32] = [1 if action == 2 and shown.seen[row] > 0.0 else 0 for row, action in shown.actions.enumerate()]
+            values: darray[f64] = [end.f64() for end in ends]
+            widths: darray[u64] = [1 for _ in ends]
+            try OutcomeSchemas::codes(events, shown.actions[:], EventRows{observations: values[:], widths: widths[:], rewards: values[:], terminals: ends[:]})
+
+        def experienced(model: mutable SuccessorPredictor, events: OutcomeSchema&) -> SuccessorPredictor error[SuccessorLearningError, OutcomeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            shown = histories(2)
+            codes = try outcomes(events, &shown)
+            for _ in 0..<1500 |model|:
+                _ = try SuccessorPredictors::learn(&model, 0.01, Plan, SuccessorLessons{observations: shown.seen[:], actions: shown.actions[:], followed: Followed.Events(codes[:], events.offsets[:], events.allowed[:]), precision: shown.seen[0:0]})
+            try SuccessorPredictors::rest(&model)
+            try SuccessorPredictors::observe(&model, shown.seen[:])
+            move model
+
+        # How likely the reward is for a history, if the second action is taken.
+        def rewarded(model: mutable SuccessorPredictor&, events: OutcomeSchema&, row: usize) -> f64 error[SuccessorLearningError, OutcomeError] can[Abort.Panic, Memory.Allocate]:
+            second: u64[1] = [1]
+            forecast = try SuccessorPredictors::expected(model, row, second[:])
+            (try OutcomeSchemas::chances(events, 1, forecast[:]))[0]
+
+        def reloaded() -> OutcomeSchema error[OutcomeError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try SuccessorCheckpoints::save_schema(&(try schema()), Path)
+            try SuccessorCheckpoints::load_schema(Path)
+
+        # Events come back from a file with their numbers, and the model tells them apart.
+        def tells_events() -> bool error[SuccessorLearningError, OutcomeError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            events = try reloaded()
+            return false if OutcomeSchemas::distinct(&events) != 2 or events.columns.count != 3 or events.columns[0] != 0 or events.columns[1] != 1 or events.columns[2] != 0
+            model: mutable SuccessorPredictor = try experienced(try made(2, OutcomeSchemas::distinct(&events), Effects[0:0]), &events)
+            (try rewarded(&model, &events, 0)) < 0.1 and (try rewarded(&model, &events, Batch - 1)) > 0.9
+
+        def tried(number: i32) -> bool error[SuccessorLearningError, OutcomeError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try learns(false)
+                2: try learns(true)
+                3: try keeps()
+                4: try refuses()
+                _: try tells_events()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<6:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    SuccessorTests::run()

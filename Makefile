@@ -65,6 +65,8 @@ test-native-estimation:
 	./build/test_plan_scores
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
 	./build/test_bandits
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_tuner tests/exploration/tuner.elisa
+	./build/test_tuner
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_curiosity tests/exploration/curiosity.elisa
 	./build/test_curiosity
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on tests/plasticity/learning_on.elisa
@@ -79,6 +81,10 @@ test-native-estimation:
 	./build/test_fitted_contexts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_sample_sets tests/samples/sample_sets.elisa
 	./build/test_sample_sets
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fit_history tests/networks/fit_history.elisa
+	./build/test_fit_history
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_successor_predictor tests/prediction/successor_predictor.elisa
+	./build/test_successor_predictor
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -326,7 +332,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) $(wildcard src/evaluation/*.elisa) src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/interface/learner_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
+	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/pass_numbers.elisa src/interface/observed_fits.elisa src/interface/fit_histories.elisa src/interface/owned_learners.elisa src/handles/handles.elisa src/checkpoints/words.elisa src/interface/learner_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons neuron_layers) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
@@ -344,7 +350,7 @@ CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interf
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
-	$(patsubst %,src/interface/%.elisa,contextual_learners horizons owned_learners) $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	$(patsubst %,src/interface/%.elisa,contextual_learners horizons owned_learners tuners) src/samples/labels.elisa $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
 	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity learning_on_checkpoints rehearsal rehearsal_store) \
 	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
@@ -360,7 +366,7 @@ OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/ob
 	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_predictors successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters fitted_contexts owned_learners contingencies outcomes device_replays) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) $(patsubst %,src/plasticity/%.elisa,context_adapters fitted_contexts context_checkpoint) $(wildcard src/checkpoints/*.elisa) src/handles/handles.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
@@ -470,6 +476,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/network_consumer \
 	build/owned_network_consumer \
 	build/observed_fit_consumer \
+	build/fit_history_consumer \
 	build/block_consumer \
 	build/device_fit_consumer \
 	build/device_network_consumer \
@@ -486,6 +493,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/expert_consumer \
 	build/turn_consumer \
 	build/prediction_consumer \
+	build/successor_predictor_consumer \
 	build/device_replay_consumer \
 	build/correction_consumer \
 	build/search_consumer \
@@ -513,6 +521,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/network_consumer build/library_test/network
 	./build/owned_network_consumer
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
+	./build/fit_history_consumer build/library_test/fit_part build/library_test/history
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
 	./build/device_network_consumer $(BUILT_GPU) build/library_test/training
@@ -529,6 +538,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/expert_consumer
 	./build/turn_consumer
 	./build/prediction_consumer build/library_test/prediction
+	./build/successor_predictor_consumer build/library_test/successor_predictor
 	./build/device_replay_consumer $(BUILT_GPU)
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer

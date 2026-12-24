@@ -419,6 +419,13 @@ finds the numbers of what followed. `elisa_learn_successor_chances` then turns a
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
 
+`elisa_learn_successor_predictor_*` hold such a predictor in the library: its network, time
+constants, optimizer and descriptors are one model that is taught, asked and saved as one, as
+[`successor_predictor_consumer.c`](../tests/interface/successor_predictor_consumer.c) does. In Elisa
+it is `SuccessorPredictors` of `src/prediction/successor_predictor.elisa`, and `SuccessorCheckpoints`
+saves the events that actions can lead to as well
+([`successor_predictor.elisa`](../tests/prediction/successor_predictor.elisa)).
+
 `elisa_learn_device_replay_keep` leaves a whole history on a GPU, and
 `elisa_learn_device_replay_train` teaches a network's copy there from batches of it that
 are picked by number. [`device_replays.elisa`](../src/interface/device_replays.elisa) is
@@ -516,6 +523,12 @@ saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.
+`FitHistories` of `src/networks/fit_history.elisa` holds all that a fit writes: losses,
+validation, scores, times, the best pass and its network. It goes on after passes taken
+before, and `HistoryCheckpoints` keeps it, as
+[`fit_history.elisa`](../tests/networks/fit_history.elisa) shows. From C it is
+`elisa_learn_fit_history_*`, which
+[`fit_history_consumer.c`](../tests/interface/fit_history_consumer.c) uses.
 What learns need not be a network of these: answer the effect `FitLearner` of
 `src/networks/learner_fitting.elisa`, as [`learner_fit.elisa`](../tests/networks/learner_fit.elisa)
 does for a line through points, and `LearnerFitting::fit` takes the passes with the
@@ -541,6 +554,10 @@ errors go in each context, `src/exploration/contextual_progress.elisa`, which
 other learners can share. Include
 `src/exploration/horizon_choice.elisa` to learn which of several critics should
 teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
+`src/exploration/settings_tuner.elisa` finds which of several named settings works best.
+Each decision has a ticket, by which its result is reported whenever it is known, and
+`src/exploration/tuner_checkpoint.elisa` keeps the tuner with the decisions that wait, as
+[`tuner.elisa`](../tests/exploration/tuner.elisa) shows.
 To go on learning without losing what is known, include
 `src/plasticity/contextual_plasticity.elisa`, which says how large a share of a
 step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which

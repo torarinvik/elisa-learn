@@ -1,0 +1,137 @@
+"""
+Checkpoints of a model of what actions lead to, and of the events that they can lead to,
+in the format of `checkpoints/words.elisa`. A model goes on as if it had never stopped, in
+the middle of its histories too, and events keep their numbers.
+"""
+include "../checkpoints/words.elisa"
+include "./successor_predictor.elisa"
+include "./outcome_schema.elisa"
+
+module SuccessorCheckpoints:
+    private:
+        # How a file names a way to follow the gradient.
+        const module DescentCode:
+            Plain: u64 = 0
+            Momentum: u64 = 1
+            Nesterov: u64 = 2
+            Adam: u64 = 3
+
+        def model_magic() -> sview:
+            "ELSUCCE1"
+
+        def schema_magic() -> sview:
+            "ELOUTCO1"
+
+        def code_of(descent: Descent) -> u64:
+            match descent:
+                Descent.Plain: DescentCode::Plain
+                Descent.Momentum(_, nesterov): DescentCode::Nesterov if nesterov else DescentCode::Momentum
+                Descent.Adam(_, _, _): DescentCode::Adam
+
+        def numbers_of(descent: Descent) -> f64[3]:
+            match descent:
+                Descent.Plain: [0.0, 0.0, 0.0]
+                Descent.Momentum(decay, _): [decay, 0.0, 0.0]
+                Descent.Adam(first_decay, second_decay, epsilon): [first_decay, second_decay, epsilon]
+
+        def with_descent(words: mutable darray[u64], descent: Descent) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            words <- words.push(code_of(descent))
+            numbers = numbers_of(descent)
+            WordFiles::with_numbers(words, numbers[:])
+
+        def descent_taken(left: mutable WordsLeft&) -> Descent error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            code = try WordFiles::one(left)
+            numbers = try WordFiles::numbers(left, 3)
+            match code:
+                DescentCode::Plain: Descent.Plain
+                DescentCode::Momentum: Descent.Momentum(numbers[0], false)
+                DescentCode::Nesterov: Descent.Momentum(numbers[0], true)
+                DescentCode::Adam: Descent.Adam(numbers[0], numbers[1], numbers[2])
+                _: raise CheckpointError.Format
+
+        def finite(cells: view[f32]) -> bool:
+            all cell in cells where cell - cell == 0.0
+
+        def single(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                networks: networks == 1
+                error _: false
+
+        # Memory of its own for one whole network with these counts and cells.
+        def network_of(counts: view[u64], cells: view[f32]) -> OwnedNetwork error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            raise CheckpointError.Format if counts.len < NetworkLayout::count(1) or not finite(cells)
+            network: mutable OwnedNetwork = DenseNetworks::holding(counts, cells.len)
+            network.cells[:] <- cells
+            raise CheckpointError.Format if not single(DenseNetworks::views(&network))
+            move network
+
+        def model_taken(left: mutable WordsLeft&) -> SuccessorPredictor error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            sizes = try WordFiles::take(left, 2)
+            times = try WordFiles::numbers(left, 3)
+            descent = try descent_taken(left)
+            catalog = try WordFiles::singles(left)
+            network =
+                counts = try WordFiles::take(left, try WordFiles::one(left))
+                cells = try WordFiles::singles(left)
+                try network_of(counts, cells[:])
+            catch SuccessorPredictors::over(move network, SuccessorTiming{dt: times[0], membrane: times[1], prospective: times[2]}, descent, sizes[0].usize(), sizes[1].usize(), catalog[:]):
+                model: return move model
+                error _: raise CheckpointError.Format
+
+        def words_of(model: SuccessorPredictor&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            described =
+                settings =
+                    times: f64[3] = [model.timing.dt, model.timing.membrane, model.timing.prospective]
+                    WordFiles::with_numbers([model.features.u64(), model.actions.u64()], times[:])
+                WordFiles::with_singles(with_descent(settings, model.descent), model.catalog[:])
+            WordFiles::with_singles(WordFiles::with_words(described, model.network.counts[:]), model.network.cells[:])
+
+        # The event whose key starts at PLACE.
+        def with_event(words: mutable darray[u64], schema: OutcomeSchema&, place: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            words <- words.push(schema.events.keys[place + 2])
+            words <- words.push(schema.events.keys[place + 1])
+            seen = SightNumbers::values(&schema.sights, schema.events.keys[place])
+            WordFiles::with_counted(words, seen[:])
+
+        # Every event offered, action after action: what it shows, its reward, and whether it is the end.
+        def with_events(words: mutable darray[u64], schema: OutcomeSchema&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            for column in schema.columns |words| -> words:
+                words <- with_event(words, schema, 3 * column.usize())
+
+        # All that is left has to be one schema.
+        def schema_taken(left: mutable WordsLeft&) -> OutcomeSchema error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            offered = try WordFiles::take(left, try WordFiles::one(left))
+            observations, widths, rewards, terminals = for _ in 0..<(try WordFiles::one(left)) |left, observations: mutable darray[f64] = [], widths: mutable darray[u64] = [], rewards: mutable darray[f64] = [], terminals: mutable darray[u32] = []| -> (observations, widths, rewards, terminals):
+                terminals <- terminals.push(1 if (try WordFiles::one(left)) != 0 else 0)
+                rewards <- rewards.push((try WordFiles::numbers(left, 1))[0])
+                seen = try WordFiles::counted(left)
+                widths <- widths.push(seen.count.u64())
+                observations <- observations.extend(seen[:])
+            try WordFiles::finish(left)
+            catch OutcomeSchemas::of(EventRows{observations: observations[:], widths: widths[:], rewards: rewards[:], terminals: terminals[:]}, offered):
+                schema: schema
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(model: SuccessorPredictor&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if not finite(model.network.cells[:])
+            words = words_of(model)
+            try WordFiles::save(words[:], model_magic(), path)
+
+        def load(path: cstr) -> SuccessorPredictor error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(model_magic(), path)
+            model = try model_taken(&left)
+            try WordFiles::finish(&left)
+            move model
+
+        def save_schema(schema: OutcomeSchema&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                counted: darray[u64] =
+                    offered: darray[u64] = [schema.offsets[action + 1] - schema.offsets[action] for action in 0..<OutcomeSchemas::actions(schema)]
+                    WordFiles::with_words([], offered[:])
+                with_events(counted.push(schema.columns.count.u64()), schema)
+            try WordFiles::save(words[:], schema_magic(), path)
+
+        def load_schema(path: cstr) -> OutcomeSchema error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(schema_magic(), path)
+            try schema_taken(&left)

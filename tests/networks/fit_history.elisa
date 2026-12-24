@@ -1,0 +1,135 @@
+"""A fit's history: what it tells, that a fit stopped and taken up again ends as one that never stopped, and that it outlives the program."""
+include "../../src/dense.elisa"
+include "../../src/networks/history_checkpoint.elisa"
+include "../../src/networks/fit_checkpoint.elisa"
+include "../../src/samples/sample_sets.elisa"
+
+module HistoryTests:
+    private:
+        const Passes: usize = 12
+        const Batch: usize = 8
+        const Copies: usize = 3
+        const Path: cstr = "build/test_fit_history.checkpoint"
+
+        struct Frames:
+            inputs: darray[f32]
+            targets: darray[f32]
+
+        def made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 6, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 2}]
+            try DenseNetworks::made(Batch.u64(), 2, layers[:], Descent.Adam(0.9, 0.999, 1e-8), 7)
+
+        def frames(seed: u64) -> Frames error[SampleError] can[Abort.Panic, Memory.Allocate]:
+            set = try SampleSets::moons(40, 0.1, seed)
+            Frames{inputs: try SampleSets::inputs(&set, Batch, 1), targets: try SampleSets::targets(&set, Batch, 1)}
+
+        def begun(network: DenseNetwork, passes: usize) -> FitHistory error[FitError] can[Abort.Panic, Memory.Allocate]:
+            try FitHistories::begin(network, HistoryPlan{passes: passes, validated: true, scored: false, keeps_best: true})
+
+        def plan_for(rates: view[f64], patience: u64) -> NetworkFitting::FitPlan:
+            NetworkFitting::FitPlan{rates: rates, chunk: 0, copies: Copies, shuffled: true, hold: 1, seed: 3, below: false, rested: true, patience: patience, margin: 0.0, restored: true}
+
+        # Take all passes that the history has room for.
+        def fitted(history: mutable FitHistory, network: DenseNetwork, patience: u64) -> FitHistory error[FitError, SampleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            learned = try frames(1)
+            held = try frames(2)
+            rates: darray[f64] = [0.05 for _ in history.seconds]
+            can Cancellation with Uncancelled():
+                can Companions with Alone():
+                    try FitHistories::fit(&history, network, DenseNetworks::rule_for_rows(1.0, Descent.Adam(0.9, 0.999, 1e-8)), plan_for(rates[:], patience), NetworkFitting::Lessons{inputs: learned.inputs[:], targets: learned.targets[:]}, NetworkFitting::Lessons{inputs: held.inputs[:], targets: held.targets[:]})
+            move history
+
+        def same(one: view[f64], other: view[f64]) -> bool:
+            one.len == other.len and not any place, value in one.enumerate() where value != other[place]
+
+        # The losses fall, the best pass has the least on the held-out lessons, and every pass took time.
+        def tells() -> bool error[FitError, SampleError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            history =
+                empty = try begun(DenseNetworks::views(&owned), Passes)
+                return false if FitHistories::losses(&empty).len != 0 or FitHistories::best(&empty) != null
+                try fitted(move empty, DenseNetworks::views(&owned), 0)
+            least = FitHistories::validation(&history)[get FitHistories::best(&history) else return false]
+            losses = FitHistories::losses(&history)
+            losses.len == Passes and losses[Passes - 1] < 0.7 * losses[0] and not (any loss in FitHistories::validation(&history) where loss < least) and not any seconds in FitHistories::seconds(&history) where not (seconds >= 0.0)
+
+        # Patience ends the fit early, and only the passes taken are told of.
+        def stops() -> bool error[FitError, SampleError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            history = try fitted(try begun(DenseNetworks::views(&owned), 400), DenseNetworks::views(&owned), 2)
+            best = get FitHistories::best(&history) else return false
+            FitHistories::taken(&history) < 400 and FitHistories::taken(&history) == best + 3 and FitHistories::losses(&history).len == best + 3
+
+        # Five passes, kept in a file with their network, and then the rest, do what all of them do at once.
+        def goes_on() -> bool error[FitError, SampleError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            whole_network: mutable OwnedNetwork = try made()
+            whole = try fitted(try begun(DenseNetworks::views(&whole_network), Passes), DenseNetworks::views(&whole_network), 0)
+            _ =
+                network: mutable OwnedNetwork = try made()
+                first: mutable FitHistory = try begun(DenseNetworks::views(&network), 5)
+                try stopped(&first, DenseNetworks::views(&network))
+            network: mutable OwnedNetwork = try made()
+            known: mutable FitHistory = try begun(DenseNetworks::views(&network), Passes)
+            try FitCheckpoints::resume(DenseNetworks::views(&network), FitHistories::record(&known), FitHistories::memory(&known, unexamined(DenseNetworks::views(&network))), Path)
+            return false if FitHistories::taken(&known) != 5
+            rest = try fitted(move known, DenseNetworks::views(&network), 0)
+            same(FitHistories::losses(&rest), FitHistories::losses(&whole)) and same(FitHistories::validation(&rest), FitHistories::validation(&whole)) and not any place, cell in network.cells.enumerate() where cell != whole_network.cells[place]
+
+        # Take the passes, and keep the whole fit before it ends with its best network.
+        def stopped(history: mutable FitHistory&, network: DenseNetwork) -> void error[FitError, SampleError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            learned = try frames(1)
+            held = try frames(2)
+            rates: darray[f64] = [0.05 for _ in history.seconds]
+            can Cancellation with Uncancelled():
+                can Companions with Alone():
+                    can Observation with KeepsFit(FitHistories::record(history), FitHistories::memory(history, unexamined(network))):
+                        try FitHistories::observed(history, network, DenseNetworks::rule_for_rows(1.0, Descent.Adam(0.9, 0.999, 1e-8)), plan_for(rates[:], 0), NetworkFitting::Lessons{inputs: learned.inputs[:], targets: learned.targets[:]}, NetworkFitting::Lessons{inputs: held.inputs[:], targets: held.targets[:]}, unexamined(network))
+
+        def unexamined(network: DenseNetwork) -> NetworkFitting::Examination can[Abort.Panic]:
+            NetworkFitting::Examination{inputs: network.cells[0:0], hold: 1}
+
+        handler static KeepsFit(record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory) for Observation:
+            def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
+                true
+
+            def scored(pass_number: usize, rates: view[f32], scores: mutable view[f64]) -> bool:
+                false
+
+            def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict:
+                kept =
+                    catch FitCheckpoints::save(network, record, memory, Path) can Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast:
+                        _: true
+                        error _: false
+                FitObserver::Verdict.Onward if kept else FitObserver::Verdict.GivenUp
+
+        # A history by itself comes back from a file, and one with more room still knows its passes.
+        def keeps() -> bool error[FitError, SampleError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            history = try fitted(try begun(DenseNetworks::views(&owned), 4), DenseNetworks::views(&owned), 0)
+            try HistoryCheckpoints::save(&history, Path)
+            loaded: mutable FitHistory = try HistoryCheckpoints::load(Path)
+            longer = try FitHistories::prolonged(&loaded, 9)
+            return false if longer.passes[1] != history.passes[1] or longer.seconds.count != 9 or longer.best_cells.count != owned.cells.count
+            same(FitHistories::losses(&longer), FitHistories::losses(&history)) and same(FitHistories::validation(&loaded), FitHistories::validation(&history))
+
+        def tried(number: i32) -> bool error[FitError, SampleError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try tells()
+                2: try stops()
+                3: try goes_on()
+                _: try keeps()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<5:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    HistoryTests::run()

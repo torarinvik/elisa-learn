@@ -74,10 +74,12 @@ module BanditInterface:
         def cells(arms: u64, features: u64) -> u64:
             BanditLearners::cells(arms, features).u64()
 
+        def rule_of(arms: u64, features: u64, rule: ElisaLearnBanditRule&) -> BanditRule:
+            BanditRule{kind: rule.kind.usize(), arms: arms.usize(), features: features.usize(), discount: rule.discount, cost_limit: rule.cost_limit, confidence: rule.confidence, variance: rule.variance, prior: rule.prior, drift: rule.drift}
+
         def begin(cells: mutable view[f64], arms: u64, features: u64, rule: ElisaLearnBanditRule&, seed: u64) -> i32 can[Abort.Panic]:
             return Setting if arms > 0xffffffff or features > 0xffffffff
-            settings = BanditRule{kind: rule.kind.usize(), arms: arms.usize(), features: features.usize(), discount: rule.discount, cost_limit: rule.cost_limit, confidence: rule.confidence, variance: rule.variance, prior: rule.prior, drift: rule.drift}
-            catch BanditLearners::begin(BanditLearner{cells: cells}, settings, seed):
+            catch BanditLearners::begin(BanditLearner{cells: cells}, rule_of(arms, features, rule), seed):
                 _: Success
                 error reason: refused(reason)
 

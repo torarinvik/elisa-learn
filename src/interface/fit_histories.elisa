@@ -1,0 +1,85 @@
+"""
+The part of the networks' C interface with histories of fits that the library owns.
+`elisa_learn_networks.elisa` includes it and has the rules for all of it.
+
+`elisa_learn_fit_history_open` makes room for a fit of `passes` passes of the network that
+`counts` and `cells` describe. `lend` writes where the losses, the validation, the scores,
+the seconds, the two numbers of passes, and the best network's counts and cells are, each
+followed by how many. `elisa_learn_network_fit` and those after it write there, and a part
+that the history does not hold has none. The places last until `close`.
+
+`prolong` makes a history of what one knows with room for more passes, so that a fit with
+`resumed` set can go on. `save` keeps a history in a file, which `load` opens.
+"""
+include "./owned_learners.elisa"
+include "../networks/history_checkpoint.elisa"
+
+struct ElisaLearnHistoryPlan layout(c):
+    # How many passes the fit may take.
+    passes: u64
+    # Nonzero where held-out lessons are answered after every pass.
+    validated: u32
+    # Nonzero where something scores the networks.
+    scored: u32
+    # Nonzero where the network of the best pass is kept, as it has to be for a plan that is `restored`, and for no other.
+    keeps_best: u32
+    reserved: u32
+
+module FitHistoryInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def history_at(history: u64) -> mutable FitHistory& can[Unsafe.PointerCast]:
+            Handles::at[FitHistory](history)
+
+        # Write where these numbers are, and how many.
+        def shown[Number](numbers: view[Number], place: mutable view[u64]) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            place[0] <- (&numbers[0]).uintptr().u64() if numbers.len > 0 else 0
+            place[1] <- numbers.len.u64()
+
+    public:
+        def open(counts: mutable view[u64], cells: mutable view[f32], plan: ElisaLearnHistoryPlan&, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch FitHistories::begin(DenseNetwork{counts: counts, cells: cells}, HistoryPlan{passes: plan.passes.usize(), validated: plan.validated != 0, scored: plan.scored != 0, keeps_best: plan.keeps_best != 0}):
+                history: return OwnedLearners::keep[FitHistory](move history, handle)
+                error reason: NetworkSettings::status(reason)
+
+        def lend(history: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if history == 0 or found_at.len != 14
+            shown[f64](history_at(history).losses[:], found_at[0:2])
+            shown[f64](history_at(history).validation[:], found_at[2:4])
+            shown[f64](history_at(history).scores[:], found_at[4:6])
+            shown[f64](history_at(history).seconds[:], found_at[6:8])
+            shown[u64](history_at(history).passes[:], found_at[8:10])
+            shown[u64](history_at(history).best_counts[:], found_at[10:12])
+            shown[f32](history_at(history).best_cells[:], found_at[12:14])
+            Success
+
+        def prolong(history: u64, passes: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if history == 0 or handle.len != 1
+            catch FitHistories::prolonged(history_at(history), passes.usize()):
+                longer: return OwnedLearners::keep[FitHistory](move longer, handle)
+                error reason: NetworkSettings::status(reason)
+
+        def save(history: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if history == 0
+            catch HistoryCheckpoints::save(history_at(history), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch HistoryCheckpoints::load(path):
+                history: return OwnedLearners::keep[FitHistory](move history, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(history: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[FitHistory](history)
+
+export fn elisa_learn_fit_history_open(counts: mutable view[u64], cells: mutable view[f32], plan: ElisaLearnHistoryPlan&, handle: mutable view[u64]) -> i32 = FitHistoryInterface::open
+export fn elisa_learn_fit_history_lend(history: u64, found_at: mutable view[u64]) -> i32 = FitHistoryInterface::lend
+export fn elisa_learn_fit_history_prolong(history: u64, passes: u64, handle: mutable view[u64]) -> i32 = FitHistoryInterface::prolong
+export fn elisa_learn_fit_history_save(history: u64, path: cstr) -> i32 = FitHistoryInterface::save
+export fn elisa_learn_fit_history_load(path: cstr, handle: mutable view[u64]) -> i32 = FitHistoryInterface::load
+export fn elisa_learn_fit_history_close(history: u64) -> i32 = FitHistoryInterface::close

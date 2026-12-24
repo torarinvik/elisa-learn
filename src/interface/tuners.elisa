@@ -1,0 +1,146 @@
+"""
+Finding out which of several named settings works best, as part of
+`elisa_learn_exploration.elisa`. The library owns the tuner, for which a program holds a
+number that `open` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_tuner_open` takes the options' `names`, one after the other up to their
+`ends`, and the `rule` and `seed` of a bandit that chooses among them. `over` chooses by a
+copy of a bandit's `cells` instead, which has an option for each name.
+
+`decide` writes the option to use now, and a ticket. A bandit of kind 3 needs a `context`,
+and the others take none. `allowed` lists the options to choose among, or is empty for all.
+`report` says how well the decision with a ticket did and what it cost, once, whenever that
+is known and in any order. `forget` gives up one whose result will never be known.
+
+`options` answers how many options there are and `waiting` how many decisions wait for
+their report. `find` writes the option with a name. `results` writes how often each option
+was reported on, older reports counting less if the bandit forgets, and its average score,
+and `best` the option with the highest. `save` keeps the tuner in a file with the decisions
+that wait, and `load` opens the one a file holds.
+
+Status 34 says that a decision was reported on already or never made, 35 that two options
+have the same name or the names are not whole, and 40 that a setting is outside its range or
+the bandit has another number of options.
+"""
+include "./owned_learners.elisa"
+include "./bandits.elisa"
+include "../exploration/tuner_checkpoint.elisa"
+
+struct ElisaLearnTunerDecision layout(c):
+    # What the report has to name.
+    ticket: mutable u64
+    option: mutable u32
+    reserved: u32
+
+module TunerInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Infinite: i32 = 2
+        const Turn: i32 = 34
+        const Name: i32 = 35
+        const Setting: i32 = 40
+
+        def refused(reason: TunerError) -> i32:
+            match reason:
+                TunerError.Setting: Setting
+                TunerError.Name: Name
+                TunerError.Shape: Shape
+                TunerError.Turn: Turn
+                TunerError.Nonfinite: Infinite
+
+        def tuner_at(tuner: u64) -> mutable SettingsTuner& can[Unsafe.PointerCast]:
+            Handles::at[SettingsTuner](tuner)
+
+    public:
+        def open(names: view[u8], ends: view[u64], features: u64, rule: ElisaLearnBanditRule&, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SettingsTuners::begin(Texts{bytes: names, ends: ends}, BanditInterface::rule_of(ends.len.u64(), features, rule), seed):
+                tuner: return OwnedLearners::keep[SettingsTuner](move tuner, handle)
+                error reason: refused(reason)
+
+        def over(names: view[u8], ends: view[u64], cells: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SettingsTuners::over(Texts{bytes: names, ends: ends}, cells):
+                tuner: return OwnedLearners::keep[SettingsTuner](move tuner, handle)
+                error reason: refused(reason)
+
+        def decide(tuner: u64, context: view[f64], allowed: view[u32], decision: mutable ElisaLearnTunerDecision&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if tuner == 0
+            catch SettingsTuners::decide(tuner_at(tuner), context, allowed):
+                decided:
+                    decision.ticket <- decided.ticket
+                    decision.option <- decided.option
+                    Success
+                error reason:
+                    refused(reason)
+
+        def report(tuner: u64, ticket: u64, score: f64, cost: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if tuner == 0
+            catch SettingsTuners::report(tuner_at(tuner), ticket, score, cost):
+                _: Success
+                error reason: refused(reason)
+
+        def forget(tuner: u64, ticket: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if tuner == 0
+            catch SettingsTuners::forget(tuner_at(tuner), ticket):
+                _: Success
+                error reason: refused(reason)
+
+        def options(tuner: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if tuner == 0
+            SettingsTuners::options(tuner_at(tuner)).u64()
+
+        def waiting(tuner: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if tuner == 0
+            SettingsTuners::waiting(tuner_at(tuner)).u64()
+
+        def find(tuner: u64, name: view[u8], option: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if tuner == 0 or option.len != 1
+            option[0] <- (get SettingsTuners::option(tuner_at(tuner), name) else return Shape).u32()
+            Success
+
+        def results(tuner: u64, counts: mutable view[f64], means: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if tuner == 0 or counts.len.u64() != options(tuner) or means.len != counts.len
+            for option in 0..<counts.len |counts, means|:
+                counts[option] <- SettingsTuners::count(tuner_at(tuner), option)
+                means[option] <- SettingsTuners::mean(tuner_at(tuner), option)
+            Success
+
+        def best(tuner: u64, option: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if tuner == 0 or option.len != 1
+            catch SettingsTuners::best(tuner_at(tuner)):
+                found:
+                    option[0] <- found
+                    Success
+                error reason:
+                    refused(reason)
+
+        def save(tuner: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if tuner == 0
+            catch TunerCheckpoints::save(tuner_at(tuner), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch TunerCheckpoints::load(path):
+                tuner: return OwnedLearners::keep[SettingsTuner](move tuner, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(tuner: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[SettingsTuner](tuner)
+
+export fn elisa_learn_tuner_open(names: view[u8], ends: view[u64], features: u64, rule: ElisaLearnBanditRule&, seed: u64, handle: mutable view[u64]) -> i32 = TunerInterface::open
+export fn elisa_learn_tuner_over(names: view[u8], ends: view[u64], cells: view[f64], handle: mutable view[u64]) -> i32 = TunerInterface::over
+export fn elisa_learn_tuner_decide(tuner: u64, context: view[f64], allowed: view[u32], decision: mutable ElisaLearnTunerDecision&) -> i32 = TunerInterface::decide
+export fn elisa_learn_tuner_report(tuner: u64, ticket: u64, score: f64, cost: f64) -> i32 = TunerInterface::report
+export fn elisa_learn_tuner_forget(tuner: u64, ticket: u64) -> i32 = TunerInterface::forget
+export fn elisa_learn_tuner_options(tuner: u64) -> u64 = TunerInterface::options
+export fn elisa_learn_tuner_waiting(tuner: u64) -> u64 = TunerInterface::waiting
+export fn elisa_learn_tuner_find(tuner: u64, name: view[u8], option: mutable view[u32]) -> i32 = TunerInterface::find
+export fn elisa_learn_tuner_results(tuner: u64, counts: mutable view[f64], means: mutable view[f64]) -> i32 = TunerInterface::results
+export fn elisa_learn_tuner_best(tuner: u64, option: mutable view[u32]) -> i32 = TunerInterface::best
+export fn elisa_learn_tuner_save(tuner: u64, path: cstr) -> i32 = TunerInterface::save
+export fn elisa_learn_tuner_load(path: cstr, handle: mutable view[u64]) -> i32 = TunerInterface::load
+export fn elisa_learn_tuner_close(tuner: u64) -> i32 = TunerInterface::close

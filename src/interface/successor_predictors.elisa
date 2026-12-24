@@ -1,0 +1,132 @@
+"""
+The part of the C interface for models of what actions lead to that the library owns.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it. A program
+holds a number that `open` or `load` writes and `close` gives back, and one thread at a
+time uses it. `successors.elisa` has the same model as arrays of the caller's.
+
+`elisa_learn_successor_predictor_open` makes one with the hidden layers `hidden`. `descriptors`
+has a row of numbers for each action that tells it from the others, or is empty. `rule`
+gives the time constants and, but for its rate, how weights follow their gradient.
+
+`observe` shows it steps of observations, a row for each history. `expected` writes the
+features that each of `actions`, counted from 0, would lead to after what the history `row`
+has shown last. `expected_of` does so for actions that `descriptors` describe, which the
+model may never have seen. `rest` lets the next observations begin new histories.
+
+`learn` takes the rate `eta` and what `elisa_learn_successor_learn` takes; the features and
+the actions of its plan are the model's own. `lend` writes where the network's counts and
+its cells are, each followed by how many. They stay there until `close`. `save` keeps the
+model in a file, in the middle of its histories too, and `load` opens the one a file holds.
+"""
+include "./owned_learners.elisa"
+include "./successors.elisa"
+include "../prediction/successor_checkpoint.elisa"
+
+# A model to be made.
+struct ElisaLearnSuccessorDesign layout(c):
+    # How many histories it follows at a time, and how many numbers it observes of each.
+    batch: u64
+    inputs: u64
+    actions: u64
+    # How many numbers say what an action led to.
+    features: u64
+    # What the weights are drawn from.
+    seed: u64
+
+module SuccessorPredictorInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def model_at(model: u64) -> mutable SuccessorPredictor& can[Unsafe.PointerCast]:
+            Handles::at[SuccessorPredictor](model)
+
+        def descent_of(rule: ElisaLearnSuccessorRule&) -> Descent:
+            return Descent.Adam(rule.momentum, rule.second_decay, rule.epsilon) if rule.adam != 0
+            Descent.Momentum(rule.momentum, false) if rule.momentum != 0.0 else Descent.Plain
+
+        def start_of[Number](numbers: view[Number]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            requires numbers.len > 0
+            (&numbers[0]).uintptr().u64()
+
+        # Write the features where there is room for exactly these.
+        def written(found: view[f64], features: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if found.len != features.len
+            features[:] <- found
+            Success
+
+    public:
+        def open(design: ElisaLearnSuccessorDesign&, rule: ElisaLearnSuccessorRule&, hidden: view[u64], descriptors: view[f32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SuccessorPredictors::made(SuccessorDesign{batch: design.batch, inputs: design.inputs, hidden: hidden, actions: design.actions.usize(), features: design.features.usize(), descriptors: descriptors, timing: SuccessorTiming{dt: rule.dt, membrane: rule.tau_m, prospective: rule.tau_r}, descent: descent_of(rule), seed: design.seed}):
+                model: return OwnedLearners::keep[SuccessorPredictor](move model, handle)
+                error reason: SuccessorInterface::refused(reason)
+
+        def rest(model: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if model == 0
+            catch SuccessorPredictors::rest(model_at(model)):
+                _: Success
+                error reason: SuccessorInterface::refused(reason)
+
+        def observe(model: u64, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if model == 0
+            catch SuccessorPredictors::observe(model_at(model), observations):
+                _: Success
+                error reason: SuccessorInterface::refused(reason)
+
+        def expected(model: u64, row: u64, actions: view[u64], features: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if model == 0
+            catch SuccessorPredictors::expected(model_at(model), row.usize(), actions):
+                found: written(found[:], features)
+                error reason: SuccessorInterface::refused(reason)
+
+        def expected_of(model: u64, row: u64, descriptors: view[f32], features: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if model == 0
+            catch SuccessorPredictors::expected_of(model_at(model), row.usize(), descriptors):
+                found: written(found[:], features)
+                error reason: SuccessorInterface::refused(reason)
+
+        def learn(model: u64, eta: f64, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], precision: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if model == 0 or loss.len != 1 or (events.len > 0 and features.len > 0)
+            followed = Followed.Events(events, offsets, allowed) if events.len > 0 else Followed.Features(features)
+            catch SuccessorPredictors::learn(model_at(model), eta, SuccessorInterface::plan_of(plan), SuccessorLessons{observations: observations, actions: actions, followed: followed, precision: precision}):
+                result:
+                    loss[0] <- result
+                    Success
+                error reason:
+                    SuccessorInterface::refused(reason)
+
+        def lend(model: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if model == 0 or found_at.len != 4
+            network = SuccessorPredictors::network(model_at(model))
+            found_at[0] <- start_of[u64](network.counts)
+            found_at[1] <- network.counts.len.u64()
+            found_at[2] <- start_of[f32](network.cells)
+            found_at[3] <- network.cells.len.u64()
+            Success
+
+        def save(model: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if model == 0
+            catch SuccessorCheckpoints::save(model_at(model), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch SuccessorCheckpoints::load(path):
+                model: return OwnedLearners::keep[SuccessorPredictor](move model, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(model: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[SuccessorPredictor](model)
+
+export fn elisa_learn_successor_predictor_open(design: ElisaLearnSuccessorDesign&, rule: ElisaLearnSuccessorRule&, hidden: view[u64], descriptors: view[f32], handle: mutable view[u64]) -> i32 = SuccessorPredictorInterface::open
+export fn elisa_learn_successor_predictor_rest(model: u64) -> i32 = SuccessorPredictorInterface::rest
+export fn elisa_learn_successor_predictor_observe(model: u64, observations: view[f32]) -> i32 = SuccessorPredictorInterface::observe
+export fn elisa_learn_successor_predictor_expected(model: u64, row: u64, actions: view[u64], features: mutable view[f64]) -> i32 = SuccessorPredictorInterface::expected
+export fn elisa_learn_successor_predictor_expected_of(model: u64, row: u64, descriptors: view[f32], features: mutable view[f64]) -> i32 = SuccessorPredictorInterface::expected_of
+export fn elisa_learn_successor_predictor_learn(model: u64, eta: f64, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], precision: view[f32], loss: mutable view[f64]) -> i32 = SuccessorPredictorInterface::learn
+export fn elisa_learn_successor_predictor_lend(model: u64, found_at: mutable view[u64]) -> i32 = SuccessorPredictorInterface::lend
+export fn elisa_learn_successor_predictor_save(model: u64, path: cstr) -> i32 = SuccessorPredictorInterface::save
+export fn elisa_learn_successor_predictor_load(path: cstr, handle: mutable view[u64]) -> i32 = SuccessorPredictorInterface::load
+export fn elisa_learn_successor_predictor_close(model: u64) -> i32 = SuccessorPredictorInterface::close

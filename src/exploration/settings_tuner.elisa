@@ -1,0 +1,192 @@
+"""
+Finding out which of several named settings works best, such as learning rates or time
+constants, while they are in use. A bandit chooses, and each decision is reported on once,
+whenever its result is known and in any order. A score must not depend on the setting
+itself.
+"""
+include "../samples/labels.elisa"
+include "./bandit_learner.elisa"
+
+error TunerError:
+    # A setting of the bandit is outside its range, it does not choose, or it has another number of options than there are names.
+    Setting
+    # Two options have the same name, or the names do not lie one after the other.
+    Name
+    # The context has not as many numbers as the bandit has features, or there is no such option.
+    Shape
+    # The decision was reported on already, or never made.
+    Turn
+    # The score or the cost is not finite, or no option has a finite one.
+    Nonfinite
+
+# What a tuner decided on: the number of the option, and what its report has to name.
+struct TunerDecision:
+    option: u32
+    ticket: u64
+
+# Its memory goes with it, so it can be moved but not copied.
+struct SettingsTuner:
+    memory: owned region
+    # The bandit with an option for each name.
+    cells: mutable darray[f64] @memory
+    # The options' names one after the other, and where each ends.
+    names: darray[u8] @memory
+    name_ends: darray[u64] @memory
+    # A place for each decision that waits for its report: the ticket, or zero where the place is free, the option, and its context.
+    tickets: mutable darray[u64] @memory
+    options: mutable darray[u32] @memory
+    contexts: mutable darray[f64] @memory
+    # How many decisions were ever made.
+    decided: mutable u64
+
+# The decisions that wait for their report, as a file keeps them.
+struct WaitingDecisions:
+    decided: u64
+    tickets: view[u64]
+    options: view[u32]
+    contexts: view[f64]
+
+module SettingsTuners:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def bandit(tuner: mutable SettingsTuner&) -> BanditLearner can[Abort.Panic]:
+            BanditLearner{cells: tuner.cells[:]}
+
+        def names_of(tuner: SettingsTuner&) -> Texts can[Abort.Panic]:
+            Texts{bytes: tuner.names[:], ends: tuner.name_ends[:]}
+
+        def refused(reason: BanditError) -> TunerError:
+            match reason:
+                BanditError.Shape: TunerError.Shape
+                BanditError.Setting: TunerError.Setting
+                BanditError.Nonfinite: TunerError.Nonfinite
+
+        # Whether every name is there once.
+        def distinct(names: Texts) -> bool can[Abort.Panic]:
+            for option in 0..<names.ends.len:
+                first = get Labels::place(names, Labels::text(names, option)) else return false
+                return false if first != option
+            true
+
+        # Where the decision with this ticket waits.
+        def waiting_at(tuner: SettingsTuner&, ticket: u64) -> usize error[TunerError] can[Abort.Panic]:
+            raise TunerError.Turn if ticket == 0
+            for place, held in tuner.tickets.enumerate():
+                return place if held == ticket
+            raise TunerError.Turn
+
+        # A free place, which is a new one where every other is taken.
+        def free_place(tuner: mutable SettingsTuner&) -> usize can[Abort.Panic, Memory.Allocate]:
+            for place, held in tuner.tickets.enumerate():
+                return place if held == 0
+            tuner.tickets <- tuner.tickets.push(0)
+            tuner.options <- tuner.options.push(0)
+            for _ in 0..<BanditLayout::features(bandit(tuner)) |tuner|:
+                tuner.contexts <- tuner.contexts.push(0.0)
+            tuner.tickets.count - 1
+
+        def context_at(tuner: mutable SettingsTuner&, place: usize) -> mutable view[f64] can[Abort.Panic]:
+            features = BanditLayout::features(bandit(tuner))
+            tuner.contexts[place * features:(place + 1) * features]
+
+        # Let the newest decision wait at this place.
+        def kept_at(tuner: mutable SettingsTuner&, place: usize, option: u32, context: view[f64]) -> void can[Abort.Panic]:
+            tuner.tickets[place] <- tuner.decided
+            tuner.options[place] <- option
+            context_at(tuner, place)[:] <- context
+
+        # Whether these decisions can be a tuner's with so many options and features.
+        def sound(waiting: WaitingDecisions, options: usize, features: usize) -> bool can[Abort.Panic]:
+            return false if waiting.options.len != waiting.tickets.len or waiting.contexts.len != waiting.tickets.len * features
+            return false if (any ticket in waiting.tickets where ticket > waiting.decided) or (any option in waiting.options where option.usize() >= options)
+            for place, ticket in waiting.tickets.enumerate():
+                return false if ticket != 0 and (any other in waiting.tickets[:place] where other == ticket)
+            true
+
+    public:
+        # Choose among options with these names by a bandit that RULE describes, whose draws SEED picks.
+        def begin(names: Texts, rule: BanditRule, seed: u64) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            cells: mutable darray[f64] = [0.0 for _ in 0..<BanditLearners::cells(rule.arms.u64(), rule.features.u64())]
+            catch BanditLearners::begin(BanditLearner{cells: cells[:]}, rule, seed):
+                _: pass
+                error reason: raise refused(reason)
+            try over(names, cells[:])
+
+        # Choose by a copy of a bandit of one's own, which has these cells and an option for each name.
+        def over(names: Texts, cells: view[f64]) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            nothing: f64[1] = [0.0]
+            none: u64[1] = [0]
+            nobody: u32[1] = [0]
+            try restored(names, cells, WaitingDecisions{decided: 0, tickets: none[0:0], options: nobody[0:0], contexts: nothing[0:0]})
+
+        # The same with decisions that wait for their report already.
+        def restored(names: Texts, cells: view[f64], waiting: WaitingDecisions) -> SettingsTuner error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            raise TunerError.Name if not Labels::whole(names) or not distinct(names)
+            region memory(4096)
+            own: mutable darray[f64] @memory = cells.clone()
+            _ =
+                learner = BanditLearner{cells: own[:]}
+                catch BanditLearners::checked(learner):
+                    _: pass
+                    error reason: raise refused(reason)
+                raise TunerError.Setting if not BanditLearners::usable(learner) or own[BanditCell::Kind].usize() == BanditKind::None or BanditLayout::arms(learner) != names.ends.len
+                raise TunerError.Shape if not sound(waiting, names.ends.len, BanditLayout::features(learner))
+            bytes: darray[u8] @memory = names.bytes.clone()
+            ends: darray[u64] @memory = names.ends.clone()
+            tickets: mutable darray[u64] @memory = waiting.tickets.clone()
+            options: mutable darray[u32] @memory = waiting.options.clone()
+            contexts: mutable darray[f64] @memory = waiting.contexts.clone()
+            SettingsTuner{memory: move memory, cells: move own, names: move bytes, name_ends: move ends, tickets: move tickets, options: move options, contexts: move contexts, decided: waiting.decided}
+
+        # Which option to use now, among ALLOWED or among all where that is empty. Only a linear bandit takes a CONTEXT.
+        def decide(tuner: mutable SettingsTuner&, context: view[f64], allowed: view[u32]) -> TunerDecision error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            option: u32 =
+                catch BanditLearners::choose(bandit(tuner), context, allowed):
+                    arm: arm
+                    error reason: raise refused(reason)
+            tuner.decided <- tuner.decided + 1
+            kept_at(tuner, free_place(tuner), option, context)
+            TunerDecision{option: option, ticket: tuner.decided}
+
+        # Say how well a decision did and what it cost, once. A refused report changes nothing.
+        def report(tuner: mutable SettingsTuner&, ticket: u64, score: f64, cost: f64) -> void error[TunerError] can[Abort.Panic, Memory.Allocate]:
+            raise TunerError.Nonfinite if not finite(score) or not finite(cost)
+            place = try waiting_at(tuner, ticket)
+            catch BanditLearners::learn(bandit(tuner), tuner.options[place].u64(), score, cost, context_at(tuner, place)):
+                _: pass
+                error reason: raise refused(reason)
+            tuner.tickets[place] <- 0
+
+        # Give up a decision whose result will never be known.
+        def forget(tuner: mutable SettingsTuner&, ticket: u64) -> void error[TunerError] can[Abort.Panic]:
+            place = try waiting_at(tuner, ticket)
+            tuner.tickets[place] <- 0
+
+        # How many decisions wait for their report.
+        def waiting(tuner: SettingsTuner&) -> usize:
+            (total + 1 for ticket in tuner.tickets if ticket != 0 with total: usize = 0)
+
+        def options(tuner: SettingsTuner&) -> usize:
+            tuner.name_ends.count
+
+        def name(tuner: SettingsTuner&, option: usize) -> view[u8] can[Abort.Panic]:
+            Labels::text(names_of(tuner), option)
+
+        # The number of the option with this name.
+        def option(tuner: SettingsTuner&, name: view[u8]) -> usize? can[Abort.Panic]:
+            Labels::place(names_of(tuner), name)
+
+        # How often an option was reported on, where older results count less if the bandit forgets, and its average score.
+        def count(tuner: mutable SettingsTuner&, option: usize) -> f64 can[Abort.Panic]:
+            BanditLearners::count(bandit(tuner), option)
+
+        def mean(tuner: mutable SettingsTuner&, option: usize) -> f64 can[Abort.Panic]:
+            BanditLearners::mean(bandit(tuner), option)
+
+        # The option that has done best on average.
+        def best(tuner: mutable SettingsTuner&) -> u32 error[TunerError] can[Abort.Panic]:
+            catch BanditLearners::best(bandit(tuner)):
+                option: option
+                error reason: raise refused(reason)
