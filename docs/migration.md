@@ -99,6 +99,9 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | An observation after an action without chances of its own raised `KeyError` in `smooth()` | It raises `IndexError`. Give `chances` a table for the action, or one under `None` for all others. |
 | After an observation that every estimator held impossible, the trust in a `MixtureEstimator` became minus infinity for each | The trust stays as it was, and `correct()` still returns a number that is none. |
 | `BeliefPlanner.gamma`, `.caution` and `.curiosity` took any number | One that is not finite raises `ValueError` at once. |
+| `ContingentSuccessorPlanner` named the row and the number of values when an imagined observation had another size than the predictor's inputs | The `ValueError` says that imagined observations must match the predictor's inputs. |
+| `ContingentSuccessorPlanner` asked for one forecast where two states gave the same rates of the last layer | It may ask for a few more, as it also compares the hidden rates. `distinct_forecasts` counts them, and the plan is the same. Let the outcomes depend on the forecast and the action alone. |
+| `ContingentSuccessorPlanner` refused predictors whose layers had changed their sizes since it was made | It plans with them as they are. |
 | `CategoricalFilter.smooth()` called `predict()` and `correct()` of a class of your own | Refused. Put what they do into the tables, or override `smooth()` too. |
 
 ## Methods and settings of your own

@@ -359,6 +359,12 @@ def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetw
     return native
 
 
+def network_to_read(model: MultilayerGLE) -> DenseNetwork:
+    """A CPU network for a call that leaves it as it is: its own memory, or a copy where its layers lie elsewhere."""
+    owned = model._owned
+    return owned.arrays() if owned is not None and owned.holds() else dense_network_of(model, moments=False)
+
+
 def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
     """The networks that the library's arrays hold, on the CPU."""
     from .._network import MultilayerGLE

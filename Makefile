@@ -514,6 +514,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/neuron_consumer \
 	build/adapter_consumer \
 	build/contingency_consumer \
+	build/outcome_plan_consumer \
 	build/outcome_consumer
 # The GPU backend built here, if any, and its folder: the C callers train on it too.
 BUILT_GPU = $(patsubst %,% src/elisa_learn,$(firstword $(foreach gpu,metal cuda rocm,$(if $(wildcard src/elisa_learn/_$(gpu).dylib src/elisa_learn/_$(gpu).so),$(gpu)))))
@@ -561,6 +562,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/neuron_consumer build/library_test/reach
 	./build/adapter_consumer
 	./build/contingency_consumer
+	./build/outcome_plan_consumer
 	./build/outcome_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer

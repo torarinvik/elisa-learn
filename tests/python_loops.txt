@@ -38,9 +38,8 @@
 25 163 src/elisa_learn/_network.py
 21 54 src/elisa_learn/_owned.py
 5 53 src/elisa_learn/_planning/__init__.py
-18 85 src/elisa_learn/_planning/_contingent.py
+12 77 src/elisa_learn/_planning/_contingent.py
 2 12 src/elisa_learn/_planning/_paths.py
-6 27 src/elisa_learn/_planning/_rollout.py
 46 185 src/elisa_learn/_population.py
 2 8 src/elisa_learn/_population_fit.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py

@@ -144,9 +144,9 @@ search, and live weights and states must stay fixed until it returns.
 `distinct_forecasts` counts actual head calls, and `imagined_steps`
 counts speculative EVLE rows advanced. The hypothesis set stays fixed
 during planning. The caller decides how to construct, calibrate, and
-refresh it. The search itself is native, and
-[programs without Python](library.md#predictions-from-c) can run it with
-hypotheses of their own.
+refresh it. The library searches and imagines, and
+[programs without Python](library.md#predictions-from-c) can plan with it over
+predictors, or over hypotheses of their own.
 
 In Elisa, `OutcomePlans::plan` of
 [`contingent_planner.elisa`](../src/prediction/contingent_planner.elisa) plans over

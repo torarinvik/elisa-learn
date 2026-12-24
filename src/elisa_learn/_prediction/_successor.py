@@ -154,17 +154,6 @@ class SuccessorPredictor:
         rows = _action_coefficients(action_descriptors, len(self._coefficients[0]) - 1)
         return self._readout(hidden, range(len(rows)), array("d", (value for row in rows for value in row)))
 
-    def _effects_from_rates(self, rates: Sequence[float] | Floats, actions: Sequence[int],
-                            catalog: array[float] | None = None) -> tuple[tuple[float, ...], ...]:
-        """Read forecasts that the observation's forward pass already computed."""
-        width = self._feature_width
-        catalog = self._wide_catalog if catalog is None else catalog
-        if not catalog:
-            return tuple(tuple(rates[action * width:(action + 1) * width]) for action in actions)
-        effects = array("d", bytes(8 * width * len(actions)))
-        _read(_cpu_backend().successor_effects(rates, catalog, width, _menu(actions), effects))
-        return tuple(iter_unpack(f"={width}d", effects))
-
     def _readout(self, hidden: Matrix, actions: Sequence[int], catalog: array[float]) -> tuple[tuple[float, ...], ...]:
         hidden = _matrix(hidden, 1, self._network._layers[-1].inputs, "hidden", borrow=True)
         if self._head is None:

@@ -108,17 +108,30 @@ module ContingencyInterface:
 
         def handed_over(foresight: ElisaLearnForesight&, tree: ContingentTree&, end: ContingentEnd) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return if end.decision == ContingentSearches::Nothing
-            decisions: darray[ElisaLearnDecision] = [ElisaLearnDecision{action: decision.action, expected: decision.expected, first: decision.first.u64(), count: decision.count.u64()} for decision in tree.decisions]
-            branches: darray[ElisaLearnBranch] = [ElisaLearnBranch{observation: branch.observation, probability: branch.probability, terminal: 1 if branch.terminal else 0, decision: branch.decision} for branch in tree.branches]
+            decisions: darray[ElisaLearnDecision] = decisions_of(tree)
+            branches: darray[ElisaLearnBranch] = branches_of(tree)
             plan: ElisaLearnContingentPlan = ElisaLearnContingentPlan{decisions: &decisions[0], branches: &branches[0], posteriors: &tree.posteriors[0], root: end.decision, depth: end.depth.u64(), evaluations: end.evaluations.u64()}
             foresight.planned(foresight.context, &plan)
 
     public:
+        # Whether there can be so many actions and outcomes.
+        def fits(rule: ElisaLearnContingentRule&) -> bool:
+            rule.actions <= Largest and rule.outcomes <= Largest
+
+        def rule_of(rule: ElisaLearnContingentRule&) -> ContingentRule:
+            ContingentRule{actions: rule.actions.usize(), outcomes: rule.outcomes.usize(), horizon: rule.horizon.usize(), budget: rule.budget.usize(), discount: rule.discount}
+
+        def decisions_of(tree: ContingentTree&) -> darray[ElisaLearnDecision] can[Abort.Panic, Memory.Allocate]:
+            [ElisaLearnDecision{action: decision.action, expected: decision.expected, first: decision.first.u64(), count: decision.count.u64()} for decision in tree.decisions]
+
+        def branches_of(tree: ContingentTree&) -> darray[ElisaLearnBranch] can[Abort.Panic, Memory.Allocate]:
+            [ElisaLearnBranch{observation: branch.observation, probability: branch.probability, terminal: 1 if branch.terminal else 0, decision: branch.decision} for branch in tree.branches]
+
         def plan_heard(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64], listener: ElisaLearnListener&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return Setting if rule.actions > Largest or rule.outcomes > Largest
+            return Setting if not fits(rule)
             tree: mutable ContingentTree = ContingentSearches::empty_tree()
             can Foresight with Calling(foresight, listener):
-                catch ContingentSearches::plan(&tree, ContingentRule{actions: rule.actions.usize(), outcomes: rule.outcomes.usize(), horizon: rule.horizon.usize(), budget: rule.budget.usize(), discount: rule.discount}, observation, states, prior):
+                catch ContingentSearches::plan(&tree, rule_of(rule), observation, states, prior):
                     end:
                         return Cancelled if Listeners::ended(listener)
                         handed_over(foresight, &tree, end)

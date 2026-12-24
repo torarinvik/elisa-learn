@@ -14,21 +14,22 @@ from ctypes import (
     c_uint64,
     c_void_p,
     memmove,
-    sizeof,
 )
 from functools import lru_cache
 from itertools import islice
 from math import isfinite
 from operator import index
 from threading import Lock
-from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
+from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, Union
 
-from .._library_binding import explained, functions, lent
+from .._library_binding import address, explained, functions, lent
 from .._listener import LISTENER, Listener
-from ._rollout import _RolloutBatch
+from ..networks._native_fit import network_to_read
+from ._paths import SuccessorRule, rule_of
 
 # A plan branch without a decision, and more steps or forecasts than any search takes.
 _NOTHING, _MOST = 2 ** 64 - 1, 2 ** 62
+_NONFINITE, _SETTING = 2, 11
 
 
 class ObservationOutcome(NamedTuple):
@@ -75,9 +76,17 @@ class ContingentPlan(NamedTuple):
 
 
 class _Outcome(Structure):
-    """`ElisaLearnOutcome`."""
+    """`ElisaLearnVisibleOutcome`."""
 
-    _fields_ = [("observation", c_uint64), ("probability", c_double), ("reward", c_double), ("terminal", c_uint64)]
+    _fields_ = [("probability", c_double), ("reward", c_double), ("terminal", c_uint64)]
+
+
+class _Hypothesis(Structure):
+    """`ElisaLearnHypothesis`."""
+
+    _fields_ = [*((name, kind) for part in ("counts", "cells", "catalog", "correction_counts", "correction_values")
+                  for name, kind in ((part, c_void_p), (part + "_length", c_uint64))),
+                ("rule", SuccessorRule), ("features", c_uint64)]
 
 
 class _Decision(Structure):
@@ -92,21 +101,27 @@ class _Branch(Structure):
     _fields_ = [("observation", c_uint64), ("probability", c_double), ("terminal", c_uint64), ("decision", c_uint64)]
 
 
-class _Planned(Structure):
+class _Tree(Structure):
     """`ElisaLearnContingentPlan`."""
 
     _fields_ = [("decisions", POINTER(_Decision)), ("branches", POINTER(_Branch)), ("posteriors", POINTER(c_double)),
                 ("root", c_uint64), ("depth", c_uint64), ("evaluations", c_uint64)]
 
 
-_NUMBERS = POINTER(c_uint64)
+_NUMBERS, _REALS = POINTER(c_uint64), POINTER(c_double)
+
+
+class _Planned(Structure):
+    """`ElisaLearnOutcomePlan`."""
+
+    _fields_ = [("plan", _Tree), ("observations", _REALS), ("forecasts", c_uint64), ("imagined", c_uint64)]
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
-    from ctypes import _Pointer, Array
+    from ctypes import _Pointer
 
     from .._prediction._successor import SuccessorPredictor
-    from ._rollout import Imagined
 
     # The actions to choose from, or how to tell them from what is seen.
     Choose = Callable[[tuple[float, ...]], Iterable[SupportsIndex]]
@@ -115,16 +130,14 @@ if TYPE_CHECKING:
     # What a hypothesis, an action and its forecast may lead to.
     Decoder = Callable[[int, int, tuple[float, ...]], Iterable["ObservationOutcome"]]
 
-Thing = TypeVar("Thing")
-
 
 class _Callbacks(Structure):
-    """`ElisaLearnForesight`."""
+    """`ElisaLearnOutcomeJudge`."""
 
     _fields_ = [("context", c_void_p),
-                ("menu", CFUNCTYPE(c_int64, c_void_p, c_uint64, _NUMBERS)),
-                ("outcomes", CFUNCTYPE(c_int64, c_void_p, c_uint64, c_uint64, c_uint64, POINTER(_Outcome))),
-                ("advance", CFUNCTYPE(c_int64, c_void_p, c_uint64, c_uint64, _NUMBERS, c_uint64, _NUMBERS)),
+                ("possible", CFUNCTYPE(c_int64, c_void_p, _REALS, _NUMBERS)),
+                ("outcomes", CFUNCTYPE(c_int64, c_void_p, c_uint64, c_uint64, _REALS, POINTER(_Outcome), _REALS)),
+                ("look", CFUNCTYPE(c_int64, c_void_p, c_uint64, _REALS, _REALS)),
                 ("planned", CFUNCTYPE(None, c_void_p, POINTER(_Planned)))]
 
 
@@ -138,33 +151,19 @@ class _Rule(Structure):
     _fields_ = [(name, c_uint64) for name in ("actions", "outcomes", "horizon", "budget")] + [("discount", c_double)]
 
 
-class _Numbered(dict[Thing, int]):
-    """Numbers things from zero in the order they are first asked for, equal ones alike."""
+class _Judge:
+    """Answers what the library's search asks a caller's own functions. What one of those raises ends the search.
 
-    def __init__(self) -> None:
-        self.things: list[Thing] = []
-
-    def __missing__(self, thing: Thing) -> int:
-        self.things.append(thing)
-        self[thing] = number = len(self.things) - 1
-        return number
-
-
-class _Foresight:
-    """Answers what the library's search asks: what predictors foresee, which stay as they are, and what a caller's own
-    functions make of it. What one of those raises ends the search."""
+    To the library an observation is one number, which stands for a tuple of any length here."""
 
     def __init__(self, planner: ContingentSuccessorPlanner, menu: Choosing, outcomes: Decoder) -> None:
         self._planner, self._menu, self._decode = planner, menu, outcomes
-        self.observations: _Numbered[tuple[float, ...]] = _Numbered()
-        self.states: _Numbered[Imagined] = _Numbered()
-        self._forecasts: dict[tuple[int, tuple[float, ...], int], Array[_Outcome]] = {}
-        self._transitions: dict[tuple[int, int, tuple[float, ...]], int] = {}
-        self._imagined = 0
+        self._numbers: dict[tuple[float, ...], int] = {}
+        self._seen: list[tuple[float, ...]] = []
         self.error: BaseException | None = None
         self.plan: ContingentPlan | None = None
         self.callbacks = _Callbacks(None, *(kind(self._careful(work)) for (_, kind), work in zip(
-            _KINDS, (self._possible, self._outcomes, self._advance, self._planned))))
+            _KINDS, (self._possible, self._outcomes, self._look, self._planned))))
 
     def _careful(self, work: Callable[..., int | None]) -> Callable[..., int | None]:
         def called(_: int | None, *arguments: object) -> int | None:
@@ -176,65 +175,65 @@ class _Foresight:
 
         return called
 
-    def _possible(self, observation: int, actions: _Pointer[c_uint64]) -> int:
+    def number(self, observation: Iterable[float]) -> int:
+        """Equal observations have one number."""
+        seen = _finite_vector(observation)
+        number = self._numbers.setdefault(seen, len(self._seen))
+        if number == len(self._seen):
+            self._seen.append(seen)
+        return number
+
+    def _possible(self, observation: _Pointer[c_double], actions: _Pointer[c_uint64]) -> int:
         menu = self._menu
         if callable(menu):
-            menu = self._planner._menu(menu(self.observations.things[observation]))
+            menu = self._planner._menu(menu(self._seen[int(observation[0])]))
         memmove(actions, array("Q", menu).tobytes(), 8 * len(menu))
         return len(menu)
 
-    def _outcomes(self, slot: int, state: int, action: int, found: _Pointer[_Outcome]) -> int:
-        planner, rates = self._planner, self.states.things[state].activity
-        # Two states can give the same forecast.
-        key = slot, rates, action
-        if key not in self._forecasts:
-            forecast, = planner._predictors[slot]._effects_from_rates(rates, (action,))
-            if not all(map(isfinite, forecast)):
-                raise FloatingPointError("predictor produced nonfinite features during planning")
-            distribution = tuple(islice(self._decode(slot, action, forecast), planner._limit + 1))
-            if not 1 <= len(distribution) <= planner._limit:
-                raise ValueError("the outcome decoder exceeded max_outcomes or supplied no outcome")
-            self._forecasts[key] = (_Outcome * len(distribution))(*(
-                _Outcome(self.observations[_finite_vector(outcome.observation)], float(outcome.probability),
-                         float(outcome.reward), bool(outcome.terminal)) for outcome in distribution))
-        outcomes = self._forecasts[key]
-        memmove(found, outcomes, sizeof(outcomes))
-        return len(outcomes)
+    def _outcomes(self, slot: int, action: int, features: _Pointer[c_double], found: _Pointer[_Outcome],
+                  observations: _Pointer[c_double]) -> int:
+        planner = self._planner
+        forecast = tuple(features[:planner._predictors[slot]._feature_width])
+        distribution = tuple(islice(self._decode(slot, action, forecast), planner._limit + 1))
+        if not 1 <= len(distribution) <= planner._limit:
+            raise ValueError("the outcome decoder exceeded max_outcomes or supplied no outcome")
+        for place, outcome in enumerate(distribution):
+            probability, reward = float(outcome.probability), float(outcome.reward)
+            if not (0.0 <= probability <= 1.0 and isfinite(reward)):
+                raise ValueError("outcomes require finite rewards and probabilities in [0, 1]")
+            observations[place] = self.number(outcome.observation)
+            found[place] = _Outcome(probability, reward, bool(outcome.terminal))
+        return len(distribution)
 
-    def _advance(self, slot: int, state: int, observations: _Pointer[c_uint64], count: int,
-                 states: _Pointer[c_uint64]) -> int:
-        encode, parent = self._planner._observation, self.states.things[state].state
-        visible = [self.observations.things[number] for number in observations[:count]]
-        # Two observations can look the same to a predictor.
-        requested = visible if encode is None else [_finite_vector(encode(slot, seen)) for seen in visible]
-        missing = [inputs for inputs in dict.fromkeys(requested) if (slot, state, inputs) not in self._transitions]
-        if missing:
-            reached = self._planner._rollouts[slot].advance(missing, [parent] * len(missing))
-            self._imagined += len(reached)
-            self._transitions.update(((slot, state, inputs), self.states[to]) for inputs, to in zip(missing, reached))
-        memmove(states, array("Q", [self._transitions[slot, state, inputs] for inputs in requested]).tobytes(), 8 * count)
+    def _look(self, slot: int, observation: _Pointer[c_double], inputs: _Pointer[c_double]) -> int:
+        encode, seen = self._planner._observation, self._seen[int(observation[0])]
+        packed = array("d", seen if encode is None else _finite_vector(encode(slot, seen)))
+        if len(packed) != self._planner._predictors[slot].network._layers[0].inputs:
+            raise ValueError("imagined observations must match the predictor's inputs")
+        memmove(inputs, packed.tobytes(), 8 * len(packed))
         return 0
 
     def _planned(self, plan: _Pointer[_Planned]) -> None:
-        made, slots = plan.contents, len(self._planner._predictors)
+        found, slots = plan.contents, len(self._planner._predictors)
+        made = found.plan
         decisions: dict[int, ContingentDecision] = {}
 
         def branch(place: int) -> ObservationBranch:
-            found = made.branches[place]
+            led = made.branches[place]
             posterior = tuple(made.posteriors[place * slots:(place + 1) * slots])
-            return ObservationBranch(self.observations.things[found.observation], found.probability, posterior,
-                                     bool(found.terminal), decision(found.decision))
+            return ObservationBranch(self._seen[int(found.observations[led.observation])], led.probability, posterior,
+                                     bool(led.terminal), decision(led.decision))
 
         def decision(number: int) -> ContingentDecision | None:
             if number != _NOTHING and number not in decisions:
-                found = made.decisions[number]
+                chosen = made.decisions[number]
                 decisions[number] = ContingentDecision(
-                    found.action, found.expected, tuple(map(branch, range(found.first, found.first + found.count))))
+                    chosen.action, chosen.expected, tuple(map(branch, range(chosen.first, chosen.first + chosen.count))))
             return decisions.get(number)
 
         root = decision(made.root)
         assert root is not None  # as a plan has a decision to start with
-        self.plan = ContingentPlan(root, made.depth, made.evaluations, self._imagined, len(self._forecasts))
+        self.plan = ContingentPlan(root, made.depth, made.evaluations, found.imagined, found.forecasts)
 
 
 class ContingentSuccessorPlanner:
@@ -265,8 +264,6 @@ class ContingentSuccessorPlanner:
             raise TypeError("to_observation must be callable")
         self._limit = limit
         self._observation = to_observation
-        self._rollouts = tuple(_RolloutBatch(model, predictor._timing)
-                               for model, predictor in zip(models, self._predictors))
         self._lock = Lock()
 
     def plan(self, observation: Iterable[float], probabilities: Iterable[float], actions: Menu, outcomes: Decoder, *,
@@ -291,18 +288,21 @@ class ContingentSuccessorPlanner:
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("this planner already has an active search")
         try:
-            started = [rollout.start() if weight else None for rollout, weight in zip(self._rollouts, prior)]
-            foresight = _Foresight(self, actions if callable(actions) else self._menu(actions), outcomes)
-            states = array("Q", [0 if state is None else foresight.states[state] for state in started])
+            judge = _Judge(self, actions if callable(actions) else self._menu(actions), outcomes)
+            held: list[object] = []
+            hypotheses = (_Hypothesis * len(prior))(*(_hypothesis(predictor, held) for predictor in self._predictors))
             rule = _Rule(self._actions, self._limit, min(depth, _MOST), min(budget, _MOST), discount)
-            first = foresight.observations[_finite_vector(observation)]
+            first = array("d", (judge.number(observation),))
             listener = Listener()
-            status = _library()["plan_heard"](byref(rule), byref(foresight.callbacks), first, *lent(states, c_uint64, "Q"),
-                                              *lent(array("d", prior), c_double, "d"), listener.lent())
-            listener.raise_failure(foresight.error)
+            status = _library()["plan"](byref(rule), hypotheses, len(hypotheses), *lent(first, c_double, "d"),
+                                        *lent(array("d", prior), c_double, "d"), byref(judge.callbacks), listener.lent())
+            listener.raise_failure(judge.error)
+            if status == _NONFINITE:
+                raise FloatingPointError("predictor produced nonfinite features during planning")
             if status:
-                raise ValueError(_REFUSALS.get(status) or explained(status))
-            return foresight.plan
+                raise ValueError("outcome probabilities must sum to one for each hypothesis" if status == _SETTING
+                                 else explained(status))
+            return judge.plan
         finally:
             self._lock.release()
 
@@ -313,14 +313,20 @@ class ContingentSuccessorPlanner:
         return options
 
 
-_REFUSALS = {2: "outcomes require finite rewards and probabilities in [0, 1]",
-             11: "outcome probabilities must sum to one for each hypothesis"}
+def _hypothesis(predictor: SuccessorPredictor, held: list[object]) -> _Hypothesis:
+    """A predictor as the library takes it. `held` keeps its numbers where they are until the call is over."""
+    if any(layer.backward_weights is not None for layer in predictor.network._layers):
+        raise ValueError("planning expects a forward-only successor predictor")
+    network = network_to_read(predictor.network)
+    held.append(network)
+    return _Hypothesis(*address(network._counts, held), *address(network._cells, held), *address(predictor._wide_catalog, held),
+                       None, 0, None, 0, rule_of(predictor._timing), predictor._feature_width)
 
 
 @lru_cache(maxsize=1)
 def _library() -> dict[str, Callable[..., int]]:
-    views = POINTER(c_uint64), c_uint64, POINTER(c_double), c_uint64
-    return functions("contingent_", {"plan_heard": (POINTER(_Rule), POINTER(_Callbacks), c_uint64, *views, LISTENER)}, c_int32)
+    return functions("outcome_", {"plan": (POINTER(_Rule), POINTER(_Hypothesis), c_uint64, _REALS, c_uint64, _REALS, c_uint64,
+                                           POINTER(_Callbacks), LISTENER)}, c_int32)
 
 
 def _finite_vector(observation: Iterable[float]) -> tuple[float, ...]:

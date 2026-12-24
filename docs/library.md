@@ -538,7 +538,10 @@ other `elisa_learn_goal_` functions turn a way that worked into examples.
 hypotheses holds, as
 [`ContingentSuccessorPlanner`](successor_planning.md#plan-an-inspection-under-uncertainty)
 does: the plan goes on differently after each thing that may be seen. It asks
-functions of yours what each hypothesis foresees.
+functions of yours what each hypothesis foresees. `elisa_learn_outcome_plan` takes
+successor predictors for the hypotheses, one network for each. It imagines what they
+foresee and leaves them as they are. Functions of yours say what can be done, how an
+action may turn out and what each network sees then.
 
 Both searches have a second function whose name ends in `_heard`. It also asks a listener
 of yours, right before every function that it calls and before it hands over what it found,

@@ -6,7 +6,7 @@ from typing import Any
 import unittest
 from unittest.mock import patch
 
-from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
+from elisa_learn import ContingentSuccessorPlanner, MultilayerGLE, ObservationOutcome, SuccessorPredictor
 from elisa_learn._planning import _contingent
 from tests.interruptions import interrupt_in, needs_signals
 
@@ -90,13 +90,13 @@ class ContingentPlanning(unittest.TestCase):
 
     @needs_signals
     def test_ctrl_c_right_before_a_callback_ends_the_search(self) -> None:
-        class Interrupted(_contingent._Foresight):
+        class Interrupted(_contingent._Judge):
             def __init__(self, *arguments: Any) -> None:
                 super().__init__(*arguments)
-                interrupt_in(self.callbacks, "advance")
+                interrupt_in(self.callbacks, "look")
 
         planner = ContingentSuccessorPlanner(predictors())
-        with patch.object(_contingent, "_Foresight", Interrupted), self.assertRaises(KeyboardInterrupt):
+        with patch.object(_contingent, "_Judge", Interrupted), self.assertRaises(KeyboardInterrupt):
             planner.plan(BEGIN, (1, 1), ACTIONS, outcomes, horizon=2, max_evaluations=100)
         self.assertEqual(planner.plan(BEGIN, (1, 1), ACTIONS, outcomes, horizon=2, max_evaluations=100).completed_depth, 2)
 
@@ -157,6 +157,22 @@ class ContingentPlanning(unittest.TestCase):
             branch = result.decision.after(observation)
             expected = sum(forecast_rewards[slot, observation] for slot in range(len(models))) / len(models)
             self.assertAlmostEqual(branch.decision.expected_reward, expected, places=6)
+
+    def test_layers_that_another_network_holds_plan_as_their_own_do(self) -> None:
+        def plan(models: tuple[SuccessorPredictor, ...]) -> object:
+            return ContingentSuccessorPlanner(models).plan(
+                BEGIN, (1, 1), (0,), lambda mode, action, forecast: (ObservationOutcome((), 1.0, forecast[0], True),),
+                horizon=1, max_evaluations=2)
+
+        models = predictors()
+        expected = plan(models)
+        holder = MultilayerGLE(models[0].network.layers)
+        holder.run([[[1.0]]], [[[0.0] * 6]], dt=0.125, tau_m=0.625, tau_r=0.25, eta=0.0)
+        moved = plan(models)
+        self.assertNotEqual(moved, expected)
+        # The planner reads the row where it is now, and leaves the layers to the network that holds them.
+        self.assertEqual(plan(models), moved)
+        self.assertIs(holder.layers[0].weights, models[0].network.layers[0].weights)
 
     def test_invalid_likelihood_is_rejected_and_zero_prior_is_skipped(self) -> None:
         planner = ContingentSuccessorPlanner(predictors(), max_outcomes=2)
