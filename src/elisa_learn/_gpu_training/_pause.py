@@ -11,14 +11,12 @@ before any of them steps.
 from __future__ import annotations
 
 from array import array
-from functools import cache
 from math import isfinite
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from threading import Lock
-from warnings import warn
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Iterable
 
     from typing_extensions import Self
 
@@ -41,18 +39,6 @@ class BlockMemory(NamedTuple):
     stream: int
     network_stride: int
     gradient_values: int
-
-
-@cache
-def _finite_checker() -> Callable[[memoryview[int]], bool] | None:
-    """Load the host scan only when a callback replaces a device buffer."""
-    try:
-        from .._cpu import finite_fp32_bits
-    except ImportError:
-        warn("BlockPause is validating FP32 values in Python. Build the CPU extension for native validation.",
-             RuntimeWarning, stacklevel=3)
-        return None
-    return finite_fp32_bits
 
 
 class _BlockAccess:
@@ -159,15 +145,10 @@ class BlockPause:
 
     @staticmethod
     def _values(values: Iterable[float], count: int, name: str) -> array[float]:
-        """`values` as FP32, checked to hold `count` finite numbers."""
+        """`values` as FP32, checked to be `count` numbers. The library refuses any that is not finite."""
         packed = values if type(values) is array and values.typecode == "f" else array("f", values)
         if len(packed) != count:
             raise ValueError(f"{name} expects {count} values, not {len(packed)}")
-        check = _finite_checker()
-        finite = (check(memoryview(packed).cast("B").cast("I")) if check is not None
-                  else all(isfinite(value) for value in packed))
-        if not finite:
-            raise ValueError(f"{name} must hold finite numbers")
         return packed
 
 

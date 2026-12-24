@@ -1,6 +1,7 @@
 """
 What a network's copy on a GPU refuses, with a reason, before anything has
-changed: tapes that its device cannot keep as asked. The copy learns on afterwards. The arguments are the device's name
+changed: tapes that its device cannot keep as asked, and numbers that no step
+could follow. The copy learns on afterwards. The arguments are the device's name
 and the folder of its backend. Without them there is nothing to test.
 """
 include "../../src/blocks/device_learning.elisa"
@@ -14,6 +15,8 @@ module DeviceRefusalTests:
         # Blocks long enough to run as spans, and too short for that.
         const Long: usize = 80
         const Short: usize = 16
+        const Parameters: usize = Outputs * (Inputs + 1)
+        const Kept: usize = 3 * Outputs
 
         # What became of a call that may be refused.
         enum Answer:
@@ -73,8 +76,29 @@ module DeviceRefusalTests:
             return false if answered(held, halved(Short, BlockHost::Products.Half), message) != Answer.Explained
             taught(held, BlockRules::plain(Long, 0.1), message) == Answer.Taken
 
-        def failing_on(held: mutable DeviceNetwork&, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            0 if tapes_keep_what_is_asked(held, message) else 1
+        def replacing(held: mutable DeviceNetwork&, values: view[f32], message: mutable view[u8]) -> Answer can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            message[0] <- 0
+            catch DeviceNetworks::replaced_gradient(held, 0, values, message) if values.len == Parameters else DeviceNetworks::replaced_boundary(held, 0, values, message):
+                _: Answer.Taken
+                error reason: answer(held, reason, message)
+
+        # A gradient or a boundary with a number that is not finite at its end leaves the one before it.
+        def replacements_are_finite(held: mutable DeviceNetwork&, message: mutable view[u8]) -> bool error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            for width in ([Parameters, Kept])[:] |nothing: f32 = 0.0|:
+                values: mutable darray[f32] = [0.5.f32() for _ in 0..<width]
+                return false if replacing(held, values[:], message) != Answer.Taken
+                for number in ([1.0.f32() / nothing, -1.0.f32() / nothing, nothing / nothing])[:] |values|:
+                    values[width - 1] <- number
+                    return false if replacing(held, values[:], message) != Answer.Explained
+            gradient: mutable f32[Parameters] = []
+            boundary: mutable f32[Kept] = []
+            try DeviceNetworks::gradient(held, 0, gradient[:], message)
+            try DeviceNetworks::boundary(held, 0, boundary[:], message)
+            (all value in gradient where value == 0.5) and all value in boundary where value == 0.5
+
+        def failing_on(held: mutable DeviceNetwork&, message: mutable view[u8]) -> i32 error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return 1 if not tapes_keep_what_is_asked(held, message)
+            0 if (try replacements_are_finite(held, message)) else 2
 
     public:
         # The number of the first test that fails, or zero.
@@ -86,7 +110,7 @@ module DeviceRefusalTests:
                 catch NetworkHandles::release(lent):
                     _: pass
                     error _: pass
-            failing_on(DeviceNetworks::lying_at(copy), message)
+            try failing_on(DeviceNetworks::lying_at(copy), message)
 
 def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
     message: mutable u8[256] = []

@@ -533,9 +533,16 @@ module DeviceNetworks:
             try usable(held, message)
             try copied(held, "elisa_gpu_read_blocks", values, try gradient_place(held, index, values.len), message)
 
+        # Put VALUES in place of what a block left, which none may do that is infinite or not a number.
+        def replaced(held: DeviceNetwork&, values: view[f32], first: usize, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if any value in values where value - value != 0.0:
+                GpuLibrary::say(message, "what takes the place of a gradient or of the boundary must hold finite numbers")
+                raise BlockError.Setting
+            try copied(held, "elisa_gpu_write_blocks", values, first, message)
+
         def replaced_gradient(held: mutable DeviceNetwork&, index: usize, values: view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try usable(held, message)
-            try copied(held, "elisa_gpu_write_blocks", values, try gradient_place(held, index, values.len), message)
+            try replaced(held, values, try gradient_place(held, index, values.len), message)
 
         # What the calibrated boundary keeps of the network at INDEX: every neuron's sum of products, then the sums of squares, then the gains.
         def boundary(held: mutable DeviceNetwork&, index: usize, values: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -544,7 +551,7 @@ module DeviceNetworks:
 
         def replaced_boundary(held: mutable DeviceNetwork&, index: usize, values: view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             try usable(held, message)
-            try copied(held, "elisa_gpu_write_blocks", values, try boundary_place(held, index, values.len), message)
+            try replaced(held, values, try boundary_place(held, index, values.len), message)
 
         # Whether the device can keep a span's tape of rates in half precision.
         def keeps_half_rates(held: DeviceNetwork&) -> bool can[Unsafe.PointerCast, Unsafe.IndirectCall]:

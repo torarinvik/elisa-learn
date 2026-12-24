@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from array import array
 from copy import copy, deepcopy
 from ctypes import c_float
 from functools import partial
@@ -103,35 +102,6 @@ class HostBufferTests(unittest.TestCase):
                 pending.result(timeout=5)
         gpu.set_gradient.assert_not_called()
 
-    def test_gpu_only_validation_warns_and_still_rejects_nonfinite_values(self) -> None:
-        from unittest.mock import patch
-        from elisa_learn._gpu_training._pause import _finite_checker
-
-        _finite_checker.cache_clear()
-        self.addCleanup(_finite_checker.cache_clear)
-        with patch.dict("sys.modules", {"elisa_learn._cpu": None}):
-            with self.assertWarnsRegex(RuntimeWarning, "validating FP32 values in Python"):
-                self.assertEqual(BlockPause._values([1.0], 1, "gradient"), array("f", [1.0]))
-            with self.assertRaisesRegex(ValueError, "gradient must hold finite numbers"):
-                BlockPause._values([float("inf")], 1, "gradient")
-
-    def test_native_validation_preserves_the_buffer_and_rejects_nonfinite_words(self) -> None:
-        from elisa_learn import _cpu
-        from elisa_learn._gpu_training._pause import _finite_checker
-
-        self.assertIs(_finite_checker(), _cpu.finite_fp32_bits)
-        values = array("f", [0.0]) * 513
-        words = memoryview(values).cast("B").cast("I")
-        for bits in (0, 0x80000000, 1, 0x807FFFFF, 0x7F7FFFFF, 0xFF7FFFFF):
-            words[512] = bits
-            self.assertIs(BlockPause._values(values, 513, "gradient"), values)
-            self.assertEqual(words[512], bits)
-        for index in (0, 255, 512):
-            for bits in (0x7F800000, 0xFF800000, 0x7FC00000, 0xFF800001):
-                words[index] = bits
-                with self.assertRaisesRegex(ValueError, "calibration must hold finite numbers"):
-                    BlockPause._values(values, 513, "calibration")
-                words[index] = 0
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
@@ -305,6 +275,10 @@ class BlockPauses(unittest.TestCase):
             trained(lambda pause: setattr(pause, "losses", []))
         with self.assertRaisesRegex(ValueError, "gradient expects"):
             trained(lambda pause: pause.set_gradient([0.0]))
+        for replace, kept in ((BlockPause.set_gradient, BlockPause.gradient), (BlockPause.set_calibration, BlockPause.calibration)):
+            for number in (float("nan"), float("inf"), float("-inf")):
+                with self.subTest(replace=replace.__name__, number=number), self.assertRaisesRegex(ValueError, "finite numbers"):
+                    trained(lambda pause: replace(pause, [*kept(pause)[1:], number]), boundary="calibrated")
         self.assertIsInstance(BlockPause, type)
 
 
