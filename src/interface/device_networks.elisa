@@ -6,7 +6,9 @@ runs and learns there until `close`. The network outlives it and lets nobody
 read its cells before they have what the copy learned: `elisa_learn_network_lend`
 sees to that, and `bring_back` does it at once. After writing to the cells,
 call `send`. An array that was lent before does not see what the copy learns
-later, so ask again. One thread at a time uses a network and its copy.
+later, so ask again. What nobody has read when the copy closes, or its device fails, is
+lost, and the network does not count its steps. One thread at a time uses a network and
+its copy.
 
 `run` takes a chunk of steps for every network, one network after another, as
 `elisa_learn_network_train` does on the processor, and `train` learns in blocks as
@@ -224,7 +226,7 @@ module DeviceNetworkInterface:
                 error reason:
                     BlockInterface::refused(reason)
 
-        def close(copy: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def close(copy: u64) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
             DeviceNetworks::released(copy) if copy != 0
 
         def bring_back(copy: u64, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:

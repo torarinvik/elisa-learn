@@ -445,6 +445,23 @@ static void is_lent(size_t count) {
     close_both(copy, network);
 }
 
+/* What a copy learned since the network was last read goes with it, and is not counted either. */
+static void loses_what_nobody_read(size_t count) {
+    const uint64_t network = owned(count), copy = copied(network);
+    float losses[NETWORKS];
+    REQUIRE(ran(copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, count, losses, NULL, 0) == 0);
+    const Lent read = lent(network);
+    REQUIRE(read.counts[2] == STEPS);
+    float *cells = malloc(read.size * sizeof *cells);
+    REQUIRE(cells != NULL);
+    memcpy(cells, read.cells, read.size * sizeof *cells);
+    REQUIRE(ran(copy, &rule, (ElisaLearnDeviceChunk){.supervised = 1}, count, losses, NULL, 0) == 0);
+    elisa_learn_device_network_close(copy);
+    REQUIRE(lent(network).counts[2] == STEPS && memcmp(lent(network).cells, cells, read.size * sizeof *cells) == 0);
+    free(cells);
+    REQUIRE(elisa_learn_network_disown(network) == 0);
+}
+
 /* Cells that the program changes reach the copy with `send`, and a network has one copy at a time. */
 static void is_written_to(void) {
     const uint64_t network = owned(1), copy = copied(network);
@@ -526,6 +543,8 @@ int main(int count, char **values) {
     fits();
     practises();
     is_written_to();
+    loses_what_nobody_read(1);
+    loses_what_nobody_read(NETWORKS);
     is_lent(1);
     is_lent(NETWORKS);
     hands_over(0, 0);

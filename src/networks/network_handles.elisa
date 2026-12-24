@@ -63,6 +63,10 @@ module NetworkHandles:
         def followed(handle: u64) -> bool can[Unsafe.PointerCast]:
             held_at(handle).follower != 0
 
+        # Whether a copy has learned what the cells lack.
+        def behind(handle: u64) -> bool can[Unsafe.PointerCast]:
+            held_at(handle).ahead
+
         # Say whether the copy has learned what the cells lack.
         def mark(handle: u64, ahead: bool) -> void can[Unsafe.PointerCast]:
             held = held_at(handle)
