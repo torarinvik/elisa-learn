@@ -189,6 +189,8 @@ test-native-rows:
 	./build/test_signal_checkpoint
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_guarded_steps tests/plasticity/guarded_steps.elisa
 	./build/test_guarded_steps
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_learning_controls tests/plasticity/learning_controls.elisa
+	./build/test_learning_controls
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_neuron_learning tests/plasticity/neuron_learning.elisa
 	./build/test_neuron_learning
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_adaptive_capacity tests/plasticity/adaptive_capacity.elisa

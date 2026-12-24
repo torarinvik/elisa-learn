@@ -46,12 +46,13 @@ module GuardedLearning:
                 error reason:
                     raise (SignalError.Shape if reason == NetworkError.Shape else SignalError.Setting)
 
+    public:
+        # The network's weights and biases, each layer's weights and then its biases.
         def parameters(network: DenseNetwork) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
             values: mutable darray[f32] = [0.0 for _ in 0..<DenseLayer::parameter_count(try layers_of(network))]
             raise SignalError.Shape if not DenseLayer::read_parameters(try layers_of(network), values[:])
             values
 
-    public:
         # A guard that holds nothing yet. With RECORDS it notes from now on what each weight's moves gain.
         def begin(network: DenseNetwork, strength: f64, limit: f64, records: bool) -> GuardedSteps error[SignalError] can[Abort.Panic, Memory.Allocate]:
             now = try parameters(network)
@@ -105,7 +106,12 @@ module GuardedLearning:
             if guard.path.count > 0:
                 try follow(guard, network, before[:], gradients[:])
             try pull(guard, network, eta)
-            DenseLayer::limit_change(try layers_of(network), before[:], guard.limit.f32())
+            try limited(guard, network, before[:])
+
+        # Shorten the move that the weights made since BEFORE to the limit, and answer how far it went.
+        def limited(guard: GuardedSteps&, network: DenseNetwork, before: view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if before.len != guard.importance.count
+            DenseLayer::limit_change(try layers_of(network), before, guard.limit.f32())
 
         """
         Hold on to what the network knows now. IMPORTANCE has a number for every weight and

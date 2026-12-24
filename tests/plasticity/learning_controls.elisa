@@ -1,0 +1,163 @@
+"""
+The controls of a trainer: what there is to set and its bounds, steps by them, trials that learn
+apart until they are adopted, and a file with the record of every change. It writes into `build`.
+"""
+include "../../src/dense.elisa"
+include "../../src/plasticity/controls_checkpoint.elisa"
+
+error Failure:
+    Case(number: i32)
+
+# Another trainer's step, along nothing.
+handler static Still(taken: bool) for StepTaking:
+    def stepped(learning_rate: f64) -> bool:
+        taken
+
+module ControlTests:
+    private:
+        const Path: cstr = "build/learning_controls"
+        const Shown: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
+        const Decay: f32[1] = [0.5]
+
+        def require(sound: bool, number: i32) -> void error[Failure]:
+            raise Failure.Case(number) if not sound
+
+        def near(left: f64, right: f64) -> bool:
+            left - right < 0.000001 and right - left < 0.000001
+
+        def made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 2}]
+            try DenseNetworks::made(3, 2, layers[:], Descent.Plain, 7)
+
+        def taught(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.5, Descent.Plain), Decay[:])
+
+        def prepare(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: Shown[:], rows: 0, elapsed: Shown[0:0], gates: Shown[0:0], fresh: true})
+            _ = |trainer|
+                signals: darray[f32] = [place.f32() - 2.0 for place in 0..<6]
+                nowhere: mutable darray[f32] = []
+                try SignalTrainers::backward(trainer, network, signals[:], nowhere[:])
+
+        def protected(network: DenseNetwork) -> LearningControls error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try ControlledLearning::over(try GuardedLearning::begin(network, 1.0, 1.0 / 0.0, false), true, 0.25)
+
+        def value(controls: LearningControls&, trainer: SignalTrainer&, network: DenseNetwork, control: LearningControl) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            (try ControlledLearning::state(controls, trainer, network, control)).value
+
+        def refused(controls: mutable LearningControls&, trainer: mutable SignalTrainer&, network: DenseNetwork, control: LearningControl, value: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            # The first of the two could be set, and is not.
+            wanted: ControlSetting[2] = [ControlSetting{control: LearningControl.LearningRate, value: 0.75}, ControlSetting{control: control, value: value}]
+            catch ControlledLearning::set(controls, trainer, network, wanted[:]):
+                _: false
+                error reason: reason == SignalError.Setting and controls.learning_rate == 0.25 and controls.changes.count == 0
+
+        def sets() -> void error[Failure, NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try taught(network)
+            controls: mutable LearningControls = try protected(network)
+            try require(ControlledLearning::known(&controls, &trainer, network).count == 6, 1)
+            try require(refused(&controls, &trainer, network, LearningControl.LearningRate, -1.0) and refused(&controls, &trainer, network, LearningControl.UpdateLimit, 1.0 / 0.0), 2)
+            try require(refused(&controls, &trainer, network, LearningControl.TraceDecay, 1.5) and refused(&controls, &trainer, network, LearningControl.LayerRate(2), 1.0), 3)
+            _ = |controls, trainer|
+                wanted: ControlSetting[5] = [ControlSetting{control: LearningControl.Protection, value: 2.0}, ControlSetting{control: LearningControl.LayerRate(1), value: 0.5}, ControlSetting{control: LearningControl.LearningRate, value: 0.125}, ControlSetting{control: LearningControl.TraceDecay, value: 0.75}, ControlSetting{control: LearningControl.UpdateLimit, value: 0.01}]
+                try ControlledLearning::set(&controls, &trainer, network, wanted[:])
+                for setting in wanted[:]:
+                    try require((try value(&controls, &trainer, network, setting.control)) == setting.value, 4)
+            try require(controls.changes.count == 5 and controls.changes[0].before == 1.0 and controls.changes[0].after == 2.0 and controls.changes[1].before == 1.0, 5)
+            # Nothing but the layer that was named goes at another rate.
+            try require((try value(&controls, &trainer, network, LearningControl.LayerRate(0))) == 1.0, 6)
+
+        def distance(left: view[f32], right: view[f32]) -> f64 can[Abort.Panic]:
+            sqrt((sum + pow(value.f64() - right[place].f64(), 2.0) for place, value in left.enumerate() with sum: f64 = 0.0))
+
+        def steps() -> void error[Failure, NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try taught(network)
+            controls: mutable LearningControls = try ControlledLearning::begin(network, 0.5)
+            try ControlledLearning::set(&controls, &trainer, network, [ControlSetting{control: LearningControl.UpdateLimit, value: 0.01}][:])
+            _ = |controls, trainer|
+                before = try GuardedLearning::parameters(network)
+                try prepare(&trainer, network)
+                far = try ControlledLearning::step(&controls, &trainer, network)
+                try require(far > 0.1 and near(distance((try GuardedLearning::parameters(network))[:], before[:]), 0.01), 10)
+            can StepTaking with Still(true):
+                try require((try ControlledLearning::step_by(&controls, network)) == 0.0, 11)
+            can StepTaking with Still(false):
+                catch ControlledLearning::step_by(&controls, network):
+                    _: raise Failure.Case(12)
+                    error reason: try require(reason == SignalError.Unrun, 13)
+
+        # A trial leaves everything alone until it is adopted.
+        def tries() -> void error[Failure, NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try taught(network)
+            controls: mutable LearningControls = try protected(network)
+            trial: mutable LearningTrial = try ControlledLearning::trial(&controls, &trainer, network)
+            _ = |trial|
+                before = try GuardedLearning::parameters(network)
+                apart = DenseNetworks::views(&trial.network)
+                wanted: ControlSetting[2] = [ControlSetting{control: LearningControl.LearningRate, value: 0.0625}, ControlSetting{control: LearningControl.LayerRate(0), value: 2.0}]
+                try ControlledLearning::set(&trial.controls, &trial.trainer, apart, wanted[:])
+                try prepare(&trial.trainer, apart)
+                try require((try ControlledLearning::step(&trial.controls, &trial.trainer, apart)) > 0.01, 20)
+                try require(distance((try GuardedLearning::parameters(network))[:], before[:]) == 0.0 and controls.learning_rate == 0.25 and controls.changes.count == 0, 21)
+            try ControlledLearning::adopt(&controls, &trainer, network, &trial)
+            try require(distance((try GuardedLearning::parameters(network))[:], (try GuardedLearning::parameters(DenseNetworks::views(&trial.network)))[:]) == 0.0, 22)
+            try require(controls.learning_rate == 0.0625 and controls.changes.count == 2 and (try value(&controls, &trainer, network, LearningControl.LayerRate(0))) == 2.0, 23)
+
+        def same(one: ControlChange, other: ControlChange) -> bool:
+            alike =
+                match one.control:
+                    LearningControl.LayerRate(layer):
+                        match other.control:
+                            LearningControl.LayerRate(number): layer == number
+                            _: false
+                    LearningControl.UpdateLimit:
+                        match other.control:
+                            LearningControl.UpdateLimit: true
+                            _: false
+                    _: true
+            alike and one.before == other.before and one.after == other.after
+
+        # Controls of which most were changed.
+        def changed() -> LearningControls error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&own)
+            trainer: mutable SignalTrainer = try taught(network)
+            controls: mutable LearningControls = try protected(network)
+            wanted: ControlSetting[4] = [ControlSetting{control: LearningControl.UpdateLimit, value: 0.375}, ControlSetting{control: LearningControl.LayerRate(1), value: 0.5}, ControlSetting{control: LearningControl.Protection, value: 3.0}, ControlSetting{control: LearningControl.LearningRate, value: 0.0625}]
+            try ControlledLearning::set(&controls, &trainer, network, wanted[:])
+            move controls
+
+        def keeps() -> void error[Failure, NetworkError, SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                controls = try changed()
+                try ControlsCheckpoints::save(&controls, Path)
+                again = try ControlsCheckpoints::load(Path)
+                try require(again.learning_rate == 0.0625 and again.protects and again.guard.strength == 3.0 and again.guard.limit == 0.375, 30)
+                try require(again.changes.count == 4 and all place, change in again.changes.enumerate() where same(change, controls.changes[place]), 31)
+            catch GuardCheckpoints::load(Path):
+                _: raise Failure.Case(32)
+                error reason: try require(reason == CheckpointError.Format, 33)
+
+        def every() -> void error[Failure, NetworkError, SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sets()
+            try steps()
+            try tries()
+            try keeps()
+
+    public:
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch every():
+                _: 0
+                error reason:
+                    match reason:
+                        Failure.Case(number): number
+                        _: 99
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    ControlTests::run()
