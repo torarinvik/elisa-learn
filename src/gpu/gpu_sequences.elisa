@@ -100,7 +100,7 @@ module NewtonTurns:
         network's next inversion starts.
         """
         def inverted(trainer: mutable Host::Trainer&, turn: Sequences::Turn, given: Sequences::Given, inversion: Inversion) -> i32 can[Unsafe.PointerCast]:
-            rounds: i32 =
+            rounds: i32 = |trainer|
                 held: i32 = NewtonCovers::held(trainer, turn.sizes.networks)
                 for round in 0..<NewtonCover::RETRIES + 1 |status: i32 = held| -> status:
                     status <- attempted(trainer, turn, given, inversion, round) if status == 0 and (round == 0 or any_refused(trainer, turn))
@@ -111,7 +111,7 @@ module NewtonTurns:
         # Round `round` of the block's inversions: each network's factors at its starting cover level in round zero, and `round` levels higher in a later round where its reports still refuse them and that level exists; then every network's reports, read to the host.
         def attempted(trainer: mutable Host::Trainer&, turn: Sequences::Turn, given: Sequences::Given, inversion: Inversion, round: u32) -> i32 can[Unsafe.PointerCast]:
             requires round <= NewtonCover::RETRIES
-            inverting: i32 =
+            inverting: i32 = |trainer|
                 each: u32 = NewtonStatuses::A_LAYER * turn.chunk.layer_count
                 for network in 0..<turn.sizes.networks |status: i32 = 0| -> status:
                     level: u32 = NewtonCovers::start_of(trainer, network) + round
@@ -132,7 +132,7 @@ module NewtonTurns:
 
         # Copies what every network's inversions reported to the host and waits for it; each network's reports lie at the end of its share of the curvature buffer.
         def read_reports(trainer: mutable Host::Trainer&, call: NewtonLayout::Call) -> i32:
-            copied: i32 =
+            copied: i32 = |trainer|
                 each: u32 = NewtonStatuses::A_LAYER * call.layer_count
                 reserved: i32 = Pinned::reserve[u32](&trainer.workspace.blocks.reports, (call.networks * each).usize())
                 for network in 0..<call.networks |status: i32 = reserved| -> status:
@@ -154,7 +154,7 @@ module SequenceRun:
         """
         def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, chunk: Layout::ChunkPlan, plan: BlockHost::Plan, given: Sequences::Given, schedule: Sequences::Schedule, found: mutable Sequences::Found&, features: u32) -> i32 can[Unsafe.PointerCast]:
             requires plan.length > 0 and chunk.steps % plan.length == 0
-            taken: Sequences::Taken =
+            taken: Sequences::Taken = |trainer|
                 sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, chunk, plan)
                 started: i32 = prepared(trainer, layers, chunk, plan, given, features)
                 for block in 0..<chunk.steps / plan.length |progress: Sequences::Taken = Sequences::Taken{status: started, outcome: Sequences::Outcome{blocks: 0, probes: 0, refused: 0}}, trainer| -> progress:

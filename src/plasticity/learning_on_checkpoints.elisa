@@ -91,7 +91,7 @@ module RehearsalCheckpoints:
         def load(path: cstr) -> RehearsalStore error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             left: mutable WordsLeft = try WordFiles::load(magic(), path)
             header: darray[u64] = (try WordFiles::take(&left, 4)).clone()
-            widths: darray[u64] =
+            widths: darray[u64] = |left|
                 count = try WordFiles::one(&left)
                 (try WordFiles::take(&left, count)).clone()
             store: mutable RehearsalStore = try begun(header[0], widths[:], header[1])

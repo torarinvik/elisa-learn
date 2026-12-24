@@ -88,7 +88,7 @@ extend ExpertMixtures:
                     DenseNetworks::holding(counts[:], all_cells(counts[:], experts.len))
                 lengths = try sizes(scoring.counts[:], answering.counts[:], plan.rows, plan.kept)
                 holding(move scoring, move answering, lengths)
-            _ =
+            _ = |owned|
                 lent = views(&owned)
                 try begin_experts(lent.experts, plan.seed + 1)
                 unpriced: f64[1] = []

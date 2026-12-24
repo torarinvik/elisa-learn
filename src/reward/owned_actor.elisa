@@ -43,7 +43,7 @@ module OwnedActors:
             try Actors::checked(source, 0)
             raise PolicyError.Setting if not Actors::usable(source)
             owned: mutable OwnedActor = try empty(source.counts)
-            _ =
+            _ = |owned|
                 own = lent(&owned)
                 own.cells[0:source.cells.len] <- source.cells
                 own.values[0:source.values.len] <- source.values
