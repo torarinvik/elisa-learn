@@ -44,8 +44,7 @@ extend DenseNetworks:
         def trajectory(network: DenseNetwork) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
             kept: mutable darray[f32] = []
             for place in NetworkLayout::places(network.counts) |kept| -> kept:
-                for value in span(network, place, NetworkPart::Soma, NetworkPart::LearningScale) |kept|:
-                    kept.push(value)
+                kept.extend(span(network, place, NetworkPart::Soma, NetworkPart::LearningScale))
 
         # Go back to a trajectory of the same network.
         def go_back(network: DenseNetwork, kept: view[f32]) -> void can[Abort.Panic, Memory.Allocate]:

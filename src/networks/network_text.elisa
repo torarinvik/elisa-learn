@@ -16,8 +16,8 @@ module NetworkText:
         const Activations: sview[8] = ["linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus"]
 
         def with_word(text: mutable darray[u8], word: sview) -> darray[u8] can[Memory.Allocate]:
-            for byte in word |text| -> text:
-                text.push(byte)
+            text.extend(word)
+            text
 
         # Digits with a point before the one at PLACE, or without a point where it is their COUNT.
         def with_digits(text: mutable darray[u8], digits: u64, count: usize, place: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -30,8 +30,8 @@ module NetworkText:
             text.with_digits(number, f64_fmt_digit_count(number), f64_fmt_digit_count(number))
 
         def with_zeros(text: mutable darray[u8], count: i64) -> darray[u8] can[Memory.Allocate]:
-            for _ in 0..<count |text| -> text:
-                text.push('0')
+            text.extend(['0' for _ in 0..<count])
+            text
 
         # An exponent has a sign and at least two digits.
         def with_exponent(text: mutable darray[u8], exponent: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:

@@ -36,8 +36,7 @@ module SuccessorCheckpoints:
 
         # The event whose key starts at PLACE.
         def with_event(words: mutable darray[u64], schema: OutcomeSchema&, place: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            words <- words.push(schema.events.keys[place + 2])
-            words <- words.push(schema.events.keys[place + 1])
+            words <- words.extend([schema.events.keys[place + 2], schema.events.keys[place + 1]])
             seen = SightNumbers::values(&schema.sights, schema.events.keys[place])
             WordFiles::with_counted(words, seen[:])
 

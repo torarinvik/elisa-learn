@@ -9,8 +9,8 @@ extend NetworkText:
         const Named: usize = 3
 
         def with_spaces(text: mutable darray[u8], count: usize) -> darray[u8] can[Memory.Allocate]:
-            for _ in 0..<count |text| -> text:
-                text.push(' ')
+            text.extend([' ' for _ in 0..<count])
+            text
 
         # A word in a column, two spaces after the one before.
         def with_cell(text: mutable darray[u8], column: usize, word: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
