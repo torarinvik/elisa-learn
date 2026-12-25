@@ -163,3 +163,16 @@ over one that you have overridden, it says so with a `TypeError`.
 | `PredictiveEncoder.learn()` and `GoalPolicy.practise()` called `rows()`, `backward()` and `step()` of trainers of your own | Refused. Do your own work before or after the lesson. |
 | An objective that raised inside `PredictiveEncoder.learn()` left gradients behind, which the next lesson added to its own | No weight has moved, and nothing is left behind. |
 | `GoalPolicy.practise()` took a vector with a missing number for one with a zero there | Such an action teaches nothing, as in a `PredictiveEncoder`. |
+
+## Several processes
+
+These changes are in [Elisa Distributed](https://github.com/torarinvik/elisa-distributed).
+
+| Before | Now |
+| --- | --- |
+| `DistributedPopulation` needed no library but the transport | It needs the one that `make population` builds, and raises an `ImportError` without it. The other processes then get a `GroupError`. |
+| `DistributedPopulation.fit()` called a `train`, `evaluate` or other method of your own | It raises a `TypeError` that names the method. Pass `callback` or `score`, or call `train()` in a loop of your own. |
+| When one process failed in `train`, `evaluate`, `train_blocks`, `train_sequences` or a `score` of a population, or in `DataParallelNetwork.evaluate()`, the others waited until their timeout | They raise a `GroupError` at once, and the group can go on. |
+| `ProcessGroup.from_environment()` took an empty variable for a value, and numbers with signs, spaces or underscores | An empty variable counts as unset, and a number has digits only. The error names the variable but not its value. |
+| `MASTER_PORT` outside 1 to 65535 failed while connecting | It is refused at once. |
+| On one machine the sockets lay in the folder that Python's `tempfile` chose | Only `TMPDIR` moves them, for every program alike. |
