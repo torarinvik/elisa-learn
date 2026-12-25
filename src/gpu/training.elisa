@@ -256,13 +256,14 @@ module Training:
 
         """
         The gradient parameter `position` steps along: its own where the layer
-        keeps no velocities, else its velocity multiplied by the momentum with
+        keeps no velocities or has no momentum, which leaves those it has as
+        they are, else its velocity multiplied by the momentum with
         the gradient added, which is stored back. Nesterov's rule looks ahead:
         the parameter steps along that velocity times the momentum plus the
         gradient.
         """
         def carried(state: mutable f32&, layer: Layout::LayerLayout, position: u32, gradient: f32) -> f32:
-            return gradient if layer.descent.velocity == Layout::ABSENT
+            return gradient if layer.descent.velocity == Layout::ABSENT or layer.descent.momentum == 0.0
             state[layer.descent.velocity + position] <- layer.descent.momentum * state[layer.descent.velocity + position] + gradient
             layer.descent.momentum * state[layer.descent.velocity + position] + gradient if layer.descent.nesterov != 0 else state[layer.descent.velocity + position]
 

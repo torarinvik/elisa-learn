@@ -84,7 +84,7 @@
 6 15 src/elisa_learn/networks/_dense_team.py
 2 33 src/elisa_learn/networks/_learner_fit.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
-21 122 src/elisa_learn/networks/_native_fit.py
+20 113 src/elisa_learn/networks/_native_fit.py
 1 12 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py
 6 26 src/elisa_learn/plasticity/_adapters.py

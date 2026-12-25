@@ -397,8 +397,7 @@ class NetworkWorkflow:
         made again on a network of the same shape, goes on from the last
         pass that the file holds and ends as if it had never stopped. More
         `epochs` make it longer. A device may round a fit in another way
-        than the one it began on. Where some layers keep velocities and
-        others do not, a checkpoint that such a fit writes has some for all.
+        than the one it began on.
 
         A HeldOutScore as the score is worked out in the library, so Python
         has nothing to do between the passes. A score or a schedule may
@@ -498,7 +497,7 @@ class NetworkWorkflow:
             threads = _fitting_threads(settings, _thread_count)
             network = cast("MultilayerGLE", self)  # which alone has these methods
             native = threads and native_fit(network, epochs, schedule, plan["seed"], steps, threads,
-                                            timing, settings, kept=between.resume is not None)
+                                            timing, settings)
         if not native:
             return None
         return _fit_history(native.run(inputs, targets, validation, between=between, **plan))

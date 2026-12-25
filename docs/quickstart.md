@@ -96,8 +96,9 @@ kept by `state_dict()`, `save()`, `copy()`, `with_batch()` and
 `with_time_constants()`; each layer
 holds them in `velocity`, its weights' first. Weight decay still scales the
 weights directly, and backward and aligned weights learn without momentum.
-A call without momentum leaves training as it was. `nesterov=True` with a
-momentum looks one step ahead, as Nesterov's method does: the parameter
+A call without momentum moves the parameters along the gradient alone, and
+leaves the velocities as they are for the next call with one. `nesterov=True`
+with a momentum looks one step ahead, as Nesterov's method does: the parameter
 moves along the new velocity times `momentum` plus the gradient.
 
 `optimizer="adam"` on the same calls moves every forward weight and bias
@@ -121,8 +122,9 @@ default `optimizer="sgd"`.
 
 Velocities from momentum and Adam's averages mean different things. A network
 that goes on by the other kind starts with empty ones, in every way of training
-and on every device, and Adam counts its steps from zero again. So does Adam
-after plain descent, which writes its steps to the velocities that a network has.
+and on every device, and Adam counts its steps from zero again. Plain descent
+uses neither: it leaves velocities as they are, and empties Adam's averages, except
+in the lessons of a `SuccessorPredictor`, which leave both alone.
 
 `eta_scale=` on `DenseGLE` multiplies the learning rate and the weight
 decay of that layer's forward weights and bias, and `0` freezes them.

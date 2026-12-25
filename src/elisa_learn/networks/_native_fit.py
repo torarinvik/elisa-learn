@@ -118,10 +118,6 @@ class LibraryFit(ABC):
             raise
         finally:
             self.give_back()
-            self.close()
-
-    def close(self) -> None:
-        """Take back what the networks only had for the fit."""
 
     def checked_rate(self, rate: float) -> float:
         """A pass's learning rate, once `train` would take it."""
@@ -143,9 +139,6 @@ class LibraryFit(ABC):
 
 class NativeFit(LibraryFit):
     """The fit of a network on the CPU, in the memory that the library keeps it in."""
-
-    # The layers that have some of their moments only for as long as the fit lasts, each with how many of them are its own.
-    lent_moments: Sequence[tuple[DenseGLE, int]] = ()
 
     def __init__(self, network: MultilayerGLE, moments: int, rates: list[float], rule: FitRule) -> None:
         self._network, self._home = network, at_home(network, moments)
@@ -171,10 +164,6 @@ class NativeFit(LibraryFit):
             self._home.scaled()
             self._seen = _latest_change[0]
         self._current = False
-
-    def close(self) -> None:
-        for layer, own in self.lent_moments:
-            layer._drop_moments(_MOMENTS[own:])
 
     def give_back(self) -> None:
         if self._current:
@@ -371,11 +360,8 @@ def unkept(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Ca
 
 
 def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], float] | None, seed: int, steps: int,
-               threads: int, timing: Timing, settings: Mapping[str, Any], *, kept: bool = False) -> NativeFit | None:
-    """How the library would take these passes of a network on the CPU, or None where Python has to, as `settled` says.
-
-    A fit that is `kept` lends all layers the moments that one of them has.
-    """
+               threads: int, timing: Timing, settings: Mapping[str, Any]) -> NativeFit | None:
+    """How the library would take these passes of a network on the CPU, or None where Python has to, as `settled` says."""
     layers = network._layers
     if network._gpu is not None:
         return None
@@ -385,15 +371,8 @@ def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], fl
         if found is None:
             return None
         rates, rule, moments = found
-        own = [2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers]
-        lends = not moments and any(own) and not all(own)
-        if lends and not kept:
-            # Plain descent writes its steps to the velocities a layer has from before.
-            return None
-        fit = NativeFit(network, max(len(moments), *own), rates, rule)
-        if lends:
-            fit.lent_moments = tuple(zip(layers, own))
-        return fit
+        own = (2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers)
+        return NativeFit(network, max(len(moments), *own), rates, rule)
     except (TypeError, ValueError, OverflowError):
         return None
 

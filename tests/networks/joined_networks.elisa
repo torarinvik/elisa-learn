@@ -74,9 +74,7 @@ def learn_on(layers: view[LayerPlan], descent: Descent, next: Descent, number: i
         try learned_alone(&fourth, next)
     whole = DenseNetworks::views(&joined)
     try require(try goes_as(whole, 0, DenseNetworks::views(&first)), number + 1)
-    # Plain descent writes its steps to velocities that are kept, and a network has them in the population that kept none before.
-    # Momentum goes on from the last of these.
-    try require((try goes_as(whole, 1, DenseNetworks::views(&second))) != (descent == Descent.Plain and DenseNetworks::moments(next) == 1), number + 2)
+    try require(try goes_as(whole, 1, DenseNetworks::views(&second)), number + 2)
     try require(try goes_as(whole, 2, DenseNetworks::views(&third)), number + 3)
     try require(try goes_as(whole, 3, DenseNetworks::views(&fourth)), number + 4)
 

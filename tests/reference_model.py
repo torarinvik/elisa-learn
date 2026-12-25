@@ -245,7 +245,7 @@ def step_layer(layer: dict[str, Any], inputs: list[list[float]], signals: list[l
                 layer["weights"][neuron][feature] = layer["weights"][neuron][feature] * keep + eta * adam_direction(
                     layer["velocity"][neuron], layer["second_moment"][neuron], feature, gradient / batch, adam)
                 continue
-            if "velocity" in layer:
+            if momentum:
                 layer["velocity"][neuron][feature] = momentum * layer["velocity"][neuron][feature] + gradient
                 gradient = momentum * layer["velocity"][neuron][feature] + gradient if nesterov else \
                     layer["velocity"][neuron][feature]
@@ -255,7 +255,7 @@ def step_layer(layer: dict[str, Any], inputs: list[list[float]], signals: list[l
             layer["bias"][neuron] += eta * adam_direction(layer["bias_velocity"], layer["bias_second_moment"], neuron,
                                                           gradient / batch, adam)
             continue
-        if "bias_velocity" in layer:
+        if momentum:
             layer["bias_velocity"][neuron] = momentum * layer["bias_velocity"][neuron] + gradient
             velocity = layer["bias_velocity"][neuron]
             gradient = momentum * velocity + gradient if nesterov else velocity

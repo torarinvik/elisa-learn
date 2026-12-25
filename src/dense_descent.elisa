@@ -20,8 +20,8 @@ extend DenseLayer:
         """
         Empty the layers' averages if they are not those of the kind of descent
         that `adam` runs next. What has the network descend calls this after its last
-        check and before its first step, and counts no Adam step any more once
-        another descent has written velocities.
+        check and before its first step, and counts no Adam step any more after
+        a step of another descent. Plain descent leaves velocities as they are.
         """
         def begin_averages(layers: darray[LayerBuffers], adam: AdamRule) -> void:
             return if not switches(adam)
@@ -150,7 +150,7 @@ extend DenseLayer:
 
         # Select the optimizer once per range. Panel layout and row block width are static.
         def learn_in_mode[BlockWidth: usize, Panels: usize](work: LayerStep&, first: usize, stop: usize) -> void:
-            mode: DescentMode = descent_mode(work.layer, true, work.rule.adam.stepping and work.layer.second_moment.len != 0)
+            mode: DescentMode = descent_mode(work.layer, work.rule.adam.stepping or work.rule.momentum != 0.0, work.rule.adam.stepping and work.layer.second_moment.len != 0)
             match mode:
                 DescentMode.Plain: learn_range[BlockWidth, Panels, 0](work, first, stop)
                 DescentMode.Momentum: learn_range[BlockWidth, Panels, 1](work, first, stop)

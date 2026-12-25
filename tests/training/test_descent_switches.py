@@ -28,6 +28,7 @@ TIMING: dict[str, Any] = dict(dt=.1, tau_m=.4, tau_r=.3)
 ETA = .01
 MOMENTUM: dict[str, Any] = {"momentum": .9}
 ADAM: dict[str, Any] = {"optimizer": "adam"}
+PLAIN: dict[str, Any] = {}
 
 
 def values(seed: int, *shape: int) -> memoryview[float]:
@@ -73,7 +74,7 @@ def blocks(states: list[Checkpoint], how: dict[str, Any]) -> list[Checkpoint]:
     network = restored(states)[0]
     network._start_moments(("velocity", "second_moment"))
     native = dense_network_of(network)
-    rule = {"adam": True, "momentum": .9, "second_decay": .999, "epsilon": 1e-8} if how is ADAM else {"adam": False, **how}
+    rule = {"adam": True, "momentum": .9, "second_decay": .999, "epsilon": 1e-8} if how is ADAM else {"adam": False, "momentum": 0., **how}
     BlockLearner(native, block=2).train(FRAMES, WANTED, rates=[ETA] * 3, **TIMING, **rule)
     return [networks_of(native)[0].state_dict()]
 
@@ -124,6 +125,15 @@ def emptied(states: list[Checkpoint]) -> list[Checkpoint]:
                         for layer in state["layers"]]} for state in states]  # type: ignore[misc]  # built by the names it had
 
 
+def weights(states: list[Checkpoint]) -> list[Any]:
+    return [(layer["weights"], layer["bias"]) for state in states for layer in state["layers"]]
+
+
+def averages(states: list[Checkpoint]) -> list[Any]:
+    """What descent carries on, where a second moment of zeros is as good as none."""
+    return [(layer["velocity"], any(layer.get("second_moment", ()))) for state in states for layer in state["layers"]]
+
+
 class DescentSwitchTests(unittest.TestCase):
 
     def beginning(self, count: int) -> list[Checkpoint]:
@@ -139,6 +149,17 @@ class DescentSwitchTests(unittest.TestCase):
                     self.assertNotEqual(after, before)
                     # And once more back to where it came from.
                     self.assertEqual(learn(after, first), learn(emptied(after), first))
+
+    def test_plain_descent_leaves_velocities_alone_and_empties_adam(self) -> None:
+        for name, (count, learn) in LEARNERS.items():
+            for first in (MOMENTUM, ADAM):
+                with self.subTest(learner=name, first=first):
+                    before = learn(self.beginning(count), first)
+                    after, afresh = learn(before, PLAIN), learn(emptied(before), PLAIN)
+                    self.assertNotEqual(weights(after), weights(before))
+                    self.assertEqual(weights(after), weights(afresh))
+                    self.assertEqual(averages(after), averages(before if first is MOMENTUM else emptied(before)))
+                    self.assertEqual([state.get("adam_steps", 0) for state in after], [0] * count)
 
     def test_only_the_networks_of_a_population_that_change_start_afresh(self) -> None:
         for name in ("population", "fit of a population"):

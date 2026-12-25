@@ -85,11 +85,11 @@ module Matrices:
 
         # Biases update first: they read the same errors and are independent of weights.
         def learn(trainer: mutable Host::Trainer&, call: Layout::Dispatch) -> i32 can[Unsafe.PointerCast]:
-            return learn_through_moments(trainer, call) if call.layer.descent.velocity != Layout::ABSENT
+            return learn_through_moments(trainer, call) if call.adam.stepping != 0 or (call.layer.descent.velocity != Layout::ABSENT and call.layer.descent.momentum != 0.0)
             learn_plainly(trainer, call)
 
         """
-        A layer that keeps moments has each weight's summed gradient written
+        A layer that learns by its moments has each weight's summed gradient written
         by one matrix multiply, and a kernel then moves every weight through
         its moments as the single-launch path does.
         """
