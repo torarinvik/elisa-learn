@@ -1,0 +1,75 @@
+"""
+Models of a world that the library owns with their networks, as part of
+`elisa_learn_predictions.elisa`. A program holds a number for each, which `open`, `copy` or
+`load` writes and `close` gives back. One thread at a time uses a number.
+
+`open` makes a model that has learned nothing, whose lessons have so many `rows`. Its network
+has a layer of tanh neurons for each of `hidden`, and weights that the seed of `shape` draws.
+`rule` says how it integrates and learns, and `vectors` is not 0 where actions are vectors.
+
+`lend` writes where the counts, the cells and the memory lie and how long each is: the three
+arrays that all functions of `worlds.elisa` take, which stay there until `close`. `rule`
+writes how the model integrates and learns, for the same functions, and one number that is
+not 0 for vectors. `save` and `load` use the files of `elisa_learn_world_save_whole`.
+"""
+include "./owned_learners.elisa"
+include "./worlds.elisa"
+include "../prediction/owned_worlds.elisa"
+
+extend WorldInterface:
+    private:
+        def at(world: u64) -> mutable Owned[FollowedWorld]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[FollowedWorld]](world)
+
+        def rule_of(shape: ElisaLearnWorldShape&) -> WorldRule:
+            WorldRule{shape: shape_of(shape), withhold: shape.withhold, seed: shape.seed}
+
+    public:
+        def open(shape: ElisaLearnWorldShape&, rule: ElisaLearnWorldRule&, vectors: u32, rows: u64, hidden: view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            layers: darray[LayerPlan] = [LayerPlan{outputs: width, activation: Activation::Kind.HyperbolicTangent} for width in hidden]
+            catch OwnedWorlds::made(rule_of(shape), rows, layers[:], ruled(rule), vectors != 0):
+                made: return OwnedLearners::keep[Owned[FollowedWorld]](move made, handle)
+                error reason: refused(reason)
+
+        def copy(world: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if world == 0 or handle.len != 1
+            OwnedLearners::keep[Owned[FollowedWorld]](OwnedValues::copied[FollowedWorld](at(world)), handle)
+
+        def lend(world: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if world == 0 or found_at.len != 6
+            _ = |found_at|
+                model = OwnedValues::lent[FollowedWorld](at(world)).model
+                found_at[:] <- [OwnedLearners::place(model.network.counts[:]), model.network.counts.len.u64(), OwnedLearners::place(model.network.cells[:]), model.network.cells.len.u64(), OwnedLearners::place(model.memory[:]), model.memory.len.u64()]
+            Success
+
+        def rule(world: u64, rule: mutable ElisaLearnWorldRule&, vectors: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if world == 0 or vectors.len != 1
+            vectors[0] <- |rule|
+                followed = OwnedValues::lent[FollowedWorld](at(world))
+                rule <- rule_written(followed.rule)
+                1 if followed.vectors else 0
+            Success
+
+        def save_owned(world: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if world == 0
+            catch OwnedValues::save[FollowedWorld](at(world), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_owned(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[FollowedWorld](path):
+                loaded: return OwnedLearners::keep[Owned[FollowedWorld]](move loaded, handle)
+                error reason: keeping(reason)
+
+        def close(world: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[FollowedWorld]](world)
+
+export fn elisa_learn_owned_world_open(shape: ElisaLearnWorldShape&, rule: ElisaLearnWorldRule&, vectors: u32, rows: u64, hidden: view[u64], handle: mutable view[u64]) -> i32 = WorldInterface::open
+export fn elisa_learn_owned_world_copy(world: u64, handle: mutable view[u64]) -> i32 = WorldInterface::copy
+export fn elisa_learn_owned_world_lend(world: u64, found_at: mutable view[u64]) -> i32 = WorldInterface::lend
+export fn elisa_learn_owned_world_rule(world: u64, rule: mutable ElisaLearnWorldRule&, vectors: mutable view[u32]) -> i32 = WorldInterface::rule
+export fn elisa_learn_owned_world_save(world: u64, path: cstr) -> i32 = WorldInterface::save_owned
+export fn elisa_learn_owned_world_load(path: cstr, handle: mutable view[u64]) -> i32 = WorldInterface::load_owned
+export fn elisa_learn_owned_world_close(world: u64) -> i32 = WorldInterface::close

@@ -11,14 +11,16 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex, Union
 
 from .._arguments import _finite_fp32, _step_parameters, _thread_count
 from .._credit._buffers import MISSING, frames_view, zeros
-from .._descent import _descent, _wanted_moments
-from .._library_calls import fields, lend, quick, sizing, whole
-from .._network import MultilayerGLE
+from .._descent import _descent
+from .._handles import Handle
+from .._library_calls import fields, lend, quick, whole
+from .._library_files import network_like
+from .._owned import MOMENTS
 from ..estimation._estimators import Belief, Estimator
 from ..networks._resident import Resident, finished
 from ..objectives import MixtureLikelihood
 from ._buffers import Actions, rows_of
-from ._world_files import WorldFile, save
+from ._world_files import save, settings_of
 from .._callers import Closed
 
 if TYPE_CHECKING:
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
+    from .._network import MultilayerGLE
     from .._types import FilePath, Numbers, Optimizer
     from ._buffers import ActionRows, Taken
 
@@ -118,12 +121,16 @@ class WorldModel(Closed, Estimator):
                            adam["stepping"], _thread_count(threads), 0)
         parts = 0 if futures == 1 else MixtureLikelihood(futures, floor=floor).parts
         shape = _Shape(self.observation_width, self.state, self.actions.width, parts, seed, floor, withhold, bool(timed), 0)
-        ends = array("Q", bytes(16))
-        finished(quick("world_widths")(byref(shape), *lend(ends)))
-        network = MultilayerGLE.from_widths(batch, [ends[0], *hidden, ends[1]], seed=seed)
-        self._resident = Resident(network, len(_wanted_moments(momentum, adam)))
-        self._memory = array("d", bytes(8 * sizing("world_memory")(*self._resident.lent()[:2], byref(shape))))
-        finished(quick("world_begin")(*self._resident.lent(), *lend(self._memory), byref(shape)))
+        widths = tuple(map(index, hidden))
+        if min((batch, *widths)) < 1:
+            raise ValueError("layer dimensions must be positive")
+        self._go_on_from(Handle("owned_world", byref(shape), byref(self._rule), c_uint32(not self.actions.discrete), whole(batch),
+                                *lend(array("Q", widths))))
+
+    def _go_on_from(self, world: Handle) -> None:
+        """Take over what a model of the library's has learned, and where it stands in the world that it follows."""
+        counts, cells, memory = world.lent("Qfd")
+        self._resident, self._memory = Resident(network_like(counts, cells), counts[MOMENTS]), array("d", memory)
         self._lend()
 
     def _lend(self) -> None:
@@ -185,9 +192,9 @@ class WorldModel(Closed, Estimator):
     @classmethod
     def load(cls, path: FilePath, *, threads: SupportsIndex | None = None) -> Self:
         """The model that `save`, or a program in Elisa or C, wrote. It uses so many threads here, whatever it did there."""
-        kept = WorldFile(path, _Rule())
-        model = cls(**kept.settings(), threads=threads)
-        kept.give(model)
+        world = Handle.load("owned_world", path)
+        model = cls(**settings_of(world, _Rule()), threads=threads)
+        model._go_on_from(world)
         return model
 
     # Learning.

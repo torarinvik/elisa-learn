@@ -511,6 +511,57 @@ static void refused(World world) {
     REQUIRE(elisa_learn_world_learn(WHOLE(world), &rule, observations, BATCH, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, losses, 3) == SHAPE);
 }
 
+/* The arrays of a model that the library owns. */
+static World lent_by(uint64_t number) {
+    uint64_t found[6];
+    REQUIRE(elisa_learn_owned_world_lend(number, found, 6) == 0);
+    return (World){.counts = (uint64_t *)(uintptr_t)found[0], .cells = (float *)(uintptr_t)found[2], .memory = (double *)(uintptr_t)found[4],
+                   .length = (size_t)found[1], .size = (size_t)found[3], .remembered = (size_t)found[5]};
+}
+
+static void same(World left, World right) {
+    REQUIRE(left.length == right.length && left.size == right.size && left.remembered == right.remembered);
+    REQUIRE(memcmp(left.counts, right.counts, left.length * sizeof *left.counts) == 0);
+    REQUIRE(memcmp(left.cells, right.cells, left.size * sizeof *left.cells) == 0);
+    REQUIRE(memcmp(left.memory, right.memory, left.remembered * sizeof *left.memory) == 0);
+}
+
+/* A model that the library makes, keeps, copies and loads is the one that a program puts together from arrays. */
+static void owned(const char *path) {
+    const uint64_t hidden[1] = {HIDDEN}, nothing[1] = {0};
+    uint64_t number = 0, copy = 0, loaded = 0, refused_number = 0;
+    uint32_t vectors = 9;
+    double losses[3], again[3];
+    ElisaLearnWorldRule found = {0}, wrong = rule;
+    ElisaLearnWorldShape unfit = shape;
+    World apart = begun();
+    REQUIRE(elisa_learn_network_begin(apart.counts, apart.length, apart.cells, apart.size, shape.seed) == 0);
+    REQUIRE(elisa_learn_owned_world_open(&shape, &rule, 0, BATCH, hidden, 1, &number, 1) == 0);
+    same(lent_by(number), apart);
+    taught(lent_by(number), 2, losses), taught(apart, 2, again);
+    REQUIRE(memcmp(losses, again, sizeof losses) == 0);
+    REQUIRE(elisa_learn_owned_world_copy(number, &copy, 1) == 0);
+    REQUIRE(elisa_learn_owned_world_save(number, path) == 0 && elisa_learn_owned_world_load(path, &loaded, 1) == 0);
+    taught(lent_by(number), 1, losses);
+    same(lent_by(copy), apart);
+    same(lent_by(loaded), apart);
+    REQUIRE(elisa_learn_owned_world_rule(loaded, &found, &vectors, 1) == 0 && vectors == 0);
+    REQUIRE(found.eta == rule.eta && found.adam == 1 && found.momentum == rule.momentum && found.epsilon == rule.epsilon);
+
+    wrong.dt = 0, unfit.features = 0;
+    REQUIRE(elisa_learn_owned_world_open(&shape, &wrong, 0, BATCH, hidden, 1, &refused_number, 1) == SETTING);
+    REQUIRE(elisa_learn_owned_world_open(&unfit, &rule, 0, BATCH, hidden, 1, &refused_number, 1) == SETTING);
+    unfit.features = UINT64_MAX;
+    REQUIRE(elisa_learn_owned_world_open(&unfit, &rule, 0, BATCH, hidden, 1, &refused_number, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_world_open(&shape, &rule, 0, BATCH, nothing, 1, &refused_number, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_world_open(&shape, &rule, 0, 0, hidden, 1, &refused_number, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_world_save(0, path) == SHAPE && elisa_learn_owned_world_copy(0, &refused_number, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_world_load("build/library_test", &refused_number, 1) == STORAGE && refused_number == 0);
+    REQUIRE(elisa_learn_owned_world_close(number) == 0 && elisa_learn_owned_world_close(copy) == 0);
+    REQUIRE(elisa_learn_owned_world_close(loaded) == 0 && elisa_learn_owned_world_close(0) == 0);
+    ended(apart);
+}
+
 int main(int count, char **arguments) {
     double early[3], late[3];
     World world = begun();
@@ -525,6 +576,7 @@ int main(int count, char **arguments) {
     judged(world);
     kept(world, arguments[1]);
     kept_whole(world, arguments[1]);
+    owned(arguments[1]);
     refused(world);
     ended(world);
     aimed();

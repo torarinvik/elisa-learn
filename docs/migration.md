@@ -152,6 +152,7 @@ others learn the same to the last digit.
 | Any attribute could be put on a `SuccessorAdapter` | Refused, as it would change nothing. A class of your own may have them. |
 | `SuccessorAdapter.save` and `load` raised a `ValueError` where the file could not be written or read | An `OSError`, as everywhere. A damaged file, or one of another predictor, is still a `ValueError`. |
 | A `SuccessorPlanner` read its adapter's own numbers, which your functions could change during the search | It plans with what the adapter had learned when the search began. |
+| `SuccessorPredictor(seed=...)` took negative seeds and seeds of 2**64 and more | A `ValueError`. Seeds from 0 to 2**64 - 1 give the weights that they gave. |
 | After a first `train_blocks()` of a `SuccessorPredictor` that was refused, its layers had no `velocity` and `second_moment`, nor did a file saved from it, though it learned with them | The layers and the file have them. Train a predictor again that was loaded from such a file, if its first steps matter. |
 | `CategoricalFilter.smooth()` called `predict()` and `correct()` of a class of your own | Refused. Put what they do into the tables, or override `smooth()` too. |
 
@@ -180,6 +181,7 @@ over one that you have overridden, it says so with a `TypeError`.
 | `estimate.no_such_name = 1` made an attribute that nothing read | The classes whose state the library keeps refuse an attribute that they do not have. A class of your own under them takes any. |
 | `curious.weights["novelty"] = 0.0` | Refused. Write `curious.weigh(novelty=0.0)`. `latest` and `totals` are copies too, which refuse to be written. |
 | `OutcomeSuccessor` called an overridden `train_blocks()` or `keep_replay()` of its predictor, and `teach()` an overridden `run()` or `reset_state()` of the network | Refused. Override the `OutcomeSuccessor`'s, or do your own work around `teach()`. |
+| A `WorldModel` with a negative `weight_decay` was made, and refused its first lesson | Refused when it is made. |
 | `WorldModel.network` and `.timed` could be assigned | They can only be read. Load weights with `model.network.load_state_dict(...)`. `floor` and `withhold` can still be changed, and are checked. |
 | Setting `damping`, `decay`, `step_bound`, `damping_floor` or `invert_every` of a network's curvature, or writing its `left` and `right`, changed the steps that followed | Refused: what is shown is a copy. A network keeps what its first `train_blocks()` with a curvature was given; `network.copy()` starts another curvature, with the settings of its own first call. |
 | A successor predictor whose optimizer was momentum, in Elisa, in C or from a file, learned on the processor as if by plain descent. So did a network that `elisa_learn_credit_teach` taught by carrying effects forward. | They learn with their momentum. Say `Descent.Plain`, or a momentum of 0, to go on as before. |
