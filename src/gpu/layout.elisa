@@ -51,6 +51,7 @@ module Layout:
         velocity is multiplied by `momentum` before a step's gradient is added to
         it, or decays by it under Adam. Where `nesterov` is one, a step moves along
         the velocity times momentum plus the gradient instead of the velocity.
+        Without momentum or Adam a step leaves the velocities as they are.
         """
         struct DescentLayout:
             velocity: u32

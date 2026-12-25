@@ -16,7 +16,7 @@ from ._initialization import InitializedLayer
 from ._live import LiveValues, as_view
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping
 
     from typing_extensions import Self, Unpack
 
@@ -186,13 +186,6 @@ class DenseGLE(Uncopied, InitializedLayer):
                              "so make a new DenseGLE for another one")
         view[:] = flat
         return True
-
-    def _drop_moments(self, names: Sequence[str]) -> None:
-        """Keep these moments no more, as a layer that never had them. Its network then moves into memory of another size."""
-        views = self.__dict__.get("_packed_views", {})
-        self.__dict__["_packed_views"] = dict(filter(lambda view: view[0] not in names, views.items()))
-        self.__dict__.update(zip(names, map(array, "ff")))
-        self._bindings_changed()
 
     def _install_packed_views(self, views: Mapping[str, LiveValues]) -> None:
         """Show memory of a native owner's in place of buffers."""

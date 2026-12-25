@@ -66,6 +66,6 @@ module HostDescent:
                 layer.velocity[position] <- descent.momentum * layer.velocity[position] + (1.0 - descent.momentum) * gradient
                 layer.second_moment[position] <- descent.second_decay * layer.second_moment[position] + (1.0 - descent.second_decay) * (gradient * gradient)
                 return layer.velocity[position] * corrections.first / (sqrtf(layer.second_moment[position] * corrections.second) + descent.epsilon)
-            return gradient if layer.velocity.len == 0
+            return gradient if layer.velocity.len == 0 or descent.momentum == 0.0
             layer.velocity[position] <- descent.momentum * layer.velocity[position] + gradient
             descent.momentum * layer.velocity[position] + gradient if descent.nesterov else layer.velocity[position]

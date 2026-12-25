@@ -65,8 +65,7 @@ same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
 Networks join a population whatever they have learned by: missing moments start at zero, and each
 network keeps its own count of steps. `mismatch` says which network cannot join, and why.
-Each then learns as it would alone, but for one case: plain descent writes its steps to velocities
-that are kept, so momentum after it starts from the last plain step also where a network had none.
+Each then learns as it would alone.
 A layer's plan says what its weights start from: `WeightStart.Glorot`, `He` or `Uniform`, which
 draw the same numbers from a seed as Python's `initialization`.
 [`threads.elisa`](../src/networks/threads.elisa) says how many threads to give networks: ask
