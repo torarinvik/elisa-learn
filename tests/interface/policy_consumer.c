@@ -272,6 +272,14 @@ int main(int count, char **values) {
     REQUIRE(memcmp(policy.cells, resumed.cells, policy.cell_count * sizeof *policy.cells) == 0);
     REQUIRE(memcmp(policy.values, resumed.values, policy.value_count * sizeof *policy.values) == 0);
 
+    /* What each critic's error counts for the policy can change. */
+    const double shares[CRITICS + 1] = {0.25};
+    REQUIRE(elisa_learn_policy_place(policy.counts, policy.length, 4, place, 2) == 0 && place[1] == CRITICS);
+    const double before = policy.values[place[0]];
+    REQUIRE(before != 0.25 && elisa_learn_policy_reweigh(WHOLE(policy), shares, CRITICS + 1) != 0 && policy.values[place[0]] == before);
+    REQUIRE(elisa_learn_policy_reweigh(WHOLE(policy), shares, CRITICS) == 0 && policy.values[place[0]] == 0.25);
+    REQUIRE(elisa_learn_policy_save(WHOLE(policy), values[1]) == 0 && elisa_learn_policy_load(WHOLE(resumed), values[1]) == 0);
+
     /* What is refused changes nothing. */
     world.rewards[0] = INFINITY;
     REQUIRE(learned(&policy, &world) == NONFINITE);
