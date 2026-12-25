@@ -94,7 +94,7 @@ def experts(states: list[Checkpoint], how: dict[str, Any], *, by_steps: bool) ->
             mixture.learn(ETA, ANSWERS)
     else:
         mixture.fit(ROWS, ANSWERS, SquaredError(), eta=ETA, epochs=3, batch=6)
-    return [network.state_dict() for network in (first, second, router)]
+    return [network.state_dict() for network in (mixture.network(0), mixture.network(1), mixture.router())]
 
 
 # Every learner that carries averages from step to step, and how many networks it teaches.

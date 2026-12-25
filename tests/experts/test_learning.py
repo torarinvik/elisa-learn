@@ -9,10 +9,19 @@ import unittest
 
 from elisa_learn.experts import ExpertNetwork
 
-from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, parameters, team
+from .members import networks, put_back
+from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, team
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+
+    from elisa_learn import MultilayerGLE
+    from elisa_learn._types import Floats
+
+
+def parameters(model: MultilayerGLE) -> list[Floats]:
+    """A network's weights and biases themselves."""
+    return [buffer for layer in model.layers for buffer in (layer.weights, layer.bias)]
 
 
 class GradientTests(unittest.TestCase):
@@ -24,20 +33,22 @@ class GradientTests(unittest.TestCase):
 
         experts = build()
         total(experts)
-        before = [list(buffer) for buffer in parameters(experts)]
+        before = list(networks(experts))
         experts.signals[:] = signals
         below = experts.backward(input_signals=True)
         experts.step(1.0)
-        moved = parameters(experts)
         nudged = build()
-        for which, (start, end) in enumerate(zip(before, moved)):
-            for place in range(0, len(start), 3):
-                buffer, totals = parameters(nudged)[which], []
-                for nudge in (1e-2, -1e-2):
-                    buffer[place] = start[place] + nudge
-                    totals.append(total(nudged))
-                buffer[place] = start[place]
-                self.assertAlmostEqual(end[place] - start[place], (totals[0] - totals[1]) / 2e-2, delta=2e-3)
+        for number, (old, new) in enumerate(zip(before, networks(experts))):
+            for which, (start, end) in enumerate(zip(parameters(old), parameters(new))):
+                for place in range(0, len(start), 3):
+                    totals = []
+                    for nudge in (1e-2, -1e-2):
+                        other = old.copy()
+                        parameters(other)[which][place] += nudge
+                        put_back(nudged, number, other)
+                        totals.append(total(nudged))
+                    self.assertAlmostEqual(end[place] - start[place], (totals[0] - totals[1]) / 2e-2, delta=2e-3)
+            put_back(nudged, number, old)
         for place in range(len(inputs)):
             totals = []
             for nudge in (1e-2, -1e-2):
@@ -83,12 +94,12 @@ class RewardTests(unittest.TestCase):
 
     def test_the_router_learns_who_knows(self) -> None:
         """Two experts already know one half of the world each; only the rewards say which."""
-        experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 8, 2),
-                                optimizer="adam")
-        for expert, sign in zip(experts.experts, (1.0, -1.0)):
-            expert.network.layers[0].weights[:] = array("f", [0.0, sign, 0.0, 0.0, 0.0, sign])
-            expert.network.layers[0].bias[:] = array("f", [0.0, 0.0])
-            expert.network.set_eta_scale(0, 0.0)
+        knowing = [network(INPUTS, OUTPUTS, seed=place) for place in range(2)]
+        for expert, sign in zip(knowing, (1.0, -1.0)):
+            expert.layers[0].weights[:] = array("f", [0.0, sign, 0.0, 0.0, 0.0, sign])
+            expert.layers[0].bias[:] = array("f", [0.0, 0.0])
+            expert.set_eta_scale(0, 0.0)
+        experts = ExpertNetwork(knowing, network(INPUTS, 8, 2), optimizer="adam")
 
         def target(row: list[float]) -> tuple[float, float]:
             return (row[1], row[2]) if row[0] > 0 else (-row[1], -row[2])
@@ -127,9 +138,10 @@ class RewardTests(unittest.TestCase):
 
     def test_rewards_reach_the_routers_below(self) -> None:
         """Only one expert, two routers down, is ever rewarded."""
-        inner = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 2),
+        below = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 2),
                               optimizer="adam")
-        experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=7), inner], network(INPUTS, 2), optimizer="adam")
+        experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=7), below], network(INPUTS, 2), optimizer="adam")
+        inner = experts.inner(1)
         for _ in range(400):
             experts.rows(noise(ROWS * INPUTS), explore=True)
             asked = iter(inner.chosen)

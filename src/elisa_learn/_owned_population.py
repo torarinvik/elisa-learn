@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from array import array
 from ctypes import byref, c_float, c_uint64
+from itertools import cycle
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from ._handles import RUNNING, done
@@ -43,6 +45,23 @@ class OwnedPopulation:
         _done(status)
         self.networks, self._shape = len(homes), homes[0]._shape
         self._keep(number[0])
+
+    @classmethod
+    def behind(cls, number: int) -> Self:
+        """The network that a function of the library has just made, by its number."""
+        own = cls.__new__(cls)
+        own.networks = 1
+        own._keep(number)
+        layers, counts = own.counts[1], own.counts
+        own._shape = (counts[0], own.arrays.widths, own.arrays.activations,
+                      tuple(tuple(name for name, flag in EXTRAS.items() if held & flag) for held in counts[6 + 2 * layers:6 + 3 * layers]))
+        return own
+
+    def templates(self) -> Iterator[SimpleNamespace]:
+        """What a checkpoint says of every layer besides its parts."""
+        batch, widths, activations, _ = self._shape
+        for scale, inputs, outputs, activation in zip(self.scales(), cycle(widths[:-1]), cycle(widths[1:]), cycle(activations)):
+            yield SimpleNamespace(batch=batch, inputs=inputs, outputs=outputs, activation=activation, eta_scale=scale)
 
     def _keep(self, number: int) -> None:
         self._room, found = _Room(number), array("Q", bytes(32))

@@ -58,17 +58,32 @@ may itself be an `ExpertNetwork`, with a router and experts of its own.
 A batch runs only the experts that it was sent to, and a step moves only those
 that have learned something since the last one.
 
-The networks of a team keep their weights and moments in arrays that the team
-shares. `layer.weights` and the others are live and of fixed size: writing to
-them changes the network. As with an array, `layer.weights[:]` and `copy.copy` give
-a copy. Reading or writing a whole buffer at once is much faster than one number
-after another, and `layer.weights.view` is a `memoryview` whose slices are live too.
-For another length, assign another array. A network belongs to one place in one team.
+A team takes its networks over: the library then owns them, and using one of them
+afterwards raises `RuntimeError`. Pass `network.copy()` to keep one as it was.
+`experts.network(n)` and `experts.router()` give copies as they are now. To train or
+change a network by itself, take it out and put it back:
 
-An expert that is a team itself keeps the state of its latest forward pass. Finish
-the parent's `backward` and `reward` calls before running that child on its own.
-If it answers something else in between, or takes a step, run the parent again
-before training. A child that was not chosen can run at any time.
+```python
+expert = experts.network(0)
+RowTrainer(expert, optimizer="adam").fit(inputs, targets, SquaredError(), eta=0.01)
+experts.replace(0, expert)
+```
+
+`replace` takes any network or team that reads and answers as the others do, and
+`replace_router` a router with the same layers. The expert keeps its number and
+what the router thinks of it.
+
+`experts.inner(n)` is an expert that is a team itself. It lives in the outer one,
+and answers and learns by itself too. It keeps the state of its latest forward pass:
+finish the outer team's `backward` and `reward` calls first. If it answers something
+else in between, or takes a step, run the outer team again before training. A team
+that was not chosen can run at any time. After `remove` or `replace` has taken it
+out, using it raises `RuntimeError`; `experts.inner(n).copy()` is a team of its own.
+
+`experts.save(path)` keeps a team and all that are in it in one file, and
+`ExpertNetwork.load(path, optimizer="adam")` goes on from there. The file has the
+averages of gradients, but not the options by which they learn. Elisa and C programs
+read the same file.
 
 To accumulate gradients, call `rows` and `backward` for each batch before a
 single `step(eta)`. Pass the total number of rows as `over` to each

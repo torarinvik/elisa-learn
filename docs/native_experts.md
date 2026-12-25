@@ -53,7 +53,7 @@ memory may be another. `OwnedMixtures` of
 [`owned_checkpoint.elisa`](../src/experts/mixtures/owned_checkpoint.elisa) keeps the
 whole team in one file. [`tests/experts/mixtures.elisa`](../tests/experts/mixtures.elisa)
 does all of this. A program can also lend arrays of its own as an `ExpertMixture`,
-which is what the [C interface](library.md#experts-from-c) and the Python class do.
+as the [C interface](library.md#experts-from-c) does.
 
 ## One block
 

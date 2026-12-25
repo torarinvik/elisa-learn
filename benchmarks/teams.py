@@ -88,8 +88,8 @@ class Workload:
         found = sha256()
         for answers in self.taken:
             found.update(answers)
-        for trainer in (*self.team.experts, self.team.router):
-            for layer in trainer.network.layers:  # type: ignore[union-attr]  # no expert here is a mixture
+        for network in (*map(self.team.network, range(len(self.team))), self.team.router()):
+            for layer in network.layers:
                 for values in (layer.weights, layer.bias, layer.velocity, layer.second_moment):
                     found.update(values)
         return found.hexdigest()

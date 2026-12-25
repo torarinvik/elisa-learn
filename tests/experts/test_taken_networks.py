@@ -1,145 +1,208 @@
-"""The weights that a mixture's networks show are live, and whatever copies an array copies them too."""
+"""The networks of a mixture come out as copies, are trained, and go back in."""
 
 from __future__ import annotations
 
 from array import array
-from copy import copy, deepcopy
-import pickle
-from typing import TYPE_CHECKING, Any
+from gc import collect
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
 import unittest
 
-from elisa_learn import MultilayerGLE
+from elisa_learn import MultilayerGLE, RowTrainer
 from elisa_learn.experts import ExpertNetwork
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from .members import networks
 
 ROWS = 4
-COPIES: dict[str, Callable[[Any], Any]] = {
-    "[:]": lambda values: values[:], "copy": copy, "deepcopy": deepcopy, "array": lambda values: array("f", values),
-    "pickle": lambda values: pickle.loads(pickle.dumps(values)), "* 1": lambda values: values * 1,
-    "+": lambda values: values + array("f"), "type": lambda values: type(values)("f", values),
-}
+INPUTS = array("f", [0.5, -0.25, 1.0, 0.1, 0.2, -0.3, -1.0, 0.75, 0.5, 0.0, 1.0, -0.5])
+SIGNALS = array("f", [1.0, -1.0] * ROWS)
 
 
-def team(**options: Any) -> ExpertNetwork:  # noqa: ANN401 - options of a mixture's networks
-    experts = [MultilayerGLE.from_widths(2, (3, 4, 2), seed=seed) for seed in (1, 2)]
-    return ExpertNetwork(experts, MultilayerGLE.from_widths(ROWS, (3, 2), seed=3), keep=2, **options)
+def network(*widths: int, seed: int, batch: int = 2) -> MultilayerGLE:
+    return MultilayerGLE.from_widths(batch, widths, seed=seed)
 
 
-def learn(experts: ExpertNetwork) -> None:
-    experts.rows(array("f", [0.5, -0.25, 1.0] * ROWS))
-    experts.backward(array("f", [1.0, -1.0] * ROWS))
-    experts.step(0.1)
+def team(seed: int = 1, **options: Any) -> ExpertNetwork:
+    return ExpertNetwork([network(3, 4, 2, seed=seed), network(3, 4, 2, seed=seed + 1)], network(3, 2, seed=seed + 2, batch=ROWS),
+                         keep=2, **options)
 
 
-class LiveWeightsTests(unittest.TestCase):
-    def test_a_copy_keeps_the_values_from_before_a_step(self) -> None:
-        for name, copied in COPIES.items():
-            with self.subTest(name):
-                experts = team()
-                weights = experts.experts[0].network.layers[0].weights
-                before, numbers = copied(weights), list(weights)
-                self.assertIs(type(before), array)
-                learn(experts)
-                self.assertEqual(before.tolist(), numbers)
-                self.assertNotEqual(list(weights), numbers)
+def around(**options: Any) -> ExpertNetwork:
+    """A mixture of a network and two mixtures."""
+    return ExpertNetwork([network(3, 2, seed=7), team(20, **options), team(30, **options)], network(3, 3, seed=8), keep=2, **options)
 
-    def test_a_copy_restores_what_was_there(self) -> None:
-        experts = team()
-        weights = experts.experts[0].network.layers[0].weights
-        before, answers = weights[:], list(experts.rows(array("f", [0.5, -0.25, 1.0] * ROWS)))
-        weights[:] = array("f", bytes(4 * len(weights)))
-        self.assertNotEqual(list(experts.rows(array("f", [0.5, -0.25, 1.0] * ROWS))), answers)
-        weights[:] = before
-        self.assertEqual(list(experts.rows(array("f", [0.5, -0.25, 1.0] * ROWS))), answers)
 
-    def test_a_copied_layer_no_longer_follows_the_mixture(self) -> None:
-        experts = team()
-        layer = experts.experts[0].network.layers[0]
-        apart, before = deepcopy(layer), list(layer.weights)
-        learn(experts)
-        self.assertEqual(list(apart.weights), before)
+def learn(experts: ExpertNetwork, lessons: int = 1) -> None:
+    for _ in range(lessons):
+        experts.rows(INPUTS)
+        experts.learn(0.1, SIGNALS)
 
-    def test_writing_reaches_the_network_in_every_form(self) -> None:
-        weights = team().experts[0].network.layers[0].weights
-        weights[0], weights[-1] = 5.0, 6.0
-        weights[1:3] = array("f", [7.0, 8.0])
-        self.assertEqual((weights.view[:3].tolist(), weights.view[-1]), ([5.0, 7.0, 8.0], 6.0))
-        weights.view[2:4] = array("f", [1.0, 2.0])
-        self.assertEqual(weights[2:4], array("f", [1.0, 2.0]))
-        with self.assertRaises(ValueError):
-            weights[:] = array("f", [1.0])
-        with self.assertRaises(TypeError):
-            weights[:] = [1.0] * len(weights)
 
-    def test_they_compare_as_arrays_do(self) -> None:
-        left, right = (team().experts[0].network.layers[0].weights for _ in range(2))
-        self.assertTrue(left == right == left[:] == right)
-        right[0] += 1.0
-        self.assertTrue(left != right and right[:] != left)
-        self.assertFalse(left == list(left))
-        self.assertEqual((left[::2], left[-3:]), (left[:][::2], left[:][-3:]))
+def state(experts: ExpertNetwork) -> list[Any]:
+    """What the networks have learned. How often the router's was run is no part of it."""
+    return [[(list(layer.weights), list(layer.bias), list(layer.velocity), list(layer.second_moment)) for layer in own.layers]
+            + [own._adam_steps] for own in networks(experts)]
 
-    def test_the_mixture_answers_with_what_its_networks_were_given(self) -> None:
-        rows = array("f", [0.5, -0.25, 1.0] * ROWS)
-        other = MultilayerGLE.from_widths(2, (3, 4, 2), seed=11)
 
-        def load(network: MultilayerGLE) -> None:
-            network.load_state_dict(other.state_dict())
+class TakenOutTests(unittest.TestCase):
+    def test_a_network_that_comes_out_and_goes_back_in_changes_nothing(self) -> None:
+        for options in ({}, {"momentum": 0.5}, {"optimizer": "adam"}):
+            with self.subTest(options=options):
+                left, changed = team(**options), team(**options)
+                learn(left, 3)
+                learn(changed, 3)
+                for place in range(len(changed)):
+                    changed.replace(place, changed.network(place))
+                changed.replace_router(changed.router())
+                self.assertEqual(state(changed), state(left))
+                learn(left, 3)
+                learn(changed, 3)
+                self.assertEqual(state(changed), state(left))
 
-        def through_another_holder(network: MultilayerGLE) -> None:
-            for mine, its in zip(MultilayerGLE(network.layers).layers, other.layers):
-                mine.weights, mine.bias = its.weights, its.bias
-
-        def activate(network: MultilayerGLE) -> None:
-            network.layers[0].activation = "relu"
-
-        for change in (load, through_another_holder, activate):
-            with self.subTest(change.__name__):
-                experts = team()
-                learn(experts)
-                kept = [expert.network.state_dict() for expert in experts.experts], experts.router.network.state_dict()
-                network = experts.experts[1].network
-                # A change elsewhere comes last, and hides nothing.
-                change(network)
-                other.set_eta_scale(0, 0.5)
-                answers = list(experts.rows(rows))
-                fresh = ExpertNetwork([MultilayerGLE.from_state_dict(state) for state in kept[0]],
-                                      MultilayerGLE.from_state_dict(kept[1]), keep=2)
-                self.assertNotEqual(answers, list(fresh.rows(rows)))
-                change(fresh.experts[1].network)
-                self.assertEqual(answers, list(fresh.rows(rows)))
-                learn(experts)
-                self.assertNotEqual(list(experts.rows(rows)), answers)
-
-    def test_an_expert_may_learn_by_itself_between_two_lessons(self) -> None:
-        def alone(network: MultilayerGLE) -> None:
-            network.train([array("f", [0.5, -0.25, 1.0] * 2)] * 3, [array("f", [1.0, -1.0] * 2)] * 3, dt=1.0, tau_m=1.0, tau_r=1.0,
-                          eta=0.01, optimizer="adam")
-
+    def test_what_a_copy_learns_counts_once_it_is_back(self) -> None:
         experts = team(optimizer="adam")
         learn(experts)
-        fresh = ExpertNetwork([MultilayerGLE.from_state_dict(expert.network.state_dict()) for expert in experts.experts],
-                              MultilayerGLE.from_state_dict(experts.router.network.state_dict()), keep=2, optimizer="adam")
-        for _ in range(2):
-            for mixture in (experts, fresh):
-                alone(mixture.experts[0].network)
-                learn(mixture)
-            self.assertEqual(experts.experts[0].network._adam_steps, fresh.experts[0].network._adam_steps)
-        for mine, other in zip((experts.router, *experts.experts), (fresh.router, *fresh.experts)):
-            self.assertEqual(mine.network.state_dict(), other.network.state_dict())
-        self.assertEqual(experts.experts[0].network._adam_steps, 1 + 2 * 4)
+        own = experts.network(0)
+        before, answers = state(experts), list(experts.rows(INPUTS))
+        trainer = RowTrainer(own, optimizer="adam")
+        for _ in range(5):
+            trainer.rows(INPUTS)
+            trainer.learn(0.1, SIGNALS)
+        self.assertEqual((state(experts), list(experts.rows(INPUTS))), (before, answers))
+        weights = list(own.layers[0].weights)
+        experts.replace(0, own)
+        self.assertEqual((list(experts.network(0).layers[0].weights), experts.network(0)._adam_steps), (weights, 6))
+        self.assertNotEqual(list(experts.rows(INPUTS)), answers)
 
-    def test_what_a_program_writes_after_an_expert_has_learned_alone_counts(self) -> None:
-        experts = team()
-        network = experts.experts[0].network
-        network.train([array("f", [0.5, -0.25, 1.0] * 2)], [array("f", [1.0, -1.0] * 2)], dt=1.0, tau_m=1.0, tau_r=1.0, eta=0.1)
-        rows = array("f", [0.5, -0.25, 1.0] * ROWS)
-        network.layers[0].weights[:] = array("f", bytes(4 * 12))
-        silent = list(experts.rows(rows))
-        fresh = ExpertNetwork([expert.network.copy() for expert in experts.experts], experts.router.network.copy(), keep=2)
-        self.assertEqual(silent, list(fresh.rows(rows)))
+    def test_another_network_or_mixture_takes_a_place(self) -> None:
+        experts = around()
+        other = network(3, 9, 5, 2, seed=11)
+        weights = list(other.layers[0].weights)
+        kept = state(experts.inner(2))
+        experts.replace(0, other)
+        self.assertEqual(list(experts.network(0).layers[0].weights), weights)
+        experts.replace(0, team(40))
+        self.assertEqual((len(experts), len(experts.inner(0))), (3, 2))
+        experts.inner(0).replace(1, network(3, 2, seed=12))
+        self.assertEqual(state(experts.inner(2)), kept)
+        learn(experts, 3)
+        self.assertNotEqual(state(experts.inner(2)), kept)
+
+    def test_every_later_use_of_what_was_taken_over_names_the_mixture(self) -> None:
+        own, scoring, inner, late = network(3, 2, seed=1), network(3, 2, seed=2), team(), network(3, 2, seed=3)
+        layer, window = own.layers[0], team()
+        whole = ExpertNetwork([window, network(3, 2, seed=4)], network(3, 2, seed=5))
+        within = whole.inner(0)
+        experts = ExpertNetwork([own, inner], scoring)
+        self.assertRaisesRegex(RuntimeError, r"expert 0 of an ExpertNetwork.*`network\(0\)`.*network\.copy\(\)", lambda: own.layers)
+        self.assertRaisesRegex(RuntimeError, r"expert 0 of an ExpertNetwork", lambda: layer.weights)
+        self.assertRaisesRegex(RuntimeError, r"expert 1 of an ExpertNetwork.*`inner\(1\)`", lambda: inner.rows(INPUTS))
+        self.assertRaisesRegex(RuntimeError, r"the router of an ExpertNetwork.*`router\(\)`", lambda: scoring.layers)
+        experts.replace(0, late)
+        self.assertRaisesRegex(RuntimeError, "expert 0 of an ExpertNetwork", lambda: late.layers)
+        experts.replace(0, whole)
+        for gone in (whole, within, window):
+            self.assertRaisesRegex(RuntimeError, "an ExpertNetwork now", lambda gone=gone: gone.rows(INPUTS))
+
+    def test_a_refusal_takes_nothing_over(self) -> None:
+        experts = around()
+        narrow, wide, inner = network(3, 4, seed=1), network(3, 5, 2, seed=2), team()
+        self.assertRaisesRegex(ValueError, "answer", experts.replace, 0, narrow)
+        self.assertRaises(ValueError, experts.replace_router, narrow)
+        self.assertRaisesRegex(ValueError, "copy", experts.replace, 0, experts)
+        self.assertRaisesRegex(ValueError, "copy", experts.replace, 0, experts.inner(1))
+        self.assertRaisesRegex(ValueError, r"inner\(1\)", experts.network, 1)
+        self.assertRaisesRegex(ValueError, r"network\(0\)", experts.inner, 0)
+        self.assertRaises(IndexError, experts.network, 3)
+        experts.rows(INPUTS)
+        experts.backward(SIGNALS)
+        for refused in (lambda: experts.replace(0, wide), lambda: experts.replace_router(network(3, 3, seed=1)), lambda: experts.remove(0)):
+            self.assertRaisesRegex(RuntimeError, "step", refused)
+        inner.rows(INPUTS)
+        inner.backward(SIGNALS)
+        self.assertRaisesRegex(RuntimeError, "step", ExpertNetwork, [inner], network(3, 1, seed=1))
+        inner.step(0.1)
+        self.assertEqual((len(narrow.layers), len(wide.layers), len(inner)), (1, 2, 2))
+
+
+class WithinTests(unittest.TestCase):
+    def test_a_mixture_within_learns_as_it_does_outside(self) -> None:
+        for options in ({}, {"optimizer": "adam"}):
+            with self.subTest(options=options):
+                experts, alone = around(**options), team(20, **options)
+                inner, others = experts.inner(1), (state(experts.inner(2)), list(experts.network(0).layers[0].weights))
+                for _ in range(3):
+                    self.assertEqual(list(inner.rows(INPUTS, explore=True)), list(alone.rows(INPUTS, explore=True)))
+                    for one in (inner, alone):
+                        one.learn(0.1, SIGNALS, rewards=[1.0, 0.0, -1.0, 0.5])
+                self.assertEqual((state(inner), inner.usage, inner.work), (state(alone), alone.usage, alone.work))
+                self.assertEqual((state(experts.inner(2)), list(experts.network(0).layers[0].weights)), others)
+                self.assertIs(experts.inner(1), inner)
+
+    def test_it_follows_its_place_and_goes_with_it(self) -> None:
+        experts = around()
+        first, second = experts.inner(1), experts.inner(2)
+        kept = state(first), state(second)
+        experts.remove(0)
+        self.assertEqual((state(first), state(second)), kept)
+        self.assertIs(experts.inner(0), first)
+        first.split(0, nudge=0.0)
+        self.assertEqual((len(first), len(second), state(second)), (3, 2, kept[1]))
+        self.assertRaisesRegex(ValueError, "left awake", experts.remove, 0)
+        experts.replace(0, network(3, 2, seed=9))
+        self.assertRaisesRegex(RuntimeError, "another expert has its place", lambda: first.usage)
+        self.assertEqual(state(second), kept[1])
+        self.assertEqual(experts.split(0), 2)
+        experts.remove(1)
+        self.assertRaisesRegex(RuntimeError, "taken out", lambda: second.usage)
+
+    def test_it_keeps_the_memory_that_it_lies_in(self) -> None:
+        inner = around().inner(1)
+        collect()
+        self.assertEqual(state(inner), state(team(20)))
+        learn(inner, 2)
+
+    def test_each_mixture_learns_by_the_rule_it_was_made_with(self) -> None:
+        experts = ExpertNetwork([team(20), team(30, optimizer="adam")], network(3, 2, seed=1))
+        experts.sleep(0)
+        learn(experts)
+        self.assertEqual([own._adam_steps for own in networks(experts)], [0, 0, 0, 0, 1, 1, 1])
+        experts.wake(0)
+        experts.remove(0)
+        learn(experts)
+        self.assertEqual([own._adam_steps for own in networks(experts)], [0, 2, 2, 2])
+
+
+class KeptTests(unittest.TestCase):
+    def test_a_file_and_a_copy_go_on_where_the_mixture_is(self) -> None:
+        for options in ({}, {"momentum": 0.5}, {"optimizer": "adam"}):
+            with self.subTest(options=options), TemporaryDirectory() as folder:
+                experts = around(**options)
+                learn(experts, 3)
+                experts.save(Path(folder) / "team")
+                experts.inner(1).save(Path(folder) / "inner")
+                others = [ExpertNetwork.load(Path(folder) / "team", **options), experts.copy()]
+                inner = ExpertNetwork.load(Path(folder) / "inner", **options)
+                self.assertEqual((state(inner), inner.usage), (state(experts.inner(1)), experts.inner(1).usage))
+                learn(experts, 3)
+                for other in others:
+                    self.assertNotEqual(state(other), state(experts))
+                    learn(other, 3)
+                    self.assertEqual((state(other), other.usage), (state(experts), experts.usage))
+
+    def test_files_that_do_not_fit_are_refused(self) -> None:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "team"
+            self.assertRaises(OSError, ExpertNetwork.load, path)
+            experts = team()
+            experts.save(path)
+            self.assertRaisesRegex(ValueError, "averages", ExpertNetwork.load, path, optimizer="adam")
+            path.write_bytes(path.read_bytes()[:-1])
+            self.assertRaises(ValueError, ExpertNetwork.load, path)
+            experts.rows(INPUTS)
+            experts.backward(SIGNALS)
+            self.assertRaises(ValueError, experts.save, path)
 
 
 if __name__ == "__main__":

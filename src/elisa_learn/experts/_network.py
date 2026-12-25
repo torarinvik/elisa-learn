@@ -3,53 +3,70 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import byref, c_double, c_size_t, c_uint64
-from operator import attrgetter, index
+from ctypes import c_double, c_uint64
+from operator import index
 from random import Random
-from typing import TYPE_CHECKING, Any, Final, SupportsIndex, overload
+from typing import TYPE_CHECKING, Any, Final, NoReturn, SupportsIndex, overload
 
 from .._arguments import _finite_fp32
-from .._callers import Closed, ShownList, Uncopied, own_methods, refuse_own
+from .._callers import Closed, Gone, ShownList, Uncopied, own_methods, refuse_own, take_from
 from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
 from .._descent import _wanted_moments
-from .._layers import _cpu_backend, _latest_change
+from .._layers import _cpu_backend
 from .._library_calls import choice, lend, quick
 from ..networks._mixture_learner import MixtureCalls, Rule, Step
-from ..networks import DenseNetwork
-from ..networks._resident import described, finished, moments_of
-from ..plasticity import resized
-from ._arrays import MixtureArrays, listed, move_in
-from ._routes import PackedRouteResult, PackedTrainingRoutes, joined, pack
-from .._live import as_view
+from ..networks._resident import finished
+from ._routes import PackedRouteResult, PackedTrainingRoutes, pack
+from ._tree import MixtureTree, Settings
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from typing_extensions import Unpack
+    from typing_extensions import Self, Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, Numbers, RowOptions, Seed
+    from .._types import FilePath, Floats, Numbers, RowOptions, Seed
     from ..objectives._objective import Objective
     from ._routes import TrainingRoute
+    from ._tree import LentMixture
 
-# Where a mixture's state counts its answers, and begins with what it says of every expert: the rows it answered, its cost,
-# whether it is awake, and its steps. And how many choices for each expert come before those for the rows.
-_KEPT, _ANSWERS, _FIXED, _STEPS, _CHOSEN = 2, 4, 9, 3, 7
-# How many counts stand for an expert that is a mixture itself.
-_NESTED = 6
+# Where a mixture's state counts, and begins with what it says of every expert: the rows it answered, its cost, whether it
+# is awake, and its steps. And how many choices for each expert come before those for the rows.
+_ROWS, _EXPERTS, _KEPT, _ANSWERS, _FIXED, _CHOSEN = 0, 1, 2, 4, 9, 7
 # The steps of an answer and a lesson, which the library takes together where it can.
 _CALLED: Final = ("rows", "backward", "reward", "step")
 _NONE: Final = lend(array("f"))
-_REVISION: Final = attrgetter("_revision")
 
 
-def _taught(expert: MultilayerGLE | ExpertNetwork, options: RowOptions) -> RowTrainer | ExpertNetwork:
-    """An expert as a mixture keeps it."""
-    if not isinstance(expert, ExpertNetwork):
-        return RowTrainer(expert, **options)
-    refuse_own(expert, ExpertNetwork, _CALLED, "the library runs the mixtures among a mixture's experts by itself, so do it in the outer one")
-    return expert
+def _settings(router: RowTrainer, price: float | None) -> Settings:
+    """How a mixture with this router learns, as the library takes it."""
+    if router._credit != "reverse":
+        raise ValueError("a mixture answers each row on its own, so it takes credit='reverse'")
+    momentum, nesterov, adam = router._rule
+    return Settings(Step(0.0, router._weight_decay, momentum, adam["second_decay"], adam["epsilon"], nesterov, adam["stepping"],
+                         router._threads), price)
+
+
+def _whole(mixture: ExpertNetwork) -> ExpertNetwork:
+    """A mixture that may become an expert of another."""
+    refuse_own(mixture, ExpertNetwork, _CALLED, "the library runs the mixtures among a mixture's experts by itself, so do it in the outer one")
+    if mixture._way:
+        raise ValueError("this mixture is an expert of another one: give its copy()")
+    return mixture
+
+
+def _take_over(value: MultilayerGLE | ExpertNetwork, what: str, how: str) -> None:
+    """Leave empty what a mixture has a copy of. Every later use of it says where its numbers are."""
+    where = f"{what} an ExpertNetwork now, which took it over: `{how}` of the mixture "
+    if isinstance(value, ExpertNetwork):
+        for window in list(value._tree.windows.values()):
+            take_from(window, f"the mixture that this belongs to is {where}answers and learns like it. Give a copy() to keep a mixture too")
+        take_from(value, f"this is {where}is it. Give a copy() to keep a mixture too")
+        return
+    for layer in value.layers:
+        take_from(layer, f"the layer belongs to {where}is a copy of its network. Give `network.copy()` to keep a network too")
+    take_from(value, f"this is {where}is a copy of it. Give `network.copy()` to keep a network too")
 
 
 class ExpertNetwork(Uncopied, Closed, MixtureCalls):
@@ -67,173 +84,113 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
     the costliest's, unless given. entropy above zero keeps the router from
     making its mind up too soon.
 
-    The mixture keeps what its networks learn side by side in arrays of its
-    own, and their layers' buffers become live views there.
+    The mixture takes its networks over, and using one of them afterwards
+    raises RuntimeError. network(n) and router() give copies as they are
+    now, and replace() puts one back. inner(n) is an expert that is a
+    mixture itself, which answers and learns by itself too.
     """
 
-    _own_copy = "an ExpertNetwork of copies of its networks"
-    experts: tuple[RowTrainer | ExpertNetwork, ...]
-    router: RowTrainer
+    _own_copy = "its copy()"
     signals: array[float]
     _answers: memoryview[Any]
+    experts = Gone("len(mixture) says how many there are, network(n) gives a copy of one, and inner(n) one that is a mixture")
 
     def __init__(self, experts: Iterable[MultilayerGLE | ExpertNetwork], router: MultilayerGLE, *, keep: int = 1,
                  price: float = 0.0, costs: Sequence[float] | None = None, entropy: float = 0.0, seed: int = 0,
                  **options: Unpack[RowOptions]) -> None:
-        self.experts = tuple(_taught(expert, options) for expert in experts)
-        self.router = RowTrainer(router, **options)
-        count = len(self.experts)
-        self._inputs, self._outputs = self.router._inputs, self.experts[0]._outputs if count else 0
-        if ({(expert._inputs, expert._outputs) for expert in self.experts} != {(self._inputs, self._outputs)}
-                or self.router._outputs != count):
+        members, scoring = tuple(experts), RowTrainer(router, **options)
+        # A trainer says what is wrong with a network.
+        parts = [_whole(expert) if isinstance(expert, ExpertNetwork) else RowTrainer(expert, **options) for expert in members]
+        if not parts or ({(part._inputs, part._outputs) for part in parts} != {(scoring._inputs, parts[0]._outputs)}
+                         or scoring._outputs != len(parts)):
             raise ValueError("the experts must read what the router reads and answer alike, and it must score each one")
-        if not 1 <= keep <= count:
+        if not 1 <= keep <= len(parts):
             raise ValueError("keep must be at least one and no more than the experts")
-        if costs is not None and len(costs) != count:
+        if costs is not None and len(costs) != len(parts):
             raise ValueError("costs must have a number for each expert")
-        if self.router._credit != "reverse":
-            raise ValueError("a mixture answers each row on its own, so it takes credit='reverse'")
-        momentum, nesterov, adam = self.router._rule
-        self._threads = self.router._threads
-        self._workers = choice(self._threads)
-        self._step = Step(0.0, self.router._weight_decay, momentum, adam["second_decay"], adam["epsilon"], nesterov,
-                          adam["stepping"], self._threads)
-        self._wanted = len(_wanted_moments(momentum, adam))
-        # What an expert costs follows from the experts there are, unless it was given.
-        self._price = price if costs is None else None
-        self.signals, self._answers = array("f"), memoryview(array("f"))
-        self._move_in(keep, begin=(c_uint64(keep), byref(Rule(price, entropy, seed & 0xffffffff)),
-                                   *lend(array("d", () if costs is None else costs))))
-        self._set_prices()
-
-    # The arrays, and the networks in them.
-
-    def _networks(self, experts: Sequence[RowTrainer | ExpertNetwork]) -> list[MultilayerGLE]:
-        """The router and those of these experts that are networks."""
-        return [self.router.network, *(expert.network for expert in experts if isinstance(expert, RowTrainer))]
-
-    def _describe(self, experts: Sequence[RowTrainer | ExpertNetwork]) -> tuple[DenseNetwork, list[DenseNetwork | None],
-                                                                              array[int], array[float]]:
-        """The router and these experts in the library's layout, with the counts and the cells that the experts share.
-
-        One that is a mixture itself has counts alone.
-        """
-        moments = moments_of(self._networks(experts), self._wanted)
-        router = described(self.router.network, self.router.network._layers[0].batch, moments, len(experts))
-        natives: list[DenseNetwork | None] = []
-        sets, size = [], 0
-        for expert in experts:
-            native = None if isinstance(expert, ExpertNetwork) else described(expert.network, 1, moments)
-            natives.append(native)
-            sets.append(self._nested(1, moments) if native is None else native._counts[:])
-            size += 0 if native is None else len(native._cells)
-        whole, first = array("f", bytes(4 * size)), 0
-        for native in natives:
-            if native is not None:
-                past = first + len(native._cells)
-                native._keep_in(native._counts, memoryview(whole)[first:past])  # type: ignore[arg-type]  # a view of floats
-                first = past
-        # One set of counts stands for networks of one shape.
-        alike = None not in natives and sets.count(sets[0]) == len(sets)
-        return router, natives, sets[0] if alike else joined(sets, "Q"), whole
-
-    def _nested(self, behind: int, moments: int) -> array[int]:
-        """The counts of an expert that is a mixture itself, and comes so far behind this one in the list of them."""
-        counts = array("Q", bytes(8 * _NESTED))
-        finished(quick("mixtures_nest")(*lend(counts), *map(c_uint64, (behind, self._inputs, self._outputs, moments))))
-        return counts
-
-    def _keep_arrays(self, arrays: MixtureArrays) -> None:
-        self._arrays, self._mixture = arrays, arrays.lent
-        self._list()
-
-    def _list(self) -> None:
-        """List this mixture before those among its experts, as the library takes them."""
-        self._inner: list[ExpertNetwork] = []
-        self._inner_lent, self._everyone = [], [self]
-        place, counts = 0, self._arrays.expert_counts
-        for expert, native in zip(self.experts, self._natives[1]):
-            if isinstance(expert, ExpertNetwork):
-                counts[place:place + _NESTED] = self._nested(len(self._everyone), self._natives[0]._counts[4])
-                self._inner.append(expert)
-                self._inner_lent.append(expert._lent)
-                self._everyone += expert._everyone
-            place += _NESTED if native is None else len(native._counts)
-        self._lent = listed([mixture._arrays for mixture in self._everyone])
-        # Each one learns by the rule it was made with.
-        self._rules = (Step * len(self._everyone))(*(mixture._step for mixture in self._everyone))
-
-    def _move_in(self, keep: int, state: array[float] | None = None, begin: tuple[Any, ...] | None = None) -> None:
-        """Take the networks' parameters, and the Adam steps they have taken, into arrays of the mixture's own."""
-        networks = self._networks(self.experts)
-        layers = [layer for network in networks for layer in network._layers]
-        if len(set(map(id, layers))) != len(layers) or len(set(map(id, self.experts))) != len(self.experts):
+        layers = [layer for part in (scoring, *parts) if isinstance(part, RowTrainer) for layer in part.network._layers]
+        if len(set(map(id, layers))) != len(layers) or len(set(map(id, members))) != len(members):
             raise ValueError("a mixture takes experts and a router that are networks of their own")
-        router, natives, counts, cells = self._describe(self.experts)
-        self._natives = router, natives
-        self._keep_arrays(MixtureArrays(router, (counts, cells), keep,
-                                        max(self._arrays.room[0] if state is not None else 1, router.batch), state))
-        if begin is not None:
-            finished(quick("mixture_begin")(*self._mixture, *begin))
-        self._seat()
-        for network, native, clock in self._seats:
-            move_in(network, native, clock)
-        self._seen = _latest_change[0]
+        settings = _settings(scoring, price if costs is None else None)
+        momentum, _, adam = scoring._rule
+        self._hold(MixtureTree.made(router, [member._tree if isinstance(member, ExpertNetwork) else member for member in members],
+                                    len(_wanted_moments(momentum, adam)), keep, Rule(price, entropy, seed & 0xffffffff), costs,
+                                    settings), ())
+        self._set_prices()
+        for place, member in enumerate(members):
+            _take_over(member, f"expert {place} of", f"network({place})" if not isinstance(member, ExpertNetwork) else f"inner({place})")
+        _take_over(router, "the router of", "router()")
 
-    def _seat(self) -> None:
-        """Note which network is where."""
-        router, natives = self._natives
-        steps = memoryview(self._arrays.state)[_FIXED + _STEPS * len(self.experts):]
-        self._seats = [(self.router.network, router, memoryview(router._counts)[3:4])]
-        for place, (expert, native) in enumerate(zip(self.experts, natives)):
-            if isinstance(expert, RowTrainer) and native is not None:
-                self._seats.append((expert.network, native, steps[place:place + 1]))
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("an ExpertNetwork can be neither deep-copied nor pickled: take its copy(), or save() it and load() it again")
 
-    def _take_changes(self) -> None:
-        """Take in the networks whose layers have got other buffers or settings."""
-        for network, native, clock in self._seats:
-            if max(map(_REVISION, network._layers)) > self._seen:
-                now = described(network, native.batch, moments_of([network], native._counts[4]))._counts
-                if now[:2] != array("Q", native._counts[:2]) or now[4:] != array("Q", native._counts[4:]):
-                    self._check_settled()
-                    self._move_in(self._keep, self._arrays.state)
-                    self._set_prices()
-                    return
-                move_in(network, native, clock)
-        self._seen = _latest_change[0]
+    def _hold(self, tree: MixtureTree, way: tuple[int, ...]) -> None:
+        """Be the mixture that one comes to in the tree by these experts."""
+        self._tree, self._way, self._found = tree, way, 0
+        self._find()
+        own = self._tree._members[self._inside]
+        self._inputs, self._outputs, self._moments = own.router.counts[5], self._answered_by(own), own.router.counts[4]
+        self._workers = choice(self._tree.settings[self._inside].step.threads)
+        self.signals, self._answers = array("f"), memoryview(array("f"))
+
+    @staticmethod
+    def _answered_by(own: LentMixture) -> int:
+        """How many numbers the first expert answers a row with."""
+        counts = own.experts.counts
+        return counts[5 + counts[1]] if counts[1] else counts[0]
+
+    def _find(self) -> None:
+        """Look up where in the list of mixtures this one is."""
+        tree = self._tree
+        if self._found == tree.revision:
+            return
+        inside, span = 0, len(tree.settings)
+        for expert in self._way:
+            inside, span = tree.within(inside, expert)
+        self._inside, self._span, self._found = inside, span, tree.revision
+        self._lent, self._mixture = tree.listed(inside, span), tree.apart(inside)
 
     def _ready(self, rows: int = 1, keep: int = 1) -> tuple[Any, ...]:
-        """The list of mixtures for the library, which knows of every change by now and has room for so many rows."""
-        if self._seen < _latest_change[1]:
-            self._take_changes()
-        room = self._arrays.room
-        if rows > room[0] or keep > room[1]:
-            old = self._arrays
-            wider = MixtureArrays(old.router, (old.expert_counts, old.expert_cells), max(keep, room[1]), max(rows, room[0]), old.state)
-            finished(quick("mixtures_widen")(*listed([old]), *listed([wider])))
-            self._keep_arrays(wider)
-        if self._inner and [expert._ready(rows) for expert in self._inner] != self._inner_lent:
-            self._list()
+        """The list of mixtures for the library, which has room for so many rows."""
+        self._find()
+        if self._tree.make_room(self._inside, rows, keep):
+            self._find()
         return self._lent
 
     def _arrange(self, rows: int, keep: int) -> None:
         """Answer so many rows at a time by `keep` experts each, in the calls that go through many examples."""
-        finished(quick("mixtures_arrange")(*self._ready(rows, keep), c_uint64(rows), c_uint64(keep)))
+        finished(quick("mixtures_arrange")(*self._one(rows, keep), c_uint64(rows), c_uint64(keep)))
+
+    def _one(self, rows: int = 1, keep: int = 1) -> tuple[Any, ...]:
+        """This mixture without those among its experts."""
+        self._ready(rows, keep)
+        return self._tree.listed(self._inside, 1)
 
     def _set_prices(self) -> None:
-        if self._price is not None:
-            finished(quick("mixtures_price")(*self._ready(), c_double(self._price)))
+        self._find()
+        price = self._tree.settings[self._inside].price
+        if price is not None:
+            finished(quick("mixtures_price")(*self._ready(), c_double(price)))
+
+    def _state(self) -> memoryview[Any]:
+        self._find()
+        return self._tree.state(self._inside)
 
     def _part(self, number: int) -> memoryview[float]:
         """What the state says of every expert."""
-        count = len(self.experts)
-        return memoryview(self._arrays.state)[_FIXED + number * count:_FIXED + (number + 1) * count]  # type: ignore[return-value]  # its numbers are FP64
+        state = self._state()
+        count = int(state[_EXPERTS])
+        return state[_FIXED + number * count:_FIXED + (number + 1) * count]
 
     # What the mixture says of itself.
 
     @property
     def _keep(self) -> int:
-        return int(self._arrays.state[_KEPT])
+        return int(self._state()[_KEPT])
+
+    def __len__(self) -> int:
+        """How many experts there are."""
+        return int(self._state()[_EXPERTS])
 
     @property
     def usage(self) -> list[int]:
@@ -254,9 +211,10 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
     @property
     def chosen(self) -> list[list[int]]:
         """The experts that answered each of the latest rows, best first, as a list for each row."""
-        state, first = self._arrays.state, _CHOSEN * len(self.experts) + 1
-        kept, rows = self._keep, int(state[0]) if state[_ANSWERS] else 0
-        return [self._arrays.choices[place:place + kept].tolist() for place in range(first, first + rows * kept, kept)]
+        state, first = self._state(), _CHOSEN * len(self) + 1
+        kept, rows = self._keep, int(state[_ROWS]) if state[_ANSWERS] else 0
+        choices = self._tree.choices(self._inside)
+        return [choices[place:place + kept].tolist() for place in range(first, first + rows * kept, kept)]
 
     # Which experts there are.
 
@@ -268,48 +226,141 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         self._wake(expert, 1)
 
     def _wake(self, expert: int, awake: int) -> None:
-        finished(quick("mixture_wake")(*self._mixture, c_uint64(range(len(self.experts))[expert]), choice(awake)))
+        place = range(len(self))[expert]
+        finished(quick("mixture_wake")(*self._mixture, c_uint64(place), choice(awake)))
 
     def _check_settled(self) -> None:
         # The library notes there which gradients wait.
-        if any(self._arrays.choices[-2:]):
+        self._find()
+        if any(self._tree.choices(self._inside)[-2:]):
             raise RuntimeError("gradients still wait for a step: take it first")
+
+    def network(self, expert: SupportsIndex) -> MultilayerGLE:
+        """A copy of an expert's network as it is now, which answers one row at a time.
+
+        Its with_batch() makes one for more rows. An expert that is a mixture is had by inner().
+        """
+        place = range(len(self))[index(expert)]
+        if not self._tree.is_network(self._inside, place):
+            raise ValueError(f"expert {place} is an ExpertNetwork: take inner({place})")
+        return self._tree.network(self._inside, place)
+
+    def router(self) -> MultilayerGLE:
+        """A copy of the router as it is now."""
+        self._find()
+        return self._tree.network(self._inside, len(self))
+
+    def inner(self, expert: SupportsIndex) -> ExpertNetwork:
+        """An expert that is an ExpertNetwork, which lives in this one and goes with it.
+
+        It answers and learns by itself. What it then learns, this one has learned too.
+        """
+        place = range(len(self))[index(expert)]
+        way = (*self._way, place)
+        self._tree.within(self._inside, place)
+        window = self._tree.windows.get(way)
+        if window is None:
+            window = ExpertNetwork.__new__(ExpertNetwork)
+            window._hold(self._tree, way)
+            self._tree.windows[way] = window
+        return window
+
+    def replace(self, expert: SupportsIndex, other: MultilayerGLE | ExpertNetwork) -> None:
+        """Let another network, or a mixture, take an expert's place, and take it over.
+
+        The expert keeps its number and what the router thinks of it. A step
+        has to have taken all gradients up. The latest answer is over.
+        """
+        place = range(len(self))[index(expert)]
+        self._put(place, other, f"expert {place} of", f"network({place})" if not isinstance(other, ExpertNetwork) else f"inner({place})")
+
+    def replace_router(self, router: MultilayerGLE) -> None:
+        """Let another network with the same layers be the router, and take it over."""
+        self._put(len(self), router, "the router of", "router()")
+
+    def _put(self, place: int, other: MultilayerGLE | ExpertNetwork, what: str, how: str) -> None:
+        if isinstance(other, ExpertNetwork):
+            _whole(other)
+            if other._tree is self._tree:
+                raise ValueError("a mixture cannot be one of its own experts: give it a copy()")
+        else:
+            other = RowTrainer(other).network
+        inputs, outputs = (other._inputs, other._outputs) if isinstance(other, ExpertNetwork) else (other.layers[0].inputs, other.layers[-1].outputs)
+        if (inputs, outputs) != (self._inputs, self._outputs if place < len(self) else len(self)):
+            raise ValueError("an expert must read and answer as the others do, and a router score each of them")
+        self._check_settled()
+        self._tree.replace(self._inside, place, other._tree if isinstance(other, ExpertNetwork) else other)
+        self._close_windows(place, "another expert has its place")
+        self._set_prices()
+        _take_over(other, what, how)
 
     def split(self, expert: int, *, nudge: float = 0.1, seed: Seed | None = None) -> int:
         """Add a copy of an expert, scored as it is and with weights `nudge` away from its own, and return its place."""
-        count = len(self.experts)
-        if not isinstance(self.experts[expert], RowTrainer):
+        count = len(self)
+        place = range(count)[expert]
+        if not self._tree.is_network(self._inside, place):
             raise ValueError("an ExpertNetwork among the experts cannot be split")
-        self._regroup([*range(count), range(count)[expert]], nudge, seed)
+        self._tree.split(self._inside, place, nudge, seed if type(seed) is int and 0 <= seed < 2**64 else Random(seed).getrandbits(64))
+        self._set_prices()
         return count
 
     def remove(self, expert: int) -> None:
         """Do without an expert. Those after it move one place forward."""
-        members = list(range(len(self.experts)))
-        del members[expert]
-        if not members:
+        count = len(self)
+        place = range(count)[expert]
+        if count <= self._keep:
             raise ValueError("as many experts as answer a row must be left awake")
-        self._regroup(members)
-
-    def _regroup(self, members: Sequence[int], nudge: float = 0.0, seed: Seed | None = 0) -> None:
-        """Go on with the experts of these numbers, where one that is there again is a new copy."""
-        self._ready()
-        draw = seed if type(seed) is int and 0 <= seed < 2**64 else Random(seed).getrandbits(64)
-        old, keep, experts = self._arrays, self._keep, [self.experts[member] for member in members]
-        router, natives, counts, cells = self._describe(experts)
-        arrays = MixtureArrays(router, (counts, cells), keep, max(old.room[0], router.batch))
-        finished(quick("mixture_regroup")(*old.lent, *arrays.lent, c_uint64(keep), *lend(array("I", members)), c_double(nudge),
-                                          c_uint64(draw)))
-        self.experts = tuple(expert.on(expert.network.copy()) if isinstance(expert, RowTrainer) and expert in experts[:place] else expert
-                             for place, expert in enumerate(experts))
-        self.router = self.router.on(resized(self.router.network, -1, members))
-        self._natives = router, natives
-        self._keep_arrays(arrays)
-        self._seat()
-        for network, native, clock in self._seats:
-            move_in(network, native, clock, filled=True)
-        self._seen = _latest_change[0]
+        self._tree.remove(self._inside, place)
+        self._close_windows(place, "it was taken out", moved=1)
         self._set_prices()
+
+    def _close_windows(self, place: int, why: str, moved: int = 0) -> None:
+        """Say of the mixtures within an expert that they are gone, and let those behind it follow their experts."""
+        windows, depth = self._tree.windows, len(self._way)
+        for way, window in list(windows.items()):
+            if way[:depth] == self._way and len(way) > depth and way[depth] >= place:
+                if way[depth] == place:
+                    del windows[way]
+                    take_from(window, f"this was {way[depth]} among the experts of a mixture, and {why}")
+                elif moved:
+                    del windows[way]
+                    window._way = (*self._way, way[depth] - moved, *way[depth + 1:])
+                    window._found = 0
+                    windows[window._way] = window
+
+    def copy(self) -> ExpertNetwork:
+        """A mixture of its own that goes on from where this one is, with all that are in it."""
+        self._find()
+        return self._on(self._tree.copy(self._inside, self._span))
+
+    @classmethod
+    def _on(cls, tree: MixtureTree) -> Self:
+        mixture = cls.__new__(cls)
+        mixture._hold(tree, ())
+        return mixture
+
+    def save(self, path: FilePath) -> None:
+        """Keep the mixture and all that are in it in one file, which is replaced in one step.
+
+        A step has to have taken all gradients up. The file does not say how they learn.
+        """
+        self._find()
+        (self._tree if not self._way else self._tree.copy(self._inside, self._span)).save(path)
+
+    @classmethod
+    def load(cls, path: FilePath, *, price: float | None = None, **options: Unpack[RowOptions]) -> Self:
+        """The mixture that save() kept, which goes on from there. It and all that are in it learn by these options.
+
+        The experts cost what they did, or by their weights if a price is given.
+        """
+        mixture = cls._on(MixtureTree.load(path))
+        scoring = RowTrainer(mixture.router(), **options)
+        momentum, _, adam = scoring._rule
+        if len(_wanted_moments(momentum, adam)) > mixture._moments:
+            raise ValueError("the mixture was saved without the averages of gradients that this kind of descent goes by")
+        mixture._tree.learn_by(_settings(scoring, price))
+        mixture._set_prices()
+        return mixture
 
     # Answering and learning.
 
@@ -370,27 +421,24 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
 
     def _paced(self, eta: float) -> tuple[Any, Any]:
         """How the networks of each mixture learn, for the library."""
-        pace = _finite_fp32(eta, "eta")
-        for rule in self._rules:
-            rule.eta = pace
-        return byref(self._rules), c_size_t(len(self._rules))
+        return self._tree.paced(_finite_fp32(eta, "eta"), self._inside, self._span)
+
+    @property
+    def _step(self) -> Step:
+        """How this mixture's own networks learn."""
+        self._find()
+        return self._tree.rules[self._inside]
 
     # Learning from many examples in one call.
-
-    def _apart(self, *values: Floats) -> None:
-        """Refuse numbers that change while a call learns from them, as they are the weights themselves."""
-        learning = id(self._arrays.expert_cells), id(self._arrays.router._cells)
-        if any(id(as_view(part).obj) in learning for part in values):
-            raise ValueError("examples must not lie in the weights that learn from them")
 
     def _examples(self, inputs: Numbers, targets: Numbers, batch: SupportsIndex) -> tuple[Floats, Floats, int, int]:
         """The examples' inputs and targets, flat, how many examples there are, and how many of them a batch takes."""
         seen, wanted, batch = flat(inputs, "inputs"), flat(targets, "targets"), index(batch)
-        self._apart(seen, wanted)
         examples, left = divmod(len(seen), self._inputs)
         if batch < 1 or examples < 1 or left:
             raise ValueError("batch must be at least 1, and inputs whole rows")
-        if self._inner:
+        self._find()
+        if self._span > 1:
             raise ValueError("fit() takes experts that are networks, and not mixtures")
         return seen, wanted, examples, min(batch, examples)
 
@@ -410,9 +458,10 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         experts must be networks themselves, and not mixtures.
         """
         seen, wanted, _, rows = self._examples(inputs, targets, batch)
-        self._step.eta = _finite_fp32(eta, "eta")
+        pace = _finite_fp32(eta, "eta")
         self._check_settled()
         self._arrange(rows, self._keep)
+        self._step.eta = pace
         return self._practise(seen, wanted, objective, self._step, epochs=epochs, explore=explore,
                               shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
 
@@ -430,15 +479,16 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         must request an update. Supply eta or a packed schedule with rates.
         Finish pending interactive training first.
         """
-        if self._inner:
+        self._find()
+        if self._span > 1:
             raise ValueError("train_routes() takes experts that are networks, and not mixtures")
         schedule = routes if isinstance(routes, PackedTrainingRoutes) else pack(routes, self._inputs, self._outputs)
         if (eta is None) != (schedule._rates is not None):
             raise ValueError("supply eta, or a packed schedule with rates")
-        self._apart(schedule._inputs, schedule._signals)
-        rule, _ = self._paced(0.0 if eta is None else eta)
         rows, result = schedule._batch_size, schedule._result(self._inputs, self._outputs)
         self._check_settled()
-        finished(quick("mixtures_follow")(*self._ready(rows), rule, c_uint64(rows), *schedule._lent(), *lend(result.answers),
+        lent = self._ready(rows)
+        rule, _ = self._paced(0.0 if eta is None else eta)
+        finished(quick("mixtures_follow")(*lent, rule, c_uint64(rows), *schedule._lent(), *lend(result.answers),
                                           *(_NONE if result.input_signals is None else lend(result.input_signals))))
         return result if schedule is routes else schedule._apart(result)

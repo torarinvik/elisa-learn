@@ -11,6 +11,8 @@ import unittest
 from elisa_learn import MultilayerGLE
 from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 
+from .members import networks
+
 
 def network(*widths: int, batch: int = 64, seed: int = 0) -> MultilayerGLE:
     return MultilayerGLE.from_widths(batch, widths, seed=seed)
@@ -20,6 +22,10 @@ def experts(count: int, seed: int = 1, **options: Any) -> ExpertNetwork:
     settings: dict[str, Any] = {"optimizer": "adam", **options}
     return ExpertNetwork([network(2, 1, seed=seed + place) for place in range(count)],
                          network(2, 16, count, seed=seed), **settings)
+
+
+def first_weights(team: ExpertNetwork) -> list[list[float]]:
+    return [list(team.network(place).layers[0].weights) for place in range(len(team))]
 
 
 class Quarters:
@@ -58,18 +64,17 @@ class CompetingTests(unittest.TestCase):
     def test_one_candidate_answers_and_learns_alone(self) -> None:
         team, world = experts(3), Quarters()
         learner = SpecialisingExperts(team, candidates=1, most=0)
-        before = [list(expert.network.layers[0].weights) for expert in team.experts]
+        before = first_weights(team)
         learner.learn(0.01, *world.rows(1))
         self.assertEqual(sorted(team.usage), [0, 0, 1])
-        for place, expert in enumerate(team.experts):
-            self.assertEqual(list(expert.network.layers[0].weights) == before[place], not team.usage[place])
+        self.assertEqual([own == other for own, other in zip(first_weights(team), before)], [not used for used in team.usage])
 
     def test_missing_targets_teach_nothing(self) -> None:
         team = experts(2, optimizer="sgd")
-        before = [list(expert.network.layers[0].weights) for expert in team.experts]
+        before = first_weights(team)
         error = SpecialisingExperts(team, most=0).learn(0.5, Quarters().rows(5)[0], [float("nan")] * 5)
         self.assertEqual(error, 0.0)
-        self.assertEqual([list(expert.network.layers[0].weights) for expert in team.experts], before)
+        self.assertEqual(first_weights(team), before)
 
     def test_shares_and_errors_are_averages_over_lessons(self) -> None:
         learner, world = SpecialisingExperts(experts(3), most=0), Quarters()
@@ -119,17 +124,17 @@ class ChangingTests(unittest.TestCase):
                         team.backward([1.] * 8)
                         if mode == "accumulated":
                             team.rows(inputs)
-                    before = team.router, team.experts
+                    before = [network.state_dict() for network in networks(team)]
                     with self.assertRaisesRegex(RuntimeError, "step"):
                         getattr(team, operation)(0)
-                    self.assertEqual((team.router, team.experts), before)
+                    self.assertEqual([network.state_dict() for network in networks(team)], before)
                     team.step(.01)
                     if mode == "router":
-                        self.assertEqual(team.router.network._adam_steps, 1)
+                        self.assertEqual(team.router()._adam_steps, 1)
                     else:
-                        self.assertTrue(any(member.network._adam_steps for member in team.experts))
+                        self.assertTrue(any(team.network(place)._adam_steps for place in range(2)))
                     getattr(team, operation)(0)
-                    self.assertEqual(len(team.experts), 3 if operation == "split" else 1)
+                    self.assertEqual(len(team), 3 if operation == "split" else 1)
 
     def test_a_copy_answers_alike(self) -> None:
         team, (inputs, _) = experts(3), Quarters().rows(100)
@@ -149,10 +154,10 @@ class ChangingTests(unittest.TestCase):
         team = ExpertNetwork([network(40, 50, 1, seed=1), network(40, 50, 1, seed=2)], network(40, 2, seed=3))
         for seed in (5, 5, 6):
             team.split(0, nudge=0.25, seed=seed)
-        first, same, other = ([a - b for a, b in zip(copy.network.layers[0].weights, team.experts[0].network.layers[0].weights)]
-                              for copy in team.experts[2:])
+        original, _, *copies = first_weights(team)
+        first, same, other = ([a - b for a, b in zip(copy, original)] for copy in copies)
         self.assertEqual(first, same)
-        size = 0.25 * (sum(weight * weight for weight in team.experts[0].network.layers[0].weights) / 2000) ** 0.5
+        size = 0.25 * (sum(weight * weight for weight in original) / 2000) ** 0.5
         for drawn in (first, other):
             shares = [value / size for value in drawn]
             for power, moment, slack in ((1, 0.0, 0.1), (2, 1.0, 0.15), (3, 0.0, 0.35), (4, 3.0, 0.9)):
@@ -177,7 +182,7 @@ class ChangingTests(unittest.TestCase):
             alone = Quarters.error(team)
             for step in range(4000):
                 learner.learn(0.01, *lessons[step % 200])
-            self.assertGreaterEqual(len(team.experts), 3)
+            self.assertGreaterEqual(len(team), 3)
             self.assertLess(Quarters.error(team), 0.1 * alone)
 
     def test_one_expert_that_is_enough_stays_alone(self) -> None:
@@ -188,7 +193,7 @@ class ChangingTests(unittest.TestCase):
                 inputs = array("f", (generator.uniform(-1, 1) for _ in range(128)))
                 learner.learn(0.01, inputs, array("f", (inputs[row] - inputs[row + 1] + generator.gauss(0, spread)
                                                         for row in range(0, 128, 2))))
-            return len(team.experts)
+            return len(team)
 
         self.assertEqual(grown(0.0, 1), 1)
         # A split that hits on the noise may last, so ask what most of them come to.

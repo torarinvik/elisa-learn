@@ -50,14 +50,15 @@ class SpecialisingExperts(Uncopied, Closed):
     def __init__(self, experts: ExpertNetwork, *, candidates: int | None = None, good: float = 0.0, most: int = 8,
                  gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
         refuse_own(experts, ExpertNetwork, _CALLED, "the experts compete in one call of the library's")
-        if experts._inner:
+        experts._find()
+        if experts._span > 1:
             raise ValueError("an ExpertNetwork cannot compete as one of the experts")
         if candidates is not None and candidates < 1 or settle < 1:
             raise ValueError("candidates and settle must be at least one")
         self.experts = experts
         self._candidates, self._nudge, self._seed = candidates, nudge, seed
         # Everything that says when to change the experts, which the library follows.
-        count = len(experts.experts)
+        count = len(experts)
         self._state = array("d", bytes(8 * (_FIXED + 2 * max(count, most))))
         finished(quick("specialists_begin")(*lend(self._state), c_uint64(count),
                                             byref(SpecialistRule(good, gain, idle, max(most, 0), settle, experts._keep))))
@@ -66,7 +67,7 @@ class SpecialisingExperts(Uncopied, Closed):
         """Each expert's share or error, among what the library follows."""
         values = memoryview(self._state)[_FIXED:]
         first = 0 if name == "shares" else len(values) // 2
-        return values[first:first + len(self.experts.experts)]
+        return values[first:first + len(self.experts)]
 
     @property
     def shares(self) -> list[float]:
@@ -89,7 +90,7 @@ class SpecialisingExperts(Uncopied, Closed):
     @contextmanager
     def _competing(self, rows: int) -> Iterator[None]:
         """Let as many experts answer so many rows as compete for each, and afterwards as many as before."""
-        experts, count = self.experts, len(self.experts.experts)
+        experts, count = self.experts, len(self.experts)
         keep = experts._keep
         experts._arrange(rows, min(self._candidates or count, count))
         try:
@@ -109,11 +110,12 @@ class SpecialisingExperts(Uncopied, Closed):
         experts = self.experts
         seen, wanted, examples, rows = experts._examples(inputs, targets, batch)
         contest = Contest(seen, wanted, examples, epochs, shuffled=shuffled, seed=seed)
-        experts._step.eta = _finite_fp32(eta, "eta")
+        pace = _finite_fp32(eta, "eta")
         experts._check_settled()
         advice = _SPLIT
         while advice:
             with self._competing(rows):
+                experts._step.eta = pace
                 advice, expert = contest.go_on(experts, experts._step, self._state)
             self._heed(advice, expert)
         return contest.losses
@@ -129,10 +131,11 @@ class SpecialisingExperts(Uncopied, Closed):
             raise ValueError("inputs must be whole rows")
         if len(asked) != rows * experts._outputs:
             raise ValueError("targets must be one row for each row of inputs")
-        experts._step.eta = _finite_fp32(eta, "eta")
+        pace = _finite_fp32(eta, "eta")
         experts._check_settled()
         loss, advice = array("d", (0.0,)), array("I", (0, 0))
         with self._competing(rows):
+            experts._step.eta = pace
             finished(quick("mixture_compete")(*experts._mixture, byref(experts._step), *lend(self._state), *lend(seen), *lend(asked),
                                               *lend(loss), *lend(advice)))
         self._heed(*advice)
@@ -145,4 +148,4 @@ class SpecialisingExperts(Uncopied, Closed):
         elif advice == _SPLIT:
             self.experts.split(expert, nudge=self._nudge, seed=copy_seed(self._state, self._seed))
         if advice:
-            finished(quick("specialists_restart")(*lend(self._state), c_uint64(len(self.experts.experts))))
+            finished(quick("specialists_restart")(*lend(self._state), c_uint64(len(self.experts))))
