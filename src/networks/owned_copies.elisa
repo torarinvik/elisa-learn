@@ -31,7 +31,7 @@ extend DenseNetworks:
             owned: mutable OwnedNetwork =
                 counts: darray[u64] = try planned(batch, inputs, layers, descent)
                 holding(counts[:], networks * (try cells(counts[:])))
-            try begin(views(&owned), seed)
+            try begin_as(views(&owned), layers, seed)
             move owned
 
         # What keeps these networks from being one population, or null where nothing does. They may keep different moments and

@@ -1,0 +1,47 @@
+"""New weights are drawn as each layer's plan says: the numbers that Python's `GLEPopulation.from_widths` has drawn from the same seeds."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+
+const SEED: u64 = 7
+const NETWORKS: usize = 2
+const PARTS: usize = 8
+
+error Failure:
+    Case(number: i32)
+
+# What numbers come to, each as often as its place says. Of so few the sum is exact.
+def sum_of(values: view[f32]) -> f64:
+    (sum + (place + 1).f64() * value.f64() for place, value in values.enumerate() with sum: f64 = 0.0)
+
+def started(weights: WeightStart, feedback: WeightStart) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    last: LayerPlan = LayerPlan{outputs: 1, extras: NetworkExtra::LearnedFeedback, start: weights, feedback: feedback}
+    try DenseNetworks::made_together(NETWORKS, 3, 2, [LayerPlan{..last, outputs: 4, activation: Activation::Kind.HyperbolicTangent}, last][:], Descent.Plain, SEED)
+
+# The sums of the weights and the feedback of each layer, one network after another.
+def draws(weights: WeightStart, feedback: WeightStart, expected: f64[PARTS]) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    owned: mutable OwnedNetwork = try started(weights, feedback)
+    for place, sum in expected[:].enumerate() |owned, all_same: bool = true| -> all_same:
+        number = NetworkPart::Weights if place % 2 == 0 else NetworkPart::BackwardWeights
+        all_same <- all_same and sum_of(try DenseNetworks::values(DenseNetworks::views(&owned), place / 4, place / 2 % 2, number)) == sum
+
+def told(start: WeightStart) -> i32 can[Abort.Panic, Memory.Allocate]:
+    catch started(start, WeightStart.Glorot(1.0)):
+        _: 0
+        error reason:
+            match reason:
+                NetworkError.Setting: 1
+                _: 2
+
+def run() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate]:
+    raise Failure.Case(2) if not try draws(WeightStart.Glorot(1.5), WeightStart.He(1.5), [12.242142520844936, -17.335716903209686, -5.724808156490326, -2.831822544336319, 9.715757936239243, 21.162582144141197, 4.730157196521759, -2.261974334716797])
+    raise Failure.Case(3) if not try draws(WeightStart.He(0.5), WeightStart.Uniform(0.5), [10.963786214590073, 0.14943913888419047, 0.8287987560033798, -0.13296997547149658, -1.4073819518089294, -1.8937289714813232, -2.2193430438637733, -2.3404242992401123])
+    raise Failure.Case(4) if not try draws(WeightStart.Uniform(0.25), WeightStart.Glorot(0.25), [2.0403570709750056, 0.07471956944209523, -0.8710018247365952, -0.07283063419163227, 1.6192929819226265, -0.9468644857406616, 0.7196704894304276, -1.2819032296538353])
+    raise Failure.Case(5) if told(WeightStart.He(0.0)) != 1 or told(WeightStart.Uniform(0.0 / 0.0)) != 1 or told(WeightStart.Glorot(-1.0)) != 1
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    catch run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 1

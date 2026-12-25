@@ -3,12 +3,16 @@ Networks that own their memory, for programs that make them in Elisa. What
 learns and answers takes the views that `DenseNetworks::views` lends.
 """
 include "./network.elisa"
+include "./starting.elisa"
 
 # One layer of a network to be made. `extras` is a sum of `NetworkExtra`.
 struct LayerPlan:
     outputs: u64
     activation: Activation::Kind = Activation::Kind.Linear
     extras: u64 = 0
+    start: WeightStart = WeightStart.Glorot(1.0)
+    # What the weights that carry errors back start from, where `extras` asks for some.
+    feedback: WeightStart = WeightStart.Glorot(1.0)
 
 # How weights follow their gradient, which also says what a network has to remember of them.
 enum Descent:
@@ -46,8 +50,16 @@ extend DenseNetworks:
             owned: mutable OwnedNetwork =
                 counts: darray[u64] = try planned(batch, inputs, layers, descent)
                 holding(counts[:], try cells(counts[:]))
-            try begin(views(&owned), seed)
+            try begin_as(views(&owned), layers, seed)
             move owned
+
+        # Start networks at rest as LAYERS says. Each layer draws from a seed of its own, counted on from SEED network by network.
+        def begin_as(network: DenseNetwork, layers: view[LayerPlan], seed: u64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if layers.len != NetworkLayout::layers(network.counts)
+            try begin(network, seed)
+            for index, one in (try members(network)).enumerate():
+                for layer, plan in layers.enumerate():
+                    try start_layer(one, layer, plan.start, plan.feedback, seed + (index * layers.len + layer).u64())
 
         # Memory of its own for networks with these counts, whose SIZE cells are zero.
         def holding(counts: view[u64], size: usize) -> OwnedNetwork can[Abort.Panic, Memory.Allocate]:
