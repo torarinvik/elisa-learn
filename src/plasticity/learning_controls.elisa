@@ -48,6 +48,12 @@ struct LearningTrial:
     network: mutable OwnedNetwork
     trainer: mutable SignalTrainer
 
+# The controls of a trial wherever they are, with what they are of.
+struct TriedControls:
+    controls: LearningControls&
+    trainer: SignalTrainer&
+    network: DenseNetwork
+
 # Performed once for a step by a trainer that is not a plain `SignalTrainer`, or that changes the gradients first.
 effect StepTaking:
     # Take the step, and answer whether it was taken.
@@ -81,13 +87,16 @@ module ControlledLearning:
                 LearningControl.LayerRate(layer):
                     network.cells[try layer_place(network, layer)] <- setting.value.f32()
 
-        def copied(controls: LearningControls&) -> LearningControls error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            try restored(try GuardedLearning::copied(&controls.guard), controls.protects, controls.learning_rate, controls.changes[:])
+        # Whether a setting is there and may have this value.
+        def settable(controls: LearningControls&, trainer: SignalTrainer&, network: DenseNetwork, setting: ControlSetting) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch state(controls, trainer, network, setting.control):
+                now: allowed(now, setting.value) and setting.value.f32() - setting.value.f32() == 0.0
+                error _: false
 
         # The settings of TRIAL that differ from those of CONTROLS, whose network has as many layers.
-        def differing(controls: LearningControls&, trainer: SignalTrainer&, network: DenseNetwork, trial: mutable LearningTrial&) -> darray[ControlSetting] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+        def differing(controls: LearningControls&, trainer: SignalTrainer&, network: DenseNetwork, trial: TriedControls) -> darray[ControlSetting] error[SignalError] can[Abort.Panic, Memory.Allocate]:
             for control in known(controls, trainer, network) |found: mutable darray[ControlSetting] = []| -> found:
-                tried = (try state(&trial.controls, &trial.trainer, DenseNetworks::views(&trial.network), control)).value
+                tried = (try state(trial.controls, trial.trainer, trial.network, control)).value
                 if tried != (try state(controls, trainer, network, control)).value:
                     found <- found.push(ControlSetting{control: control, value: tried})
 
@@ -103,6 +112,29 @@ module ControlledLearning:
             region memory(4096)
             own: mutable darray[ControlChange] @memory = changes.clone()
             LearningControls{memory: move memory, guard: move guard, protects: protects, learning_rate: learning_rate, changes: move own}
+
+        # Others with the same settings, guard and record of changes, which go their own way from here.
+        def copied(controls: LearningControls&) -> LearningControls error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try restored(try GuardedLearning::copied(&controls.guard), controls.protects, controls.learning_rate, controls.changes[:])
+
+        # The number that stands for a control outside Elisa and in a file, and which layer it is of.
+        def number(control: LearningControl) -> (kind: u32, layer: u64):
+            match control:
+                LearningControl.LearningRate: (kind: 0, layer: 0)
+                LearningControl.UpdateLimit: (kind: 1, layer: 0)
+                LearningControl.Protection: (kind: 2, layer: 0)
+                LearningControl.TraceDecay: (kind: 3, layer: 0)
+                LearningControl.LayerRate(layer): (kind: 4, layer: layer)
+
+        # The control that `number` answered this for, if there is one.
+        def numbered(kind: u32, layer: u64) -> LearningControl?:
+            match kind:
+                0: LearningControl.LearningRate
+                1: LearningControl.UpdateLimit
+                2: LearningControl.Protection
+                3: LearningControl.TraceDecay
+                4: LearningControl.LayerRate(layer)
+                _: null
 
         # Controls of a network whose weights nothing protects.
         def begin(network: DenseNetwork, learning_rate: f64) -> LearningControls error[SignalError] can[Abort.Panic, Memory.Allocate]:
@@ -133,10 +165,15 @@ module ControlledLearning:
                 LearningControl.LayerRate(layer):
                     ControlState{value: network.cells[try layer_place(network, layer)].f64(), least: 0.0, most: Endless}
 
+        # The place of the first setting that is unknown or out of its bounds, or how many there are where none is.
+        def refusal(controls: LearningControls&, trainer: SignalTrainer&, network: DenseNetwork, wanted: view[ControlSetting]) -> usize can[Abort.Panic, Memory.Allocate]:
+            for place, setting in wanted.enumerate():
+                return place if not settable(controls, trainer, network, setting)
+            wanted.len
+
         # Change some controls: all of them or, where one is unknown or out of its bounds, none.
         def set(controls: mutable LearningControls&, trainer: mutable SignalTrainer&, network: DenseNetwork, wanted: view[ControlSetting]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            for setting in wanted:
-                raise SignalError.Setting if not allowed(try state(controls, trainer, network, setting.control), setting.value) or setting.value.f32() - setting.value.f32() != 0.0
+            raise SignalError.Setting if refusal(controls, trainer, network, wanted) != wanted.len
             for setting in wanted |controls, trainer|:
                 before = (try state(controls, trainer, network, setting.control)).value
                 try write(controls, trainer, network, setting)
@@ -150,8 +187,12 @@ module ControlledLearning:
         def step_by(controls: mutable LearningControls&, network: DenseNetwork) -> f64 error[SignalError] can[StepTaking, Abort.Panic, Memory.Allocate]:
             before = try GuardedLearning::parameters(network)
             raise SignalError.Unrun if not StepTaking.stepped(controls.learning_rate)
+            try follow(controls, network, before[:])
+
+        # The same for a step that was taken already, by the learning rate that is set and from weights that were BEFORE.
+        def follow(controls: mutable LearningControls&, network: DenseNetwork, before: view[f32]) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
             try GuardedLearning::pull(&controls.guard, network, controls.learning_rate)
-            try GuardedLearning::limited(&controls.guard, network, before[:])
+            try GuardedLearning::limited(&controls.guard, network, before)
 
         # The same controls over a copy of the trainer and its network, which learns apart from them.
         def trial(controls: LearningControls&, trainer: SignalTrainer&, network: DenseNetwork) -> LearningTrial error[SignalError] can[Abort.Panic, Memory.Allocate]:
@@ -161,10 +202,17 @@ module ControlledLearning:
                 try SignalTrainers::begin(DenseNetworks::views(&own), trainer.rule, trainer.decays[:])
             LearningTrial{controls: try copied(controls), network: move own, trainer: move apart}
 
+        # Take over what controls of as large a network are set to, and nothing of what it learned. Each difference is recorded as a change.
+        def take_settings(controls: mutable LearningControls&, trainer: mutable SignalTrainer&, network: DenseNetwork, trial: TriedControls) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if:
+                NetworkLayout::layers(network.counts) != NetworkLayout::layers(trial.network.counts)
+                any place in 0..<NetworkLayout::layers(network.counts) + 1 where NetworkLayout::width(network.counts, place) != NetworkLayout::width(trial.network.counts, place)
+            wanted = try differing(controls, trainer, network, trial)
+            try set(controls, trainer, network, wanted[:])
+
         # Take over the weights and the controls of a trial of the same network. What it changed is recorded here as one change each.
         def adopt(controls: mutable LearningControls&, trainer: mutable SignalTrainer&, network: DenseNetwork, trial: mutable LearningTrial&) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Shape if network.counts.len != trial.network.counts.count or network.cells.len != trial.network.cells.count
-            wanted = try differing(controls, trainer, network, trial)
-            try set(controls, trainer, network, wanted[:])
+            try take_settings(controls, trainer, network, TriedControls{controls: &trial.controls, trainer: &trial.trainer, network: DenseNetworks::views(&trial.network)})
             network.counts[:] <- trial.network.counts[:]
             network.cells[:] <- trial.network.cells[:]

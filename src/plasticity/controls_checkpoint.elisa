@@ -14,27 +14,14 @@ module ControlsCheckpoints:
         def magic() -> sview:
             "ELCNTRL1"
 
-        def number(control: LearningControl) -> (kind: f64, layer: f64):
-            match control:
-                LearningControl.LearningRate: (kind: 0.0, layer: 0.0)
-                LearningControl.UpdateLimit: (kind: 1.0, layer: 0.0)
-                LearningControl.Protection: (kind: 2.0, layer: 0.0)
-                LearningControl.TraceDecay: (kind: 3.0, layer: 0.0)
-                LearningControl.LayerRate(layer): (kind: 4.0, layer: layer.f64())
-
         def control_of(kind: f64, layer: f64) -> LearningControl error[CheckpointError]:
-            raise CheckpointError.Format if not (layer >= 0.0 and layer < 4294967296.0)
-            return LearningControl.LearningRate if kind == 0.0
-            return LearningControl.UpdateLimit if kind == 1.0
-            return LearningControl.Protection if kind == 2.0
-            return LearningControl.TraceDecay if kind == 3.0
-            raise CheckpointError.Format if kind != 4.0
-            LearningControl.LayerRate(layer.u64())
+            raise CheckpointError.Format if not (layer >= 0.0 and layer < 4294967296.0 and kind >= 0.0 and kind < 4294967296.0 and kind.u32().f64() == kind)
+            get ControlledLearning::numbered(kind.u32(), layer.u64()) else raise CheckpointError.Format
 
         def numbers_of(changes: view[ControlChange]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
             for change in changes |numbers: mutable darray[f64] = []| -> numbers:
-                named = number(change.control)
-                numbers <- numbers.extend([named.kind, named.layer, change.before, change.after][:])
+                named = ControlledLearning::number(change.control)
+                numbers <- numbers.extend([named.kind.f64(), named.layer.f64(), change.before, change.after][:])
 
         def changes_of(numbers: view[f64]) -> darray[ControlChange] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             raise CheckpointError.Format if numbers.len % Each != 0

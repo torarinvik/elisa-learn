@@ -236,7 +236,9 @@ controls.step()                                      # in place of trainer.step(
 
 To try settings out first, use `trial = controls.trial()`, which learns on
 a copy of the network. `controls.adopt(trial)` then takes over what it
-learned, if it went well.
+learned, if it went well. `controls.changes` has every change in turn, and
+`controls.save(path)` and `Controls.load(path, trainer)` keep it with the
+settings and the protection.
 
 In Elisa they are `LearningControls` of
 [`learning_controls.elisa`](../src/plasticity/learning_controls.elisa), which hold the guard that
@@ -251,5 +253,6 @@ try ControlsCheckpoints::save(&controls, "controls")                      # with
 ```
 
 `trial` copies the trainer and its network too, and `step_by` performs the effect `StepTaking` for a
-trainer that takes steps of its own.
+trainer that takes steps of its own. From C, the functions `elisa_learn_controls_*` of
+`elisa_learn_credit.h` do the same over a guard and a trainer that the program holds.
 [`learning_controls.elisa`](../tests/plasticity/learning_controls.elisa) is a complete program.

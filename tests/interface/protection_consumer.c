@@ -105,6 +105,89 @@ static void guards(const float *importance) {
     REQUIRE(elisa_learn_parameters_pull(NETWORK, start, WEIGHTS, after, WEIGHTS, 1e9) == 0);
 }
 
+/* Controls set how a trainer steps, over a guard that the program goes on using, try things out on a copy, and go on from a file. */
+static void controls(const float *importance) {
+    const char *file = "build/library_test/controls";
+    uint64_t trial_counts[LENGTH], guard = 0, number = 0, loaded = 0, held = 0, refused = 9, count = 0;
+    float trial_cells[1024], start[WEIGHTS], found[WEIGHTS];
+    double moved = 0;
+    ElisaLearnCreditBlock timing = {.dt = 1, .tau_m = 1, .tau_r = 1};
+    ElisaLearnControlled own = {0}, trial = {0};
+    ElisaLearnControlState states[4 + LAYERS];
+    ElisaLearnControlChange changes[3];
+    ElisaLearnControl wanted[] = {{.kind = 0, .value = 0.5}, {.kind = 2, .value = 3}, {.kind = 4, .layer = 0, .value = 0.25}};
+    REQUIRE(elisa_learn_guard_open(NETWORK, 2, 0, &guard, 1) == 0 && elisa_learn_guard_hold(guard, NETWORK, importance, WEIGHTS, 1) == 0);
+    REQUIRE(elisa_learn_controls_open(NETWORK, guard, -1, &own.controls, 1) == LIMITS && elisa_learn_controls_open(NETWORK, guard, 0.1, &own.controls, 1) == 0);
+    REQUIRE(elisa_learn_controls_set(&own, NETWORK, wanted, 3, &refused, 1) == SHAPE);
+    REQUIRE(elisa_learn_signal_trainer_open(&timing, NETWORK, NULL, 0, NULL, 0, &own.trainer, 1) == 0);
+    REQUIRE(elisa_learn_controls_settings(&own, NETWORK, states, 4 + LAYERS, &count, 1) == SHAPE);
+    own.guard = guard;
+    REQUIRE(elisa_learn_controls_settings(&own, NETWORK, states, 1, &count, 1) == SHAPE);
+    REQUIRE(elisa_learn_controls_settings(&own, NETWORK, states, 4 + LAYERS, &count, 1) == 0 && count == 3 + LAYERS);
+    REQUIRE(states[0].control.value == 0.1 && states[2].control.kind == 2 && states[2].control.value == 2 && states[3].control.kind == 4);
+
+    /* All or none. */
+    wanted[2].layer = LAYERS;
+    REQUIRE(elisa_learn_controls_set(&own, NETWORK, wanted, 3, &refused, 1) == LIMITS && refused == 2);
+    wanted[2].layer = 0;
+    wanted[1].kind = 77;
+    REQUIRE(elisa_learn_controls_set(&own, NETWORK, wanted, 3, &refused, 1) == LIMITS && refused == 1);
+    REQUIRE(elisa_learn_controls_changes(own.controls) == 0 && elisa_learn_guard_strength(guard) == 2);
+    wanted[1].kind = 2;
+
+    /* A trial of everything, which leaves the first alone. */
+    memcpy(trial_counts, counts, sizeof counts);
+    memcpy(trial_cells, cells, sizeof cells);
+    REQUIRE(elisa_learn_controls_copy(own.controls, &trial.controls, 1) == 0 && elisa_learn_guard_copy(guard, &trial.guard, 1) == 0);
+    REQUIRE(elisa_learn_signal_trainer_open(&timing, trial_counts, LENGTH, trial_cells, size, NULL, 0, NULL, 0, &trial.trainer, 1) == 0);
+    REQUIRE(elisa_learn_controls_set(&trial, trial_counts, LENGTH, trial_cells, size, wanted, 3, &refused, 1) == 0 && refused == 3);
+    REQUIRE(elisa_learn_guard_strength(trial.guard) == 3 && elisa_learn_guard_strength(guard) == 2 && elisa_learn_controls_learning_rate(own.controls) == 0.1);
+    REQUIRE(elisa_learn_controls_adopt(&own, NETWORK, &own, NETWORK) == SHAPE);
+    REQUIRE(elisa_learn_controls_adopt(&own, NETWORK, &trial, trial_counts, LENGTH, trial_cells, size) == 0);
+    REQUIRE(elisa_learn_controls_learning_rate(own.controls) == 0.5 && elisa_learn_guard_strength(guard) == 3);
+    REQUIRE(elisa_learn_controls_changes(own.controls) == 3 && elisa_learn_controls_read_changes(own.controls, changes, 2) == SHAPE);
+    REQUIRE(elisa_learn_controls_read_changes(own.controls, changes, 3) == 0 && changes[0].before == 0.1 && changes[0].control.value == 0.5);
+    REQUIRE(changes[1].control.kind == 2 && changes[1].before == 2 && changes[2].control.kind == 4 && changes[2].control.value == 0.25);
+
+    /* A step goes no further than the limit, whoever takes it, and the guard that the program has keeps none. */
+    ElisaLearnControl limit = {.kind = 1, .value = 0.01};
+    uint64_t run = 0;
+    REQUIRE(elisa_learn_controls_set(&own, NETWORK, &limit, 1, &refused, 1) == 0);
+    REQUIRE(elisa_learn_controls_save(own.controls, guard, file) == 0 && elisa_learn_controls_save(own.controls, 0, file) == SHAPE);
+    REQUIRE(elisa_learn_controls_step(&own, NETWORK, &moved, 1) == SHAPE);
+    REQUIRE(elisa_learn_signal_run_open(own.trainer, NETWORK, 1, ROWS, 0, 0, &run, 1) == 0);
+    for (int index = 0; index < ROWS * INPUTS; ++index) inputs[index] = 1;
+    for (int row = 0; row < ROWS; ++row) signals[row] = 40;
+    for (int round = 0; round < 2; ++round) {
+        double far = 0;
+        REQUIRE(elisa_learn_parameters_read(NETWORK, start, WEIGHTS) == 0);
+        if (round == 0) {
+            REQUIRE(elisa_learn_signal_trainer_forward(own.trainer, run, NETWORK, inputs, ROWS * INPUTS, NULL, 0, NULL, 0, 1) == 0);
+            REQUIRE(elisa_learn_signal_trainer_backward(own.trainer, run, NETWORK, inputs, ROWS * INPUTS, NULL, 0, NULL, 0, signals, ROWS, ROWS, NULL, 0) == 0);
+            REQUIRE(elisa_learn_controls_step(&own, NETWORK, &moved, 1) == 0);
+        } else {
+            for (int cell = 0; cell < INPUTS; ++cell) cells[cell] += 1;
+            REQUIRE(elisa_learn_controls_follow(own.controls, guard, NETWORK, start, WEIGHTS, &moved, 1) == 0);
+        }
+        REQUIRE(moved > 0.1 && elisa_learn_parameters_read(NETWORK, found, WEIGHTS) == 0);
+        for (int weight = 0; weight < WEIGHTS; ++weight) far += pow(found[weight] - start[weight], 2);
+        REQUIRE(fabs(sqrt(far) - 0.01) < 1e-5);
+    }
+    REQUIRE(elisa_learn_signal_run_close(run) == 0);
+    REQUIRE(elisa_learn_controls_follow(own.controls, guard, NETWORK, start, WEIGHTS - 1, &moved, 1) == SHAPE);
+
+    /* The file has the settings, the changes and the guard. */
+    REQUIRE(elisa_learn_controls_load(file, &loaded, 1, &held, 1) == 0 && held != 0 && elisa_learn_controls_changes(loaded) == 4);
+    REQUIRE(elisa_learn_guard_strength(held) == 3 && elisa_learn_guard_parameters(held) == WEIGHTS && elisa_learn_controls_learning_rate(loaded) == 0.5);
+    REQUIRE(elisa_learn_guard_importance(held, found, WEIGHTS) == 0 && memcmp(found, importance, sizeof found) == 0);
+    REQUIRE(elisa_learn_guard_importance(guard, found, WEIGHTS) == 0 && memcmp(found, importance, sizeof found) == 0);
+    REQUIRE(elisa_learn_controls_load("build/library_test/no_controls", &number, 1, &held, 1) == STORAGE && number == 0 && held == 0);
+    REQUIRE(elisa_learn_controls_close(own.controls) == 0 && elisa_learn_controls_close(trial.controls) == 0 && elisa_learn_controls_close(loaded) == 0);
+    REQUIRE(elisa_learn_guard_strength(guard) == 3 && elisa_learn_guard_close(guard) == 0 && elisa_learn_guard_close(trial.guard) == 0);
+    REQUIRE(elisa_learn_signal_trainer_close(own.trainer) == 0 && elisa_learn_signal_trainer_close(trial.trainer) == 0);
+    REQUIRE(elisa_learn_controls_changes(0) == 0 && elisa_learn_controls_learning_rate(0) < 0 && elisa_learn_controls_close(0) == 0);
+}
+
 static void weights_are_held(void) {
     float start[WEIGHTS], anchors[WEIGHTS], now[WEIGHTS], path[WEIGHTS] = {0}, importance[WEIGHTS], seen[WEIGHTS] = {0}, shares[WEIGHTS];
     double moved = 0;
@@ -131,6 +214,10 @@ static void weights_are_held(void) {
     REQUIRE(shares[1] == 1 && shares[0] == (float)(1 / (1 + 10 * (double)importance[0])));
 
     guards(importance);
+    float kept[1024];
+    memcpy(kept, cells, sizeof kept);
+    controls(importance);
+    memcpy(cells, kept, sizeof kept);
 
     /* A step from `start` to here was longer than one. */
     REQUIRE(elisa_learn_parameters_limit(NETWORK, start, WEIGHTS, 1, &moved, 1) == 0 && moved > 1);

@@ -1,0 +1,265 @@
+"""
+What another program may set about how a trainer learns, in one place, as part of
+`elisa_learn_credit.elisa`. The library owns the settings and the record of every change, for
+which a program holds a number that `open`, `copy` or `load` writes and `close` gives back.
+The trainer is one of `elisa_learn_signal_trainer_open`, and its network stays the program's.
+One thread at a time uses a number.
+
+Controls are over the guard of `elisa_learn_guard_open` whose weights they protect, or over 0
+where nothing is protected. The guard stays the program's, which gives the same one to every
+call. `close` leaves it alone.
+
+An `ElisaLearnControl` says by its `kind` what it sets: 0 how far a step goes along the
+gradient, 1 the longest way one step may move all weights together, or zero for any, 2 how
+hard important weights are drawn back, 3 what traces keep from step to step, and 4 what the
+learning rate of `layer` is multiplied by. `settings` writes every control there is with what
+it is set to and its bounds, of which there are at most 4 more than layers, and to `count` how
+many. No control may be infinite, even where `most` is.
+
+`set` changes some controls: all of them or, where one is unknown or out of its bounds, none.
+`refused` then gets its place, and the status is 40. `changes` answers how many changes were
+recorded, and `read_changes` writes them in their order.
+
+`step` takes the trainer's step as the controls say, and writes how far it would have moved
+all weights together without a limit. A program that takes the step in a way of its own reads
+the parameters before, steps by the learning rate that is set, and calls `follow`.
+
+To try settings out, copy the network, open a trainer of the copy, and `copy` the controls and
+the guard. `adopt` then takes over what the trial's controls are set to, each difference as one
+change; copy the counts and cells of its network too, once that is done.
+
+`save` keeps the settings, the changes and the guard in a file. `load` opens the controls, and
+the guard too, or writes 0 for it where nothing is protected. Save the network and the trace
+decays on their own.
+"""
+include "./owned_learners.elisa"
+include "./signal_statuses.elisa"
+include "../plasticity/controls_checkpoint.elisa"
+
+# A control and what to set it to, or what it is set to.
+struct ElisaLearnControl layout(c):
+    kind: u32
+    # Which layer a learning rate is of, and otherwise 0.
+    layer: u32
+    value: f64
+
+struct ElisaLearnControlState layout(c):
+    control: ElisaLearnControl
+    least: f64
+    most: f64
+
+struct ElisaLearnControlChange layout(c):
+    # The control with the value after the change.
+    control: ElisaLearnControl
+    before: f64
+
+# A trainer with its controls and what they protect, by their numbers. The network is given beside it.
+struct ElisaLearnControlled layout(c):
+    controls: u64
+    # 0 where nothing is protected.
+    guard: u64
+    trainer: u64
+
+module ControlsInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Endless: f64 = 1.0 / 0.0
+
+        def at(controls: u64) -> mutable LearningControls& can[Unsafe.PointerCast]:
+            Handles::at[LearningControls](controls)
+
+        def network(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
+            DenseNetwork{counts: counts, cells: cells}
+
+        def whole(counts: view[u64], cells: view[f32]) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                size: size == cells.len
+                error _: false
+
+        # What controls hold on to while their guard is with the program.
+        def nothing() -> GuardedSteps error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            none: darray[f32] = []
+            try GuardedLearning::restored(GuardedNumbers{importance: none[:], anchors: none[:], start: none[:], path: none[:]}, 0.0, Endless)
+
+        # Whether these are controls and the guard that they are over.
+        def paired(controls: u64, guard: u64) -> bool can[Unsafe.PointerCast]:
+            return false if controls == 0
+            at(controls).protects == (guard != 0)
+
+        # Let the controls have the program's guard for the time of a call, or give it back. The limit of a step is always theirs.
+        def lend(controls: u64, guard: u64) -> void can[Unsafe.PointerCast]:
+            return if guard == 0
+            GuardedLearning::exchange(&at(controls).guard, Handles::at[GuardedSteps](guard))
+
+        # New controls, whose own guard is one of nothing where the program has theirs.
+        def begun(own: DenseNetwork, guarded: bool, learning_rate: f64) -> LearningControls error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            if guarded:
+                try ControlledLearning::over(try nothing(), true, learning_rate)
+            else:
+                try ControlledLearning::begin(own, learning_rate)
+
+        def shown(control: LearningControl, value: f64) -> ElisaLearnControl:
+            named = ControlledLearning::number(control)
+            ElisaLearnControl{kind: named.kind, layer: named.layer.u32(), value: value}
+
+        def stated(controls: LearningControls&, trainer: SignalTrainer&, own: DenseNetwork, control: LearningControl) -> ElisaLearnControlState error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            now = try ControlledLearning::state(controls, trainer, own, control)
+            ElisaLearnControlState{control: shown(control, now.value), least: now.least, most: now.most}
+
+        # Write every control there is, and answer how many.
+        def listed(controls: LearningControls&, trainer: SignalTrainer&, own: DenseNetwork, states: mutable view[ElisaLearnControlState]) -> usize error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            known = ControlledLearning::known(controls, trainer, own)
+            raise SignalError.Shape if states.len < known.count
+            for place, control in known.enumerate() |states|:
+                states[place] <- try stated(controls, trainer, own, control)
+            known.count
+
+        # The settings that are asked for, up to the first of a kind that there is not.
+        def asked(wanted: view[ElisaLearnControl]) -> darray[ControlSetting] can[Abort.Panic, Memory.Allocate]:
+            for one in wanted |settings: mutable darray[ControlSetting] = []| -> settings:
+                control: LearningControl = get ControlledLearning::numbered(one.kind, one.layer.u64()) else return settings
+                settings <- settings.push(ControlSetting{control: control, value: one.value})
+
+        # Whether these are controls with the guard that they are over and a trainer, and a whole network.
+        def fitting(own: ElisaLearnControlled&, counts: view[u64], cells: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            own.trainer != 0 and paired(own.controls, own.guard) and whole(counts, cells)
+
+        def trainer_of(own: ElisaLearnControlled&) -> mutable SignalTrainer& can[Unsafe.PointerCast]:
+            Handles::at[SignalTrainer](own.trainer)
+
+        def moving(result: f64, moved: mutable view[f64]) -> i32 can[Abort.Panic]:
+            moved[0] <- result
+            Success
+
+    public:
+        def open(counts: mutable view[u64], cells: mutable view[f32], guard: u64, learning_rate: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or not whole(counts, cells)
+            catch begun(network(counts, cells), guard != 0, learning_rate):
+                controls: return OwnedLearners::keep[LearningControls](move controls, handle)
+                error reason: SignalStatuses::refused(reason)
+
+        def copy(controls: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if controls == 0 or handle.len != 1
+            catch ControlledLearning::copied(at(controls)):
+                other: return OwnedLearners::keep[LearningControls](move other, handle)
+                error reason: SignalStatuses::refused(reason)
+
+        def settings(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], states: mutable view[ElisaLearnControlState], count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if count.len != 1 or not fitting(own, counts, cells)
+            lend(own.controls, own.guard)
+            defer block:
+                lend(own.controls, own.guard)
+            catch listed(at(own.controls), trainer_of(own), network(counts, cells), states):
+                found:
+                    count[0] <- found.u64()
+                    Success
+                error reason:
+                    SignalStatuses::refused(reason)
+
+        def set(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], wanted: view[ElisaLearnControl], refused: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if refused.len != 1 or not fitting(own, counts, cells)
+            lend(own.controls, own.guard)
+            defer block:
+                lend(own.controls, own.guard)
+            settings = asked(wanted)
+            refused[0] <- ControlledLearning::refusal(at(own.controls), trainer_of(own), network(counts, cells), settings[:]).u64()
+            return SignalStatuses::Setting if refused[0] != wanted.len.u64()
+            catch ControlledLearning::set(at(own.controls), trainer_of(own), network(counts, cells), settings[:]):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def step(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], moved: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if moved.len != 1 or not fitting(own, counts, cells)
+            lend(own.controls, own.guard)
+            defer block:
+                lend(own.controls, own.guard)
+            catch ControlledLearning::step(at(own.controls), trainer_of(own), network(counts, cells)):
+                far: moving(far, moved)
+                error reason: SignalStatuses::refused(reason)
+
+        def follow(controls: u64, guard: u64, counts: mutable view[u64], cells: mutable view[f32], before: view[f32], moved: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if moved.len != 1 or not paired(controls, guard) or not whole(counts, cells)
+            lend(controls, guard)
+            defer block:
+                lend(controls, guard)
+            catch ControlledLearning::follow(at(controls), network(counts, cells), before):
+                far: moving(far, moved)
+                error reason: SignalStatuses::refused(reason)
+
+        def learning_rate(controls: u64) -> f64 can[Unsafe.PointerCast]:
+            return -1.0 if controls == 0
+            at(controls).learning_rate
+
+        def adopt(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], trial: ElisaLearnControlled&, trial_counts: mutable view[u64], trial_cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if not fitting(own, counts, cells) or not fitting(trial, trial_counts, trial_cells) or own.controls == trial.controls or (own.guard != 0 and own.guard == trial.guard)
+            lend(own.controls, own.guard)
+            lend(trial.controls, trial.guard)
+            defer block:
+                lend(own.controls, own.guard)
+                lend(trial.controls, trial.guard)
+            tried = TriedControls{controls: at(trial.controls), trainer: trainer_of(trial), network: network(trial_counts, trial_cells)}
+            catch ControlledLearning::take_settings(at(own.controls), trainer_of(own), network(counts, cells), tried):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def changes(controls: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if controls == 0
+            at(controls).changes.count.u64()
+
+        def read_changes(controls: u64, target: mutable view[ElisaLearnControlChange]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if controls == 0 or target.len != at(controls).changes.count
+            target[:] <- [ElisaLearnControlChange{control: shown(change.control, change.after), before: change.before} for change in at(controls).changes]
+            Success
+
+        def save(controls: u64, guard: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if not paired(controls, guard)
+            lend(controls, guard)
+            defer block:
+                lend(controls, guard)
+            catch ControlsCheckpoints::save(at(controls), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64], guard: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or guard.len != 1
+            guard[0] <- 0
+            catch ControlsCheckpoints::load(path):
+                loaded: return parted(move loaded, handle, guard)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(controls: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[LearningControls](controls)
+
+    private:
+        # Keep controls that a file held, and hand their guard over where they protect something.
+        def parted(loaded: LearningControls, handle: mutable view[u64], guard: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            if loaded.protects:
+                catch nothing():
+                    spare: return with_guard(move loaded, move spare, handle, guard)
+                    error reason: return SignalStatuses::refused(reason)
+            OwnedLearners::keep[LearningControls](move loaded, handle)
+
+        def with_guard(loaded: LearningControls, spare: GuardedSteps, handle: mutable view[u64], guard: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            return OwnedLearners::Memory if OwnedLearners::keep[GuardedSteps](move spare, guard) != Success
+            status = OwnedLearners::keep[LearningControls](move loaded, handle)
+            if status == Success:
+                lend(handle[0], guard[0])
+            else:
+                Handles::release[GuardedSteps](guard[0])
+                guard[0] <- 0
+            status
+
+export fn elisa_learn_controls_open(counts: mutable view[u64], cells: mutable view[f32], guard: u64, learning_rate: f64, handle: mutable view[u64]) -> i32 = ControlsInterface::open
+export fn elisa_learn_controls_copy(controls: u64, handle: mutable view[u64]) -> i32 = ControlsInterface::copy
+export fn elisa_learn_controls_settings(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], states: mutable view[ElisaLearnControlState], count: mutable view[u64]) -> i32 = ControlsInterface::settings
+export fn elisa_learn_controls_set(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], wanted: view[ElisaLearnControl], refused: mutable view[u64]) -> i32 = ControlsInterface::set
+export fn elisa_learn_controls_learning_rate(controls: u64) -> f64 = ControlsInterface::learning_rate
+export fn elisa_learn_controls_step(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], moved: mutable view[f64]) -> i32 = ControlsInterface::step
+export fn elisa_learn_controls_follow(controls: u64, guard: u64, counts: mutable view[u64], cells: mutable view[f32], before: view[f32], moved: mutable view[f64]) -> i32 = ControlsInterface::follow
+export fn elisa_learn_controls_adopt(own: ElisaLearnControlled&, counts: mutable view[u64], cells: mutable view[f32], trial: ElisaLearnControlled&, trial_counts: mutable view[u64], trial_cells: mutable view[f32]) -> i32 = ControlsInterface::adopt
+export fn elisa_learn_controls_changes(controls: u64) -> u64 = ControlsInterface::changes
+export fn elisa_learn_controls_read_changes(controls: u64, target: mutable view[ElisaLearnControlChange]) -> i32 = ControlsInterface::read_changes
+export fn elisa_learn_controls_save(controls: u64, guard: u64, path: cstr) -> i32 = ControlsInterface::save
+export fn elisa_learn_controls_load(path: cstr, handle: mutable view[u64], guard: mutable view[u64]) -> i32 = ControlsInterface::load
+export fn elisa_learn_controls_close(controls: u64) -> i32 = ControlsInterface::close

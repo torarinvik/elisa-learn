@@ -108,7 +108,30 @@ module ControlTests:
                 try require(distance((try GuardedLearning::parameters(network))[:], before[:]) == 0.0 and controls.learning_rate == 0.25 and controls.changes.count == 0, 21)
             try ControlledLearning::adopt(&controls, &trainer, network, &trial)
             try require(distance((try GuardedLearning::parameters(network))[:], (try GuardedLearning::parameters(DenseNetworks::views(&trial.network)))[:]) == 0.0, 22)
+            # A network of other widths cannot have been a trial of this one, even with as many layers.
+            try require((try foreign(&controls, &trainer, network)), 24)
             try require(controls.learning_rate == 0.0625 and controls.changes.count == 2 and (try value(&controls, &trainer, network, LearningControl.LayerRate(0))) == 2.0, 23)
+
+        def foreign(controls: mutable LearningControls&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> bool error[NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[2] = [LayerPlan{outputs: 3}, LayerPlan{outputs: 2}]
+            other: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers[:], Descent.Plain, 7)
+            apart = DenseNetworks::views(&other)
+            theirs: mutable SignalTrainer = try taught(apart)
+            wanted: mutable LearningControls = try protected(apart)
+            catch ControlledLearning::take_settings(controls, trainer, network, TriedControls{controls: &wanted, trainer: &theirs, network: apart}):
+                _: false
+                error reason: reason == SignalError.Shape
+
+        # Guards that are exchanged leave their limits where they were.
+        def exchanges() -> void error[Failure, NetworkError, SignalError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&own)
+            first: mutable GuardedSteps = try GuardedLearning::begin(network, 1.0, 0.5, false)
+            second: mutable GuardedSteps = try GuardedLearning::begin(network, 2.0, 0.25, true)
+            _ = |first, second|
+                GuardedLearning::exchange(&first, &second)
+                try require(first.strength == 2.0 and first.limit == 0.5 and first.path.count > 0, 40)
+                try require(second.strength == 1.0 and second.limit == 0.25 and second.path.count == 0, 41)
 
         def same(one: ControlChange, other: ControlChange) -> bool:
             alike =
@@ -148,6 +171,7 @@ module ControlTests:
         def every() -> void error[Failure, NetworkError, SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try sets()
             try steps()
+            try exchanges()
             try tries()
             try keeps()
 

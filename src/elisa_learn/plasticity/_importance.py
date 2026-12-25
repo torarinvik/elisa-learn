@@ -195,9 +195,14 @@ class Protection(Closed):
     @classmethod
     def load(cls, path: FilePath, trainer: SignalTrainer, *, keep: float = 1.0) -> Self:
         """The protection that a file holds, for a trainer of the same network. Its strength comes from the file too."""
+        return cls._over(trainer, Handle.load("guard", path), keep)
+
+    @classmethod
+    def _over(cls, trainer: SignalTrainer, guard: Handle, keep: float) -> Self:
+        """The protection by a guard of the library's."""
         protection = cls.__new__(cls)
         protection._on(trainer, keep)
-        protection._handle = _guard(trainer, Handle.load("guard", path))
+        protection._handle = _guard(trainer, guard)
         return protection
 
     def save(self, path: FilePath) -> None:
