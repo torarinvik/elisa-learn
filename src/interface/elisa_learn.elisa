@@ -129,6 +129,8 @@ module LearnInterface:
                 52: "there is no memory for another network or learner"
                 53: "a device still has a copy of the network: release the copy first"
                 56: "a call on the same learner, network or copy has not come back, such as the one whose function is asking"
+                57: "the mixture had more or fewer experts than there are networks after the router"
+                58: "the experts of the mixture do not read and answer alike, or the router does not score each of them"
                 _: "unknown status"
 
         def running_call(handle: u64) -> cstr can[Unsafe.PointerCast]:

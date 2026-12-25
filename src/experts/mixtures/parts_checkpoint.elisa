@@ -1,0 +1,91 @@
+"""
+Mixtures from checkpoints in parts: one file with what the mixture remembers, as
+`MixtureCheckpoints::save` writes it, and its networks in files of their own, as
+`NetworkCheckpoints::save` writes them. The router comes first, and then the experts in
+their order. One file may hold several experts as a population.
+"""
+include "../../networks/owned_copies.elisa"
+include "./owned_checkpoint.elisa"
+
+error MixturePartsError:
+    # A file could not be read.
+    Storage
+    # A file is damaged, or no such checkpoint.
+    Format
+    # The mixture had more or fewer experts than there are networks after the router.
+    Count
+    # The experts do not all read what the router reads and answer alike, or it does not score each of them.
+    Shapes
+
+extend OwnedMixtures:
+    private:
+        def unread(reason: CheckpointError) -> MixturePartsError:
+            match reason:
+                CheckpointError.Storage: MixturePartsError.Storage
+                CheckpointError.Format: MixturePartsError.Format
+
+        def inputs_of(network: DenseNetwork) -> u64 can[Abort.Panic]:
+            NetworkLayout::width(network.counts, 0)
+
+        def outputs_of(network: DenseNetwork) -> u64 can[Abort.Panic]:
+            NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts))
+
+        # Every network of these, those of a population one by one.
+        def one_by_one(networks: view[DenseNetwork]) -> darray[DenseNetwork] error[MixturePartsError] can[Abort.Panic, Memory.Allocate]:
+            for network in networks |each: darray[DenseNetwork] = []| -> each:
+                each <-
+                    catch DenseNetworks::members(network):
+                        members: each.extend(members[:])
+                        error _: raise MixturePartsError.Format
+
+        def assembled(router: DenseNetwork, experts: view[DenseNetwork], kept: f64) -> OwnedMixture error[MixturePartsError] can[Abort.Panic, Memory.Allocate]:
+            raise MixturePartsError.Format if not (kept >= 1.0 and kept <= experts.len.f64())
+            plan = MixturePlan{rows: router.counts[0], inputs: inputs_of(router), outputs: outputs_of(experts[0]), kept: kept.u64(), descent: Descent.Plain, rule: MixtureRule{price: 0.0, entropy: 0.0, seed: 0}, seed: 0}
+            copies: darray[ExpertPlan] = [ExpertPlan.Copy(expert) for expert in experts]
+            catch ExpertMixtures::made_with(&plan, router, copies[:]):
+                owned: return move owned
+                error _: raise MixturePartsError.Format
+
+    public:
+        # The mixture that remembers what the file at PATH says, with copies of these networks.
+        def joined(path: cstr, networks: view[DenseNetwork]) -> OwnedMixture error[MixturePartsError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            state =
+                catch MixtureCheckpoints::remembered(path):
+                    state: state
+                    error reason: raise unread(reason)
+            owned: mutable OwnedMixture =
+                router, experts =
+                    each = try one_by_one(networks)
+                    raise MixturePartsError.Count if each.count == 0 or (each.count - 1).f64() != state[MixtureCell::Experts]
+                    (each[0], each[1:])
+                raise MixturePartsError.Shapes if outputs_of(router) != experts.len.u64() or (any expert in experts where inputs_of(expert) != inputs_of(router) or outputs_of(expert) != outputs_of(experts[0]))
+                try assembled(router, experts, state[MixtureCell::Kept])
+            _ = |owned|
+                mixture = ExpertMixtures::views(&owned)
+                raise MixturePartsError.Format if mixture.state.len != state.count
+                mixture.state[:] <- state[:]
+                mixture.state[MixtureCell::Rows] <- mixture.router.counts[0].f64()
+                catch ExpertMixtures::rested(mixture):
+                    _: pass
+                    error _: raise MixturePartsError.Format
+            move owned
+
+        # The same with the networks that these files hold.
+        def load_parts(path: cstr, files: view[cstr]) -> OwnedMixture error[MixturePartsError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            counts, cells, ends =
+                for file in files |counts: darray[u64] = [], cells: darray[f32] = [], ends: darray[(counts: usize, cells: usize)] = []| -> (counts, cells, ends):
+                    _ = |counts, cells|
+                        network: mutable OwnedNetwork =
+                            catch NetworkCheckpoints::loaded(file):
+                                network: move network
+                                error reason: raise unread(reason)
+                        counts <- counts.extend(network.counts[:])
+                        cells <- cells.extend(network.cells[:])
+                    ends <- ends.push((counts: counts.count, cells: cells.count))
+            networks =
+                for end in ends |networks: darray[DenseNetwork] = [], count: usize = 0, cell: usize = 0| -> networks:
+                    networks <- networks.push(DenseNetwork{counts: counts[count:end.counts], cells: cells[cell:end.cells]})
+                    count <- end.counts
+                    cell <- end.cells
+            owned: mutable OwnedMixture = try joined(path, networks[:])
+            move owned

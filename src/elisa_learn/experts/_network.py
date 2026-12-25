@@ -352,12 +352,15 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         (self._tree if not self._way else self._tree.copy(self._inside, self._span)).save(path)
 
     @classmethod
-    def load(cls, path: FilePath, *, price: float | None = None, **options: Unpack[RowOptions]) -> Self:
+    def load(cls, path: FilePath, *, networks: Sequence[FilePath] | None = None, price: float | None = None,
+             **options: Unpack[RowOptions]) -> Self:
         """The mixture that save() kept, which goes on from there. It and all that are in it learn by these options.
 
         The experts cost what they did, or by their weights if a price is given.
+        A file that a MixtureLearner wrote needs the files of its `networks`
+        too: the router's, and then the experts', together or one by one.
         """
-        tree = MixtureTree.load(path)
+        tree = MixtureTree.load(path, networks)
         mixture = cls._on(tree)
         settings = _settings(RowTrainer(mixture.router(), **options), price)
         for inside in range(len(tree.settings)):

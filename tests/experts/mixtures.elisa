@@ -8,6 +8,7 @@ be taught by itself.
 """
 include "../../src/dense.elisa"
 include "../../src/experts/mixtures/owned_checkpoint.elisa"
+include "../../src/experts/mixtures/parts_checkpoint.elisa"
 include "../../src/experts/mixtures/regrouping.elisa"
 
 # What a row should be answered with.
@@ -227,6 +228,50 @@ def reads_files() -> bool error[MixtureError, CheckpointError] can[Abort.Panic, 
         _: false
         error reason: reason == CheckpointError.Format
 
+# Keep what a mixture of three networks remembers in one file and its networks in others: the router, the first two experts as a
+# population, and the third.
+def write_parts(mixture: ExpertMixture) -> void error[MixtureError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try MixtureCheckpoints::save(mixture, "build/parts_state")
+    _ =
+        router: mutable OwnedNetwork = try ExpertMixtures::router_of(mixture)
+        try NetworkCheckpoints::save(DenseNetworks::views(&router), "build/parts_router")
+    _ =
+        pair: mutable OwnedNetwork =
+            first: mutable OwnedNetwork = try ExpertMixtures::expert_of(mixture, 0)
+            second: mutable OwnedNetwork = try ExpertMixtures::expert_of(mixture, 1)
+            try DenseNetworks::gathered([DenseNetworks::views(&first), DenseNetworks::views(&second)][:])
+        try NetworkCheckpoints::save(DenseNetworks::views(&pair), "build/parts_pair")
+    third: mutable OwnedNetwork = try ExpertMixtures::expert_of(mixture, 2)
+    try NetworkCheckpoints::save(DenseNetworks::views(&third), "build/parts_third")
+
+def in_order(first: cstr, second: cstr, third: cstr) -> darray[cstr] can[Memory.Allocate]:
+    [first, second, third]
+
+def refused_as(path: cstr, files: view[cstr], wanted: MixturePartsError) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch OwnedMixtures::load_parts(path, files):
+        _: false
+        error reason: reason == wanted
+
+# A mixture in parts goes on as the one that wrote them.
+def reads_parts() -> bool error[MixtureError, NetworkError, CheckpointError, MixturePartsError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    team: mutable OwnedMixture = try inner_team()
+    _ = try adapted(&team, 0, 20, 0.0)
+    try write_parts(ExpertMixtures::views(&team))
+    again: mutable OwnedMixture =
+        files = in_order("build/parts_router", "build/parts_pair", "build/parts_third")
+        try OwnedMixtures::load_parts("build/parts_state", files[:])
+    return false if (try adapted(&team, 20, 60, 0.0)) != (try adapted(&again, 20, 60, 0.0))
+    all place, number in team.state.enumerate() where place == MixtureCell::Answered or number == again.state[place]
+
+# Parts that do not fit together are refused for what is wrong with them.
+def refuses_parts() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    _ =
+        files = in_order("build/parts_router", "build/parts_pair", "build/parts_third")
+        return false if not refused_as("build/parts_state", files[0:2], MixturePartsError.Count) or not refused_as("build/parts_state", files[0:0], MixturePartsError.Count)
+        return false if not refused_as("build/no_such_file", files[:], MixturePartsError.Storage) or not refused_as("build/parts_router", files[:], MixturePartsError.Format)
+    turned = in_order("build/parts_third", "build/parts_pair", "build/parts_router")
+    refused_as("build/parts_state", turned[:], MixturePartsError.Shapes)
+
 # An expert that is a mixture is no network to take out, a mixture with a part missing is no expert, and gradients come first.
 def refuses() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
     inner: mutable OwnedMixture = try inner_team()
@@ -251,14 +296,15 @@ def refuses() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memo
         _: false
         error reason: reason == MixtureError.Waiting
 
-def every() -> i32 error[MixtureError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def every() -> i32 error[MixtureError, NetworkError, CheckpointError, MixturePartsError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     return 1 if (try taught()) >= 0.1
     return 2 if not (try takes_back())
     return 3 if not (try grows_and_shrinks())
     return 4 if not (try teaches_within())
     return 5 if not (try reads_files())
     return 6 if not (try refuses())
-    0 if (try goes_over()) else 8
+    return 8 if not (try goes_over())
+    0 if (try reads_parts()) and refuses_parts() else 9
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch every():

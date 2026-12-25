@@ -87,7 +87,9 @@ experts keeps its own options: `experts.inner(n).learn_by(...)` changes them.
 `experts.save(path)` keeps a team and all that are in it in one file, and
 `ExpertNetwork.load(path, optimizer="adam")` goes on from there. The file has the
 averages of gradients, but not the options by which they learn. Elisa and C programs
-read the same file.
+read the same file. A team whose networks are in files of their own, from an earlier
+version or a C program, becomes one again with `ExpertNetwork.load(path,
+networks=[router, *experts])`, where one file may hold several experts.
 
 To accumulate gradients, call `rows` and `backward` for each batch before a
 single `step(eta)`. Pass the total number of rows as `over` to each

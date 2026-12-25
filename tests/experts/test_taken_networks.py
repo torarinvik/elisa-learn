@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from collections.abc import Sequence
 from gc import collect
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +18,12 @@ from .members import networks
 ROWS = 4
 INPUTS = array("f", [0.5, -0.25, 1.0, 0.1, 0.2, -0.3, -1.0, 0.75, 0.5, 0.0, 1.0, -0.5])
 SIGNALS = array("f", [1.0, -1.0] * ROWS)
+# A mixture as versions before kept it, in one file for what it remembers and others for its networks, what its experts
+# cost, and its next answers and those after twenty lessons.
+PARTS = Path(__file__).parent / "mixture_in_parts"
+PRICES = [0.1, 0.2, 0.3]
+FIRST = [-1.243062, -0.798039, 0.182943, -1.344409]
+LAST = [-0.466147, -1.942816, -1.802883, -0.955735]
 
 
 def network(*widths: int, seed: int, batch: int = 2) -> MultilayerGLE:
@@ -233,6 +240,36 @@ class KeptTests(unittest.TestCase):
                     self.assertNotEqual(state(other), state(experts))
                     learn(other, 3)
                     self.assertEqual((state(other), other.usage), (state(experts), experts.usage))
+
+    def test_a_mixture_in_parts_goes_on_from_there(self) -> None:
+        # One of the three experts sleeps.
+        experts = ExpertNetwork.load(PARTS / "mixture", networks=[PARTS / "router", PARTS / "experts"], optimizer="adam",
+                                     weight_decay=0.01)
+        self.assertEqual((experts.usage, experts._part(1).tolist(), len(experts)), ([67, 86, 87], PRICES, 3))
+        for number in range(30, 50):
+            inputs = array("f", (((7 * place + 5 * number) % 11) / 5.5 - 1 for place in range(8)))
+            signals = array("f", (((3 * place + 2 * number) % 7) / 3.5 - 1 for place in range(4)))
+            answers = experts.rows(inputs)
+            if number == 30:
+                self.assert_near(answers, FIRST)
+            experts.learn(0.02, signals, rewards=array("f", (-signal * signal for signal in signals)))
+        self.assert_near(answers, LAST)
+        self.assertEqual(experts.usage, [147, 86, 167])
+
+    def assert_near(self, answers: Sequence[float], others: list[float]) -> None:
+        for answer, other in zip(answers, others, strict=True):
+            self.assertAlmostEqual(answer, other, places=4)
+
+    def test_parts_that_do_not_fit_together_are_refused_by_name(self) -> None:
+        state, router, population = (PARTS / name for name in ("mixture", "router", "experts"))
+        for wrong, networks, reason in ((state, [router], "more or fewer"), (state, [], "more or fewer"),
+                                        (state, [router, population, router], "more or fewer"),
+                                        (state, [population, router], "do not read and answer alike"),
+                                        (router, [router, population], "damaged"), (state, [router, state], "damaged"),
+                                        (state, [router, PARTS / "nothing"], "could not be read")):
+            with self.subTest(networks=networks), self.assertRaisesRegex(ValueError, reason):
+                ExpertNetwork.load(wrong, networks=networks)
+        self.assertRaises(ValueError, ExpertNetwork.load, state)
 
     def test_files_that_do_not_fit_are_refused(self) -> None:
         with TemporaryDirectory() as folder:

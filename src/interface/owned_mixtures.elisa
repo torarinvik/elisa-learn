@@ -24,8 +24,13 @@ networks of the mixture `inside` keep at least so many moments, the new ones at 
 momentum and 2 for Adam.
 
 Files hold a mixture with all that are in it. `save` refuses one whose gradients wait: 7.
+`gather` reads one that `elisa_learn_mixture_save` wrote, whose networks are in files of
+their own. `networks` has the paths of those one after another, each with a zero byte at its
+end: the router's first, and then the experts' in their order. It answers 57 where the
+experts are more or fewer than the mixture had, and 58 where their sizes do not fit.
 """
 include "../experts/mixtures/owned_checkpoint.elisa"
+include "../experts/mixtures/parts_checkpoint.elisa"
 include "../experts/mixtures/regrouping.elisa"
 include "../networks/network_handles.elisa"
 include "./owned_learners.elisa"
@@ -35,6 +40,8 @@ module OwnedMixtureInterface:
         const Success: i32 = 0
         const Shape: i32 = 1
         const Memory: i32 = 52
+        const Count: i32 = 57
+        const Shapes: i32 = 58
 
         def at(tree: u64) -> mutable OwnedMixture& can[Unsafe.PointerCast]:
             Handles::at[OwnedMixture](tree)
@@ -54,6 +61,17 @@ module OwnedMixtureInterface:
 
         def lent(mixture: ExpertMixture) -> ElisaLearnMixture can[Abort.Panic]:
             ElisaLearnMixture{router: lent_network(mixture.router), experts: lent_network(mixture.experts), state: first_of[f64](mixture.state), state_length: mixture.state.len.u64(), choices: first_of[u32](mixture.choices), choice_length: mixture.choices.len.u64(), cells: first_of[f32](mixture.cells), cell_length: mixture.cells.len.u64()}
+
+        def unfit(reason: MixturePartsError) -> i32:
+            match reason:
+                MixturePartsError.Storage: OwnedLearners::keeping(CheckpointError.Storage)
+                MixturePartsError.Format: OwnedLearners::keeping(CheckpointError.Format)
+                MixturePartsError.Count: Count
+                MixturePartsError.Shapes: Shapes
+
+        # Where the paths start that lie one after another, each with a zero byte at its end.
+        def paths_in(text: view[u8]) -> darray[cstr] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            [(&text[place]).cast[cstr] for place in 0..<text.len if place == 0 or text[place - 1] == 0]
 
         # A plan for a mixture of these networks, whose rule says nothing of costs.
         def plan_for(router: DenseNetwork, outputs: u64, moments: u64, kept: u64, rule: ElisaLearnMixtureRule&) -> MixturePlan can[Abort.Panic]:
@@ -124,6 +142,13 @@ module OwnedMixtureInterface:
                 owned: return OwnedLearners::keep[OwnedMixture](move owned, handle)
                 error reason: OwnedLearners::keeping(reason)
 
+        def gather(path: cstr, networks: view[u8], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or (networks.len > 0 and networks[networks.len - 1] != 0)
+            files = paths_in(networks)
+            catch OwnedMixtures::load_parts(path, files[:]):
+                owned: return OwnedLearners::keep[OwnedMixture](move owned, handle)
+                error reason: unfit(reason)
+
         def save(tree: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if tree == 0
             catch OwnedMixtures::save(at(tree), path):
@@ -192,6 +217,7 @@ module OwnedMixtureInterface:
 export fn elisa_learn_mixture_tree_open(router: u64, experts: view[u64], within: view[u64], moments: u64, kept: u64, rule: ElisaLearnMixtureRule&, costs: view[f64], handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::open
 export fn elisa_learn_mixture_tree_copy(tree: u64, inside: u64, handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::copy
 export fn elisa_learn_mixture_tree_load(path: cstr, handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::load
+export fn elisa_learn_mixture_tree_gather(path: cstr, networks: view[u8], handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::gather
 export fn elisa_learn_mixture_tree_save(tree: u64, path: cstr) -> i32 = OwnedMixtureInterface::save
 export fn elisa_learn_mixture_tree_count(tree: u64) -> u64 = OwnedMixtureInterface::count
 export fn elisa_learn_mixture_tree_lend(tree: u64, mixtures: mutable view[ElisaLearnMixture]) -> i32 = OwnedMixtureInterface::lend

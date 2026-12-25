@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import POINTER, Structure, byref, c_double, c_float, c_uint32, c_uint64, sizeof
+from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_float, c_uint32, c_uint64, sizeof
+from os import fsencode
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from weakref import WeakValueDictionary
 
@@ -98,9 +99,15 @@ class MixtureTree:
         return cls(Handle.adopted(_KIND, made[0]), [settings, *(own for tree in within for own in tree.settings)])
 
     @classmethod
-    def load(cls, path: FilePath) -> MixtureTree:
-        """The mixture that a file holds, which does not say how it learns."""
-        handle = Handle.load(_KIND, path)
+    def load(cls, path: FilePath, networks: Sequence[FilePath] | None = None) -> MixtureTree:
+        """The mixture that a file holds, which does not say how it learns, or that lies in parts with `networks` in files of their own."""
+        if networks is None:
+            handle = Handle.load(_KIND, path)
+        else:
+            made = array("Q", (0,))
+            paths = memoryview(b"\0".join([*map(fsencode, networks), b""]))
+            finished(quick(f"{_KIND}_gather")(c_char_p(fsencode(path)), *lend(paths), *lend(made)))
+            handle = Handle.adopted(_KIND, made[0])
         return cls(handle, [Settings(Step(), None)] * sizing(f"{_KIND}_count")(handle.number))
 
     def learn_by(self, inside: int, settings: Settings) -> None:
