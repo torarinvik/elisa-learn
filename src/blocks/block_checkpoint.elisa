@@ -119,7 +119,10 @@ module BlockCheckpoints:
                     each = DenseNetworks::each_taken(learner.network.counts)
                     counts: darray[u64] =
                         shared: mutable darray[u64] = learner.network.counts[0:learner.network.counts.len - each.len].clone()
-                        shared.extend(learner.progress).push((try networks_of(learner)).u64()).extend(each)
+                        shared.extend(learner.progress)
+                        shared.push((try networks_of(learner)).u64())
+                        shared.extend(each)
+                        shared
                     words: darray[u64] = body(learner)
                     CheckpointFiles::sealed[u64](magic() if each.len == 0 else magic_apart(), counts[:], words[:])
                 try CheckpointFiles::replace(bytes[:], path)
