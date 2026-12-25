@@ -541,11 +541,12 @@ a model of your own, `elisa_learn_search_offer` takes the scores you give the
 candidates of one round and answers which of them to follow next.
 
 A correction learns, while an agent acts, what a trained predictor gets wrong,
-and says how sure it is. It is two arrays that you own. In Python,
-[`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
-a file that `elisa_learn_correction_load` reads. `elisa_learn_correction_follow`
-learns from a whole stretch of steps, once `_grown` and `_grow` have made room for
-its actions.
+and says how sure it is. It is two arrays, of your own or of one that the library owns:
+`elisa_learn_owned_correction_open` makes such a one, `_lend` tells where its arrays are, and
+`_make_room` lets more actions learn. Python's
+[`SuccessorAdapter`](continual_adaptation.md) is a handle on one, and its `save` writes
+a file that both can read. `elisa_learn_correction_follow`
+learns from a whole stretch of steps, once there is room for its actions.
 
 In Elisa, `OwnedCorrections::made_for` of
 [`owned_corrections.elisa`](../src/prediction/owned_corrections.elisa) makes a correction for a

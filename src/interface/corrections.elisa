@@ -80,6 +80,9 @@ module CorrectionInterface:
                 CheckpointError.Format: Format
 
     public:
+        def status(reason: CorrectionError) -> i32:
+            refused(reason)
+
         # Nought where no correction can have so many.
         def counts(selected: u64, owners: u64, room: u64) -> u64:
             CorrectionLayout::counts_length(selected, owners, room).u64()

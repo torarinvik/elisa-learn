@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import unittest
 from array import array
 from collections.abc import Iterable
@@ -16,21 +15,17 @@ from ctypes import (
     c_uint32,
     c_uint64,
 )
-from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING, Any
 
 from elisa_learn import SuccessorPredictor
 from elisa_learn._library_binding import lent, library
-from elisa_learn._prediction import _successor_adaptation
 from elisa_learn.networks._native_fit import dense_network_of
 
 if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
     from elisa_learn.networks import DenseNetwork
 
-HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_predictions.h"
-KINDS = {"uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "double *": "LP_c_double", "const char *": "c_char_p"}
 TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
 BATCH, STEPS, INPUTS, ACTIONS, FEATURES = 3, 7, 2, 3, 2
 LETTERS = {"Q": c_uint64, "I": c_uint32, "f": c_float, "d": c_double}
@@ -65,16 +60,6 @@ def learn(network: DenseNetwork, rule: Rule, plan: Plan, arrays: Iterable[array[
     if status:
         raise ValueError(status)
     return loss[0]
-
-
-@unittest.skipUnless(HEADER.is_file(), "run make library")
-class HeaderTest(unittest.TestCase):
-    def test_bindings_declare_what_the_header_does(self) -> None:
-        header = HEADER.read_text()
-        for name, signature in _successor_adaptation._FILES.items():
-            parameters, = re.findall(rf"^int32_t elisa_learn_correction_{name}\((.*)\);$", header, re.MULTILINE)
-            kinds = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
-            self.assertEqual(kinds, [part.__name__ for part in signature])
 
 
 class LearningTest(unittest.TestCase):

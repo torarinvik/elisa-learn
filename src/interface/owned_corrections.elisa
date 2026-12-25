@@ -1,0 +1,134 @@
+"""
+Corrections of `corrections.elisa` and beliefs of `contexts.elisa` that the library owns, as
+part of `elisa_learn_predictions.elisa`. A program holds a number for each, which `open`,
+`copy` or `load` writes and `close` gives back. One thread at a time uses a number.
+
+`lend` writes where the arrays lie and how long each is: a correction's counts and values, or
+a belief's one array. All functions for corrections and beliefs that a program keeps itself
+take these too, and what they change is changed for the number as well.
+
+`elisa_learn_owned_correction_open` takes how many rates the predictor's last hidden layer has
+and which of them the correction reads, how many actions and features there are, a row of
+coefficients for each action, its 1 first, or none where every action learns for itself, how
+strongly the correction is held at zero, and the variance of the observations' noise.
+
+`make_room` gives each of `actions` room to learn, so that status 23 does not come. `fill` lets
+a correction that has learned nothing go on from what `elisa_learn_correction_shown` answered
+of another, and `take_over` replaces all it has learned by what another one has, which may
+differ from it in nothing else; that is status 11. These three may move the arrays of the
+correction that they change: ask `lend` again.
+
+`elisa_learn_owned_context_open` begins a belief as `elisa_learn_context_begin` does.
+"""
+include "./owned_learners.elisa"
+include "./corrections.elisa"
+include "../prediction/owned_corrections.elisa"
+include "../prediction/owned_contexts.elisa"
+
+module OwnedCorrectionInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def at(correction: u64) -> mutable Owned[Correction]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[Correction]](correction)
+
+        def belief_at(belief: u64) -> mutable Owned[ContextBelief]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[ContextBelief]](belief)
+
+        def refused(reason: CorrectionError) -> i32:
+            CorrectionInterface::status(reason)
+
+    public:
+        def open(hidden: u64, selected: view[u64], actions: u64, features: u64, catalog: view[f64], precision: f64, noise: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedCorrections::made(CorrectionDesign{hidden: hidden, selected: selected, actions: actions, features: features, catalog: catalog, rule: CorrectionRule{precision: precision, noise: noise}}):
+                made: return OwnedLearners::keep[Owned[Correction]](move made, handle)
+                error reason: refused(reason)
+
+        def copy(correction: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if correction == 0 or handle.len != 1
+            OwnedLearners::keep[Owned[Correction]](OwnedValues::copied[Correction](at(correction)), handle)
+
+        def lend(correction: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if correction == 0 or found_at.len != 4
+            _ = |found_at|
+                own = at(correction)
+                found_at[:] <- [OwnedLearners::place(own.counts[:]), own.counts.count.u64(), OwnedLearners::place(own.doubles[:]), own.doubles.count.u64()]
+            Success
+
+        def make_room(correction: u64, actions: view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if correction == 0
+            catch OwnedCorrections::make_room(at(correction), actions):
+                _: Success
+                error reason: refused(reason)
+
+        def fill(correction: u64, owners: mutable view[u64], factors: mutable view[f64], targets: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if correction == 0
+            catch OwnedCorrections::fill(at(correction), CorrectionHeads{owners: owners, factors: factors, targets: targets}):
+                _: Success
+                error reason: refused(reason)
+
+        def take_over(correction: u64, other: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if correction == 0 or other == 0
+            return Success if correction == other
+            catch OwnedCorrections::take_over(at(correction), at(other)):
+                _: Success
+                error reason: refused(reason)
+
+        def save(correction: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if correction == 0
+            catch OwnedValues::save[Correction](at(correction), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[Correction](path):
+                loaded: return OwnedLearners::keep[Owned[Correction]](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(correction: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[Correction]](correction)
+
+        def open_belief(switch: f64, unknown: f64, noise: f64, broad: f64, weights: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedContexts::made(ContextRule{switch: switch, unknown: unknown, noise: noise, broad: broad}, weights):
+                made: return OwnedLearners::keep[Owned[ContextBelief]](move made, handle)
+                error reason: ContextInterface::status(reason)
+
+        def lend_belief(belief: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if belief == 0 or found_at.len != 2
+            found_at[0] <- OwnedLearners::place(belief_at(belief).doubles[:])
+            found_at[1] <- belief_at(belief).doubles.count.u64()
+            Success
+
+        def save_belief(belief: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if belief == 0
+            catch OwnedValues::save[ContextBelief](belief_at(belief), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_belief(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[ContextBelief](path):
+                loaded: return OwnedLearners::keep[Owned[ContextBelief]](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_belief(belief: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[ContextBelief]](belief)
+
+export fn elisa_learn_owned_correction_open(hidden: u64, selected: view[u64], actions: u64, features: u64, catalog: view[f64], precision: f64, noise: f64, handle: mutable view[u64]) -> i32 = OwnedCorrectionInterface::open
+export fn elisa_learn_owned_correction_copy(correction: u64, handle: mutable view[u64]) -> i32 = OwnedCorrectionInterface::copy
+export fn elisa_learn_owned_correction_lend(correction: u64, found_at: mutable view[u64]) -> i32 = OwnedCorrectionInterface::lend
+export fn elisa_learn_owned_correction_make_room(correction: u64, actions: view[u64]) -> i32 = OwnedCorrectionInterface::make_room
+export fn elisa_learn_owned_correction_fill(correction: u64, owners: mutable view[u64], factors: mutable view[f64], targets: mutable view[f64]) -> i32 = OwnedCorrectionInterface::fill
+export fn elisa_learn_owned_correction_take_over(correction: u64, other: u64) -> i32 = OwnedCorrectionInterface::take_over
+export fn elisa_learn_owned_correction_save(correction: u64, path: cstr) -> i32 = OwnedCorrectionInterface::save
+export fn elisa_learn_owned_correction_load(path: cstr, handle: mutable view[u64]) -> i32 = OwnedCorrectionInterface::load
+export fn elisa_learn_owned_correction_close(correction: u64) -> i32 = OwnedCorrectionInterface::close
+export fn elisa_learn_owned_context_open(switch: f64, unknown: f64, noise: f64, broad: f64, weights: view[f64], handle: mutable view[u64]) -> i32 = OwnedCorrectionInterface::open_belief
+export fn elisa_learn_owned_context_lend(belief: u64, found_at: mutable view[u64]) -> i32 = OwnedCorrectionInterface::lend_belief
+export fn elisa_learn_owned_context_save(belief: u64, path: cstr) -> i32 = OwnedCorrectionInterface::save_belief
+export fn elisa_learn_owned_context_load(path: cstr, handle: mutable view[u64]) -> i32 = OwnedCorrectionInterface::load_belief
+export fn elisa_learn_owned_context_close(belief: u64) -> i32 = OwnedCorrectionInterface::close_belief

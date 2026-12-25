@@ -125,7 +125,7 @@ class SuccessorPlanner:
         # The search reads the live row and never moves it.
         return best_path(network_to_read(model), self._predictor._timing, judge, array("d", [0.0]),
                          features=features, actions=self._actions, catalog=catalog or _EMPTY[1],
-                         correction=_EMPTY if adapter is None else (adapter._correction.counts, adapter._correction.values),
+                         correction=_EMPTY if adapter is None else adapter._apart(),
                          width=self._width, horizon=steps, budget=budget, queueing=queueing,
                          meeting=self._state_key is not None)
 

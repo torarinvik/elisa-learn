@@ -38,6 +38,9 @@ module ContextInterface:
                 ContextError.Nonfinite: Nonfinite
 
     public:
+        def status(reason: ContextError) -> i32:
+            refused(reason)
+
         def length(contexts: u64) -> u64:
             ContextBeliefs::length(contexts)
 

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from array import array
 from collections.abc import Iterable, Mapping, Sequence
-from ctypes import POINTER, c_char_p, c_double, c_int32, c_size_t, c_uint64
-from functools import lru_cache
+from copy import deepcopy
 from hashlib import sha256
 from itertools import chain, repeat
 from math import isfinite
@@ -17,31 +15,22 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex
 
 from .. import _library_binding
 from .._layers import _cpu_backend
+from .._callers import Closed
+from .._handles import Handle
 from .._live import LiveValues
-from .._library_calls import lend, lend_indices, lend_rows, quick
+from .._library_calls import lend, lend_indices, lend_rows, quick, real, whole
 from ._successor import _action_coefficients
 
 if TYPE_CHECKING:
     from typing_extensions import Buffer
 
+    from .._types import FilePath
     from ._successor import SuccessorPredictor
 
 _EMPTY: Final = array("d")
 # Where the library counts what `corrections.elisa` describes, and the statuses it answers.
 _HEADS, _REVISION = 6, 7
 _NONFINITE, _FULL, _NO_ACTION = 2, 23, 24
-_CORRECTION: Final = (POINTER(c_uint64), c_size_t, POINTER(c_double), c_size_t)
-# The calls that take a path go through the library. The others are also in the module, which costs less for each call.
-_FILES: Final = {
-    "save": (*_CORRECTION, c_char_p),
-    "saved": (c_char_p, POINTER(c_uint64), c_size_t),
-    "load": (*_CORRECTION, c_char_p),
-}
-
-
-@lru_cache(maxsize=1)
-def _files() -> dict[str, Any]:
-    return _library_binding.functions("correction_", _FILES, c_int32)
 
 
 class SuccessorSnapshot(NamedTuple):
@@ -81,25 +70,19 @@ def _single(rates: object) -> bool:
 
 
 class _Correction:
-    """The two arrays of a native correction, which `corrections.elisa` describes."""
+    """A correction that the library owns, with live views of the two arrays that `corrections.elisa` describes."""
 
-    __slots__ = ("counts", "values")
+    __slots__ = ("counts", "handle", "values")
+    counts: memoryview[int]
+    values: memoryview[float]
 
-    def __init__(self, counts: int, values: int) -> None:
-        self.counts, self.values = array("Q", bytes(8 * counts)), array("d", bytes(8 * values))
+    def __init__(self, handle: Handle) -> None:
+        self.handle = handle
+        self._look()
 
-    @classmethod
-    def described(cls, hidden: int, selected: array[int], coefficients: int, actions: int, features: int,
-                  room: int) -> _Correction:
-        backend = _cpu_backend()
-        correction = cls(backend.correction_counts(len(selected), 1 if coefficients else actions, room), 0)
-        _checked(backend.correction_describe(correction.counts, hidden, selected, coefficients, actions, features, room))
-        correction.values = array("d", bytes(8 * backend.correction_values(correction.counts)))
-        return correction
-
-    def begin(self, precision: float, noise: float, catalog: array[float]) -> _Correction:
-        _checked(_cpu_backend().correction_begin(self.counts, self.values, precision, noise, catalog))
-        return self
+    def _look(self) -> None:
+        """See the arrays where they are now."""
+        self.counts, self.values = self.handle.lent("Qd")
 
     def forecast(self, hidden: array[float], rates: array[float], actions: array[int], means: array[float],
                  variances: array[float]) -> None:
@@ -136,12 +119,18 @@ class _Correction:
                                             *lend(array("Q", bytes(8)))))
 
     def _grow(self, actions: tuple[Any, Any]) -> None:
-        """Move to arrays with room for each of the actions to learn, where these have none."""
-        counts, values = self._lengths("correction_grown", *actions)
-        if counts != len(self.counts):
-            larger = _Correction(counts, values)
-            _checked(quick("correction_grow")(*self.arrays(), *larger.arrays()))
-            self.counts, self.values = larger.counts, larger.values
+        """Make room for each of the actions to learn, where these have none."""
+        _checked(quick("owned_correction_make_room")(self.handle.number, *actions))
+        self._look()
+
+    def copy(self) -> _Correction:
+        """Another one that has learned the same and goes its own way."""
+        return _Correction(deepcopy(self.handle))
+
+    def take_over(self, other: _Correction) -> None:
+        """Replace what was learned by what `other` has learned."""
+        self.handle.does("take_over", other.handle.number, refusal="the correction is of another shape, prior or catalog")
+        self._look()
 
     def _lengths(self, name: str, *given: Any) -> array[int]:
         lengths = array("Q", bytes(16))
@@ -165,22 +154,15 @@ class _Correction:
             raise ValueError("invalid successor adaptation factor")
         groups = _indices(owners)
         factors, targets = array("d", chain.from_iterable(uppers)), array("d", chain.from_iterable(rows))
-        _checked(quick("correction_filled")(*self.arrays(), *lend(groups), *lend(factors), *lend(targets)))
-
-    def alike(self, other: _Correction) -> bool:
-        """Whether the two differ at most in what they have learned."""
-        return not quick("correction_alike")(*self.arrays(), *other.arrays())
+        _checked(quick("owned_correction_fill")(self.handle.number, *lend(groups), *lend(factors), *lend(targets)))
+        self._look()
 
     def arrays(self) -> tuple[Any, ...]:
         """The arrays for the calls that small steps repeat."""
         return (*lend(self.counts), *lend(self.values))
 
-    def lent(self) -> tuple[object, ...]:
-        """The arrays as the library's functions take them."""
-        return (*_library_binding.lent(self.counts, c_uint64, "Q"), *_library_binding.lent(self.values, c_double, "d"))
 
-
-class SuccessorAdapter:
+class SuccessorAdapter(Closed):
     """Fit a regularized correction from executed transitions without changing EVLE.
 
     Capture real activity once and reuse the snapshot for all action queries
@@ -188,8 +170,7 @@ class SuccessorAdapter:
     action descriptors. Independent action heads create a factor only for
     each action actually observed. Each adapter can store one context.
 
-    The correction is two arrays this object owns, and the library does all
-    that is done with them. save() writes them and load() carries on.
+    The library owns the correction, and does all that is done with it. save() writes them and load() carries on.
     """
 
     def __init__(self, predictor: SuccessorPredictor, *, prior_precision: float = 1.0,
@@ -229,11 +210,9 @@ class SuccessorAdapter:
         self._correction = self._unlearned()
         self._lock = RLock()
 
-    def _unlearned(self, room: int = 1) -> _Correction:
-        coefficients = len(self._catalog[0]) if self._catalog else 0
-        correction = _Correction.described(self._widths[0], array("Q", self._indices), coefficients, self._actions,
-                                           self._outputs, room)
-        return correction.begin(self._precision, self._noise, self._packed_catalog)
+    def _unlearned(self) -> _Correction:
+        return _Correction(Handle("owned_correction", whole(self._widths[0]), *lend(array("Q", self._indices)), whole(self._actions),
+                                  whole(self._outputs), *lend(self._packed_catalog), real(self._precision), real(self._noise)))
 
     @property
     def predictor(self) -> SuccessorPredictor:
@@ -389,37 +368,37 @@ class SuccessorAdapter:
         """Atomically replace the correction with a compatible stored context."""
         self._replace(self._restored(state))
 
+    def _apart(self) -> tuple[memoryview[int], memoryview[float]]:
+        """The arrays of a copy of the correction, for a long call during which this one may learn and move."""
+        with self._lock:
+            copy = self._correction.copy()
+        return copy.counts, copy.values
+
     def _replace(self, correction: _Correction) -> None:
         with self._lock:
-            correction.counts[_REVISION] = self._correction.counts[_REVISION] + 1
-            self._correction = correction
+            # A shallow copy of this adapter goes on with what both had.
+            own = self._correction.copy()
+            own.take_over(correction)
+            self._correction = own
 
     def _restored(self, state: Mapping[str, Any]) -> _Correction:
         if state["version"] not in (1, 2) or state["identity"] != self._identity:
             raise ValueError("successor adaptation state is incompatible with this predictor or prior")
-        groups = 1 if self._catalog is not None else self._actions
-        factors = tuple(state["factors"])
-        correction = self._unlearned(min(max(1, len(factors)), groups))
-        correction.fill(factors)
+        correction = self._unlearned()
+        correction.fill(tuple(state["factors"]))
         return correction
 
-    def save(self, path: str | os.PathLike[str]) -> None:
+    def save(self, path: FilePath) -> None:
         """Replace the file at `path` in one step with a checkpoint of the correction, which any language can load."""
         with self._lock:
-            _checked(_files()["save"](*self._correction.lent(), os.fsencode(path)))
+            self._correction.handle.save(path)
 
-    def load(self, path: str | os.PathLike[str]) -> None:
+    def load(self, path: FilePath) -> None:
         """Carry on from the checkpoint at `path`, which must come from an equally fitted predictor and this prior.
 
         The file does not name its predictor, so only the shapes, the prior and the catalog are compared.
         """
-        name, lengths = os.fsencode(path), array("Q", bytes(16))
-        _checked(_files()["saved"](name, *_library_binding.lent(lengths, c_uint64, "Q")))
-        correction = _Correction(*lengths)
-        _checked(_files()["load"](*correction.lent(), name))
-        if not correction.alike(self._unlearned()):
-            raise ValueError("the checkpoint holds a correction of another shape, prior or catalog")
-        self._replace(correction)
+        self._replace(_Correction(Handle.load("owned_correction", path)))
 
 
 def _predictor_signature(predictor: SuccessorPredictor) -> str:

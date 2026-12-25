@@ -186,6 +186,28 @@ static void followed(uint64_t coefficients, const float *rates, size_t rate_coun
     REQUIRE(elisa_learn_correction_shown(WHOLE(copy), owners, heads, factors + factor, factor, targets + block, block) == 0);
     REQUIRE(memcmp(factors, factors + factor, factor * sizeof *factors) == 0);
     REQUIRE(memcmp(targets, targets + block, block * sizeof *targets) == 0);
+    /* One that the library owns goes on from the same heads, makes room by itself, and takes over what another has learned. */
+    {
+        const uint64_t selected[READ] = {2, 0};
+        const double *catalog = coefficients ? slopes : NULL;
+        uint64_t own = 0, other = 0, stranger = 0, place[4];
+        REQUIRE(elisa_learn_owned_correction_open(HIDDEN, selected, READ, ACTIONS, FEATURES, catalog, coefficients * ACTIONS, 0, 0.01, &own, 1) == SETTING);
+        REQUIRE(elisa_learn_owned_correction_open(HIDDEN, selected, READ, ACTIONS, FEATURES, catalog, coefficients * ACTIONS, 1, 0.01, &own, 1) == 0);
+        REQUIRE(elisa_learn_owned_correction_open(HIDDEN, selected, READ, ACTIONS, FEATURES, catalog, coefficients * ACTIONS, 2, 0.01, &stranger, 1) == 0);
+        REQUIRE(elisa_learn_owned_correction_copy(own, &other, 1) == 0);
+        REQUIRE(elisa_learn_owned_correction_fill(own, owners, heads, factors, factor, targets, block) == 0);
+        REQUIRE(elisa_learn_owned_correction_take_over(other, own) == 0 && elisa_learn_owned_correction_take_over(stranger, own) == SETTING);
+        REQUIRE(elisa_learn_owned_correction_lend(other, place, 4) == 0);
+        Correction seen = {(uint64_t *)(uintptr_t)place[0], (double *)(uintptr_t)place[2], (size_t)place[1], (size_t)place[3]};
+        REQUIRE(elisa_learn_correction_shown(WHOLE(seen), owners, heads, factors + factor, factor, targets + block, block) == 0);
+        REQUIRE(memcmp(factors, factors + factor, factor * sizeof *factors) == 0 && memcmp(targets, targets + block, block * sizeof *targets) == 0);
+        REQUIRE(elisa_learn_owned_correction_make_room(stranger, every_action, ACTIONS) == 0 && elisa_learn_owned_correction_lend(stranger, place, 4) == 0);
+        REQUIRE(((uint64_t *)(uintptr_t)place[0])[5] == (coefficients ? 1 : ACTIONS));
+        REQUIRE(elisa_learn_owned_correction_lend(0, place, 4) == SHAPE && elisa_learn_owned_correction_close(stranger) == 0);
+        REQUIRE(elisa_learn_owned_correction_save(own, "build/library_test/owned_correction") == 0);
+        REQUIRE(elisa_learn_owned_correction_load("build/library_test/owned_correction", &stranger, 1) == 0 && elisa_learn_owned_correction_take_over(stranger, other) == 0);
+        REQUIRE(elisa_learn_owned_correction_close(own) == 0 && elisa_learn_owned_correction_close(other) == 0 && elisa_learn_owned_correction_close(stranger) == 0);
+    }
     copy.values[1] = 0.5;
     REQUIRE(elisa_learn_correction_alike(WHOLE(copy), WHOLE(whole)) == SETTING);
     free(factors);

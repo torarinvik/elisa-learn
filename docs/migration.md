@@ -149,6 +149,9 @@ others learn the same to the last digit.
 | `ContingentSuccessorPlanner` named the row and the number of values when an imagined observation had another size than the predictor's inputs | The `ValueError` says that imagined observations must match the predictor's inputs. |
 | `ContingentSuccessorPlanner` asked for one forecast where two states gave the same rates of the last layer | It may ask for a few more, as it also compares the hidden rates. `distinct_forecasts` counts them, and the plan is the same. Let the outcomes depend on the forecast and the action alone. |
 | `ContingentSuccessorPlanner` refused predictors whose layers had changed their sizes since it was made | It plans with them as they are. |
+| Any attribute could be put on a `SuccessorAdapter` | Refused, as it would change nothing. A class of your own may have them. |
+| `SuccessorAdapter.save` and `load` raised a `ValueError` where the file could not be written or read | An `OSError`, as everywhere. A damaged file, or one of another predictor, is still a `ValueError`. |
+| A `SuccessorPlanner` read its adapter's own numbers, which your functions could change during the search | It plans with what the adapter had learned when the search began. |
 | After a first `train_blocks()` of a `SuccessorPredictor` that was refused, its layers had no `velocity` and `second_moment`, nor did a file saved from it, though it learned with them | The layers and the file have them. Train a predictor again that was loaded from such a file, if its first steps matter. |
 | `CategoricalFilter.smooth()` called `predict()` and `correct()` of a class of your own | Refused. Put what they do into the tables, or override `smooth()` too. |
 

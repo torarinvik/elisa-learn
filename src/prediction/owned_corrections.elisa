@@ -43,19 +43,6 @@ module OwnedCorrections:
             owned.counts[:] <- counts[:]
             move owned
 
-        # Move to larger arrays where one of ACTIONS has no room to learn.
-        def make_room(owned: mutable Owned[Correction]&, actions: view[u64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
-            larger: mutable Owned[Correction] =
-                needed = try Corrections::grown(owned.counts[:], actions)
-                return if needed.counts == owned.counts.count
-                OwnedValues::empty[Correction](ArraySizes{counts: needed.counts, doubles: needed.values})
-            _ = |larger|
-                try Corrections::grow(OwnedValues::lent[Correction](owned), OwnedValues::lent[Correction](&larger))
-            _ =
-                outgrown: Owned[Correction] = move owned[0]
-                destroy outgrown
-            owned[0] <- move larger
-
         # Whether there was room to learn it.
         def learned(correction: Correction, activity: SuccessorActivity, action: u64, features: view[f64]) -> bool error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
             catch Corrections::update(correction, activity.hidden, activity.rates, action, features):
@@ -91,3 +78,32 @@ module OwnedCorrections:
         def follow(owned: mutable Owned[Correction]&, stretch: CorrectionStretch, taken: mutable view[u64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
             try make_room(owned, stretch.actions)
             try Corrections::follow(OwnedValues::lent[Correction](owned), stretch, taken)
+
+        # Move to larger arrays where one of ACTIONS has no room to learn. What was lent before is gone then.
+        def make_room(owned: mutable Owned[Correction]&, actions: view[u64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            larger: mutable Owned[Correction] =
+                needed = try Corrections::grown(owned.counts[:], actions)
+                return if needed.counts == owned.counts.count
+                OwnedValues::empty[Correction](ArraySizes{counts: needed.counts, doubles: needed.values})
+            _ = |larger|
+                try Corrections::grow(OwnedValues::lent[Correction](owned), OwnedValues::lent[Correction](&larger))
+            _ =
+                outgrown: Owned[Correction] = move owned[0]
+                destroy outgrown
+            owned[0] <- move larger
+
+        # Go on from HEADS that another correction like this one has learned. This one has learned nothing yet.
+        def fill(owned: mutable Owned[Correction]&, heads: CorrectionHeads) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            try make_room(owned, heads.owners)
+            try Corrections::filled(OwnedValues::lent[Correction](owned), heads)
+
+        # Take over what OTHER has learned, in place of all that was learned here. The two have to be alike in everything else.
+        def take_over(owned: mutable Owned[Correction]&, other: mutable Owned[Correction]&) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            raise CorrectionError.Setting if not (try Corrections::alike(OwnedValues::lent[Correction](owned), OwnedValues::lent[Correction](other)))
+            revision = owned.counts[CorrectionCount::Revision] + 1
+            copy: mutable Owned[Correction] = OwnedValues::copied[Correction](other)
+            copy.counts[CorrectionCount::Revision] <- revision
+            _ =
+                replaced: Owned[Correction] = move owned[0]
+                destroy replaced
+            owned[0] <- move copy

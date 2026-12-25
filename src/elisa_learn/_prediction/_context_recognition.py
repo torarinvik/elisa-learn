@@ -7,12 +7,16 @@ from collections.abc import Hashable, Iterable, Mapping
 from ctypes import Structure, addressof, byref, c_char, c_double, c_uint64, c_void_p
 from math import isfinite
 from threading import RLock
-from typing import Any, NamedTuple, SupportsIndex
+from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex
 
 from .._callers import Closed, Uncopied
+from .._handles import Handle
 from .._library_binding import explained
 from .._library_calls import lend, lend_indices, lend_rows, quick, sizing, whole
 from ._successor_adaptation import SuccessorAdapter, SuccessorSnapshot
+
+if TYPE_CHECKING:
+    from .._types import FilePath
 
 # How many numbers a filter keeps at most, so that a probe asked for again needs no forecast.
 _PROBE_CACHE_VALUES = 8192
@@ -73,15 +77,33 @@ class SuccessorContextFilter(Uncopied, Closed):
         self._contexts = {key: adapter._restored(state) for key, state in contexts.items()}
         count = len(contexts)
         # The belief as the library keeps it, and what it last answered: each context's chance, the unknown one's last.
-        self._belief = array("d", bytes(8 * sizing("context_length")(c_uint64(count))))
+        self._hold(Handle("owned_context", *map(c_double, (switch, unknown, noise, broad)), *lend(array("d", (1.0,)) * count)))
         self._chances = array("d", bytes(8 * (count + 1)))
         self._lent = (_Lent * count)(*[_Lent(*_place(one.counts), *_place(one.values)) for one in self._contexts.values()])
         self._lock = RLock()
-        self._checked(quick("context_begin")(*lend(self._belief), *map(c_double, (switch, unknown, noise, broad)),
-                                             *lend(array("d", (1.0,)) * count)))
         size = adapter._actions * sizing("context_pairs")(*lend(self._belief))
         self._kept = array("d", (float("nan"),)) * (0 if adapter._indices or size > _PROBE_CACHE_VALUES else size)
         self._read()
+
+    def _hold(self, belief: Handle) -> None:
+        self._handle = belief
+        self._belief, = belief.lent("d")
+
+    def save(self, path: FilePath) -> None:
+        """Keep the belief and its settings in a file, for restore(). Keep the contexts too."""
+        with self._lock:
+            self._handle.save(path)
+
+    def restore(self, path: FilePath) -> ContextBelief:
+        """Go on from the belief that a file holds, with its settings. It is about as many contexts, in the order of these."""
+        belief = Handle.load("owned_context", path)
+        with self._lock:
+            if belief.places(1)[1] != len(self._belief):
+                raise ValueError("the file has a belief about another number of contexts")
+            self._hold(belief)
+            # What probes were found to tell may have come from other settings.
+            self._kept[:] = array("d", (float("nan"),)) * len(self._kept)
+            return self._read()
 
     @property
     def adapter(self) -> SuccessorAdapter:
@@ -177,10 +199,9 @@ class SuccessorContextFilter(Uncopied, Closed):
     def activate(self, context: Hashable) -> None:
         """Install a copy of the stored correction in the adapter used for acting."""
         with self._lock:
-            state = self.adapter._saved(self._contexts[context])
-            self.adapter.load_state_dict(state)
+            self.adapter._replace(self._contexts[context])
 
 
-def _place(buffer: array[Any]) -> tuple[int, int]:
+def _place(buffer: memoryview[Any]) -> tuple[int, int]:
     """Where a buffer that stays as long as it is lies, and how long it is."""
     return addressof(c_char.from_buffer(buffer)), len(buffer)

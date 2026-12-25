@@ -36,7 +36,7 @@
 33 126 src/elisa_learn/_population.py
 2 8 src/elisa_learn/_population_fit.py
 7 40 src/elisa_learn/_population_frames.py
-5 29 src/elisa_learn/_prediction/_context_recognition.py
+5 28 src/elisa_learn/_prediction/_context_recognition.py
 1 25 src/elisa_learn/_prediction/_indexed_training.py
 11 74 src/elisa_learn/_prediction/_outcome_successor.py
 14 54 src/elisa_learn/_prediction/_successor.py
