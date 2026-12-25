@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from ctypes import c_void_p
 from math import isfinite
 from operator import attrgetter, index
@@ -18,6 +18,7 @@ from .._library_binding import explained
 from .._library_calls import _NOTHING as _LENT_NOTHING, choice, lend, measuring, quick, real, sizing, whole
 from .._network import MultilayerGLE
 from .._owned import at_home
+from ._actor_arguments import available_among, feature_rows, lends_layers, scoring
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
 from ._environment import turns_taken
 from ._refusals import DIVERGED, EARLY, UNSTARTED, refusal
@@ -25,13 +26,10 @@ from ._refusals import DIVERGED, EARLY, UNSTARTED, refusal
 if TYPE_CHECKING:
     from typing import SupportsIndex
 
-    from typing_extensions import TypeGuard
-
     from .._layers import DenseGLE
     from .._types import Dynamics, FilePath, NetworkFrames
+    from ._actor_arguments import Scored
     from ._environment import NativeEnvironment
-
-    Scored = Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
 
 _NOTHING: Final = array("d")
 # How many layers rewards teach, and how far each environment has got, beside its latest action, as `actor_layout.elisa` says.
@@ -49,12 +47,6 @@ class ActionDecision(NamedTuple):
 
     action: int
     probabilities: tuple[float, ...]
-
-
-def _lends_layers(model: object) -> TypeGuard[MultilayerGLE]:
-    """Whether the library may run the network itself, instead of a method that it has of its own or on a GPU."""
-    return (type(model) is MultilayerGLE and model.device == "cpu"
-            and "run" not in vars(model) and "reset_state" not in vars(model))
 
 
 class ActorCritic(Closed):
@@ -111,7 +103,7 @@ class ActorCritic(Closed):
         actor_rate = learning_rate(actor_learning_rate, "actor_learning_rate")
         critic_rate = learning_rate(critic_learning_rate, "critic_learning_rate")
         self._critics = CriticSet(Critic(gamma, 1.0, "reward", critic_rate, critic_decay), critics)
-        self._effect_layer, self._action_features, self._shown = self._scoring(model, action_features, action_feature_width)
+        self._effect_layer, self._action_features, self._shown = scoring(model, actions, action_features, action_feature_width)
         hidden_rate = learning_rate(hidden_learning_rate, "hidden_learning_rate")
         limit = learning_rate(hidden_update_limit, "hidden_update_limit")
         hidden_decay = unit_interval(lambda_hidden, "lambda_hidden")
@@ -122,7 +114,7 @@ class ActorCritic(Closed):
         self._begin(environments, taught, array("d", (dt, tau_m, tau_r, actor_rate, actor_decay, hidden_rate, hidden_decay,
                                                       limit)), Random(seed))
         self._attend(model, environments)
-        if taught and (not _lends_layers(model) or self._action_features is not None
+        if taught and (not lends_layers(model) or self._action_features is not None
                        or not self._teachable()):
             raise ValueError("hidden_learning_rate requires the native CPU backend and a policy that reads the network "
                              "through layers without softmax or time constants of their own")
@@ -139,25 +131,6 @@ class ActorCritic(Closed):
             for own, layer in zip(other._layers, first):
                 if own.weights is not layer.weights:
                     own._install_packed_views({"weights": layer.weights, "bias": layer.bias})
-
-    def _scoring(self, model: MultilayerGLE, features: Scored | SupportsIndex | None,
-                 width: SupportsIndex | None) -> tuple[int | None, Scored | None, int]:
-        """The layer or the function that shows features of each action, if any does, and how many."""
-        if features is None:
-            if width is not None:
-                raise ValueError("action_feature_width requires action_features")
-            return None, None, 0
-        if callable(features):
-            if width is None or index(width) < 1:
-                raise ValueError("a callable action_features requires positive action_feature_width")
-            return None, features, index(width)
-        layer, count = index(features), len(model._layers)
-        if model.device != "cpu" or not -count <= layer < count:
-            raise ValueError("an action feature layer must select a layer of a CPU network")
-        shown, remainder = divmod(model._layers[layer].outputs, self._actions)
-        if shown < 1 or remainder or (width is not None and index(width) != shown):
-            raise ValueError("the action feature layer must emit one equal-width vector per action")
-        return layer % count, None, shown
 
     def _begin(self, environments: int, taught: tuple[DenseGLE, ...], settings: array[float], source: Random) -> None:
         backend = _cpu_backend()
@@ -238,7 +211,7 @@ class ActorCritic(Closed):
     def _lent(self, environment: int) -> tuple[int, int, int] | None:
         """The library's numbers for the actor, the first network and this environment's, or None where it cannot run them all."""
         if type(self) is not ActorCritic or self._action_features is not None or not (
-                _lends_layers(self._models[0]) and _lends_layers(self._models[environment])):
+                lends_layers(self._models[0]) and lends_layers(self._models[environment])):
             return None
         return self._numbers(environment)
 
@@ -374,27 +347,14 @@ class ActorCritic(Closed):
         self._checked(status, call)
 
     def _available(self, actions: Iterable[SupportsIndex] | None) -> array[int]:
-        if actions is None:
-            return self._menu
-        available = tuple(map(index, actions))
-        if (not available or len(set(available)) != len(available)
-                or min(available) < 0 or max(available) >= self._actions):
-            raise ValueError("available_actions must contain distinct valid action indices")
-        return array("I", available)
+        return self._menu if actions is None else available_among(self._actions, actions)
 
     def _scored(self, features: tuple[float, ...], available: array[int]) -> array[float]:
         """What the function given as action_features says of the actions, one row after another."""
         if self._action_features is None or len(available) == 1:
             return _NOTHING
-        return self._rows(self._action_features(features, tuple(available)), len(available),
-                          "action_features must return one finite feature vector per available action")
-
-    def _rows(self, rows: Iterable[Iterable[float]], count: int, refusal: str) -> array[float]:
-        """Rows of features for `count` actions as one buffer."""
-        packed = [array("d", row) for row in rows]
-        if len(packed) != count or any(len(row) != self._shown or not all(map(isfinite, row)) for row in packed):
-            raise ValueError(refusal)
-        return array("d", b"".join(packed))
+        return feature_rows(self._action_features(features, tuple(available)), len(available), self._shown,
+                            "action_features must return one finite feature vector per available action")
 
     def policy_probabilities(self, hidden: Iterable[float], *, available_actions: Iterable[SupportsIndex] | None = None,
                              effects: Iterable[Iterable[float]] | None = None) -> tuple[float, ...]:
@@ -410,7 +370,7 @@ class ActorCritic(Closed):
             refusal = "effects must supply one finite feature vector per available action"
             if not self._shown:
                 raise ValueError(refusal)
-            shown = self._rows(effects, len(available), refusal)
+            shown = feature_rows(effects, len(available), self._shown, refusal)
         elif self._effect_layer is not None and len(available) > 1:
             raise ValueError("effects is required to score action features from a layer without stepping")
         else:
@@ -448,7 +408,7 @@ class ActorCritic(Closed):
     def _observe(self, environment: int, inputs: NetworkFrames) -> None:
         """Show an environment the first observation of an episode."""
         model = self._models[environment]
-        if _lends_layers(model):
+        if lends_layers(model):
             self._went(quick("agent_observe")(*self._here(environment), choice(self._threads),
                                               *self._frames(model, inputs)), environment)
         else:
@@ -471,7 +431,7 @@ class ActorCritic(Closed):
         model = self._models[environment]
         # A policy over frozen layers chooses by what was seen before, and needs no network for that.
         runs = inputs is not None or self._counts[_TAUGHT]
-        if runs and self._action_features is None and _lends_layers(model):
+        if runs and self._action_features is None and lends_layers(model):
             menu = self._lent_menu if available_actions is None else lend(available)
             self._went(quick("agent_choose")(*self._here(environment), choice(self._threads), *self._frames(model, inputs),
                                              *menu, *_LENT_NOTHING, *self._lent_chosen), environment)
@@ -524,7 +484,7 @@ class ActorCritic(Closed):
         if not all(map(isfinite, values)):
             raise ValueError("errors must be finite")
         model = self._models[environment]
-        here = self._here(environment) if _lends_layers(model) else (self._agent.number, whole(0), whole(0), whole(environment))
+        here = self._here(environment) if lends_layers(model) else (self._agent.number, whole(0), whole(0), whole(environment))
         self._checked(quick("agent_teach")(*here, *lend(values), real(elapsed_time(elapsed)),
                                            choice(bool(ended))), "learn")
         if ended:
@@ -544,7 +504,7 @@ class ActorCritic(Closed):
         turns, rows = index(turns), len(self._models)
         if turns < 1:
             raise ValueError("turns must be positive")
-        if self._action_features is not None or not all(map(_lends_layers, self._models)):
+        if self._action_features is not None or not all(map(lends_layers, self._models)):
             raise ValueError("practise() needs networks and action features that the library can run")
         networks = array("Q", (self._numbers(row)[2] for row in range(rows)))
         # The environment's own code may give the agent or its networks others. These stay until the call is over.
@@ -589,7 +549,7 @@ class ActorCritic(Closed):
             raise ValueError("next_inputs are required to bootstrap the transition")
         ending = _ENDED if terminated else _BROKEN_OFF if truncated else _OPEN
         model = self._models[environment]
-        if _lends_layers(model):
+        if lends_layers(model):
             self._went(quick("agent_reward")(
                 *self._here(environment), choice(self._threads), *lend(rewards), real(elapsed), choice(ending),
                 *self._frames(model, None if terminated else next_inputs), *self._lent_delta), environment, "reward")
