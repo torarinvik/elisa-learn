@@ -154,3 +154,16 @@ over one that you have overridden, it says so with a `TypeError`.
 | `device_metrics["seconds"]` was that of the last chunk or fit | It is that of the last call that kept the device, blocks and predictions included, and populations have `phase_seconds` too. |
 | Plain blocks after loading a checkpoint with a curvature were refused on a GPU | They train, and the curvature goes on with the next step along it. |
 | A network on a GPU that first took momentum, or Adam after momentum, began its learning in blocks anew: the boundary's gains, the curvature and its damping | Room for more never forgets what is there. To begin anew, train a copy that is made from the network's `state_dict()`. |
+
+## Several processes
+
+These changes are in [Elisa Distributed](https://github.com/torarinvik/elisa-distributed).
+
+| Before | Now |
+| --- | --- |
+| `DistributedPopulation` needed no library but the transport | It needs the one that `make population` builds, and raises an `ImportError` without it. The other processes then get a `GroupError`. |
+| `DistributedPopulation.fit()` called a `train`, `evaluate` or other method of your own | It raises a `TypeError` that names the method. Pass `callback` or `score`, or call `train()` in a loop of your own. |
+| When one process failed in `train`, `evaluate`, `train_blocks`, `train_sequences` or a `score` of a population, or in `DataParallelNetwork.evaluate()`, the others waited until their timeout | They raise a `GroupError` at once, and the group can go on. |
+| `ProcessGroup.from_environment()` took an empty variable for a value, and numbers with signs, spaces or underscores | An empty variable counts as unset, and a number has digits only. The error names the variable but not its value. |
+| `MASTER_PORT` outside 1 to 65535 failed while connecting | It is refused at once. |
+| On one machine the sockets lay in the folder that Python's `tempfile` chose | Only `TMPDIR` moves them, for every program alike. |
