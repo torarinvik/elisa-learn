@@ -423,18 +423,9 @@ build/cross/%/_rocm.so: build/cross/%/rocm_host.o
 QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accelerate",-l lapack)
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
-LIBRARY_SOURCES := $(call included,src/interface/elisa_learn.elisa)
-NETWORK_SOURCES := $(call included,src/interface/elisa_learn_networks.elisa)
-POLICY_SOURCES := $(call included,src/interface/elisa_learn_policies.elisa)
-CREDIT_SOURCES := $(call included,src/interface/elisa_learn_credit.elisa)
-EXPLORATION_SOURCES := $(call included,src/interface/elisa_learn_exploration.elisa)
-ESTIMATION_SOURCES := $(call included,src/interface/elisa_learn_estimation.elisa)
-MIXTURE_SOURCES := $(call included,src/interface/elisa_learn_mixtures.elisa)
-OBJECTIVE_SOURCES := $(call included,src/interface/elisa_learn_objectives.elisa)
-PREDICTION_SOURCES := $(call included,src/interface/elisa_learn_predictions.elisa)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
-LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_credit.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
-	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h build/elisa_learn_objectives.h
+LIBRARY_PARTS := elisa_learn $(addprefix elisa_learn_,networks policies credit exploration estimation mixtures predictions objectives)
+LIBRARY_OBJECTS := $(LIBRARY_PARTS:%=build/%.o)
+LIBRARY_HEADERS := $(LIBRARY_PARTS:%=build/%.h)
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -445,78 +436,16 @@ LINKED := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),otool -L,ldd)
 .PHONY: library test-library test-without-python
 library: $(LIBRARY) build/libelisa_learn.a $(LIBRARY_HEADERS)
 
-build/elisa_learn.o: $(LIBRARY_SOURCES) $(COMPILER_STAMP)
+# The compiler writes the object and the header of a part at once.
+build/%.o build/%.h: src/interface/%.elisa build/sources/src~interface~%.elisa $(COMPILER_STAMP)
 	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit obj -o "$@" "$<"
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict $(ROUNDING) -O2 -emit obj -o "build/$*.o" -header "build/$*.h" "$<"
 
-# The parts below may fuse a product and a sum, as the module that Python loads does. The part above must not.
-build/elisa_learn_networks.o: $(NETWORK_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+# The other parts may fuse a product and a sum, as the module that Python loads does. This one must not.
+build/elisa_learn.o build/elisa_learn.h: ROUNDING := -fstrict-fp
 
-build/elisa_learn_policies.o: $(POLICY_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_credit.o: $(CREDIT_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_exploration.o: $(EXPLORATION_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_exploration.h: $(EXPLORATION_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_estimation.o: $(ESTIMATION_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_estimation.h: $(ESTIMATION_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_mixtures.o: $(MIXTURE_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_mixtures.h: $(MIXTURE_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_predictions.o: $(PREDICTION_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_predictions.h: $(PREDICTION_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_objectives.o: $(OBJECTIVE_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
-
-build/elisa_learn_objectives.h: $(OBJECTIVE_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_policies.h: $(POLICY_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_credit.h: $(CREDIT_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn.h: $(LIBRARY_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
-
-build/elisa_learn_networks.h: $(NETWORK_SOURCES) $(COMPILER_STAMP)
-	mkdir -p build
-	"$(ELISAC)" -emit header -o "$@" "$<"
+# Named here so that make keeps them and builds them where they are missing, as it does what no pattern names.
+$(LIBRARY_PARTS:%=build/sources/src~interface~%.elisa):
 
 build/libelisa_learn.a: $(LIBRARY_OBJECTS)
 	$(AR) rcs "$@" $^
@@ -529,7 +458,7 @@ build/%_consumer: tests/interface/%_consumer.c build/libelisa_learn.a $(LIBRARY_
 
 build/code_consumer build/credit_consumer: tests/interface/growth.h
 
-build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES) $(COMPILER_STAMP)
+build/ridge_direct: tests/interface/ridge_direct.elisa $(call included,src/interface/elisa_learn.elisa) $(COMPILER_STAMP)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
 LIBRARY_TESTS := build/ridge_direct \

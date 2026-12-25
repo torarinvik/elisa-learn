@@ -17,12 +17,16 @@ MODULE = "src/elisa_learn/_cpu.so"
 # Stands in for the compiler: it notes what it was asked for, and writes that file.
 PRODUCT = """#!/bin/sh
 # {version}
-while [ $# -gt 1 ]; do [ "$1" = -o ] && output=$2; shift; done
-echo "$output" >> "{log}"
-echo "written by {version}" > "$output"
+while [ $# -gt 1 ]; do
+    case $1 in
+        -o | -header) echo "$2" >> "{log}"; echo "written by {version}" > "$2" ;;
+    esac
+    shift
+done
 if [ -x "{log}.meanwhile" ]; then "{log}.meanwhile"; fi
 """
-TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/ridge_direct", MODULE)
+TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/elisa_learn_credit.h",
+           "build/ridge_direct", MODULE)
 
 
 @unittest.skipUnless(shutil.which("make"), "needs make")
@@ -86,7 +90,7 @@ class CompilerStampTests(unittest.TestCase):
     def test_an_edit_builds_what_includes_the_file(self) -> None:
         self.built(self.launcher)
         for source, reached in (("samples/tables", {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"}),
-                                ("blocks/block_learner", {"build/elisa_learn_credit.o"}),
+                                ("blocks/block_learner", {"build/elisa_learn_credit.o", "build/elisa_learn_credit.h"}),
                                 ("exploration/bandit_layout", {MODULE})):
             with self.subTest(source=source):
                 path = self.root / f"src/{source}.elisa"
@@ -114,6 +118,15 @@ class CompilerStampTests(unittest.TestCase):
         self.script(meanwhile, "#!/bin/sh\n")
         self.assertEqual(self.built(self.launcher), {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"})
         self.assertEqual(self.built(self.launcher), set())
+
+    def test_an_object_or_a_header_that_is_missing_is_written_with_the_other(self) -> None:
+        self.built(self.launcher)
+        pair = {"build/elisa_learn_credit.o", "build/elisa_learn_credit.h"}
+        for missing in sorted(pair):
+            with self.subTest(missing=missing):
+                (self.root / missing).unlink()
+                self.assertEqual(self.built(self.launcher), pair)
+                self.assertEqual(self.built(self.launcher), set())
 
     def test_what_was_built_before_there_were_stamps_goes_by_the_time_of_the_sources(self) -> None:
         self.built(self.launcher)
@@ -158,8 +171,8 @@ class RuleTests(unittest.TestCase):
         """The recipes that call the compiler for a file, and not for a test that runs at once."""
         rules = re.findall(r"^([^\s#:=][^:=\n]*):(?!=)([^\n]*)\n((?:\t[^\n]*\n)+)", (ROOT / "Makefile").read_text(), re.MULTILINE)
         compiled = {target: needs for target, needs, recipe in rules
-                    if re.search(r'"\$\(ELISAC\)" .*-o "(\$@|build/\$\(@F\))"', recipe)}
-        self.assertGreater(len(compiled), 30)
+                    if re.search(r'"\$\(ELISAC\)" .*-o "(\$@|build/\$\(@F\)|build/\$\*\.o)"', recipe)}
+        self.assertGreater(len(compiled), 20)
         self.assertEqual([target for target, needs in compiled.items() if not needs.endswith(" $(COMPILER_STAMP)")], [])
 
 
