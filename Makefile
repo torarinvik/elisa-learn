@@ -6,7 +6,7 @@ PYTHON ?= python3
 # A source file and every file that it includes, so that a change to one of them builds again what is made of it.
 included = $(or $(shell sh scripts/included_sources.sh $(1)),$(error cannot read what $(1) includes))
 
-CPU_SOURCES := src/cpu.elisa $(wildcard src/*.elisa) $(filter-out src/gpu/%,$(wildcard src/*/*.elisa))
+CPU_SOURCES := $(call included,src/cpu.elisa)
 
 # Python loads extension modules named .pyd on Windows and .so elsewhere.
 CPU_MODULE := src/elisa_learn/_cpu$(if $(filter Windows_NT,$(OS)),.pyd,.so)
@@ -652,7 +652,8 @@ python-free-run:
 .PHONY: ridge-qr test-ridge-qr
 ridge-qr: $(QR_MODULE)
 
-$(QR_MODULE): src/matrices/ridge_qr.elisa src/matrices/ridge_clock.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa $(COMPILER_STAMP)
+QR_SOURCES := $(call included,src/matrices/ridge_qr.elisa)
+$(QR_MODULE): $(QR_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so $(QR_LIBRARIES) -o "build/$(@F)" "$<"
 	cp "build/$(@F)" "$@"
