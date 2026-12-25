@@ -47,7 +47,7 @@ module HierarchyInterface:
 
     public:
         def describe(counts: mutable view[u64], rows: u64, widths: view[u64]) -> i32 can[Abort.Panic]:
-            return Shape if counts.len != widths.len + HierarchyCount::Fixed
+            return Shape if counts.len != widths.len + HierarchyCount::Fixed or rows == 0
             counts[HierarchyCount::Levels] <- widths.len.u64()
             counts[HierarchyCount::Rows] <- rows
             counts[HierarchyCount::Fixed:HierarchyCount::Fixed + widths.len] <- widths

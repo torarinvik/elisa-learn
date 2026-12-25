@@ -40,6 +40,40 @@ module OwnedValueTests:
                 return false if above.count != 4 or not Hierarchies::predict_from(hierarchy, 1, hierarchy.cells[above.first:above.first + above.count], predicted[:])
             whole[1] < 0.0 and all place, value in whole[:].enumerate() where value == (predicted[1] if place == 1 else partial[place])
 
+        # One that has seen two rows at a time goes on with any number of them, and has learned the same.
+        def reshaped() -> bool error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[Hierarchy] = try hierarchy_made()
+            return false if not explained(OwnedValues::lent[Hierarchy](&owned), 5)
+            learned = Hierarchies::learned_cells(OwnedValues::lent[Hierarchy](&owned)).clone()
+            for turn in 0..<4000 |owned|:
+                rows = turn % 2 + 1
+                try OwnedHierarchies::see(&owned, 1.0, 1, Seen[0:3 * rows], false)
+                return false if Hierarchies::rows(owned.counts[:]) != rows
+            return false if spoiled(OwnedValues::lent[Hierarchy](&owned), learned[:]) or seen(&owned, Seen[0:4])
+            all place, value in Hierarchies::learned_cells(OwnedValues::lent[Hierarchy](&owned)).enumerate() where value == learned[place]
+
+        # Nothing can be learned or completed before something was seen, and any rows can be seen then.
+        def unseeing() -> bool error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[Hierarchy] = try OwnedHierarchies::made(Widths[:], 0, 1.0, 3)
+            _ = |owned|
+                before = OwnedValues::lent[Hierarchy](&owned)
+                nowhere: mutable darray[f32] = []
+                return false if Hierarchies::learn(before, 1.0, 0.1, 0.05, 0.01) or Hierarchies::completed(before, nowhere[:]) or Hierarchies::see(before, 1.0, 1, nowhere[:], true)
+            try OwnedHierarchies::see(&owned, 1.0, 1, Seen[:], false)
+            Hierarchies::learn(OwnedValues::lent[Hierarchy](&owned), 1.0, 0.1, 0.05, 0.01)
+
+        # Whether numbers are taken over that no hierarchy can have learned.
+        def spoiled(hierarchy: Hierarchy, learned: view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            wrong: mutable darray[f32] = learned.clone()
+            # The last number is a variance.
+            wrong[wrong.count - 1] <- 0.0
+            Hierarchies::take_over(hierarchy, wrong[:]) or Hierarchies::take_over(hierarchy, learned[1:learned.len])
+
+        def seen(owned: mutable Owned[Hierarchy]&, rows: view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch OwnedHierarchies::see(owned, 1.0, 1, rows, true):
+                _: true
+                error _: false
+
         def bandit_made() -> Owned[BanditLearner] error[BanditError] can[Abort.Panic, Memory.Allocate]:
             try OwnedBandits::made(BanditRule{kind: BanditKind::Sampled, arms: Worth.len, features: 0, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 1.0, prior: 1.0, drift: 0.0}, 5)
 
@@ -93,6 +127,7 @@ module OwnedValueTests:
             return 2 if not (try bandits(bandit))
             return 5 if not (try completes())
             return 6 if not (try plays_a_table())
+            return 7 if not (try reshaped()) or not (try unseeing())
             0 if refuses(bandit) else 3
 
     public:

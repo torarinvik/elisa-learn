@@ -189,3 +189,6 @@ for _ in range(200):
 print(hierarchy.complete([[1.0, None, 1.0, -1.0, None, None]]).tolist())   # the rest, as it suggests
 print(hierarchy.surprise.tolist())      # how unlikely each of the latest rows was, level by level
 ```
+
+`save(path)` and `PredictiveHierarchy.load(path)` go on where the hierarchy was, also from the
+file of a program in Elisa or C.

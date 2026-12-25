@@ -10,7 +10,7 @@
 
 enum { SENSORS = 6, CAUSES = 2, ROWS = 32, LEVELS = 2, COUNTS = LEVELS + 2 };
 enum { INPUTS = 2, FEW = 2, MOST = 12, BATCH = 16, STEPS = 4, FRAMES = STEPS * BATCH, LAYERS = 2 };
-enum { SHAPE = 1, STORAGE = 6, FORMAT = 7, SETTING = 11 };
+enum { SHAPE = 1, STORAGE = 6, FORMAT = 7, SETTING = 11, UNSEEN = 30 };
 enum { STAY, KEEP, GROW };
 
 #define REQUIRE(condition)                                            \
@@ -79,6 +79,38 @@ static void explained(const char *path) {
     REQUIRE(memcmp(counts, copied_counts, sizeof counts) == 0 && memcmp(cells, copy, size * sizeof *cells) == 0);
     REQUIRE(elisa_learn_hierarchy_load(copied_counts, COUNTS, copy, size - 1, path) == FORMAT);
     REQUIRE(elisa_learn_hierarchy_saved("build/library_test/none", lengths, 2) == STORAGE);
+
+    /* One that the library owns reads the same file, and explains any number of rows. */
+    {
+        ElisaLearnHierarchyRule gentle = {.prior = 1, .eta = 0.1, .spread_rate = 0.05, .floor = 1e-3};
+        uint64_t own = 0, other = 0, numbers[2], sizes[LEVELS];
+        float whole[ROWS * SENSORS], learned[SENSORS * CAUSES + 2 * SENSORS], after[SENSORS * CAUSES + 2 * SENSORS];
+        const size_t all = sizeof learned / sizeof *learned;
+        double precision[SENSORS];
+        REQUIRE(elisa_learn_owned_hierarchy_open(widths, 1, 1, 0, &own, 1) == SHAPE && elisa_learn_owned_hierarchy_open(widths, LEVELS, 0, 0, &own, 1) == SETTING);
+        REQUIRE(elisa_learn_owned_hierarchy_open(widths, LEVELS, 1, 0, &own, 1) == 0 && elisa_learn_owned_hierarchy_learn(own, &gentle) == UNSEEN);
+        REQUIRE(elisa_learn_owned_hierarchy_counts(own, numbers, 2) == 0 && numbers[0] == LEVELS && numbers[1] == 0);
+        REQUIRE(elisa_learn_owned_hierarchy_complete(own, whole, SENSORS) == UNSEEN);
+        REQUIRE(elisa_learn_owned_hierarchy_load(path, &other, 1) == 0 && elisa_learn_owned_hierarchy_widths(other, sizes, LEVELS) == 0 && sizes[0] == SENSORS);
+        REQUIRE(elisa_learn_owned_hierarchy_complete(other, whole, ROWS * SENSORS) == 0 && memcmp(whole, completed, sizeof whole) == 0);
+        REQUIRE(elisa_learn_owned_hierarchy_learned(other, learned, all) == 0 && memcmp(learned, cells, sizeof learned) == 0);
+        REQUIRE(elisa_learn_owned_hierarchy_take_over(own, learned, all) == 0 && elisa_learn_owned_hierarchy_take_over(own, learned, all - 1) == SHAPE);
+        REQUIRE(elisa_learn_owned_hierarchy_precisions(own, 0, precision, SENSORS) == 0 && precision[5] < precision[0]);
+        REQUIRE(elisa_learn_owned_hierarchy_precisions(own, 1, precision, CAUSES) == SHAPE);
+        REQUIRE(elisa_learn_owned_hierarchy_see(own, &gentle, rows, ROWS * SENSORS - 1, 50, 1) == SHAPE);
+        REQUIRE(elisa_learn_owned_hierarchy_see(own, &gentle, rows, SENSORS, 50, 1) == 0 && elisa_learn_owned_hierarchy_see(own, &gentle, rows, ROWS * SENSORS, 50, 0) == 0);
+        REQUIRE(elisa_learn_owned_hierarchy_read(own, 1, 3, whole, ROWS * CAUSES) == 0 && memcmp(whole, part(counts, cells, 1, 3, ROWS * CAUSES), ROWS * CAUSES * sizeof *whole) == 0);
+        REQUIRE(elisa_learn_owned_hierarchy_see(own, &gentle, rows, SENSORS, 0, 1) == SETTING);
+        REQUIRE(elisa_learn_owned_hierarchy_counts(own, numbers, 2) == 0 && numbers[1] == ROWS);
+        REQUIRE(elisa_learn_owned_hierarchy_close(other) == 0 && elisa_learn_owned_hierarchy_copy(own, &other, 1) == 0);
+        REQUIRE(elisa_learn_owned_hierarchy_learn(own, &gentle) == 0 && elisa_learn_owned_hierarchy_learned(other, after, all) == 0);
+        REQUIRE(memcmp(after, learned, sizeof after) == 0 && elisa_learn_owned_hierarchy_learned(own, after, all) == 0 && memcmp(after, learned, sizeof after) != 0);
+        after[0] = INFINITY;
+        REQUIRE(elisa_learn_owned_hierarchy_take_over(own, after, all) == SETTING);
+        REQUIRE(elisa_learn_owned_hierarchy_predict(own, 1, causes, CAUSES, guess, SENSORS) == 0 && elisa_learn_owned_hierarchy_predict(own, 0, causes, CAUSES, guess, SENSORS) == SHAPE);
+        REQUIRE(elisa_learn_owned_hierarchy_save(own, path) == 0 && elisa_learn_owned_hierarchy_save(0, path) == SHAPE);
+        REQUIRE(elisa_learn_owned_hierarchy_close(own) == 0 && elisa_learn_owned_hierarchy_close(other) == 0 && elisa_learn_owned_hierarchy_close(0) == 0);
+    }
 
     REQUIRE(elisa_learn_hierarchy_predict(counts, COUNTS, cells, size, 1, causes, CAUSES, guess, SENSORS) == 0);
     REQUIRE(elisa_learn_hierarchy_predict(counts, COUNTS, cells, size, 0, causes, CAUSES, guess, SENSORS) == SHAPE);

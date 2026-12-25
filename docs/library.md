@@ -630,7 +630,9 @@ counts and one of floats here. `elisa_learn_hierarchy_see` finds what lies behin
 the rows it is given, `_learn` makes its predictions miss less, and `_complete`
 fills in what was not seen. In Elisa, `OwnedHierarchies::made` of
 [`owned_hierarchies.elisa`](../src/hierarchy/owned_hierarchies.elisa) makes one that holds
-its own memory, which `OwnedValues` lends, saves and loads as it does a bandit's.
+its own memory, which `OwnedValues` lends, saves and loads as it does a bandit's, and whose `see`
+takes any number of rows. The functions `elisa_learn_owned_hierarchy_*` keep one for you, and
+Python's class is a handle on it.
 
 [`successors.elisa`](../src/interface/successors.elisa),
 [`searches.elisa`](../src/interface/searches.elisa),

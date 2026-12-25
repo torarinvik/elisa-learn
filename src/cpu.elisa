@@ -291,11 +291,6 @@ export pymodule _cpu:
     fn credit_rewards = Routing::credit_rewards
     fn learn_hidden_from_error = DenseLayer::learn_hidden_from_error
     fn keep_examples = Rehearsal::keep
-    fn see_hierarchy = PredictiveCoding::see
-    fn learn_hierarchy = PredictiveCoding::learn
-    fn draw_hierarchy = Hierarchies::draw
-    fn predict_levels = Hierarchies::predict
-    fn complete_rows = Hierarchies::complete
     fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
     fn look_ahead = Quantiles::look_ahead

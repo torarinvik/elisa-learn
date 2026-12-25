@@ -77,6 +77,12 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `mixture.usage[0] = 0`, and the same for `shares` and `errors` of `SpecialisingExperts` | Refused. Assign the whole list: `mixture.usage = [0, 0]`. |
 | `SpecialisingExperts`, or an `ExpertNetwork` around another, called `rows()`, `backward()`, `reward()` and `step()` of a class of your own | Refused when it is made: the library does them in one call. `learn()` of such a class still calls them. |
 | Several experts that `wake` calls for came to the router in the order of the dict | They come in the order of the experts. |
+| What `see`, `activity`, `misses` and `surprise` of a `PredictiveHierarchy` return was its own memory, which you could write to | It is a copy of what the hierarchy has then. Change what was learned with `load_state_dict`. |
+| `pickle` took a `PredictiveHierarchy` | Refused with a `TypeError`. Use `save(path)` and `load(path)`. `copy.deepcopy` works as before. |
+| `PredictiveHierarchy.load_state_dict` took any numbers | They have to be finite, and variances above zero. Others are refused, and change nothing. |
+| `activity`, `misses` and `surprise` before the first `see` raised a `TypeError` | A `RuntimeError` that says so. |
+| `misses` and `precision` of the topmost level raised an `IndexError` | A `ValueError`, as nothing predicts that level. |
+| A `PredictiveHierarchy` took any `seed` that `random.Random` does | A whole number of at most 64 bits, which draws the same weights as before. |
 | An `ExpertTeam` that was pickled before | Not readable. Make it again around its experts and router. |
 | An `ExpertTeam` asked each learner from Python | Where the experts and the router are all `ActorCritic`s on the CPU, with networks of their own and the same critics, the library takes the turn in one call: about 85 µs for two small experts. It asks other learners, such as teams within teams, through callbacks into Python, which takes about 115 µs for the same team. Give a team learners of the first kind where the time counts. |
 | After `ExpertTeam.select_action()` refused `available_actions` that name an unknown action or one twice, the router waited for a reward | A team that takes its turns in one call refuses them before anyone has chosen: call `select_action()` again with the right ones. |

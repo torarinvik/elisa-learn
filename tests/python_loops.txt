@@ -68,7 +68,7 @@
 1 4 src/elisa_learn/exploration/_horizons.py
 6 14 src/elisa_learn/exploration/_information.py
 1 16 src/elisa_learn/exploration/_progress.py
-11 28 src/elisa_learn/hierarchy/_predictive_coding.py
+7 17 src/elisa_learn/hierarchy/_predictive_coding.py
 7 33 src/elisa_learn/models/_buffers.py
 5 8 src/elisa_learn/models/_code_learners.py
 4 34 src/elisa_learn/models/_goals.py

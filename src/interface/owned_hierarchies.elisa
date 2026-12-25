@@ -1,0 +1,140 @@
+"""
+Hierarchies of `hierarchies.elisa` that the library owns, as part of
+`elisa_learn_predictions.elisa`. A program holds a number for each, which `open`, `copy` or
+`load` writes and `close` gives back. One thread at a time uses a number.
+
+`elisa_learn_owned_hierarchy_open` takes the width of every level from the lowest up. `see`
+takes any number of rows, and looks anew where there are more or fewer of them than before.
+`learn` and `complete` answer status 30 before anything was seen. `save` keeps the rows seen last
+too, and `load` also opens what `elisa_learn_hierarchy_save` wrote.
+
+`counts` writes how many levels there are and how many rows were seen last, which is 0 before
+the first, and `widths` how wide each level is. `read` copies a part of a level by the numbers
+that `elisa_learn_hierarchy_place` has for them. `precisions` writes one over the variance of
+each unit of a level but the topmost.
+
+`learned` copies all that the hierarchy has learned: each level's weights, bias and variances,
+from the lowest level up. `take_over` lets it go on from such numbers of another one with the
+same widths; it changes nothing where one is not finite or a variance not above 0. `complete`
+fills in the rows seen last.
+"""
+include "./owned_learners.elisa"
+include "./hierarchies.elisa"
+include "../hierarchy/owned_hierarchies.elisa"
+
+module OwnedHierarchyInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+        const Unseen: i32 = 30
+
+        def at(hierarchy: u64) -> mutable Owned[Hierarchy]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[Hierarchy]](hierarchy)
+
+        def value(hierarchy: u64) -> Hierarchy can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedValues::lent[Hierarchy](at(hierarchy))
+
+        def refused(reason: HierarchyError) -> i32:
+            match reason:
+                HierarchyError.Shape: Shape
+                HierarchyError.Setting: Setting
+
+        def rows(hierarchy: u64) -> usize can[Abort.Panic, Unsafe.PointerCast]:
+            Hierarchies::rows(value(hierarchy).counts)
+
+        # Fill TARGET with values of which there are as many.
+        def written(values: view[f32], target: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Shape if target.len != values.len
+            target[:] <- values
+            Success
+
+    public:
+        def open(widths: view[u64], variance: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedHierarchies::made(widths, 0, variance, seed):
+                made: return OwnedLearners::keep[Owned[Hierarchy]](move made, handle)
+                error reason: refused(reason)
+
+        def copy(hierarchy: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or handle.len != 1
+            OwnedLearners::keep[Owned[Hierarchy]](OwnedValues::copied[Hierarchy](at(hierarchy)), handle)
+
+        def see(hierarchy: u64, rule: ElisaLearnHierarchyRule&, observations: view[f32], rounds: u64, fresh: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0
+            catch OwnedHierarchies::see(at(hierarchy), rule.prior, rounds.usize(), observations, fresh != 0):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(hierarchy: u64, rule: ElisaLearnHierarchyRule&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0
+            return Unseen if rows(hierarchy) == 0
+            Success if Hierarchies::learn(value(hierarchy), rule.prior, rule.eta, rule.spread_rate, rule.floor) else Setting
+
+        def predict(hierarchy: u64, level: u64, activities: view[f32], predicted: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or level > 0xffffff
+            Success if Hierarchies::predict_from(value(hierarchy), level.usize(), activities, predicted) else Shape
+
+        def complete(hierarchy: u64, completed: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0
+            return Unseen if rows(hierarchy) == 0
+            Success if Hierarchies::completed(value(hierarchy), completed) else Shape
+
+        def counts(hierarchy: u64, numbers: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or numbers.len != 2
+            numbers[0] <- Hierarchies::levels(value(hierarchy).counts).u64()
+            numbers[1] <- rows(hierarchy).u64()
+            Success
+
+        def widths(hierarchy: u64, target: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or target.len != Hierarchies::levels(value(hierarchy).counts)
+            target[:] <- value(hierarchy).counts[HierarchyCount::Fixed:HierarchyCount::Fixed + target.len]
+            Success
+
+        def read(hierarchy: u64, level: u64, number: u64, target: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or number > HierarchyPart::Surprise.u64() or level >= Hierarchies::levels(value(hierarchy).counts).u64()
+            place = Hierarchies::found(value(hierarchy).counts, level.usize(), number.usize())
+            written(value(hierarchy).cells[place.first:place.first + place.count], target)
+
+        def precisions(hierarchy: u64, level: u64, target: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or level > 0xffffff
+            Success if Hierarchies::precisions(value(hierarchy), level.usize(), target) else Shape
+
+        def learned(hierarchy: u64, target: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0
+            written(Hierarchies::learned_cells(value(hierarchy)), target)
+
+        def take_over(hierarchy: u64, learned_there: view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0 or learned_there.len != Hierarchies::learned_cells(value(hierarchy)).len
+            Success if Hierarchies::take_over(value(hierarchy), learned_there) else Setting
+
+        def save(hierarchy: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if hierarchy == 0
+            catch OwnedValues::save[Hierarchy](at(hierarchy), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[Hierarchy](path):
+                loaded: return OwnedLearners::keep[Owned[Hierarchy]](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(hierarchy: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[Hierarchy]](hierarchy)
+
+export fn elisa_learn_owned_hierarchy_open(widths: view[u64], variance: f64, seed: u64, handle: mutable view[u64]) -> i32 = OwnedHierarchyInterface::open
+export fn elisa_learn_owned_hierarchy_copy(hierarchy: u64, handle: mutable view[u64]) -> i32 = OwnedHierarchyInterface::copy
+export fn elisa_learn_owned_hierarchy_see(hierarchy: u64, rule: ElisaLearnHierarchyRule&, observations: view[f32], rounds: u64, fresh: u32) -> i32 = OwnedHierarchyInterface::see
+export fn elisa_learn_owned_hierarchy_learn(hierarchy: u64, rule: ElisaLearnHierarchyRule&) -> i32 = OwnedHierarchyInterface::learn
+export fn elisa_learn_owned_hierarchy_predict(hierarchy: u64, level: u64, activities: view[f32], predicted: mutable view[f32]) -> i32 = OwnedHierarchyInterface::predict
+export fn elisa_learn_owned_hierarchy_complete(hierarchy: u64, completed: mutable view[f32]) -> i32 = OwnedHierarchyInterface::complete
+export fn elisa_learn_owned_hierarchy_counts(hierarchy: u64, numbers: mutable view[u64]) -> i32 = OwnedHierarchyInterface::counts
+export fn elisa_learn_owned_hierarchy_widths(hierarchy: u64, target: mutable view[u64]) -> i32 = OwnedHierarchyInterface::widths
+export fn elisa_learn_owned_hierarchy_read(hierarchy: u64, level: u64, number: u64, target: mutable view[f32]) -> i32 = OwnedHierarchyInterface::read
+export fn elisa_learn_owned_hierarchy_precisions(hierarchy: u64, level: u64, target: mutable view[f64]) -> i32 = OwnedHierarchyInterface::precisions
+export fn elisa_learn_owned_hierarchy_learned(hierarchy: u64, target: mutable view[f32]) -> i32 = OwnedHierarchyInterface::learned
+export fn elisa_learn_owned_hierarchy_take_over(hierarchy: u64, learned_there: view[f32]) -> i32 = OwnedHierarchyInterface::take_over
+export fn elisa_learn_owned_hierarchy_save(hierarchy: u64, path: cstr) -> i32 = OwnedHierarchyInterface::save
+export fn elisa_learn_owned_hierarchy_load(path: cstr, handle: mutable view[u64]) -> i32 = OwnedHierarchyInterface::load
+export fn elisa_learn_owned_hierarchy_close(hierarchy: u64) -> i32 = OwnedHierarchyInterface::close
