@@ -61,10 +61,10 @@
 5 30 src/elisa_learn/estimation/_particles.py
 5 15 src/elisa_learn/estimation/_uncertainty.py
 1 13 src/elisa_learn/experts/_growth.py
-11 55 src/elisa_learn/experts/_network.py
+12 64 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
 9 63 src/elisa_learn/experts/_team.py
-9 32 src/elisa_learn/experts/_tree.py
+8 28 src/elisa_learn/experts/_tree.py
 2 8 src/elisa_learn/exploration/_bandits.py
 4 16 src/elisa_learn/exploration/_curiosity.py
 1 4 src/elisa_learn/exploration/_horizons.py

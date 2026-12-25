@@ -124,11 +124,9 @@ class MixtureTree:
         """These mixtures of the list, as the library takes them."""
         return byref(self._members, sizeof(LentMixture) * inside), count(span)
 
-    def paced(self, eta: float, inside: int, span: int) -> tuple[Any, Any]:
-        """How the networks of these mixtures learn, as the library takes it."""
-        for place in range(inside, inside + span):
-            self.rules[place].eta = eta
-        return byref(self.rules, sizeof(Step) * inside), count(span)
+    def steps(self, inside: int, span: int) -> tuple[list[Step], tuple[Any, Any]]:
+        """How the networks of these mixtures learn, for each of them, and for all as the library takes it."""
+        return self.rules[inside:inside + span], (byref(self.rules, sizeof(Step) * inside), count(span))
 
     def apart(self, inside: int) -> tuple[Any, ...]:
         return self._members[inside].apart()
@@ -152,14 +150,13 @@ class MixtureTree:
     def is_network(self, inside: int, expert: int) -> bool:
         return bool(quick(f"{_KIND}_within")(self._handle.number, whole(inside), whole(expert), *lend(array("Q", bytes(16)))))
 
-    def make_room(self, inside: int, rows: int, keep: int) -> bool:
-        """Have room for answers to so many rows, in one mixture by `keep` experts each. Answers whether the library had to look."""
+    def make_room(self, inside: int, rows: int, keep: int) -> None:
+        """Have room for answers to so many rows, in one mixture by `keep` experts each."""
         if rows <= self._rows and keep <= self._kept.get(inside, 1):
-            return False
+            return
         finished(quick(f"{_KIND}_room")(self._handle.number, whole(inside), whole(rows), whole(keep)))
         self._rows, self._kept[inside] = max(rows, self._rows), max(keep, self._kept.get(inside, 1))
         self.look()
-        return True
 
     def split(self, inside: int, expert: int, nudge: float, seed: int) -> None:
         self._change("split", inside, whole(expert), c_double(nudge), whole(seed))

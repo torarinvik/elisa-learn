@@ -13,7 +13,7 @@ from .._credit._buffers import flat
 from .._library_calls import lend, quick
 from ..networks._competing_mixture import Contest, SpecialistRule, copy_seed
 from ..networks._resident import finished
-from ._network import _CALLED, ExpertNetwork
+from ._network import _CALLED, _EXPERTS, _KEPT, ExpertNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -90,8 +90,8 @@ class SpecialisingExperts(Uncopied, Closed):
     @contextmanager
     def _competing(self, rows: int) -> Iterator[None]:
         """Let as many experts answer so many rows as compete for each, and afterwards as many as before."""
-        experts, count = self.experts, len(self.experts)
-        keep = experts._keep
+        experts, state = self.experts, self.experts._state()
+        count, keep = int(state[_EXPERTS]), int(state[_KEPT])
         experts._arrange(rows, min(self._candidates or count, count))
         try:
             yield
@@ -135,8 +135,9 @@ class SpecialisingExperts(Uncopied, Closed):
         experts._check_settled()
         loss, advice = array("d", (0.0,)), array("I", (0, 0))
         with self._competing(rows):
-            experts._step.eta = pace
-            finished(quick("mixture_compete")(*experts._mixture, byref(experts._step), *lend(self._state), *lend(seen), *lend(asked),
+            step = experts._step
+            step.eta = pace
+            finished(quick("mixture_compete")(*experts._mixture, byref(step), *lend(self._state), *lend(seen), *lend(asked),
                                               *lend(loss), *lend(advice)))
         self._heed(*advice)
         return loss[0]

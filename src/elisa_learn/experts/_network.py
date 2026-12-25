@@ -148,13 +148,19 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         for expert in self._way:
             inside, span = tree.within(inside, expert)
         self._inside, self._span, self._found = inside, span, tree.revision
-        self._lent, self._mixture = tree.listed(inside, span), tree.apart(inside)
+        self._lent, self._alone, self._mixture = tree.listed(inside, span), tree.listed(inside, 1), tree.apart(inside)
+        self._noted, self._choices = tree.state(inside), tree.choices(inside)
+        self._steps, self._pace = tree.steps(inside, span)
+        # For how many rows and experts for each there is room, as far as this mixture has asked.
+        self._rows, self._most = 0, 0
 
     def _ready(self, rows: int = 1, keep: int = 1) -> tuple[Any, ...]:
         """The list of mixtures for the library, which has room for so many rows."""
         self._find()
-        if self._tree.make_room(self._inside, rows, keep):
+        if rows > self._rows or keep > self._most:
+            self._tree.make_room(self._inside, rows, keep)
             self._find()
+            self._rows, self._most = max(rows, self._rows), max(keep, self._most)
         return self._lent
 
     def _arrange(self, rows: int, keep: int) -> None:
@@ -164,7 +170,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
     def _one(self, rows: int = 1, keep: int = 1) -> tuple[Any, ...]:
         """This mixture without those among its experts."""
         self._ready(rows, keep)
-        return self._tree.listed(self._inside, 1)
+        return self._alone
 
     def _set_prices(self) -> None:
         self._find()
@@ -174,7 +180,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
 
     def _state(self) -> memoryview[Any]:
         self._find()
-        return self._tree.state(self._inside)
+        return self._noted
 
     def _part(self, number: int) -> memoryview[float]:
         """What the state says of every expert."""
@@ -213,7 +219,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         """The experts that answered each of the latest rows, best first, as a list for each row."""
         state, first = self._state(), _CHOSEN * len(self) + 1
         kept, rows = self._keep, int(state[_ROWS]) if state[_ANSWERS] else 0
-        choices = self._tree.choices(self._inside)
+        choices = self._choices
         return [choices[place:place + kept].tolist() for place in range(first, first + rows * kept, kept)]
 
     # Which experts there are.
@@ -232,7 +238,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
     def _check_settled(self) -> None:
         # The library notes there which gradients wait.
         self._find()
-        if any(self._tree.choices(self._inside)[-2:]):
+        if any(self._choices[-2:]):
             raise RuntimeError("gradients still wait for a step: take it first")
 
     def network(self, expert: SupportsIndex) -> MultilayerGLE:
@@ -421,13 +427,17 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
 
     def _paced(self, eta: float) -> tuple[Any, Any]:
         """How the networks of each mixture learn, for the library."""
-        return self._tree.paced(_finite_fp32(eta, "eta"), self._inside, self._span)
+        self._find()
+        pace = _finite_fp32(eta, "eta")
+        for step in self._steps:
+            step.eta = pace
+        return self._pace
 
     @property
     def _step(self) -> Step:
         """How this mixture's own networks learn."""
         self._find()
-        return self._tree.rules[self._inside]
+        return self._steps[0]
 
     # Learning from many examples in one call.
 
