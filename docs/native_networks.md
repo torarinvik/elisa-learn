@@ -157,7 +157,9 @@ answers one loss for each. The first network's frames come first, then the
 second's. The networks share their counts of steps. Where each has trained
 apart, `DenseNetworks::gathered` in Elisa and `elisa_learn_networks_gather` in C keep
 two more counts for each network after the shared ones, and it goes on
-learning as it would alone. Its files hold those counts too:
+learning as it would alone. For networks behind numbers, `elisa_learn_networks_join`
+makes such a population and says which network does not fit, and
+`elisa_learn_network_part` takes a copy of one out. A population's files hold those counts too:
 `elisa_learn_network_saved_sizes` says how many counts and cells `load` needs for any
 file. A population's copy on a GPU goes on in the same way.
 

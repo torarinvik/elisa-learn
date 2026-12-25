@@ -284,6 +284,8 @@ export fn elisa_learn_network_lend(handle: u64, found_at: mutable view[u64]) -> 
 export fn elisa_learn_network_remember(handle: u64, moments: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::remember
 export fn elisa_learn_network_reshape(handle: u64, layer: u64, activation: u64, extras: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::reshape
 export fn elisa_learn_network_layer(handle: u64, index: u64, found: mutable view[u64]) -> i32 = OwnedNetworkInterface::layer
+export fn elisa_learn_networks_join(members: view[u64], apart: mutable view[u64], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::join
+export fn elisa_learn_network_part(handle: u64, index: u64, one: mutable view[u64]) -> i32 = OwnedNetworkInterface::part
 export fn elisa_learn_networks_chain(parts: view[u64], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::chain
 export fn elisa_learn_networks_run(handles: view[u64], rule: ElisaLearnNetworkRule&, chunk: ElisaLearnNetworkChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f64], rates: mutable view[f32]) -> i32 = OwnedNetworkInterface::run
 export fn elisa_learn_networks_gather(handles: view[u64], counts: mutable view[u64], cells: mutable view[f32]) -> i32 = OwnedNetworkInterface::gather

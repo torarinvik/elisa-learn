@@ -6,6 +6,7 @@ function that takes them.
 include "../blocks/device_network.elisa"
 include "../networks/together.elisa"
 include "../networks/reshaping.elisa"
+include "../networks/owned_copies.elisa"
 include "./network_settings.elisa"
 
 # How networks on the processor take a chunk of steps.
@@ -71,6 +72,16 @@ module OwnedNetworkInterface:
             untold: mutable u8[1] = []
             [DenseNetworks::views(try DeviceNetworks::up_to_date(handle, untold[0:0])) for handle in handles]
 
+        # What sets a network apart from the first, as three numbers: 1 for its rows, 2 for how many layers it has, 3 for a width, 4
+        # for an activation or 5 for what else a layer has; then the network; and then the layer, or the width's place.
+        def told_apart(found: Mismatch) -> u64[3]:
+            match found:
+                Mismatch.Rows(network): [1, network.u64(), 0]
+                Mismatch.Layers(network): [2, network.u64(), 0]
+                Mismatch.Width(network, place): [3, network.u64(), place.u64()]
+                Mismatch.Activation(network, layer): [4, network.u64(), layer.u64()]
+                Mismatch.Parts(network, layer): [5, network.u64(), layer.u64()]
+
         def lesson_of(chunk: ElisaLearnNetworkChunk&, signals: view[f32], losses: mutable view[f64]) -> DenseNetworks::Lesson error[NetworkError]:
             return DenseNetworks::Lesson.Targets(signals, losses) if chunk.supervised != 0
             raise NetworkError.Shape if losses.len != 0
@@ -92,6 +103,11 @@ module OwnedNetworkInterface:
         def asked(handles: view[u64], rule: ElisaLearnNetworkRule&, chunk: ElisaLearnNetworkChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f64], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             given = NetworkSettings::rule_of(rule)
             try ran(handles, NetworkRule{..given, vectorized: chunk.vectorized != 0}, inputs, try lesson_of(chunk, signals, losses), try recording_of(chunk, rates))
+
+        def joined(networks: view[DenseNetwork], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::gathered(networks):
+                population: kept(move population, handle)
+                error reason: refused(reason)
 
         # A population's networks with the counts that they share, and the steps that each has taken, which may be missing.
         def parted(population: DenseNetwork) -> (shared: DenseNetwork, each: mutable view[u64]) can[Abort.Panic]:
@@ -231,6 +247,32 @@ module OwnedNetworkInterface:
                 networks:
                     catch DenseNetworks::chained(networks[:]):
                         whole: kept(move whole, handle)
+                        error reason: refused(reason)
+                error reason:
+                    withheld(reason)
+
+        # HANDLE receives a number for a new population of copies of the networks behind MEMBERS. Where one of them has another shape
+        # than the first, APART says how, and is all zeros otherwise.
+        def join(members: view[u64], apart: mutable view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if members.len == 0 or apart.len != 3 or handle.len != 1 or any member in members where member == 0
+            catch current(members):
+                networks:
+                    apart[:] <- [0 for _ in apart]
+                    found = get DenseNetworks::mismatch(networks[:]) else return joined(networks[:], handle)
+                    difference: u64[3] = told_apart(found)
+                    apart[:] <- difference[:]
+                    Shape
+                error reason:
+                    withheld(reason)
+
+        # ONE receives a number for a copy of the network at INDEX of the population behind HANDLE.
+        def part(handle: u64, index: u64, one: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or one.len != 1
+            population: u64[1] = [handle]
+            catch current(population[:]):
+                networks:
+                    catch DenseNetworks::network_of(networks[0], index.usize()):
+                        alone: kept(move alone, one)
                         error reason: refused(reason)
                 error reason:
                     withheld(reason)
