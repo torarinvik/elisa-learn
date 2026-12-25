@@ -354,6 +354,116 @@ static void practised_with_a_lent_trainer(const char *kind, const char *folder) 
     free(network.cells);
 }
 
+/* The arrays of a learner that the library owns. */
+static Record lent_by(uint64_t number) {
+    uint64_t found[6];
+    REQUIRE(elisa_learn_owned_rollout_lend(number, found, 6) == 0 && found[1] == COUNTS);
+    Record record = {{0}, found[3], found[5], (uint32_t *)(uintptr_t)found[2], (float *)(uintptr_t)found[4]};
+    memcpy(record.counts, (const uint64_t *)(uintptr_t)found[0], sizeof record.counts);
+    return record;
+}
+
+static void alike(Record left, Record right) {
+    REQUIRE(left.choice_count == right.choice_count && left.cell_count == right.cell_count);
+    REQUIRE(memcmp(left.counts, right.counts, sizeof left.counts) == 0);
+    REQUIRE(memcmp(left.choices, right.choices, left.choice_count * sizeof *left.choices) == 0);
+    REQUIRE(memcmp(left.cells, right.cells, left.cell_count * sizeof *left.cells) == 0);
+}
+
+/* A world in which somebody tries to change the learner that practises there. */
+typedef struct {
+    World world;
+    uint64_t learner;
+} Watched;
+
+static int32_t lit_and_tried(void *context, ElisaLearnTurn *turn) {
+    Watched *watched = context;
+    uint64_t steps = 9;
+    REQUIRE(elisa_learn_owned_rollout_steps(watched->learner, &steps, 1) == 0 && steps < ROOM);
+    REQUIRE(elisa_learn_owned_rollout_finish(watched->learner) == RUNNING);
+    REQUIRE(elisa_learn_owned_rollout_room(watched->learner, 2 * ROOM) == RUNNING);
+    REQUIRE(elisa_learn_owned_rollout_close(watched->learner) == RUNNING);
+    return lit(&watched->world, turn);
+}
+
+/* Learners by their numbers do what those in arrays do, and find room themselves. */
+static void owned(const char *path) {
+    enum { STEPS = 40 };
+    static const float pays[ROWS] = {1, 0, 0, 1};
+    static double reports[4 * ROLLOUTS], expected[4 * ROLLOUTS];
+    const ElisaLearnRolloutAims aims = {.discount = 0.9f, .reach = 0.95f, .entropy = 0.01f, .guess = 0.5f, .even = 1};
+    ElisaLearnRolloutRule *paced = (ElisaLearnRolloutRule *)&rule;
+    Network network = begun(), other = begun();
+    Record record = recorded(&other, ROOM);
+    uint64_t number = 0, second = 0, loaded = 0, elsewhere = 0, completed = 0, steps = 0;
+    uint32_t actions[ROWS], others[ROWS];
+    double report[4], wanted[4];
+    REQUIRE(elisa_learn_owned_rollout_open(network.counts, network.length, (ElisaLearnRolloutAims *)&aims, 3, &number, 1) == 0);
+
+    Watched watched = {{.draw = 5}, number};
+    World world = {.draw = 5};
+    ElisaLearnEnvironment tried = {.context = &watched, .answer = lit_and_tried}, environment = {.context = &world, .answer = lit};
+    REQUIRE(elisa_learn_owned_rollout_practise(number, NET(network), paced, NULL, 0, &tried, ROOM - 1, 1, reports, 4 * ROLLOUTS,
+                                               &completed, 1, NULL) == 0);
+    REQUIRE(completed == ROLLOUTS);
+    REQUIRE(elisa_learn_rollout_practise(NET(other), WHOLE(record), paced, &environment, ROOM - 1, 1, expected, 4 * ROLLOUTS,
+                                         &completed, 1, NULL) == 0);
+    REQUIRE(memcmp(reports, expected, sizeof reports) == 0);
+    REQUIRE(memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
+    alike(lent_by(number), record);
+
+    /* A rollout that is longer than there is room for. */
+    released(&record);
+    REQUIRE(elisa_learn_owned_rollout_over(other.counts, other.length, WHOLE(lent_by(number)), &second, 1) == 0);
+    REQUIRE(elisa_learn_owned_rollout_room(second, 2 * STEPS) == 0);
+    for (int step = 0; step < STEPS; step++) {
+        float seen[ROWS * INPUTS];
+        for (int place = 0; place < ROWS * INPUTS; place++) seen[place] = (float)((step * 13 + place * 5) % 11) / 11;
+        if (step == 0) {
+            REQUIRE(elisa_learn_owned_rollout_step(number, NET(network), paced, pays, ROWS, NULL, 0, NULL, 0, seen, ROWS * INPUTS,
+                                                   actions, ROWS) == UNSTARTED);
+            REQUIRE(elisa_learn_owned_rollout_start(number, NET(network), paced, seen, ROWS * INPUTS, actions, ROWS) == 0);
+            REQUIRE(elisa_learn_owned_rollout_start(second, NET(other), paced, seen, ROWS * INPUTS, others, ROWS) == 0);
+        } else {
+            REQUIRE(elisa_learn_owned_rollout_step(number, NET(network), paced, pays, ROWS, NULL, 0, NULL, 0, seen, ROWS * INPUTS,
+                                                   actions, ROWS) == 0);
+            REQUIRE(elisa_learn_owned_rollout_step(second, NET(other), paced, pays, ROWS, NULL, 0, NULL, 0, seen, ROWS * INPUTS,
+                                                   others, ROWS) == 0);
+        }
+        REQUIRE(memcmp(actions, others, sizeof actions) == 0);
+    }
+    REQUIRE(elisa_learn_owned_rollout_steps(number, &steps, 1) == 0 && steps == STEPS - 1);
+    REQUIRE(elisa_learn_owned_rollout_room(number, STEPS - 1) == SHAPE && elisa_learn_owned_rollout_room(number, STEPS) == 0);
+
+    /* In the middle of it, a copy and a file hold the same, and the file only fits a network of the same shape. */
+    REQUIRE(elisa_learn_owned_rollout_save(number, path) == 0);
+    REQUIRE(elisa_learn_owned_rollout_load(path, NULL, 0, &loaded, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_rollout_load(path, network.counts, network.length, &loaded, 1) == 0);
+    alike(lent_by(loaded), lent_by(number));
+    REQUIRE(elisa_learn_owned_rollout_close(loaded) == 0 && elisa_learn_owned_rollout_copy(number, &loaded, 1) == 0);
+    alike(lent_by(loaded), lent_by(number));
+    REQUIRE(elisa_learn_owned_rollout_learn(number, NET(network), paced, NULL, 0, 1, report, 4) == 0);
+    REQUIRE(elisa_learn_owned_rollout_learn(second, NET(other), paced, NULL, 0, 1, wanted, 4) == 0);
+    REQUIRE(memcmp(report, wanted, sizeof report) == 0);
+    REQUIRE(memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
+
+    /* A network that ran elsewhere only tells what it answered. */
+    static const float seen[ROWS * INPUTS], rates[ROWS * (ACTIONS + 1)];
+    REQUIRE(elisa_learn_owned_rollout_open_elsewhere(ROWS, INPUTS, ACTIONS + 1, (ElisaLearnRolloutAims *)&aims, 3, &elsewhere, 1) == 0);
+    for (int step = 0; step < STEPS; step++)
+        REQUIRE(elisa_learn_owned_rollout_note(elsewhere, rates, ROWS * (ACTIONS + 1), pays, step ? ROWS : 0, NULL, 0, NULL, 0, seen,
+                                               ROWS * INPUTS, actions, ROWS) == 0);
+    REQUIRE(elisa_learn_owned_rollout_steps(elsewhere, &steps, 1) == 0 && steps == STEPS - 1);
+    REQUIRE(elisa_learn_owned_rollout_finish(elsewhere) == 0);
+    REQUIRE(elisa_learn_owned_rollout_steps(elsewhere, &steps, 1) == 0 && steps == 0);
+    const uint64_t numbers[] = {number, second, loaded, elsewhere, 0};
+    for (int place = 0; place < 5; place++) REQUIRE(elisa_learn_owned_rollout_close(numbers[place]) == 0);
+    free(network.counts);
+    free(network.cells);
+    free(other.counts);
+    free(other.cells);
+}
+
 int main(int count, char **values) {
     REQUIRE((count == 3 || count == 5) && elisa_learn_abi_version() == 1);
     Network network = begun();
@@ -422,6 +532,7 @@ int main(int count, char **values) {
     free(resumed.cells);
     practised();
     faded();
+    owned(values[2]);
     practised_on_a_device(count == 5 ? values[3] : NULL, count == 5 ? values[4] : NULL);
     if (count == 5) practised_on_a_copy(values[3], values[4]);
     if (count == 5) practised_with_a_lent_trainer(values[3], values[4]);

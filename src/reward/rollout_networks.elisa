@@ -1,0 +1,37 @@
+"""
+A dense network as rollout learners take it: its dimensions, its layers and its time
+constants, once it and the rule are known to be sound.
+"""
+include "../networks/lending.elisa"
+include "./rollout_learner.elisa"
+
+module RolloutNetworks:
+    public:
+        # How many neurons each layer has.
+        def widths(counts: view[u64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            [NetworkLayout::width(counts, layer + 1) for layer in 0..<NetworkLayout::layers(counts)]
+
+        # The dimensions that a record keeps of a network with these counts.
+        def dimensions(counts: view[u64]) -> u64[5] error[RolloutError] can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _:
+                    neurons, parameters = for layer in 0..<NetworkLayout::layers(counts) |neurons: u64 = 0, parameters: u64 = 0| -> (neurons, parameters):
+                        neurons <- neurons + NetworkLayout::width(counts, layer + 1)
+                        parameters <- parameters + NetworkLayout::width(counts, layer + 1) * (NetworkLayout::width(counts, layer) + 1)
+                    [counts[0], NetworkLayout::width(counts, 0), neurons, NetworkLayout::width(counts, NetworkLayout::layers(counts)), parameters]
+                error _:
+                    raise RolloutError.Shape
+
+        # The network's own layers, which are taught in place.
+        def lent(network: DenseNetwork, rule: NetworkRule) -> TaughtNetwork error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule):
+                _:
+                    pass
+                error reason:
+                    raise RolloutError.Shape if reason == NetworkError.Shape
+                    raise RolloutError.Setting
+            own = DenseNetworks::lent(network)
+            TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}
+
+        def timing(rule: NetworkRule) -> RolloutTiming:
+            RolloutTiming{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), threads: rule.threads.usize() if rule.threads > 0 else 1}

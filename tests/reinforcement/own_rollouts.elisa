@@ -1,0 +1,183 @@
+"""
+A network that learns to act from whole rollouts, in a program that holds the learner and
+its environment itself. In every room one of two lights is lit when a rollout begins, and
+choosing its side pays with the last step.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/lending.elisa"
+include "../../src/reward/owned_rollout.elisa"
+
+const Rooms: usize = 16
+const Sides: usize = 2
+# What a room shows: its two lights, and whether any is lit.
+const Shown: usize = 3
+const Steps: usize = 3
+const Practised: usize = 60
+# More than there is room for at first, and more than twice as many.
+const Long: usize = 40
+const Pace: f64 = 0.1
+const RolloutPath: cstr = "build/test_own_rollouts.checkpoint"
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+struct Lights:
+    # How often the lights were lit anew.
+    draws: mutable usize = 0
+    good: mutable bool[Rooms] = []
+
+def side(draws: usize, room: usize) -> usize:
+    (draws * 7 + room * room + draws * room / 3) % Sides
+
+handler static InRooms(lights: mutable Lights&) for EnvironmentTurns:
+    def answered(number: usize, room: Environments::Room) -> bool:
+        lights.draws <- lights.draws + (1 if number == 0 else 0)
+        if number == 1:
+            lights.good[:] <- [action.usize() == side(lights.draws, place) for place, action in room.actions.enumerate()]
+        if number == Steps:
+            room.rewards[:] <- [1.0 if good else 0.0 for good in lights.good]
+            room.ended[:] <- [1 for _ in room.ended]
+        room.observations[:] <- [1.0 if number == 0 and (place % Shown == Sides or place % Shown == side(lights.draws, place / Shown)) else 0.0 for place in 0..<room.observations.len]
+        true
+
+def network_made(hidden: u64 = 16) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: hidden, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Sides.u64() + 1}]
+    try DenseNetworks::made(Rooms.u64(), Shown.u64(), layers[:], Descent.Adam, 7)
+
+def rule() -> NetworkRule:
+    NetworkRule{dt: Pace, tau_m: Pace, tau_r: Pace, eta: 0.02, weight_decay: 0.0, momentum: 0.9, nesterov: false, adam: true, second_decay: 0.999, epsilon: 0.00000001, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: 1}
+
+def plan() -> RolloutLearners::RolloutPlan:
+    RolloutLearners::RolloutPlan{aims: Rollouts::Aims{gamma: 0.9, reach: 0.95, entropy: 0.01, guess: 0.5, limit: 0.0, even: true, continuing: false}, seed: 3}
+
+def learner_made(network: DenseNetwork) -> OwnedRollout error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+    try OwnedRollouts::made(network.counts, plan())
+
+# Let a new network and its learner practise. REPORTS receives four numbers for each rollout.
+def practised_in_rooms(reports: mutable view[f64]) -> void error[Failure, NetworkError, RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    own: mutable OwnedNetwork = try network_made()
+    network = DenseNetworks::views(&own)
+    learner: mutable OwnedRollout = try learner_made(network)
+    lights: mutable Lights = Lights{}
+    done: mutable u64[1] = []
+    exactly: darray[f32] = []
+    can Cancellation with Uncancelled():
+        can EnvironmentTurns with InRooms(&lights):
+            try require((try OwnedRollouts::practise_by(&learner, network, rule(), exactly[:], Steps.u64(), 1, reports, done[:])) and done[0] == Practised.u64() and lights.draws == Practised, 1)
+
+# The network finds out which side pays, in one step of three at best.
+def practised() -> void error[Failure, NetworkError, RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    reports: mutable darray[f64] = [0.0 for _ in 0..<4 * Practised]
+    try practised_in_rooms(reports[:])
+    try require(reports[0] < 0.25 and reports[4 * (Practised - 1)] > 0.3, 3)
+
+# What a rollout's step NUMBER shows and pays, the same each time.
+def seen(number: usize) -> f32[Rooms * Shown]:
+    [((number * 13 + place * 5) % 11).f32() / 11.0 for place in 0..<Rooms * Shown]
+
+def paid(number: usize) -> f32[Rooms]:
+    [((number + place) % 3).f32() for place in 0..<Rooms]
+
+# Take the steps from FIRST to the one before LAST, or begin where FIRST is 0. Answers a sum by which other actions are noticed.
+def went_on(learner: mutable OwnedRollout&, network: DenseNetwork, first: usize, last: usize) -> u64 error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    chosen: mutable u32[Rooms] = []
+    none: darray[f32] = []
+    unended: darray[u32] = []
+    for number in first..<last |learner, chosen, sum: u64 = 0| -> sum:
+        shown = seen(number)
+        if number == 0:
+            try OwnedRollouts::start(learner, network, rule(), shown[:], chosen[:])
+        else:
+            rewards = paid(number)
+            try OwnedRollouts::step(learner, network, rule(), RolloutLearners::RolloutOutcome{rewards: rewards[:], elapsed: none[:], ended: unended[:]}, shown[:], chosen[:])
+        for action in chosen |sum|:
+            sum <- (sum * 3 + action.u64()) % 1000003
+
+def learned(learner: mutable OwnedRollout&, network: DenseNetwork) -> f64[4] error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    report: mutable f64[4] = []
+    exactly: darray[f32] = []
+    try OwnedRollouts::learn(learner, network, rule(), exactly[:], 1, report[:])
+    report
+
+# Take a long rollout and learn from it. Answers its report and the sum of its actions behind that.
+def taken(learner: mutable OwnedRollout&, network: DenseNetwork) -> f64[5] error[Failure, RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    actions = try went_on(learner, network, 0, Long)
+    try require(OwnedRollouts::steps(learner) == Long.u64() - 1, 5)
+    report = try learned(learner, network)
+    [report[0], report[1], report[2], report[3], actions.f64()]
+
+def same(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
+    all place, number in left.enumerate() where number == right[place]
+
+# A learner that finds room as it goes ends where one does that had room from the start, and is no larger than it needs to be.
+def grown() -> void error[Failure, NetworkError, RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    here: mutable OwnedNetwork = try network_made()
+    there: mutable OwnedNetwork = try network_made()
+    first = DenseNetworks::views(&here)
+    second = DenseNetworks::views(&there)
+    _ =
+        growing: mutable OwnedRollout = try learner_made(first)
+        roomy: mutable OwnedRollout = try learner_made(second)
+        try OwnedRollouts::make_room(&roomy, 100)
+        for turn in 0..<2 |growing, roomy|:
+            _ =
+                reports = try taken(&growing, first)
+                others = try taken(&roomy, second)
+                try require(same(reports[:], others[:]), 6)
+            try require(OwnedRollouts::lent(&growing).counts[RolloutCount::Room] == (64 if turn == 0 else Long.u64()), 7)
+    try require(all place, cell in first.cells.enumerate() where cell == second.cells[place], 8)
+
+# A copy and a learner out of a file go on in the middle of a rollout as the first does.
+def kept() -> void error[Failure, NetworkError, RolloutError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    own: mutable OwnedNetwork = try network_made()
+    network = DenseNetworks::views(&own)
+    first: mutable OwnedRollout = try learner_made(network)
+    _ = try went_on(&first, network, 0, 5)
+    copy: mutable OwnedRollout = OwnedRollouts::copied(&first)
+    again: mutable OwnedRollout = try OwnedRollouts::over(network.counts, OwnedRollouts::lent(&first))
+    try OwnedRollouts::save(&first, RolloutPath)
+    loaded: mutable OwnedRollout = try OwnedRollouts::load(RolloutPath, network.counts)
+    trajectory = DenseNetworks::trajectory(network)
+    actions = try went_on(&first, network, 5, Long)
+    for other in [&copy, &again, &loaded]:
+        DenseNetworks::go_back(network, trajectory[:])
+        try require((try went_on(other, network, 5, Long)) == actions and OwnedRollouts::steps(other) == Long.u64() - 1, 9)
+
+# Room for fewer frames than there are is refused.
+def cramped() -> void error[Failure, NetworkError, RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    own: mutable OwnedNetwork = try network_made()
+    network = DenseNetworks::views(&own)
+    learner: mutable OwnedRollout = try learner_made(network)
+    _ = try went_on(&learner, network, 0, 5)
+    catch OwnedRollouts::make_room(&learner, 4):
+        _: raise Failure.Case(10)
+        error reason: try require(reason == RolloutError.Shape, 11)
+
+# So is a file with a rollout of another network, which `kept` has left.
+def misplaced() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    wider: mutable OwnedNetwork = try network_made(17)
+    catch OwnedRollouts::load(RolloutPath, DenseNetworks::views(&wider).counts):
+        _: raise Failure.Case(12)
+        error reason:
+            match reason:
+                RolloutError.Shape: pass
+                _: raise Failure.Case(13)
+
+def run() -> void error[Failure, NetworkError, RolloutError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try practised()
+    try grown()
+    try kept()
+    try cramped()
+    try misplaced()
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 100

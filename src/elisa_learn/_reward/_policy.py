@@ -12,10 +12,12 @@ from .._arguments import _finite_fp32
 from .._callers import Closed, Uncopied
 from .._credit import SignalTrainer
 from .._credit._buffers import flat, frames_view, zeros
-from .._layers import _cpu_backend, _sequence_buffer
+from .._handles import RUNNING
+from .._layers import _sequence_buffer
 from .._library_binding import explained
-from .._library_calls import _NOTHING as _LENT_NOTHING, lend, quick, whole
+from .._library_calls import _NOTHING, lend, quick, whole
 from .._owned import at_home
+from ..networks._rollout_learner import Aims, answered, made, steps_of
 from ._rollout_rule import acting, teaching
 
 if TYPE_CHECKING:
@@ -29,13 +31,22 @@ if TYPE_CHECKING:
     from ..networks._rollout_learner import Rule
     from ._environment import NativeEnvironment
 
-_NOTHING: Final = array("f")
+_NONE: Final = array("f")
 _NONE_ENDED: Final = array("I")
-_FIRST_ROOM = 16
-# Among the counts of a record, as `rollout_layout.elisa` lists them: how many frames it has room for, and how many it has.
-_COUNT, _ROOM, _FRAMES = 13, 5, 6
+# Among the counts of a record, as `rollout_layout.elisa` lists them: how many frames it has.
+_FRAMES: Final = 6
 _CANCELLED: Final = 5
 _SETTING: Final = 11
+_UNSTARTED: Final = 30
+# What a trainer's state has that the library keeps, and what it had when Python kept the record.
+_FORMER: Final = frozenset(("_record", "_pace", "_aims", "_shape", "_widths"))
+
+
+def _own(values: memoryview[Any]) -> array[Any]:
+    """An array of these numbers."""
+    own = array(values.format)
+    own.frombytes(values.cast("B"))
+    return own
 
 
 def _flags(values: Iterable[int]) -> array[int]:
@@ -79,8 +90,7 @@ class PolicyTrainer(Uncopied, Closed):
     With continuing=True an environment goes on with another episode in its row
     after one ends; otherwise the rest of its row teaches nothing.
 
-    The record of a rollout is three arrays this object owns. Elisa fills them
-    and learns from them. A network on a GPU runs and learns there.
+    The library keeps the record of a rollout, fills it and learns from it. A network on a GPU runs and learns there.
     """
 
     _own_copy = "copy.deepcopy"
@@ -98,37 +108,44 @@ class PolicyTrainer(Uncopied, Closed):
         self._environments, self._inputs, self._width = layers[0].batch, layers[0].inputs, layers[-1].outputs
         if self._width < 2:
             raise ValueError("the last layer needs an output for each action and one more")
-        for name, value in (("gamma", gamma), ("lambda_", lambda_)):
-            if not 0.0 <= value <= 1.0:
-                raise ValueError(f"{name} must be in [0, 1]")
-        self._aims = (array("f", (gamma, lambda_, _finite_fp32(entropy, "entropy"),
-                                  _finite_fp32(value_weight, "value_weight"),
-                                  0.0 if clip is None else _finite_fp32(clip, "clip"))),
-                      bool(normalize), bool(continuing), seed)
+        if not 0.0 <= gamma <= 1.0:
+            raise ValueError("gamma must be in [0, 1]")
+        if not 0.0 <= lambda_ <= 1.0:
+            raise ValueError("lambda_ must be in [0, 1]")
+        aims = Aims(gamma, lambda_, _finite_fp32(entropy, "entropy"), _finite_fp32(value_weight, "value_weight"),
+                    0.0 if clip is None else _finite_fp32(clip, "clip"), bool(normalize), bool(continuing))
+        seed = index(seed)
+        if not 0 <= seed < 2**64:
+            raise ValueError("seed must be a nonnegative 64-bit integer")
         self._native = network.device == "cpu"
-        # The record holds what every layer made of the rollout, and the weights it began with, where they are at hand.
-        self._widths = array("Q", (layer.outputs for layer in layers) if self._native else ())
-        parameters = sum((layer.inputs + 1) * layer.outputs for layer in layers) if self._native else 0
-        self._shape = array("Q", (self._environments, self._inputs, sum(self._widths), self._width, parameters))
         self._acting = acting(self._trainer)
-        self._hold(self._made(_FIRST_ROOM))
+        if self._native:
+            self._handle = made("open", *self._network_counts(), byref(aims), whole(seed))
+        else:
+            self._handle = made("open_elsewhere", whole(self._environments), whole(self._inputs), whole(self._width), byref(aims),
+                                whole(seed))
+
+    def _network_counts(self) -> tuple[Any, ...]:
+        """What describes the network to the library, or nothing where it runs on a GPU."""
+        return at_home(self.network).lent()[:2] if self._native else _NOTHING
+
+    @property
+    def _record(self) -> tuple[memoryview[int], memoryview[int], memoryview[float]]:
+        """Live views of the record's counts, choices and cells, until it finds more room."""
+        counts, choices, cells = self._handle.lent("QIf")
+        return counts, choices, cells
 
     def __getstate__(self) -> dict[str, Any]:
-        state = dict(self.__dict__)
-        del state["_acting"], state["_lent"]
+        state = {**self.__dict__, "_record": tuple(map(_own, self._record))}
+        del state["_acting"], state["_handle"]
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        """Take over a copy or a pickle, also one from when the network ran by names for its times."""
-        self.__dict__.update(state)
-        self.__dict__.pop("_pace", None)
+        """Take over a copy or a pickle, also one from before the library kept the record."""
+        kept = state.keys() - _FORMER
+        self.__dict__.update(zip(kept, map(state.get, kept)))
         self._acting = acting(self._trainer)
-        self._hold(self._record)
-
-    def _hold(self, record: tuple[array[int], array[int], array[float]]) -> None:
-        """Keep a record, and how the library's calls take it, with the rule by which the network acts behind it."""
-        self._record = record
-        self._lent: tuple[Any, ...] = (*chain.from_iterable(map(lend, record)), byref(self._acting))
+        self._handle = made("over", *self._network_counts(), *chain.from_iterable(map(lend, state["_record"])))
 
     @property
     def actions(self) -> int:
@@ -138,23 +155,11 @@ class PolicyTrainer(Uncopied, Closed):
     @property
     def steps(self) -> int:
         """How many steps the rollout has so far."""
-        return max(self._record[0][_FRAMES] - 1, 0)
-
-    def _made(self, room: int) -> tuple[array[int], array[int], array[float]]:
-        """An empty record with room for so many frames."""
-        choices, cells = array("Q", (0,)), array("Q", (0,))
-        self._checked(_cpu_backend().rollout_sizes(self._shape, room, choices, cells))
-        record = (array("Q", bytes(8 * _COUNT)), array("I", bytes(4 * choices[0])), array("f", bytes(4 * cells[0])))
-        self._checked(_cpu_backend().rollout_begin(*record, self._shape, room, *self._aims))
-        return record
-
-    def _move(self, room: int) -> None:
-        """Carry on in a record with room for so many frames."""
-        before = self._record
-        self._hold(self._made(room))
-        self._checked(_cpu_backend().rollout_move(self._widths, *before, *self._record))
+        return steps_of(self._handle)
 
     def _checked(self, status: int, reason: str = "observations must match the network") -> None:
+        if status == RUNNING:
+            answered(status, self._handle.key)
         if status == _SETTING and self._native:
             self.network._refused(self._timing["dt"])
         if status:
@@ -162,12 +167,12 @@ class PolicyTrainer(Uncopied, Closed):
 
     def start(self, observations: Matrix) -> array[int]:
         """Begin a rollout from rest with one observation for each environment, and return their first actions."""
-        self._checked(_cpu_backend().rollout_finish(*self._record))
+        self._handle.does("finish")
         if self._native:
             self.network._block_learner.continues = False
         else:
             self.network.reset_state()
-        return self._act("rollout_start", observations)
+        return self._act("start", observations)
 
     def step(self, rewards: Numbers, observations: Matrix, terminated: Iterable[int] | None = None, *,
              elapsed: Iterable[float] | None = None) -> array[int]:
@@ -176,20 +181,15 @@ class PolicyTrainer(Uncopied, Closed):
         terminated marks the environments whose episodes ended with this
         reward. elapsed gives how many discounted steps each reward took.
         """
-        counts = self._record[0]
-        if not counts[_FRAMES]:
-            raise RuntimeError("call start() first")
         rows, given = self._environments, flat(rewards, "rewards")
         ended = _NONE_ENDED if terminated is None else _flags(terminated)
-        lengths = _NOTHING if elapsed is None else flat(elapsed, "elapsed")
+        lengths = _NONE if elapsed is None else flat(elapsed, "elapsed")
         if (len(given) != rows or terminated is not None and len(ended) != rows
                 or elapsed is not None and len(lengths) != rows):
             raise ValueError("rewards, terminated and elapsed need one value for each environment")
-        if counts[_FRAMES] == counts[_ROOM]:
-            self._move(2 * counts[_ROOM])
-        return self._act("rollout_step", observations, given, lengths, ended)
+        return self._act("step", observations, given, lengths, ended)
 
-    def _act(self, call: Literal["rollout_start", "rollout_step"], observations: Matrix,
+    def _act(self, call: Literal["start", "step"], observations: Matrix,
              *outcome: Values) -> array[int]:
         """Choose for what the environments show now, and record what came of the choices before."""
         if type(observations) is array and observations.typecode == "f":
@@ -201,17 +201,23 @@ class PolicyTrainer(Uncopied, Closed):
         if len(seen) != self._environments * self._inputs:
             raise ValueError("observations must be one frame")
         actions = array("I", bytes(4 * self._environments))
+        handed = *chain.from_iterable(map(lend, outcome)), *lend(seen), *lend(actions)
         if self._native:
-            self._checked(quick(call)(*at_home(self.network).lent(), *self._lent,
-                                      *chain.from_iterable(map(lend, outcome)), *lend(seen), *lend(actions)))
+            status = quick(f"owned_rollout_{call}")(self._handle.number, *at_home(self.network).lent(), byref(self._acting),
+                                                    *handed)
+        elif outcome and not self._record[0][_FRAMES]:
+            status = _UNSTARTED
         else:
-            self._checked(_cpu_backend().rollout_note(*self._record, self._gpu_rates(seen),
-                                                      *(outcome or (_NOTHING, _NOTHING, _NONE_ENDED)), seen, actions))
+            status = quick("owned_rollout_note")(self._handle.number, *lend(self._gpu_rates(seen)),
+                                                 *(() if outcome else 3 * _NOTHING), *handed)
+        if status == _UNSTARTED:
+            raise RuntimeError("call start() first")
+        self._checked(status)
         return actions
 
     def _decays(self) -> tuple[Any, Any]:
         """What the trainer's traces keep from step to step, or nothing where it gives credit exactly."""
-        return lend(self._trainer._trace_decays) if self._trainer._credit == "traces" else _LENT_NOTHING
+        return lend(self._trainer._trace_decays) if self._trainer._credit == "traces" else _NOTHING
 
     def _gpu_rates(self, seen: Floats) -> memoryview[float]:
         shape = 1, self._environments
@@ -222,24 +228,21 @@ class PolicyTrainer(Uncopied, Closed):
 
     def learn(self, eta: float, *, passes: SupportsIndex = 1) -> PolicyReport:
         """Teach the network from the rollout since start(), which then must be called again."""
-        frames = self._record[0][_FRAMES]
-        if frames < 2:
+        if not self.steps:
             raise RuntimeError("start() and step() a rollout first")
         network, report, passes = self.network, array("d", bytes(32)), int(passes)
         if passes < 1:
-            status = _cpu_backend().rollout_finish(*self._record)
+            self._handle.does("finish")
         elif self._native:
             rule, owned = teaching(self._trainer, eta)
-            status = quick("rollout_learn_by_traces")(*owned.lent(), *self._lent[:-1], byref(rule), *self._decays(),
-                                                      whole(passes), *lend(report))
+            status = quick("owned_rollout_learn")(self._handle.number, *owned.lent(), byref(rule), *self._decays(), whole(passes),
+                                                  *lend(report))
             network._block_learner.continues = False
+            self._checked(status, "the rollout must match the network")
         else:
             from .._gpu_training._practice import learn_rollout
             status = learn_rollout(network, self._record, self._gpu_rule(eta), passes, report)
-        self._checked(status, "the rollout must match the network")
-        # Rollouts of one length then leave their rates as a block of that length has them.
-        if frames != self._record[0][_ROOM]:
-            self._move(frames)
+            self._checked(status, "the rollout must match the network")
         return PolicyReport(*report)
 
     def practise(self, environment: NativeEnvironment, rollouts: SupportsIndex, *, steps: SupportsIndex, eta: float,
@@ -259,17 +262,17 @@ class PolicyTrainer(Uncopied, Closed):
             rule, owned = teaching(self._trainer, eta)
         else:
             rule = self._gpu_rule(eta)
-        self._checked(_cpu_backend().rollout_finish(*self._record))
-        if self._record[0][_ROOM] != steps + 1:
-            self._move(steps + 1)
+        learner = self._handle
+        learner.does("finish")
         completed = array("Q", (0,))
         if self._native:
-            status = quick("rollout_practise_by_traces")(
-                *owned.lent(), *self._lent[:-1], byref(rule), *self._decays(), c_void_p(environment.address), whole(steps),
+            status = quick("owned_rollout_practise")(
+                learner.number, *owned.lent(), byref(rule), *self._decays(), c_void_p(environment.address), whole(steps),
                 whole(passes), *lend(reports), *lend(completed), None)
             network._block_learner.continues = False
         else:
             from .._gpu_training._practice import practise_rollouts
+            learner.does("room", whole(steps + 1))
             status = practise_rollouts(network, self._record, rule, environment.address, steps, passes, reports, completed)
         environment.raise_failure()
         if status not in (0, _CANCELLED):

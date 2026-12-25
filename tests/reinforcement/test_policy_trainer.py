@@ -9,14 +9,14 @@ from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from elisa_learn import DenseGLE, MultilayerGLE, PolicyTrainer
+from elisa_learn import DenseGLE, MultilayerGLE, PolicyTrainer, PythonEnvironment
 from elisa_learn._layers import _cpu_backend
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from elisa_learn import PolicyReport
+    from elisa_learn import EnvironmentTurn, PolicyReport
     from elisa_learn._types import Device, Dynamics
 
 # Where a record counts whether only the trainer has run the network since the rollout began, as `rollout_layout.elisa` says.
@@ -260,6 +260,27 @@ class PolicyTests(unittest.TestCase):
         trainer.network.layers[0].tau_m = array("f", [0.05]) * 16
         with self.assertRaisesRegex(ValueError, "tau_m must be at least dt"):
             trainer.step([1.0], [[1.0]])
+
+    def test_a_trainer_that_is_practising_is_left_alone(self) -> None:
+        trainer = PolicyTrainer(network(2, 2, 2), **INSTANT)
+        refused = []
+
+        def answer(turn: EnvironmentTurn) -> None:
+            for place in range(4):
+                turn.observations[place] = 0.5
+            for call in (lambda: trainer.start([[0.0, 0.0]] * 2), lambda: trainer.step([0.0, 0.0], [[0.0, 0.0]] * 2)):
+                with self.assertRaisesRegex(RuntimeError, "practise is still running"):
+                    call()
+                refused.append(trainer.steps)
+
+        self.assertEqual(len(trainer.practise(PythonEnvironment(answer), 2, steps=3, eta=0.1)), 2)
+        self.assertEqual(refused, [0, 0, 0, 0, 1, 1, 2, 2] * 2)
+
+    def test_seeds_have_64_bits(self) -> None:
+        for seed in (-1, 2**64):
+            with self.assertRaisesRegex(ValueError, "64-bit"):
+                PolicyTrainer(network(1, 1, 2), **INSTANT, seed=seed)
+        self.assertEqual(PolicyTrainer(network(1, 1, 2), **INSTANT, seed=2**40).steps, 0)
 
     def test_order_of_calls(self) -> None:
         trainer = PolicyTrainer(network(1, 2, 2), **INSTANT)

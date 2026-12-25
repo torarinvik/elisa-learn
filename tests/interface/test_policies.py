@@ -6,7 +6,6 @@ import re
 import tempfile
 import unittest
 from array import array
-from collections.abc import Mapping
 from ctypes import Structure, c_uint64
 from pathlib import Path
 from random import Random
@@ -52,22 +51,20 @@ class HeaderTest(unittest.TestCase):
                 for call, parameters in re.findall(rf"^int32_t elisa_learn_{prefix}_(\w+)\((.*)\);$", header, re.MULTILINE)
                 if call not in OF_C}
 
-    def agrees(self, prefix: str, signatures: Mapping[str, tuple[Any, ...]], name: str,
-               kind: type[Structure]) -> None:
-        header = HEADER.read_text()
-        declared = self.declared(header, prefix)
-        self.assertEqual({call: declared.get(call) for call in signatures},
-                         {call: [part.__name__ for part in parts] for call, parts in signatures.items()})
-        struct = re.search(rf"struct {name} \{{(.*?)\}}", header, re.DOTALL)
+    def same_fields(self, name: str, kind: type[Structure]) -> None:
+        struct = re.search(rf"struct {name} \{{(.*?)\}}", HEADER.read_text(), re.DOTALL)
         self.assertIsNotNone(struct)
         letters = {"double": "c_double", "float": "c_float", "uint32_t": "c_uint"}
         self.assertEqual([(field, letters[letter]) for letter, field in re.findall(r"(\w+) (\w+);", struct.group(1))],
                          [(field, letter.__name__) for field, letter in kind._fields_])
 
     def test_bindings_declare_what_the_header_does(self) -> None:
-        self.agrees("policy", _actor_batch.SIGNATURES, "ElisaLearnPolicyRule", _actor_batch.Rule)
-        self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutAims", _rollout_learner.Aims)
-        self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutRule", _rollout_learner.Rule)
+        declared = self.declared(HEADER.read_text(), "policy")
+        self.assertEqual({call: declared.get(call) for call in _actor_batch.SIGNATURES},
+                         {call: [part.__name__ for part in parts] for call, parts in _actor_batch.SIGNATURES.items()})
+        self.same_fields("ElisaLearnPolicyRule", _actor_batch.Rule)
+        self.same_fields("ElisaLearnRolloutAims", _rollout_learner.Aims)
+        self.same_fields("ElisaLearnRolloutRule", _rollout_learner.Rule)
 
     def test_environments_have_the_fields_of_the_header(self) -> None:
         for kind, name in ((_environment.EnvironmentTurn, "Turn"), (_environment._Environment, "Environment"),

@@ -11,7 +11,6 @@ include "./reward/hidden_credit.elisa"
 include "./credit/amounts.elisa"
 include "./objectives/representations.elisa"
 include "./reward/rollouts.elisa"
-include "./reward/rollout_calls.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
@@ -245,11 +244,6 @@ export pymodule _cpu:
     fn finite_fp32_bits = Amounts::finite_fp32_bits
     fn add_signals = Amounts::add_signals
     fn choose_actions = Rollouts::choose
-    fn rollout_sizes = RolloutCalls::sizes
-    fn rollout_begin = RolloutCalls::begin
-    fn rollout_move = RolloutCalls::move
-    fn rollout_note = RolloutCalls::note
-    fn rollout_finish = RolloutCalls::finish
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
     fn pool_beliefs = Pooling::pool

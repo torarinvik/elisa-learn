@@ -1,0 +1,174 @@
+"""
+Rollout learners that hold their own memory, which has room for rollouts of any length:
+made, copied, lent, kept in a file and loaded. The network stays the program's own and is
+given with every call. One that runs elsewhere, as on a GPU, hands in what it answered.
+"""
+include "./rollout_networks.elisa"
+include "./rollout_checkpoint.elisa"
+
+# The arrays of a `RolloutLearner`, freed with it. It can be moved but not copied.
+struct OwnedRollout:
+    memory: owned region
+    # How many neurons each layer of its network has, or nothing where the network runs elsewhere.
+    widths: mutable darray[u64] @memory
+    counts: mutable darray[u64] @memory
+    choices: mutable darray[u32] @memory
+    cells: mutable darray[f32] @memory
+    # How many frames the rollout had that it learned from last.
+    learned: mutable u64
+
+module OwnedRollouts:
+    private:
+        # How many frames there is room for at first.
+        const FirstRoom: u64 = 16
+
+        # Arrays of these lengths, filled with zeros.
+        def empty(widths: view[u64], choices: usize, cells: usize) -> OwnedRollout can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            kept: mutable darray[u64] @memory = [width for width in widths]
+            counts: mutable darray[u64] @memory = [0 for _ in 0..<RolloutCount::Fixed]
+            chosen: mutable darray[u32] @memory = [0 for _ in 0..<choices]
+            numbers: mutable darray[f32] @memory = [0.0 for _ in 0..<cells]
+            OwnedRollout{memory: move memory, widths: move kept, counts: move counts, choices: move chosen, cells: move numbers, learned: 0}
+
+        def begun(widths: view[u64], shape: view[u64], plan: RolloutLearners::RolloutPlan) -> OwnedRollout error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedRollout =
+                sizes = try RolloutLearners::sizes(shape, FirstRoom)
+                empty(widths, sizes.choices, sizes.cells)
+            try RolloutLearners::begin(lent(&owned), shape, FirstRoom, plan)
+            move owned
+
+        def widths_of(network: view[u64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            [] if network.len == 0 else RolloutNetworks::widths(network)
+
+        # Whether a record is of rollouts of this network, which has no counts where it runs elsewhere.
+        def paired(network: view[u64], counts: view[u64]) -> void error[RolloutError] can[Abort.Panic]:
+            if network.len == 0:
+                raise RolloutError.Shape if counts[RolloutCount::Neurons] != 0 or counts[RolloutCount::Parameters] != 0
+            else:
+                shape = try RolloutNetworks::dimensions(network)
+                raise RolloutError.Shape if any place, size in shape[:].enumerate() where counts[place] != size
+
+    public:
+        # A learner for the network with these counts, which has yet to act.
+        def made(network: view[u64], plan: RolloutLearners::RolloutPlan) -> OwnedRollout error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            shape = try RolloutNetworks::dimensions(network)
+            widths = RolloutNetworks::widths(network)
+            try begun(widths[:], shape[:], plan)
+
+        # One for a network that runs elsewhere, of which `note` is told.
+        def made_elsewhere(rows: u64, inputs: u64, outputs: u64, plan: RolloutLearners::RolloutPlan) -> OwnedRollout error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            none: darray[u64] = []
+            shape: u64[5] = [rows, inputs, 0, outputs, 0]
+            try begun(none[:], shape[:], plan)
+
+        # One that goes on where a learner in arrays of somebody else's is. NETWORK has the network's counts, or none where it runs elsewhere.
+        def over(network: view[u64], source: RolloutLearner) -> OwnedRollout error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            try RolloutLearners::checked(source)
+            try paired(network, source.counts)
+            widths = widths_of(network)
+            owned: mutable OwnedRollout = empty(widths[:], source.choices.len, source.cells.len)
+            _ = |owned|
+                owned.counts[:] <- source.counts
+                owned.choices[:] <- source.choices
+                owned.cells[:] <- source.cells
+            move owned
+
+        # Another learner like this one, which goes its own way from now on.
+        def copied(source: mutable OwnedRollout&) -> OwnedRollout can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedRollout = empty(source.widths[:], source.choices.count, source.cells.count)
+            _ = |owned|
+                owned.counts[:] <- source.counts[:]
+                owned.choices[:] <- source.choices[:]
+                owned.cells[:] <- source.cells[:]
+                owned.learned <- source.learned
+            move owned
+
+        # The learner itself, until it finds more room or its owner moves.
+        def lent(owned: mutable OwnedRollout&) -> RolloutLearner can[Abort.Panic]:
+            RolloutLearner{counts: owned.counts[:], choices: owned.choices[:], cells: owned.cells[:]}
+
+        # How many steps the rollout has so far.
+        def steps(owned: OwnedRollout&) -> u64 can[Abort.Panic]:
+            frames = owned.counts[RolloutCount::Frames]
+            frames - 1 if frames > 0 else 0
+
+        # Go on, wherever the rollout has got to, with room for so many frames: at least two, and as many as there are.
+        def make_room(owned: mutable OwnedRollout&, frames: u64) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            return if owned.counts[RolloutCount::Room] == frames
+            raise RolloutError.Shape if frames < owned.counts[RolloutCount::Frames]
+            other: mutable OwnedRollout =
+                sizes = try RolloutLearners::sizes(owned.counts[0:5], frames)
+                empty(owned.widths[:], sizes.choices, sizes.cells)
+            try RolloutLearners::move(owned.widths[:], lent(owned), lent(&other))
+            other.learned <- owned.learned
+            _ = |owned|
+                outgrown: OwnedRollout = move owned[0]
+                destroy outgrown
+            owned[0] <- move other
+
+        # Begin a rollout from rest with one frame, and choose each environment's first action.
+        def start(owned: mutable OwnedRollout&, network: DenseNetwork, rule: NetworkRule, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            try RolloutLearners::start(try RolloutNetworks::lent(network, rule), lent(owned), RolloutNetworks::timing(rule), observations, chosen)
+
+        # Record what the actions led to, and choose the next ones.
+        def step(owned: mutable OwnedRollout&, network: DenseNetwork, rule: NetworkRule, outcome: RolloutLearners::RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            own = try RolloutNetworks::lent(network, rule)
+            try make_room_for_one(owned)
+            try RolloutLearners::step(own, lent(owned), RolloutNetworks::timing(rule), outcome, observations, chosen)
+
+        # Do what `start`, with an empty outcome, and `step` do for a network that ran elsewhere and answered with RATES.
+        def note(owned: mutable OwnedRollout&, rates: view[f32], outcome: RolloutLearners::RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            if outcome.rewards.len > 0:
+                try make_room_for_one(owned)
+            try RolloutLearners::note(lent(owned), rates, outcome, observations, chosen)
+
+        """
+        Teach the network from the rollout, which is over then, as `RolloutLearners::learn` does:
+        exactly, or by traces that keep the shares DECAYS from step to step. After two rollouts of
+        one length there is room for just that, as a rollout that fills it is learned from fastest.
+        """
+        def learn(owned: mutable OwnedRollout&, network: DenseNetwork, rule: NetworkRule, decays: view[f32], passes: u64, report: mutable view[f64]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            frames = owned.counts[RolloutCount::Frames]
+            try RolloutLearners::learn(try RolloutNetworks::lent(network, rule), lent(owned), RolloutNetworks::timing(rule), RolloutLearners::RolloutDescent{pace: DenseNetworks::lent_pace(network, rule), decays: decays}, passes, report)
+            if frames == owned.learned:
+                try make_room(owned, frames)
+            owned.learned <- frames
+
+        # Act for STEPS steps and learn from them, again and again, as `RolloutLearners::practise_by` does.
+        def practise_by(owned: mutable OwnedRollout&, network: DenseNetwork, rule: NetworkRule, decays: view[f32], steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Memory.Release, Cancellation]:
+            own = try RolloutNetworks::lent(network, rule)
+            try make_room_for_all(owned, steps)
+            try RolloutLearners::practise_by(own, lent(owned), RolloutNetworks::timing(rule), RolloutLearners::RolloutDescent{pace: DenseNetworks::lent_pace(network, rule), decays: decays}, steps, passes, reports, completed)
+
+        # As `practise_by`, where ENVIRONMENT answers.
+        def practise(owned: mutable OwnedRollout&, network: DenseNetwork, rule: NetworkRule, decays: view[f32], environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release, Cancellation]:
+            can EnvironmentTurns with CalledEnvironment(environment):
+                return try practise_by(owned, network, rule, decays, steps, passes, reports, completed)
+
+        def save(owned: mutable OwnedRollout&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try RolloutCheckpoints::save(lent(owned), path)
+
+        # The learner saved at PATH, for the network with these counts or, where there are none, one that runs elsewhere.
+        def load(path: cstr, network: view[u64]) -> OwnedRollout error[RolloutError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedRollout =
+                sizes = try RolloutCheckpoints::sizes(path)
+                widths = widths_of(network)
+                empty(widths[:], sizes.choices, sizes.cells)
+            try RolloutCheckpoints::resume(lent(&owned), path)
+            try paired(network, owned.counts[:])
+            move owned
+
+    private:
+        # Twice the room where the record is full.
+        def make_room_for_one(owned: mutable OwnedRollout&) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            room = owned.counts[RolloutCount::Room]
+            if owned.counts[RolloutCount::Frames] == room:
+                try make_room(owned, 2 * room)
+
+        # Room for just so many steps, unless a longer rollout is on record.
+        def make_room_for_all(owned: mutable OwnedRollout&, steps: u64) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            raise RolloutError.Unstarted if steps == 0
+            raise RolloutError.Shape if steps >= 0xffffffff
+            if owned.counts[RolloutCount::Frames] <= steps + 1:
+                try make_room(owned, steps + 1)
