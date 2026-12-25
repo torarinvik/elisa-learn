@@ -1,15 +1,23 @@
 """
-Mixtures that own their memory, for programs that make them in Elisa. What
-learns and answers takes the views that `ExpertMixtures::views` lends.
+Mixtures that own their memory, for programs that make them in Elisa. An expert may be a
+mixture itself, which then lies in the same memory: one value is a whole tree, that is
+made, moved and freed as one.
+
+`ExpertMixtures::whole` lends all of it as the functions of `tree.elisa` take it, each
+mixture before those among its experts, and `ExpertMixtures::within` the part of that list
+which one expert is. `ExpertMixtures::views` lends the outermost mixture alone.
 """
 include "../../networks/owned_network.elisa"
-include "./learner.elisa"
+include "./tree.elisa"
 
 # An expert to be made.
 enum ExpertPlan:
+    # A network at rest, whose weights are drawn.
     Network(layers: view[LayerPlan])
-    # The mixture so many places behind the one it belongs to in the list of them.
-    Mixture(behind: u64)
+    # A copy of a network, which goes on from what that one has learned.
+    Copy(network: DenseNetwork)
+    # A copy of a mixture and all that is in it, as `ExpertMixtures::whole` lends them.
+    Mixture(members: view[ExpertMixture])
 
 struct MixturePlan:
     # The most rows of one answer.
@@ -23,54 +31,101 @@ struct MixturePlan:
     # What the weights are drawn from.
     seed: u64
 
-# All that a mixture goes on from: the counts and cells of its router and its experts, and its state.
-struct MixtureNumbers:
-    router_counts: view[u64]
-    router_cells: view[f32]
-    expert_counts: view[u64]
-    expert_cells: view[f32]
-    state: view[f64]
+# How long the arrays of one mixture are.
+struct MixtureLengths:
+    router_counts: usize = 0
+    router_cells: usize = 0
+    expert_counts: usize = 0
+    expert_cells: usize = 0
+    state: usize = 0
+    choices: usize = 0
+    cells: usize = 0
 
-# The arrays of a mixture, freed with it. It can be moved but not copied.
+# The arrays of a mixture and of those among its experts, one mixture after another, freed together. It can be moved but not
+# copied.
 struct OwnedMixture:
     memory: owned region
-    router: mutable OwnedNetwork
-    # The networks among the experts, one after another.
-    experts: mutable OwnedNetwork
+    lengths: mutable darray[MixtureLengths] @memory
+    # Of each mixture the counts of its router and then those of its experts, and the same for the cells.
+    counts: mutable darray[u64] @memory
+    networks: mutable darray[f32] @memory
     state: mutable darray[f64] @memory
     choices: mutable darray[u32] @memory
     cells: mutable darray[f32] @memory
 
+extend DenseNetworks:
+    public:
+        # Give COPY what a network of the same layers has learned, for however many rows at a time either is. Moments that it did
+        # not keep are zero.
+        def learn_from(copy: DenseNetwork, source: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if (try networks_together(source)) != 1 or (try networks_together(copy)) != 1
+            whole = try shared(source)
+            raise NetworkError.Shape if not same_layers(whole.counts, copy.counts) or whole.counts[4] > copy.counts[4]
+            filled(copy.cells, 0.0)
+            _ =
+                sources = NetworkLayout::places(whole.counts)
+                kept = NetworkPart::Velocity + whole.counts[4].usize()
+                for layer, place in NetworkLayout::places(copy.counts).enumerate():
+                    copied(span(whole, sources[layer], NetworkPart::Weights, NetworkPart::Soma), span(copy, place, NetworkPart::Weights, NetworkPart::Soma))
+                    copied(span(whole, sources[layer], NetworkPart::LearningScale, kept), span(copy, place, NetworkPart::LearningScale, kept))
+
+        # Whether two networks differ at most in how many rows they take at a time, what they have learned and what they keep of it.
+        def same_layers(first: view[u64], second: view[u64]) -> bool can[Abort.Panic]:
+            return false if first.len != second.len
+            all place in 0..<first.len where place == 0 or (place >= 2 and place <= 4) or first[place] == second[place]
+
 extend ExpertMixtures:
     private:
-        # The counts of every expert in turn.
-        def expert_counts(plan: MixturePlan&, experts: view[ExpertPlan]) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            for expert in experts |counts: darray[u64] = []| -> counts:
-                match expert:
-                    ExpertPlan.Network(layers):
-                        own = try counts_for(1, plan, layers)
-                        counts <- counts.extend(own[:])
-                    ExpertPlan.Mixture(behind):
-                        own = MixtureLayout::nested_counts(behind, plan.inputs, plan.outputs, DenseNetworks::moments(plan.descent))
-                        counts <- counts.extend(own[:])
+        # The counts of every expert in turn, or of one of them where all are networks of one shape.
+        def expert_counts(plan: MixturePlan&, moments: u64, experts: view[ExpertPlan]) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            sets =
+                for expert in experts |counts: darray[u64] = [], behind: u64 = 1| -> counts:
+                    counts <- counts.extend((try own_counts(plan, moments, expert, behind))[:])
+                    behind <-
+                        match expert:
+                            ExpertPlan.Mixture(members): behind + members.len.u64()
+                            _: behind
+            together(sets[:], experts.len)
 
-        def counts_for(batch: u64, plan: MixturePlan&, layers: view[LayerPlan]) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::planned(batch, plan.inputs, layers, plan.descent):
-                counts: counts
+        # The counts of one expert. One that is a mixture comes BEHIND this one in the list.
+        def own_counts(plan: MixturePlan&, moments: u64, expert: ExpertPlan, behind: u64) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            match expert:
+                ExpertPlan.Network(layers): try counts_for(plan, moments, layers)
+                ExpertPlan.Copy(network): try counts_like(network, 1, moments)
+                ExpertPlan.Mixture(_):
+                    [count for count in MixtureLayout::nested_counts(behind, plan.inputs, plan.outputs, moments)]
+
+        def counts_for(plan: MixturePlan&, moments: u64, layers: view[LayerPlan]) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::planned(1, plan.inputs, layers, plan.descent):
+                counts: [moments if place == 4 else count for place, count in counts.enumerate()]
                 error reason: raise refused(reason)
 
-        # Draw the weights of every network among the experts, each from a seed of its own.
-        def begin_experts(experts: DenseNetwork, seed: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            while first < experts.counts.len |first: usize = 0, cell: usize = 0, number: u64 = seed|:
-                rebind first, cell =
-                    counts: mutable view[u64] = experts.counts[first:first + MixtureLayout::one_set(experts.counts, first).len]
-                    size = DenseNetworks::whole_size(counts)
-                    if not MixtureLayout::nested(counts):
-                        catch DenseNetworks::begin(DenseNetwork{counts: counts, cells: experts.cells[cell:cell + size]}, number):
-                            _: pass
-                            error reason: raise refused(reason)
-                    (first + counts.len, cell + size)
-                number <- number + 1
+        # The counts of a network at rest like this one, for so many rows at a time.
+        def counts_like(network: DenseNetwork, rows: u64, moments: u64) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::shared(network):
+                whole:
+                    at_rest: u64[5] = [rows, whole.counts[1], 0, 0, moments]
+                    [at_rest[place] if place < 5 else count for place, count in whole.counts.enumerate()]
+                error reason: raise refused(reason)
+
+        # The first of so many SETS of counts where it stands for all of them, or else the sets.
+        def together(sets: view[u64], experts: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            return sets.clone() if not whole_sets(sets)
+            first = MixtureLayout::one_set(sets, 0)
+            return sets.clone() if MixtureLayout::nested(first) or sets.len != experts * first.len
+            return sets.clone() if any place, count in sets.enumerate() where count != first[place % first.len]
+            first.clone()
+
+        # How many moments the networks of a mixture keep: as many as the one that keeps the most.
+        def moments_among(least: u64, router: DenseNetwork, experts: view[ExpertPlan]) -> u64 can[Abort.Panic]:
+            for expert in experts |most: u64 = max(least, moments_kept(router))| -> most:
+                most <-
+                    match expert:
+                        ExpertPlan.Copy(network): max(most, moments_kept(network))
+                        _: most
+
+        def moments_kept(network: DenseNetwork) -> u64 can[Abort.Panic]:
+            network.counts[4] if network.counts.len > NetworkLayout::Fixed else 0
 
         # A router at rest whose last layer scores the experts.
         def scorer(plan: MixturePlan&, layers: view[LayerPlan]) -> OwnedNetwork error[MixtureError] can[Abort.Panic, Memory.Allocate]:
@@ -78,72 +133,188 @@ extend ExpertMixtures:
                 network: return move network
                 error reason: raise refused(reason)
 
-        # These networks with memory for the rest of a mixture, all of it zero.
-        def holding(router: OwnedNetwork, experts: OwnedNetwork, sizes: (state: usize, choices: usize, cells: usize)) -> OwnedMixture can[Abort.Panic, Memory.Allocate]:
-            region memory(4096)
-            state: mutable darray[f64] @memory = [0.0.f64() for _ in 0..<sizes.state]
-            choices: mutable darray[u32] @memory = [0.u32() for _ in 0..<sizes.choices]
-            cells: mutable darray[f32] @memory = [0.0.f32() for _ in 0..<sizes.cells]
-            OwnedMixture{memory: move memory, router: move router, experts: move experts, state: move state, choices: move choices, cells: move cells}
+        # How long the arrays of a mixture of these networks are, with room for so many rows and choices.
+        def lengths_for(router: view[u64], experts: view[u64], rows: u64, kept: u64) -> MixtureLengths error[MixtureError] can[Abort.Panic]:
+            lengths = try sizes(router, experts, rows, kept)
+            scored = NetworkLayout::width(router, NetworkLayout::layers(router)).usize()
+            MixtureLengths{router_counts: router.len, router_cells: DenseNetworks::whole_size(router), expert_counts: experts.len, expert_cells: all_cells(experts, scored), state: lengths.state, choices: lengths.choices, cells: lengths.cells}
 
-    public:
-        # A mixture at rest whose router has the layers of ROUTER, the last of which scores the experts.
-        def made(plan: MixturePlan&, router: view[LayerPlan], experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+        # The lengths of a mixture's arrays with room for so many rows, and no less than it has.
+        def roomier(mixture: ExpertMixture, rows: u64) -> MixtureLengths error[MixtureError] can[Abort.Panic]:
+            own =
+                shape = try member(mixture)
+                try lengths_for(mixture.router.counts, mixture.experts.counts, max(rows, shape.rows.u64()), shape.kept.u64())
+            MixtureLengths{..own, choices: max(own.choices, mixture.choices.len), cells: max(own.cells, mixture.cells.len)}
+
+        # Where the arrays of the next mixture start, if those of one with OWN lengths start at FIRST.
+        def past(first: MixtureLengths, own: MixtureLengths) -> MixtureLengths:
+            MixtureLengths{
+                router_counts: first.router_counts + own.router_counts, router_cells: first.router_cells + own.router_cells,
+                expert_counts: first.expert_counts + own.expert_counts, expert_cells: first.expert_cells + own.expert_cells,
+                state: first.state + own.state, choices: first.choices + own.choices, cells: first.cells + own.cells
+            }
+
+        def in_all(lengths: view[MixtureLengths]) -> MixtureLengths:
+            nowhere: MixtureLengths = MixtureLengths{}
+            (past(first, own) for own in lengths with first: MixtureLengths = nowhere)
+
+        # Memory for mixtures with these lengths, all of it zero.
+        def holding(lengths: view[MixtureLengths]) -> OwnedMixture can[Abort.Panic, Memory.Allocate]:
+            room_for(lengths, in_all(lengths))
+
+        def room_for(lengths: view[MixtureLengths], all: MixtureLengths) -> OwnedMixture can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            each: mutable darray[MixtureLengths] @memory = [own for own in lengths]
+            counts: mutable darray[u64] @memory = [0.u64() for _ in 0..<all.router_counts + all.expert_counts]
+            networks: mutable darray[f32] @memory = [0.0.f32() for _ in 0..<all.router_cells + all.expert_cells]
+            state: mutable darray[f64] @memory = [0.0.f64() for _ in 0..<all.state]
+            choices: mutable darray[u32] @memory = [0.u32() for _ in 0..<all.choices]
+            cells: mutable darray[f32] @memory = [0.0.f32() for _ in 0..<all.cells]
+            OwnedMixture{memory: move memory, lengths: move each, counts: move counts, networks: move networks, state: move state, choices: move choices, cells: move cells}
+
+        # The mixture with OWN lengths whose arrays start at FIRST.
+        def lying(owned: mutable OwnedMixture&, first: MixtureLengths, own: MixtureLengths) -> ExpertMixture can[Abort.Panic]:
+            count = first.router_counts + first.expert_counts
+            cell = first.router_cells + first.expert_cells
+            ExpertMixture{
+                router: DenseNetwork{counts: owned.counts[count:count + own.router_counts], cells: owned.networks[cell:cell + own.router_cells]},
+                experts: DenseNetwork{
+                    counts: owned.counts[count + own.router_counts:count + own.router_counts + own.expert_counts],
+                    cells: owned.networks[cell + own.router_cells:cell + own.router_cells + own.expert_cells]
+                },
+                state: owned.state[first.state:first.state + own.state],
+                choices: owned.choices[first.choices:first.choices + own.choices],
+                cells: owned.cells[first.cells:first.cells + own.cells]
+            }
+
+        # Go on in the zeros of TARGET, which has room for the same networks and as many rows, also with the gradients that wait.
+        def go_on_in(source: ExpertMixture, target: ExpertMixture) -> void error[MixtureError] can[Abort.Panic]:
+            target.router.counts[:] <- source.router.counts
+            target.router.cells[:] <- source.router.cells
+            target.experts.counts[:] <- source.experts.counts
+            target.experts.cells[:] <- source.experts.cells
+            try widen(source, target)
+            target.state[:] <- source.state
+
+        # Memory for a mixture of these networks and mixtures. Their counts are there, and all else is zero.
+        def assembled(plan: MixturePlan&, router: DenseNetwork, experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            routing, answering =
+                moments = moments_among(DenseNetworks::moments(plan.descent), router, experts)
+                (try counts_like(router, plan.rows, moments), try expert_counts(plan, moments, experts))
             owned: mutable OwnedMixture =
-                scoring: mutable OwnedNetwork = try scorer(plan, router)
-                answering: mutable OwnedNetwork =
-                    counts: darray[u64] = try expert_counts(plan, experts)
-                    DenseNetworks::holding(counts[:], all_cells(counts[:], experts.len))
-                lengths = try sizes(scoring.counts[:], answering.counts[:], plan.rows, plan.kept)
-                holding(move scoring, move answering, lengths)
+                lengths: mutable darray[MixtureLengths] = [try lengths_for(routing[:], answering[:], plan.rows, plan.kept)]
+                for expert in experts |lengths|:
+                    match expert:
+                        ExpertPlan.Mixture(members):
+                            try joinable(members, plan)
+                            for one in members |lengths|:
+                                lengths <- lengths.push(try roomier(one, plan.rows))
+                        _: pass
+                holding(lengths[:])
             _ = |owned|
                 lent = views(&owned)
-                try begin_experts(lent.experts, plan.seed + 1)
+                lent.router.counts[:] <- routing[:]
+                lent.experts.counts[:] <- answering[:]
+            move owned
+
+        # Fill the networks of the first mixture in the list, and those after it that are copies.
+        def settle_in(list: view[ExpertMixture], router: DenseNetwork, experts: view[ExpertPlan], seed: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            requires list.len >= 1
+            list[0].router.counts[3] <- try learned_from(list[0].router, router)
+            own = networks_of(list[0].experts)
+            for place, expert in experts.enumerate() |steps: mutable view[f64] = MixtureLayout::part(list[0].state, MixturePart::Steps), next: usize = 1|:
+                match expert:
+                    ExpertPlan.Network(layers):
+                        try begun(own[place], layers, seed + place.u64())
+                    ExpertPlan.Copy(network):
+                        steps[place] <- (try learned_from(own[place], network)).f64()
+                    ExpertPlan.Mixture(members):
+                        for number, one in members.enumerate():
+                            try go_on_in(one, list[next + number])
+                        next <- next + members.len
+
+        def begun(network: DenseNetwork, layers: view[LayerPlan], seed: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::begin_as(network, layers, seed):
+                _: pass
+                error reason: raise refused(reason)
+
+        # Give COPY what SOURCE has learned, and answer how many steps its Adam has counted.
+        def learned_from(copy: DenseNetwork, source: DenseNetwork) -> u64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::learn_from(copy, source):
+                _: source.counts[3]
+                error reason: raise refused(reason)
+
+        # Whether these are a whole mixture that can be an expert of one with this plan, and no gradient waits in any.
+        def joinable(members: view[ExpertMixture], plan: MixturePlan&) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                shape = (try member_at(members, 0)).shape
+                raise MixtureError.Shape if shape.inputs.u64() != plan.inputs or shape.outputs.u64() != plan.outputs or (try end_of(members, 0)) != members.len
+            for one in members:
+                raise MixtureError.Waiting if waits(one, try member(one))
+
+        # Let CHANGED take the place of a mixture, whose memory is given back.
+        def exchanged(owned: mutable OwnedMixture&, changed: OwnedMixture) -> void can[Abort.Panic, Memory.Release]:
+            _ =
+                outgrown: OwnedMixture = move owned[0]
+                destroy outgrown
+            owned[0] <- move changed
+
+    public:
+        # The outermost mixture. Where none of its experts is a mixture, it is all there is.
+        def views(owned: mutable OwnedMixture&) -> ExpertMixture can[Abort.Panic]:
+            nowhere: MixtureLengths = MixtureLengths{}
+            lying(owned, nowhere, owned.lengths[0])
+
+        # The outermost mixture and all that are in it, each before those among its experts.
+        def whole(owned: mutable OwnedMixture&) -> darray[ExpertMixture] can[Abort.Panic, Memory.Allocate]:
+            nowhere: MixtureLengths = MixtureLengths{}
+            for own in owned.lengths[:].clone() |owned, list: darray[ExpertMixture] = [], first: MixtureLengths = nowhere| -> list:
+                list <- list.push(lying(owned, first, own))
+                first <- past(first, own)
+
+        # A mixture at rest whose router has the layers of ROUTER, the last of which scores the experts.
+        def made(plan: MixturePlan&, router: view[LayerPlan], experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            scoring: mutable OwnedNetwork = try scorer(plan, router)
+            owned: mutable OwnedMixture = try made_with(plan, DenseNetworks::views(&scoring), experts)
+            move owned
+
+        # A mixture whose router goes on from what a network has learned, the last layer of which scores the experts.
+        def made_with(plan: MixturePlan&, router: DenseNetwork, experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture = try assembled(plan, router, experts)
+            _ = |owned|
+                list = whole(&owned)
                 unpriced: f64[1] = []
-                try begin(lent, plan.kept, plan.rule, unpriced[0:0])
+                try begin(list[0], plan.kept, plan.rule, unpriced[0:0])
+                try settle_in(list[:], router, experts, plan.seed + 1)
             move owned
 
         # A mixture that goes on where this one is, also with the gradients that wait for a step, but has room for answers to so many
         # rows. The latest answer cannot be learned from in either.
         def with_rows(owned: mutable OwnedMixture&, rows: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            source = views(owned)
-            roomier: mutable OwnedMixture =
-                shape = try member(source)
-                raise MixtureError.Shape if rows < shape.rows.u64()
-                lengths = try sizes(source.router.counts, source.experts.counts, rows, shape.kept.u64())
-                holding(DenseNetworks::holding(source.router.counts, source.router.cells.len), DenseNetworks::holding(source.experts.counts, source.experts.cells.len), lengths)
-            _ = |roomier|
-                lent = views(&roomier)
-                lent.router.cells[:] <- source.router.cells
-                lent.experts.cells[:] <- source.experts.cells
-                try widen(source, lent)
-                lent.state[:] <- source.state
-                _ = try answer_by(lent, rows)
-            move roomier
+            sources = whole(owned)
+            roomy: mutable OwnedMixture =
+                raise MixtureError.Shape if rows < (try member(sources[0])).rows.u64()
+                lengths: mutable darray[MixtureLengths] = []
+                for source in sources |lengths|:
+                    lengths <- lengths.push(try roomier(source, rows))
+                holding(lengths[:])
+            _ = |roomy|
+                list = whole(&roomy)
+                for place, source in sources.enumerate():
+                    try go_on_in(source, list[place])
+                _ = try answer_by(list[0], rows)
+            move roomy
+
+        # Make room for answers to so many rows where there is less. Views from before are over then.
+        def make_room(owned: mutable OwnedMixture&, rows: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            _ =
+                shape = try member(views(owned))
+                needed = try sizes(views(owned).router.counts, views(owned).experts.counts, rows, shape.kept.u64())
+                return if needed.choices <= owned.lengths[0].choices and needed.cells <= owned.lengths[0].cells
+            exchanged(owned, try with_rows(owned, rows))
 
         # Whether a mixture is whole and no gradient waits for a step, so that its networks and its state are all there is to it.
         def settled_down(mixture: ExpertMixture) -> bool can[Abort.Panic]:
             catch member(mixture):
                 shape: not waits(mixture, shape)
                 error _: false
-
-        # A mixture at rest that goes on from these numbers, with room for as many rows as its router has.
-        def restored(numbers: MixtureNumbers) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            raise MixtureError.Shape if numbers.state.len < MixtureCell::Fixed or numbers.router_counts.len == 0
-            owned: mutable OwnedMixture =
-                kept, experts = (numbers.state[MixtureCell::Kept], numbers.state[MixtureCell::Experts])
-                raise MixtureError.Shape if not (kept >= 1.0 and kept <= MixtureLayout::Largest and experts >= 1.0 and experts <= MixtureLayout::Largest)
-                lengths = try sizes(numbers.router_counts, numbers.expert_counts, numbers.router_counts[0], kept.u64())
-                raise MixtureError.Shape if numbers.state.len != lengths.state or numbers.router_cells.len != DenseNetworks::whole_size(numbers.router_counts) or numbers.expert_cells.len != all_cells(numbers.expert_counts, experts.usize())
-                holding(DenseNetworks::holding(numbers.router_counts, numbers.router_cells.len), DenseNetworks::holding(numbers.expert_counts, numbers.expert_cells.len), lengths)
-            _ = |owned|
-                lent = views(&owned)
-                lent.router.cells[:] <- numbers.router_cells
-                lent.experts.cells[:] <- numbers.expert_cells
-                lent.state[:] <- numbers.state
-                lent.state[MixtureCell::Rows] <- numbers.router_counts[0].f64()
-                try rested(lent)
-            move owned
-
-        def views(owned: mutable OwnedMixture&) -> ExpertMixture can[Abort.Panic]:
-            ExpertMixture{router: DenseNetworks::views(&owned.router), experts: DenseNetworks::views(&owned.experts), state: owned.state[:], choices: owned.choices[:], cells: owned.cells[:]}

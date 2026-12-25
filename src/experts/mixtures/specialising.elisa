@@ -4,7 +4,7 @@ is best at, and which find out by themselves how many experts they need. `specia
 says when there should be another or one less.
 """
 include "../../control/cancellation.elisa"
-include "./owned.elisa"
+include "./regrouping.elisa"
 include "./practice.elisa"
 
 struct SpecialistGrowth:
@@ -16,18 +16,6 @@ struct SpecialistGrowth:
 
 extend ExpertMixtures:
     private:
-        # The counts of the experts with these numbers, or of one of them where all are alike.
-        def member_counts(experts: DenseNetwork, members: view[u32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            return experts.counts.clone() if MixtureLayout::alike(experts.counts)
-            own = networks_of(experts)
-            for member in members |counts: darray[u64] = []| -> counts:
-                counts <- counts.extend(own[member.usize()].counts)
-
-        # The counts of the router once it scores so many experts.
-        def scoring(router: DenseNetwork, experts: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            last = NetworkLayout::Fixed + NetworkLayout::layers(router.counts)
-            [(experts.u64() if place == last else count) for place, count in router.counts.enumerate()]
-
         def competing(growth: SpecialistGrowth, experts: usize) -> u64:
             growth.candidates if growth.candidates != 0 and growth.candidates < experts.u64() else experts.u64()
 
@@ -37,19 +25,6 @@ extend ExpertMixtures:
             now.push(change.expert) if change.advice == SpecialistAdvice::Split else now
 
     public:
-        # A mixture of the experts of SOURCE with these numbers, as `regroup` says, that has room for as many rows.
-        def regrouped(source: mutable OwnedMixture&, kept: u64, members: view[u32], nudge: f64, seed: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            lent = views(source)
-            raise MixtureError.Shape if members.len == 0 or (any member in members where member.usize() >= (try member(lent)).experts)
-            changed: mutable OwnedMixture =
-                router = scoring(lent.router, members.len)
-                experts = member_counts(lent.experts, members)
-                lengths = try sizes(router[:], experts[:], lent.router.counts[0], kept)
-                holding(DenseNetworks::holding(router[:], DenseNetworks::whole_size(router[:])), DenseNetworks::holding(experts[:], all_cells(experts[:], members.len)), lengths)
-            _ = |changed|
-                try regroup(lent, views(&changed), kept, members, nudge, seed)
-            move changed
-
         # Change the experts as CHANGE advises, and let SPECIALISTS follow those there are then.
         def heed(owned: mutable OwnedMixture&, specialists: mutable view[f64], growth: SpecialistGrowth, change: SpecialistChange) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
             return if change.advice == SpecialistAdvice::Nothing
@@ -58,11 +33,7 @@ extend ExpertMixtures:
                 raise MixtureError.Shape if not Specialists::follows(specialists, experts) or change.expert.usize() >= experts
                 members_after(experts, change)
             if change.advice != SpecialistAdvice::Keep:
-                changed: mutable OwnedMixture = try regrouped(owned, competing(growth, members.count), members[:], growth.nudge, Specialists::draw(specialists, growth.seed))
-                _ =
-                    outgrown: OwnedMixture = move owned[0]
-                    destroy outgrown
-                owned[0] <- move changed
+                exchanged(owned, try regrouped(whole(owned)[:], competing(growth, members.count), members[:], growth.nudge, Specialists::draw(specialists, growth.seed)))
             raise MixtureError.Shape if not Specialists::restart(specialists, members.count)
 
         # Let the experts compete for all the lessons once for each of the contest's losses, and heed every advice on the way.

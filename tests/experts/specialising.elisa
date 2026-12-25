@@ -68,7 +68,7 @@ module SpecialisingTests:
                         try OwnedValues::save[SpecialistRecord](&record, RecordPath)
                         owned <- try OwnedMixtures::load(TeamPath)
                         record <- try OwnedValues::load[SpecialistRecord](RecordPath)
-            Outcome{experts: (try ExpertMixtures::member(ExpertMixtures::views(&owned))).experts, loss: losses[Rounds - 1], router: (total + cell.f64() * cell.f64() for cell in owned.router.cells with total: f64 = 0.0)}
+            Outcome{experts: (try ExpertMixtures::member(ExpertMixtures::views(&owned))).experts, loss: losses[Rounds - 1], router: (total + cell.f64() * cell.f64() for cell in ExpertMixtures::views(&owned).router.cells with total: f64 = 0.0)}
 
         # Answers whether the contest is over.
         def gone_on(owned: mutable OwnedMixture&, record: mutable view[f64], contest: MixtureContest, lessons: MixtureLessons, interruptions: usize) -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
@@ -97,9 +97,10 @@ module SpecialisingTests:
         def takes_out() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             owned: mutable OwnedMixture = try team()
             left: u32[1] = [1]
-            alone: mutable OwnedMixture = try ExpertMixtures::regrouped(&owned, 1, left[:], 0.0, 0)
-            half = owned.experts.cells.count / 2
-            alone.experts.cells.count == half and all place, value in alone.experts.cells.enumerate() where value == owned.experts.cells[half + place]
+            alone: mutable OwnedMixture = try ExpertMixtures::regrouped(ExpertMixtures::whole(&owned)[:], 1, left[:], 0.0, 0)
+            both = ExpertMixtures::views(&owned).experts.cells
+            one = ExpertMixtures::views(&alone).experts.cells
+            one.len == both.len / 2 and all place, value in one.enumerate() where value == both[one.len + place]
 
         # A step away from its gradients there is more to a mixture than its file would say.
         def waits() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

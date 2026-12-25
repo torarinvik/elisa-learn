@@ -41,7 +41,7 @@ module SingleStepTests:
         # The experts and the router learned the same, and the states say so.
         def same(left: OwnedMixture&, right: OwnedMixture&) -> bool can[Abort.Panic]:
             return false if any place, number in left.state.enumerate() where place != MixtureCell::Answered and number != right.state[place]
-            (all place, cell in left.experts.cells.enumerate() where cell == right.experts.cells[place]) and all place, cell in left.router.cells.enumerate() where cell == right.router.cells[place]
+            all place, cell in left.networks.enumerate() where cell == right.networks[place]
 
         # A lesson for one mixture and for a list with that mixture alone.
         def in_one_call() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate]:
@@ -80,7 +80,7 @@ module SingleStepTests:
                 for route, batch in Batches[:].enumerate() |single|:
                     own = try stepped(&single, batch.usize() * Rows)
                     return false if any row, answer in own[:].enumerate() where fabsf(answer - answers[route * Rows + row]) > 0.000001
-            all place, cell in single.experts.cells.enumerate() where fabsf(cell - whole.experts.cells[place]) < 0.00001
+            all place, cell in single.networks.enumerate() where fabsf(cell - whole.networks[place]) < 0.00001
 
         def scheduled(owned: mutable OwnedMixture&) -> f32[4 * Rows] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             answers: mutable f32[4 * Rows] = []
@@ -165,7 +165,7 @@ module SingleStepTests:
             _ = |small, large|
                 try ExpertMixtures::step([ExpertMixtures::views(&small)][:], [rule()][:])
                 try ExpertMixtures::step([ExpertMixtures::views(&large)][:], [rule()][:])
-            return false if any place, cell in small.experts.cells.enumerate() where cell != large.experts.cells[place]
+            return false if any place, cell in small.networks.enumerate() where cell != large.networks[place]
             try ExpertMixtures::answer(ExpertMixtures::views(&large), 1, inputs[:], false, answers[:])
             all half in 0..<2 where try half_alike(&small, inputs[2 * Rows * half:2 * Rows * (half + 1)], answers[Rows * half:Rows * (half + 1)])
 

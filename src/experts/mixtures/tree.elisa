@@ -77,6 +77,19 @@ extend ExpertMixtures:
             return 0 if width == 0 or inputs.len.u64() % width != 0
             inputs.len.u64() / width
 
+        # Where in the list the mixture after the one at NUMBER and all that are in it would be. Those among its experts have to
+        # come in the order of the experts, each with all of its own, and read and answer what it does.
+        def end_of(mixtures: view[ExpertMixture], number: usize) -> usize error[MixtureError] can[Abort.Panic]:
+            own = try member_at(mixtures, number)
+            for expert in 0..<own.shape.experts |end: usize = number + 1| -> end:
+                break if own.shape.nested == 0
+                place = try place_of(own, number, expert)
+                continue if place == 0
+                _ =
+                    inner = (try member_at(mixtures, place)).shape
+                    raise MixtureError.Shape if place != end or inner.inputs != own.shape.inputs or inner.outputs != own.shape.outputs
+                end <- try end_of(mixtures, place)
+
         # Whether the latest answer is still that of every mixture that took part in it.
         def answered_at(mixtures: view[ExpertMixture], number: usize) -> Member error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             own = try member_at(mixtures, number)
@@ -163,6 +176,16 @@ extend ExpertMixtures:
             (total + NetworkLayout::width(counts, layer).f64() * NetworkLayout::width(counts, layer + 1).f64() for layer in 0..<NetworkLayout::layers(counts) with total: f64 = 0.0)
 
     public:
+        # The part of a list which an EXPERT of the first mixture is: that mixture and all that are in it. It answers and learns
+        # by itself as any list does. An expert that is a network is refused.
+        def within(mixtures: view[ExpertMixture], expert: usize) -> view[ExpertMixture] error[MixtureError] can[Abort.Panic]:
+            first =
+                own = try member_at(mixtures, 0)
+                raise MixtureError.Shape if expert >= own.shape.experts
+                try place_of(own, 0, expert)
+            raise MixtureError.Shape if first == 0
+            mixtures[first:try end_of(mixtures, first)]
+
         # Answer however many rows INPUTS has, as far as the arrays have room for them. With `exploring` the routers draw the
         # experts, as learning from rewards needs.
         def answer_all(mixtures: view[ExpertMixture], threads: u32, inputs: view[f32], exploring: bool, answers: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:

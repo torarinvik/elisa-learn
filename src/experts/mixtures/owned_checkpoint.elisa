@@ -1,54 +1,145 @@
 """
-Checkpoints of mixtures that own their memory, each with all of its networks, in the format of
-`checkpoints/words.elisa`: the router's counts and cells, those of the experts, and the state.
+Checkpoints of mixtures that own their memory, each with all that are in it, in the format
+of `checkpoints/files.elisa`. The counts begin with how many of them follow and how many
+mixtures there are. Then each mixture has the lengths of three arrays, and the arrays: its
+router's counts, those of its experts, and its state by the bits of its numbers. The cells
+are those of its router and of its experts, one mixture after another.
+
+The last letter of the magic is the format's version. Version 2, which held one mixture
+in the format of `checkpoints/words.elisa`, can still be read.
 """
 include "../../checkpoints/words.elisa"
 include "./checkpoint.elisa"
 include "./owned.elisa"
 
+# What a file says of one mixture besides the cells of its networks. The state's numbers are there by their bits.
+struct MixtureNumbers:
+    router_counts: view[u64]
+    expert_counts: view[u64]
+    state: view[u64]
+
+extend ExpertMixtures:
+    public:
+        # Mixtures at rest that go on from these numbers, each with room for as many rows as its router has.
+        def restored(each: view[MixtureNumbers], networks: view[f32]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture =
+                lengths: mutable darray[MixtureLengths] = []
+                for numbers in each |lengths|:
+                    lengths <- lengths.push(try lengths_from(numbers))
+                raise MixtureError.Shape if lengths.count == 0
+                holding(lengths[:])
+            raise MixtureError.Shape if owned.networks.count != networks.len
+            _ = |owned|
+                owned.networks[:] <- networks
+                list = whole(&owned)
+                for number, numbers in each.enumerate():
+                    list[number].router.counts[:] <- numbers.router_counts
+                    list[number].experts.counts[:] <- numbers.expert_counts
+                    list[number].state[:] <- [f64_from_bits(bits) for bits in numbers.state]
+                    list[number].state[MixtureCell::Rows] <- numbers.router_counts[0].f64()
+                    try rested(list[number])
+                raise MixtureError.Shape if (try end_of(list[:], 0)) != list.count
+            move owned
+
+    private:
+        def lengths_from(numbers: MixtureNumbers) -> MixtureLengths error[MixtureError] can[Abort.Panic]:
+            raise MixtureError.Shape if numbers.router_counts.len == 0 or numbers.state.len < MixtureCell::Fixed
+            own =
+                kept = f64_from_bits(numbers.state[MixtureCell::Kept])
+                raise MixtureError.Shape if not (kept >= 1.0 and kept <= MixtureLayout::Largest)
+                try lengths_for(numbers.router_counts, numbers.expert_counts, numbers.router_counts[0], kept.u64())
+            raise MixtureError.Shape if own.state != numbers.state.len
+            own
+
 module OwnedMixtures:
     private:
+        const CountsStart: usize = CheckpointFiles::MagicBytes + 8
+
         def magic() -> sview:
+            "ELMIXTU3"
+
+        def magic_of_one() -> sview:
             "ELMIXTU2"
 
         def finite(cells: view[f32]) -> bool:
             all cell in cells where cell - cell == 0.0
 
-        def usable(numbers: MixtureNumbers) -> bool:
-            MixtureCheckpoints::sound(numbers.state) and finite(numbers.router_cells) and finite(numbers.expert_cells)
+        # What a file says of every mixture in the list, once each is known to be whole and settled.
+        def words_of(list: view[ExpertMixture]) -> darray[u64] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            words: mutable darray[u64] =
+                for mixture in list |words: darray[u64] = [0, list.len.u64()]| -> words:
+                    raise CheckpointError.Format if not MixtureCheckpoints::sound(mixture.state) or not ExpertMixtures::settled_down(mixture)
+                    words <- WordFiles::with_words(words, mixture.router.counts)
+                    words <- WordFiles::with_words(words, mixture.experts.counts)
+                    words <- WordFiles::with_counted(words, mixture.state)
+            words[0] <- words.count.u64() - 1
+            words
 
-        def with_network(words: mutable darray[u64], network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            WordFiles::with_singles(WordFiles::with_words(words, network.counts), network.cells)
+        def counted(left: mutable WordsLeft&) -> view[u64] error[CheckpointError] can[Abort.Panic]:
+            count = try WordFiles::one(left)
+            try WordFiles::take(left, count)
 
-        def counts(left: mutable WordsLeft&) -> darray[u64] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
-            words = try WordFiles::take(left, try WordFiles::one(left))
-            words.clone()
+        # What the words, which nothing follows, say of each mixture.
+        def numbers_of(left: mutable WordsLeft&) -> darray[MixtureNumbers] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            mixtures = try WordFiles::one(left)
+            for _ in 0..<mixtures |each: darray[MixtureNumbers] = []| -> each:
+                router = try counted(left)
+                experts = try counted(left)
+                each <- each.push(MixtureNumbers{router_counts: router, expert_counts: experts, state: try counted(left)})
 
-        # The router's counts and cells, those of the experts, and the state, and nothing after them.
-        def parts(left: mutable WordsLeft&) -> (router_counts: darray[u64], router_cells: darray[f32], expert_counts: darray[u64], expert_cells: darray[f32], state: darray[f64]) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
-            router_counts = try counts(left)
-            router_cells = try WordFiles::singles(left)
-            expert_counts = try counts(left)
-            expert_cells = try WordFiles::singles(left)
-            state = try WordFiles::counted(left)
-            try WordFiles::finish(left)
-            (router_counts: router_counts, router_cells: router_cells, expert_counts: expert_counts, expert_cells: expert_cells, state: state)
+        def restored(each: view[MixtureNumbers], networks: view[f32]) -> OwnedMixture error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            raise CheckpointError.Format if not finite(networks)
+            owned: mutable OwnedMixture =
+                catch ExpertMixtures::restored(each, networks):
+                    mixture: move mixture
+                    error _: raise CheckpointError.Format
+            raise CheckpointError.Format if any mixture in ExpertMixtures::whole(&owned) where not MixtureCheckpoints::sound(mixture.state)
+            move owned
+
+        # A file of version 2: the router's counts and cells, those of the experts, and the state.
+        def loaded_one(path: cstr) -> OwnedMixture error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic_of_one(), path)
+            router = try counted(&left)
+            router_cells = try WordFiles::singles(&left)
+            experts = try counted(&left)
+            expert_cells = try WordFiles::singles(&left)
+            numbers: MixtureNumbers[1] = [MixtureNumbers{router_counts: router, expert_counts: experts, state: try counted(&left)}]
+            try WordFiles::finish(&left)
+            try restored(numbers[:], router_cells.clone().extend(expert_cells[:])[:])
+
+        # How many counts the bytes of an undamaged file hold after the first, which says it.
+        def counts_in(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:
+            raise CheckpointError.Format if bytes.len < CountsStart + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            count = CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes)
+            raise CheckpointError.Format if count > (bytes.len / 8).u64()
+            _ =
+                rest = CountsStart + 8 * count.usize() + CheckpointFiles::DigestBytes
+                raise CheckpointError.Format if bytes.len <= rest or (bytes.len - rest) % 4 != 0
+            count.usize()
+
+        # The cells that come after so many counts.
+        def cells_in(bytes: view[u8], counts: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            cells: mutable darray[f32] = [0.0.f32() for _ in 0..<(bytes.len - CountsStart - 8 * counts - CheckpointFiles::DigestBytes) / 4]
+            _ = memcpy((&cells[0]).cast[mutable void&], (&bytes[CountsStart + 8 * counts]).cast[void&], 4 * cells.count)
+            cells
 
     public:
-        # Keep a mixture between two steps. One whose gradients still wait for a step is refused.
+        # Keep a mixture and all that are in it between two steps. Where gradients still wait for a step, it is refused.
         def save(owned: mutable OwnedMixture&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            words =
-                mixture = ExpertMixtures::views(owned)
-                raise CheckpointError.Format if not usable(MixtureNumbers{router_counts: mixture.router.counts, router_cells: mixture.router.cells, expert_counts: mixture.experts.counts, expert_cells: mixture.experts.cells, state: mixture.state}) or not ExpertMixtures::settled_down(mixture)
-                WordFiles::with_counted(with_network(with_network([], mixture.router), mixture.experts), mixture.state)
-            try WordFiles::save(words[:], magic(), path)
+            raise CheckpointError.Format if not finite(owned.networks[:])
+            bytes =
+                words = try words_of(ExpertMixtures::whole(owned)[:])
+                CheckpointFiles::sealed[f32](magic(), words[:], owned.networks[:])
+            try CheckpointFiles::replace(bytes[:], path)
 
         def load(path: cstr) -> OwnedMixture error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            read =
-                left: mutable WordsLeft = try WordFiles::load(magic(), path)
-                try parts(&left)
-            numbers = MixtureNumbers{router_counts: read.router_counts[:], router_cells: read.router_cells[:], expert_counts: read.expert_counts[:], expert_cells: read.expert_cells[:], state: read.state[:]}
-            raise CheckpointError.Format if not usable(numbers)
-            catch ExpertMixtures::restored(numbers):
-                owned: return move owned
-                error _: raise CheckpointError.Format
+            return try loaded_one(path) if try CheckpointFiles::named(path, magic_of_one())
+            words, networks =
+                bytes = try CheckpointFiles::read(path)
+                counts = try counts_in(bytes[:])
+                numbers: darray[u64] = [CheckpointFiles::word(bytes[:], CountsStart + 8 * index) for index in 0..<counts]
+                (numbers, cells_in(bytes[:], counts))
+            left: mutable WordsLeft = WordsLeft{words: words, next: 0}
+            each = try numbers_of(&left)
+            try WordFiles::finish(&left)
+            try restored(each[:], networks[:])
