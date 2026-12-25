@@ -246,8 +246,8 @@ reward can take any share of a step, and the actor can watch, rest or learn
 from errors that another learner found.
 [`actors.elisa`](../src/interface/actors.elisa) is the contract, and
 [`actor_consumer.c`](../tests/interface/actor_consumer.c) a complete program.
-The library can also own the actor. `elisa_learn_agent_open` takes over a copy of
-the three arrays and writes a number for it, `_lend` says where they are now, for
+The library can also own the actor. `elisa_learn_agent_begin` makes one in one call, and
+`elisa_learn_agent_open` takes over a copy of the three arrays. Both write a number for it, `_lend` says where they are now, for
 all the functions above, and `_save`, `_load` and `_close` take the number. In
 Python, [`ActorCritic`](delayed_rewards.md) holds such a number.
 
@@ -444,6 +444,7 @@ among them are yours.
 `elisa_learn_teams_begin` and the functions beside it are the whole team. You give it
 callbacks that say how each learner chooses, learns and rests, and it calls them in
 the right order. Python's `ExpertTeam` is made of these calls.
+`elisa_learn_owned_team_open` has the library keep the team's record, and `_lend` says where it is.
 [`turn_consumer.c`](../tests/interface/turn_consumer.c) shows every call.
 In Elisa your answer to the effect `Learners` takes the place of the callbacks, and `OwnedTeams` of
 [`owned_teams.elisa`](../src/experts/owned_teams.elisa) makes a team that holds its own memory,

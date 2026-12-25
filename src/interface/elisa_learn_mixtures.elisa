@@ -62,6 +62,7 @@ include "./flag.elisa"
 include "./specialists.elisa"
 include "./turns.elisa"
 include "./teams.elisa"
+include "./owned_teams.elisa"
 include "./actor_teams.elisa"
 
 # What a mixture aims for.

@@ -4,21 +4,22 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Iterable, Mapping
-from ctypes import c_void_p
+from ctypes import Structure, byref, c_uint64, c_void_p
 from math import isfinite
 from operator import attrgetter, index
-from random import Random
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple
 
 from .._arguments import _step_parameters, _thread_count
 from .._callers import Closed, refuse_own
 from .._handles import RUNNING, Handle, done, still_running
-from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
+from .._layers import _frozen_rates, _sequence_buffer
 from .._library_binding import explained
-from .._library_calls import _NOTHING as _LENT_NOTHING, choice, lend, measuring, quick, real, sizing, whole
+from .._library_calls import _NOTHING as _LENT_NOTHING, choice, fields, lend, measuring, quick, real, whole
 from .._network import MultilayerGLE
-from .._owned import at_home
+from .._owned import at_home, counts_of
+from .._random_state import random_state
 from ._actor_arguments import available_among, feature_rows, lends_layers, scoring
+from ._actor_batch import Rule as PolicyRule
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
 from ._environment import turns_taken
 from ._refusals import DIVERGED, EARLY, UNSTARTED, refusal
@@ -26,7 +27,6 @@ from ._refusals import DIVERGED, EARLY, UNSTARTED, refusal
 if TYPE_CHECKING:
     from typing import SupportsIndex
 
-    from .._layers import DenseGLE
     from .._types import Dynamics, FilePath, NetworkFrames
     from ._actor_arguments import Scored
     from ._environment import NativeEnvironment
@@ -40,6 +40,14 @@ _OPEN, _ENDED, _BROKEN_OFF = 0, 1, 2
 _SETTINGS, _WEIGHTS, _ERRORS, _RANDOM, _ACTOR, _CRITIC, _FEATURES, _PROBABILITIES = 0, 4, 5, 6, 7, 8, 11, 13
 _CANCELLED, _SETTING = 5, 11
 _OWNED: Final = attrgetter("_owned")
+_UNTAUGHT: Final = ("hidden_learning_rate requires the native CPU backend and a policy that reads the network through layers "
+                    "without softmax or time constants of their own")
+
+
+class ActorPlan(Structure):
+    """`ElisaLearnActorPlan`."""
+
+    _fields_: ClassVar = fields(c_uint64, "environments", "actions", "critics", "layer", "shows", "features", "taught")
 
 
 class ActionDecision(NamedTuple):
@@ -107,17 +115,22 @@ class ActorCritic(Closed):
         hidden_rate = learning_rate(hidden_learning_rate, "hidden_learning_rate")
         limit = learning_rate(hidden_update_limit, "hidden_update_limit")
         hidden_decay = unit_interval(lambda_hidden, "lambda_hidden")
-        taught: tuple[DenseGLE, ...] = ()
-        if hidden_rate:
-            read = self._record_layer if self._effect_layer is None else self._effect_layer
-            taught = model._layers[:read + 1]
-        self._begin(environments, taught, array("d", (dt, tau_m, tau_r, actor_rate, actor_decay, hidden_rate, hidden_decay,
-                                                      limit)), Random(seed))
+        if hidden_rate and (not lends_layers(model) or self._action_features is not None):
+            raise ValueError(_UNTAUGHT)
+        plan = ActorPlan(environments, actions, len(self._critics), self._record_layer,
+                         0 if self._effect_layer is None else self._effect_layer + 1,
+                         0 if self._action_features is None else self._shown, bool(hidden_rate))
+        rule = PolicyRule(dt, tau_m, tau_r, actor_rate, actor_decay, hidden_rate, hidden_decay, limit)
+        # The library draws as Python's own Random does, whose seeds may be anything.
+        known = type(seed) is int and 0 <= seed < 2**64
+        self._hold(Handle("agent", *counts_of(model), byref(plan), byref(rule), *lend(self._critics.settings),
+                          whole(seed if known else 0), how="begin"))
+        if not known:
+            state = random_state(seed)
+            self._part(_RANDOM)[:len(state)] = state
         self._attend(model, environments)
-        if taught and (not lends_layers(model) or self._action_features is not None
-                       or not self._teachable()):
-            raise ValueError("hidden_learning_rate requires the native CPU backend and a policy that reads the network "
-                             "through layers without softmax or time constants of their own")
+        if hidden_rate and not self._teachable():
+            raise ValueError(_UNTAUGHT)
 
     def _attend(self, model: MultilayerGLE, environments: int) -> None:
         """Give each environment after the first a copy of the network at rest."""
@@ -131,23 +144,6 @@ class ActorCritic(Closed):
             for own, layer in zip(other._layers, first):
                 if own.weights is not layer.weights:
                     own._install_packed_views({"weights": layer.weights, "bias": layer.bias})
-
-    def _begin(self, environments: int, taught: tuple[DenseGLE, ...], settings: array[float], source: Random) -> None:
-        backend = _cpu_backend()
-        counts = array("Q", bytes(8 * sizing("actor_counts")(whole(environments))))
-        cells, values = array("Q", (0,)), array("Q", (0,))
-        shape = array("Q", (environments, self._width, self._actions, self._shown, len(self._critics), self._record_layer,
-                            0 if self._effect_layer is None else self._effect_layer + 1, len(taught),
-                            sum(layer.inputs + 1 for layer in taught),
-                            sum((layer.inputs + 1) * layer.outputs for layer in taught)))
-        if backend.actor_describe(counts, shape) or quick("actor_sizes")(*lend(counts), *lend(cells), *lend(values)):
-            raise ValueError("an actor cannot have these dimensions")
-        actor = counts, array("f", bytes(4 * cells[0])), array("d", bytes(8 * values[0]))
-        if backend.actor_begin(*actor, settings, self._critics.settings, 0):
-            raise ValueError("an actor cannot have these settings")
-        self._hold(self._owned(actor))
-        words = array("d", source.getstate()[1])
-        self._part(_RANDOM)[:len(words)] = words
 
     @staticmethod
     def _owned(actor: tuple[array[int], array[float], array[float]]) -> Handle:

@@ -151,6 +151,26 @@ static uint64_t handed_over(Agent *agent, uint64_t owned) {
     return owned;
 }
 
+/* An actor that the library makes has what one has that begins in the program's own arrays. */
+static void made(void) {
+    Agent agent = begun(), other = agent;
+    ElisaLearnActorPlan plan = {.environments = ROOMS, .actions = ACTIONS, .critics = CRITICS, .layer = 0, .taught = 1};
+    ElisaLearnPolicyRule wrong = rule;
+    uint64_t number = 0;
+#define BEGIN(rule) elisa_learn_agent_begin(agent.network, agent.network_length, &plan, rule, critics, 4 * CRITICS, 1, &number, 1)
+    wrong.actor_decay = 1.5;
+    REQUIRE(BEGIN(&wrong) == SETTING);
+    plan.layer = 1;
+    REQUIRE(BEGIN((ElisaLearnPolicyRule *)&rule) == SETTING && number == 0);
+    plan.layer = 0;
+    REQUIRE(BEGIN((ElisaLearnPolicyRule *)&rule) == 0);
+#undef BEGIN
+    handed_over(&other, number);
+    REQUIRE(same(&agent, &other) && agent.values != other.values);
+    REQUIRE(elisa_learn_agent_close(number) == 0);
+    released(&agent);
+}
+
 /* One that the library owns, and one that it loads, go on as the caller's own does. */
 static void owned(const Agent *agent, const char *path) {
     Agent first = resumed(agent, path), kept = resumed(agent, path), loaded = resumed(agent, path);
@@ -488,6 +508,7 @@ static void reweighed(void) {
 int main(int count, char **arguments) {
     team();
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
+    made();
     Agent agent = begun();
     const float seen[INPUTS] = {1, 0, 0};
     uint32_t action;

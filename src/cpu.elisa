@@ -193,8 +193,6 @@ export pymodule _cpu:
     fn expand_prediction_targets = Grouping::expand_prediction_targets
     fn actor_policy = DenseLayer::actor_policy
     fn actor_draw = DenseLayer::actor_draw
-    fn actor_describe = ActorCalls::describe
-    fn actor_begin = ActorCalls::begin
     fn encode_actions = Grouping::encode_actions
     fn replay_event_codes = Grouping::replay_event_codes
     fn schema_replay_event_codes = Grouping::schema_replay_event_codes

@@ -1,0 +1,59 @@
+"""
+Teams that the library owns, as part of `elisa_learn_mixtures.elisa`. A program holds a
+number for each, which `open`, `over` or `load` writes and `close` gives back. `open` takes
+what `elisa_learn_teams_begin` does, and `over` makes a team that goes on where one in cells
+of the program's own is. `lend` writes where the cells lie and how many there are, which all
+functions of `teams.elisa` and `actor_teams.elisa` take. They stay there until `close`.
+"""
+include "./owned_learners.elisa"
+include "../experts/owned_teams.elisa"
+
+extend TeamInterface:
+    private:
+        def at(owned: u64) -> mutable Owned[Team]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[Team]](owned)
+
+        def held(made: Owned[Team], handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[Owned[Team]](move made, handle)
+
+    public:
+        def open(ways: view[u32], prices: view[f64], environments: u64, half_life: f64, slowdown: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or environments > 0xffffff or ways.len > 0xffffff
+            catch OwnedTeams::made(ways, prices, environments.usize(), half_life, slowdown.f64()):
+                made: held(move made, handle)
+                error reason: refused(reason)
+
+        def over(cells: mutable view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedTeams::copied(team(cells)):
+                made: held(move made, handle)
+                error reason: refused(reason)
+
+        def lend(owned: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if owned == 0 or found_at.len != 2
+            _ = |found_at|
+                cells = OwnedValues::lent[Team](at(owned)).cells
+                found_at[:] <- [OwnedLearners::place(cells), cells.len.u64()]
+            Success
+
+        def save_owned(owned: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if owned == 0
+            catch OwnedValues::save[Team](at(owned), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_owned(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[Team](path):
+                loaded: held(move loaded, handle)
+                error reason: keeping(reason)
+
+        def close(owned: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[Team]](owned)
+
+export fn elisa_learn_owned_team_open(ways: view[u32], prices: view[f64], environments: u64, half_life: f64, slowdown: u64, handle: mutable view[u64]) -> i32 = TeamInterface::open
+export fn elisa_learn_owned_team_over(cells: mutable view[f64], handle: mutable view[u64]) -> i32 = TeamInterface::over
+export fn elisa_learn_owned_team_lend(team: u64, found_at: mutable view[u64]) -> i32 = TeamInterface::lend
+export fn elisa_learn_owned_team_save(team: u64, path: cstr) -> i32 = TeamInterface::save_owned
+export fn elisa_learn_owned_team_load(path: cstr, handle: mutable view[u64]) -> i32 = TeamInterface::load_owned
+export fn elisa_learn_owned_team_close(team: u64) -> i32 = TeamInterface::close
