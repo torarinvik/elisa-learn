@@ -104,10 +104,6 @@ module DenseNetworks:
         def member(network: DenseNetwork, size: usize, index: usize) -> DenseNetwork can[Abort.Panic]:
             DenseNetwork{counts: network.counts, cells: network.cells[index * size:(index + 1) * size]}
 
-        def members(network: DenseNetwork) -> darray[DenseNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            size = try cells((try shared(network)).counts)
-            [member(network, size, index) for index in 0..<network.cells.len / size]
-
         def buffers(network: DenseNetwork, place: LayerPlace) -> DenseLayer::LayerBuffers can[Abort.Panic]:
             DenseLayer::LayerBuffers{
                 weights: part(network, place, NetworkPart::Weights),
@@ -384,6 +380,11 @@ module DenseNetworks:
             number < Activations and (number != 4 or last)
 
     public:
+        # The networks of a population one by one, which are the same cells and not copies. A single network is its own only member.
+        def members(network: DenseNetwork) -> darray[DenseNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            size = try cells((try shared(network)).counts)
+            [member(network, size, index) for index in 0..<network.cells.len / size]
+
         # RULE for networks that learn nothing.
         def without_learning(rule: NetworkRule) -> NetworkRule:
             NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0}
