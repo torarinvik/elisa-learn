@@ -172,6 +172,20 @@ class MixtureTest(unittest.TestCase):
                                      team.fit(inputs, targets, SquaredError(), batch=ROWS, **how))
                     self.assertEqual(mixture.usage, team.usage)
                     self.assert_alike(mixture, team)
+                    # Other settings from lesson to lesson.
+                    for decay, momentum in ((0.1, 0.3), (0.0, 0.8), (0.02, 0.0)):
+                        other = {} if optimizer == "adam" else {"momentum": momentum}
+                        if optimizer != "sgd":
+                            team.learn_by(weight_decay=decay, **settings | other)
+                        else:
+                            other = {}
+                            team.learn_by(weight_decay=decay)
+                        inputs, signals = self.normal(ROWS * INPUTS), self.normal(ROWS * OUTPUTS)
+                        for each in (mixture, team):
+                            each.rows(inputs)
+                        mixture.learn(0.02, signals, weight_decay=decay, **other)
+                        team.learn(0.02, signals)
+                        self.assert_alike(mixture, team)
 
     def test_a_fit_stops_early_and_says_what_is_wrong(self) -> None:
         inputs, targets = self.normal(20 * INPUTS), self.normal(20 * OUTPUTS)

@@ -174,6 +174,49 @@ class WithinTests(unittest.TestCase):
         self.assertEqual([own._adam_steps for own in networks(experts)], [0, 2, 2, 2])
 
 
+class OptionsTests(unittest.TestCase):
+    def test_a_mixture_goes_over_to_other_options_between_two_lessons(self) -> None:
+        ways: tuple[dict[str, Any], ...] = ({"momentum": 0.9}, {"momentum": 0.5, "weight_decay": 0.1}, {}, {"optimizer": "adam"},
+                                            {"optimizer": "adam", "betas": (0.8, 0.9)}, {"momentum": 0.3, "nesterov": True})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "team"
+            experts = team()
+            for options in ways:
+                with self.subTest(options=options):
+                    learn(experts, 2)
+                    experts.save(path)
+                    other = ExpertNetwork.load(path, **options)
+                    experts.learn_by(**options)
+                    # What was learned counts, but not another kind's averages.
+                    apart = ExpertNetwork([experts.network(0), experts.network(1)], experts.router(), keep=2, **options)
+                    for one in (experts, other, apart):
+                        learn(one, 3)
+                    self.assertEqual(state(experts), state(other))
+                    self.assertEqual(state(experts), state(apart))
+
+    def test_a_mixture_within_keeps_its_own_options(self) -> None:
+        experts = around()
+        first, second = experts.inner(1), experts.inner(2)
+        second.learn_by(optimizer="adam")
+        learn(first)
+        learn(second, 2)
+        self.assertEqual([[own._adam_steps for own in networks(one)] for one in (first, second)], [[0] * 3, [2] * 3])
+        experts.learn_by(momentum=0.5)
+        learn(second)
+        self.assertEqual([own._adam_steps for own in networks(second)], [3] * 3)
+
+    def test_wrong_options_and_waiting_gradients_change_nothing(self) -> None:
+        experts, other = team(), team()
+        for wrong in ({"momentum": 2.0}, {"credit": "traces"}, {"optimizer": "none"}):
+            self.assertRaises(ValueError, experts.learn_by, **wrong)
+        experts.rows(INPUTS)
+        experts.backward(SIGNALS)
+        self.assertRaisesRegex(RuntimeError, "step", experts.learn_by, optimizer="adam")
+        experts.step(0.1)
+        learn(other)
+        self.assertEqual(state(experts), state(other))
+
+
 class KeptTests(unittest.TestCase):
     def test_a_file_and_a_copy_go_on_where_the_mixture_is(self) -> None:
         for options in ({}, {"momentum": 0.5}, {"optimizer": "adam"}):
@@ -197,7 +240,6 @@ class KeptTests(unittest.TestCase):
             self.assertRaises(OSError, ExpertNetwork.load, path)
             experts = team()
             experts.save(path)
-            self.assertRaisesRegex(ValueError, "averages", ExpertNetwork.load, path, optimizer="adam")
             path.write_bytes(path.read_bytes()[:-1])
             self.assertRaises(ValueError, ExpertNetwork.load, path)
             experts.rows(INPUTS)

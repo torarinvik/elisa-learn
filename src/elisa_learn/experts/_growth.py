@@ -37,7 +37,8 @@ class SpecialisingExperts(Uncopied, Closed):
     most is split in two, as long as there are fewer than `most`. If that
     has not lowered the error by `gain` of it when it stops falling again,
     the copy is taken out, and the next is tried. Experts that get less
-    than `idle` of the rows are taken out too. After at least `settle`
+    than `idle` of the rows are taken out too, down to `least` of them, which
+    is as many as answer a row unless given. After at least `settle`
     lessons the error is looked at again, and after twice as many each time
     something had to be taken out, until the error rises by half. most=0
     only lets the experts there are compete.
@@ -47,21 +48,24 @@ class SpecialisingExperts(Uncopied, Closed):
 
     experts: ExpertNetwork
 
-    def __init__(self, experts: ExpertNetwork, *, candidates: int | None = None, good: float = 0.0, most: int = 8,
-                 gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
+    def __init__(self, experts: ExpertNetwork, *, candidates: int | None = None, least: int | None = None, good: float = 0.0,
+                 most: int = 8, gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
         refuse_own(experts, ExpertNetwork, _CALLED, "the experts compete in one call of the library's")
         experts._find()
         if experts._span > 1:
             raise ValueError("an ExpertNetwork cannot compete as one of the experts")
         if candidates is not None and candidates < 1 or settle < 1:
             raise ValueError("candidates and settle must be at least one")
+        least = experts._keep if least is None else least
+        if least < experts._keep:
+            raise ValueError("least must be no fewer than the experts that answer a row")
         self.experts = experts
         self._candidates, self._nudge, self._seed = candidates, nudge, seed
         # Everything that says when to change the experts, which the library follows.
         count = len(experts)
         self._state = array("d", bytes(8 * (_FIXED + 2 * max(count, most))))
         finished(quick("specialists_begin")(*lend(self._state), c_uint64(count),
-                                            byref(SpecialistRule(good, gain, idle, max(most, 0), settle, experts._keep))))
+                                            byref(SpecialistRule(good, gain, idle, max(most, 0), settle, least))))
 
     def _followed(self, name: str) -> memoryview[Any]:
         """Each expert's share or error, among what the library follows."""

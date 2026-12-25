@@ -54,6 +54,11 @@ class Settings(NamedTuple):
     # What the costliest expert costs, where the others cost by their weights. None where the costs were given.
     price: float | None
 
+    @property
+    def moments(self) -> int:
+        """How many averages of its gradient each parameter keeps for this."""
+        return 2 if self.step.adam else int(self.step.momentum != 0.0)
+
 
 def network_behind(number: int) -> MultilayerGLE:
     """A network that a function of the library has just made, which is its caller's from now on."""
@@ -98,9 +103,10 @@ class MixtureTree:
         handle = Handle.load(_KIND, path)
         return cls(handle, [Settings(Step(), None)] * sizing(f"{_KIND}_count")(handle.number))
 
-    def learn_by(self, settings: Settings) -> None:
-        """Let every mixture learn like this from now on."""
-        self.settings = [settings] * len(self.settings)
+    def learn_by(self, inside: int, settings: Settings) -> None:
+        """Let a mixture learn like this from now on."""
+        self._change("remember", inside, whole(settings.moments))
+        self.settings[inside] = settings
         self.look()
 
     def look(self) -> None:

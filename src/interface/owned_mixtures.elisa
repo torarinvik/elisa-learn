@@ -11,15 +11,17 @@ keep `moments` moments, or as many as any of them does. An expert costs `price` 
 `costs`, or `price` where there are none. `copy` makes another of the mixture at the place
 `inside` in the list, with all that are in it.
 
-What `lend` wrote is over once `room`, `split`, `remove` or `replace` has come back, whatever
-it answered. `room` makes room for answers to so many rows, in the mixture `inside` by `kept`
-experts each, and does nothing where there is enough. `split` adds a copy of an expert as the
-last one, and `remove` takes one out. They work on the mixture `inside`. `within` writes
-which place in the list an expert of that mixture has that is a mixture itself, and how many
-places it takes with all that are in it. `network` writes the number of a copy of an expert's network,
-which is the caller's to close, and `replace` lets the expert go on as a copy of `network`,
-or of `mixture` where that is 0. The router comes after the last expert, and its place takes
-only a network of the same layers.
+What `lend` wrote is over once `room`, `split`, `remove`, `replace` or `remember` has come
+back, whatever it answered. `room` makes room for answers to so many rows, in the mixture
+`inside` by `kept` experts each, and does nothing where there is enough. `split` adds a copy
+of an expert as the last one, and `remove` takes one out. They work on the mixture `inside`.
+`within` writes which place in the list an expert of that mixture has that is a mixture
+itself, and how many places it takes with all that are in it. `network` writes the number of
+a copy of an expert's network, which is the caller's to close, and `replace` lets the expert
+go on as a copy of `network`, or of `mixture` where that is 0. The router comes after the
+last expert, and its place takes only a network of the same layers. `remember` has the
+networks of the mixture `inside` keep at least so many moments, the new ones at zero: 1 for
+momentum and 2 for Adam.
 
 Files hold a mixture with all that are in it. `save` refuses one whose gradients wait: 7.
 """
@@ -166,6 +168,12 @@ module OwnedMixtureInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def remember(tree: u64, inside: u64, moments: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or moments > 2
+            catch ExpertMixtures::learn_by(at(tree), ExpertMixtures::descent_with(moments), inside.usize()):
+                _: Success
+                error reason: refused(reason)
+
         def replace(tree: u64, inside: u64, place: u64, network: u64, mixture: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
             return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or place > 0xffffffff or (network == 0) == (mixture == 0) or mixture == tree
             catch replaced(at(tree), inside.usize(), place, network, mixture):
@@ -192,5 +200,6 @@ export fn elisa_learn_mixture_tree_room(tree: u64, inside: u64, rows: u64, kept:
 export fn elisa_learn_mixture_tree_split(tree: u64, inside: u64, expert: u64, nudge: f64, seed: u64) -> i32 = OwnedMixtureInterface::split
 export fn elisa_learn_mixture_tree_remove(tree: u64, inside: u64, expert: u64) -> i32 = OwnedMixtureInterface::remove
 export fn elisa_learn_mixture_tree_replace(tree: u64, inside: u64, place: u64, network: u64, mixture: u64) -> i32 = OwnedMixtureInterface::replace
+export fn elisa_learn_mixture_tree_remember(tree: u64, inside: u64, moments: u64) -> i32 = OwnedMixtureInterface::remember
 export fn elisa_learn_mixture_tree_network(tree: u64, inside: u64, place: u64, network: mutable view[u64]) -> i32 = OwnedMixtureInterface::network
 export fn elisa_learn_mixture_tree_close(tree: u64) -> i32 = OwnedMixtureInterface::close

@@ -142,6 +142,12 @@ int main(int count, char **arguments) {
     REQUIRE(elisa_learn_mixture_tree_replace(tree, 0, 0, 0, tree) == SHAPE && elisa_learn_mixture_tree_replace(tree, 0, 0, 0, 0) == SHAPE);
     REQUIRE(elisa_learn_mixture_tree_room(tree, 1, 4 * ROWS, 2) == 0 && isfinite(lessons(tree, 0, 20)));
 
+    /* It goes over to Adam where it kept fewer moments, but not while a call is wrong. */
+    REQUIRE(elisa_learn_mixture_tree_remember(tree, 0, 3) == SHAPE && elisa_learn_mixture_tree_remember(tree, 9, 2) == SHAPE);
+    for (uint64_t inside = 0; inside < elisa_learn_mixture_tree_count(tree); inside++)
+        REQUIRE(elisa_learn_mixture_tree_remember(tree, inside, 2) == 0 && whole(tree).members[inside].router.counts[4] == 2);
+    REQUIRE(isfinite(lessons(tree, 0, 20)));
+
     /* Gradients that wait keep the experts as they are, and out of a file. */
     list = whole(tree);
     lesson(list.members, list.count, 1, 1);

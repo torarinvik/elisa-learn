@@ -48,6 +48,10 @@ own: mutable OwnedNetwork = try ExpertMixtures::expert_of(team[0], 0)
 try ExpertMixtures::replace(&owned, 0, ExpertPlan.Copy(DenseNetworks::views(&own)))
 ```
 
+`learn_by` prepares a mixture for another kind of descent: it gives the networks the
+averages that `Descent.Adam` needs, for example, where they were made without. The rule
+that you give to `step` says the rest.
+
 After such a change, and after `make_room` for more rows, call `whole` again: the
 memory may be another. `OwnedMixtures` of
 [`owned_checkpoint.elisa`](../src/experts/mixtures/owned_checkpoint.elisa) keeps the
