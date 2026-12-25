@@ -601,6 +601,7 @@ elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, var
 
 The functions `elisa_learn_owned_world_*` keep such a model for you, its network included: `_open` or
 `_load` answers a number for it, and `_lend` tells where the three arrays are that the calls above take.
+Where the network is one of your own, `elisa_learn_world_record_over` keeps the memory and the rule beside it.
 
 In Elisa, `OwnedWorlds::made` of
 [`owned_worlds.elisa`](../src/prediction/owned_worlds.elisa) makes a model that holds its own

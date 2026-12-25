@@ -68,11 +68,29 @@ module OwnedEstimates:
             owned.doubles[0] <- rate
             move owned
 
+        # An estimate with memory of its own that goes on where ESTIMATE is.
+        def noise_like(estimate: NoiseEstimate) -> Owned[NoiseEstimate] error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[NoiseEstimate] =
+                features = estimate.cells.len / NoiseEstimates::cells(1)
+                raise WatchingError.Shape if estimate.cells.len != NoiseEstimates::cells(features)
+                try noise(features.u64(), estimate.rate)
+            owned.doubles[NoiseEstimates::Settings:owned.doubles.count] <- estimate.cells
+            move owned
+
         def detector(features: u64, alarm: Averages::Alarm) -> Owned[ChangeDetector] error[WatchingError] can[Abort.Panic, Memory.Allocate]:
             raise WatchingError.Shape if features == 0
             raise WatchingError.Setting if not ChangeDetectors::usable(alarm)
             owned: mutable Owned[ChangeDetector] = OwnedValues::empty[ChangeDetector](ArraySizes{doubles: ChangeDetectors::Settings + ChangeDetectors::cells(features.usize())})
             ChangeDetectors::keep_alarm(alarm, owned.doubles[0:ChangeDetectors::Settings])
+            move owned
+
+        # A detector with memory of its own that goes on where OTHER is.
+        def detector_like(other: ChangeDetector) -> Owned[ChangeDetector] error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[ChangeDetector] =
+                features = other.cells.len / ChangeDetectors::cells(1)
+                raise WatchingError.Shape if other.cells.len != ChangeDetectors::cells(features)
+                try detector(features.u64(), other.alarm)
+            owned.doubles[ChangeDetectors::Settings:owned.doubles.count] <- other.cells
             move owned
 
         # A calibration that believes every variance. Old errors are forgotten at RATE.
