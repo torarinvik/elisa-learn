@@ -67,6 +67,7 @@ module GoalHabits:
         # Learn from one way, a code before each action and one at the end, and answer the loss.
         def practise(habit: mutable GoalHabit&, network: DenseNetwork, codes: view[f32], actions: WorldActions, eta: f64) -> f64 error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Shape if codes.len % habit.width != 0 or codes.len < 2 * habit.width or not ActionForms::sound(habit.actions, actions, codes.len / habit.width - 1)
+            try SignalTrainers::ready(&habit.trainer, network, eta)
             way = try rows_of(habit.actions, habit.width, habit.horizon, codes, actions)
             loss, signals = try judged(habit, network, way.read[:], WorldActions{choices: way.taken.choices[:], vectors: way.taken.vectors[:]})
             try SignalTrainers::learn(&habit.trainer, &habit.run, network, shown(habit, way.read[:]), signals[:], eta)

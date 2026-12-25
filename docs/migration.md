@@ -154,3 +154,7 @@ over one that you have overridden, it says so with a `TypeError`.
 | `device_metrics["seconds"]` was that of the last chunk or fit | It is that of the last call that kept the device, blocks and predictions included, and populations have `phase_seconds` too. |
 | Plain blocks after loading a checkpoint with a curvature were refused on a GPU | They train, and the curvature goes on with the next step along it. |
 | A network on a GPU that first took momentum, or Adam after momentum, began its learning in blocks anew: the boundary's gains, the curvature and its damping | Room for more never forgets what is there. To begin anew, train a copy that is made from the network's `state_dict()`. |
+| After `PredictiveEncoder.learn()`, `encoder.encoder.rates()` and the models' `signals` showed the lesson | The library teaches all the networks in one call. Call `encode()` for the codes, which are then those after the lesson. |
+| `PredictiveEncoder.learn()` and `GoalPolicy.practise()` called `rows()`, `backward()` and `step()` of trainers of your own | Refused. Do your own work before or after the lesson. |
+| An objective that raised inside `PredictiveEncoder.learn()` left gradients behind, which the next lesson added to its own | No weight has moved, and nothing is left behind. |
+| `GoalPolicy.practise()` took a vector with a missing number for one with a zero there | Such an action teaches nothing, as in a `PredictiveEncoder`. |

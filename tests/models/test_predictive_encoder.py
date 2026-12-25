@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import pickle
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from elisa_learn import MultilayerGLE
+from elisa_learn import MultilayerGLE, RowTrainer
 from elisa_learn.models import GoalController, GoalPolicy, PredictiveEncoder
 from elisa_learn.objectives import Decorrelation, Objectives, VarianceFloor, measure
 
@@ -68,7 +69,6 @@ class GradientTests(unittest.TestCase):
                     if nudged.slow is not None:
                         # What the slow copy says is taken as given.
                         nudged.slow.network = learner().encoder.network
-                        nudged._slow_encoder.network = nudged.slow.network
                     losses.append(sum(nudged.learn(observations, actions, eta=0.0).values()))
                 self.assertAlmostEqual((moved[place] - start[place]) / 1e-3, -(losses[0] - losses[1]) / 2e-2,
                                        delta=2e-2)
@@ -91,6 +91,103 @@ class GradientTests(unittest.TestCase):
             before = [buffer[:] for buffer in parameters(learner.encoder.network)]
             learner.learn([[[1.0, 2.0, 3.0]] * 2] * 2, unknown, eta=0.1)
             self.assertEqual(parameters(learner.encoder.network), before)
+
+
+class LessonTests(unittest.TestCase):
+    """What a lesson does as a whole, and what it refuses."""
+
+    SEEN = [[[1.0, 2.0, 3.0], [0.5, -1.0, 0.0]], [[0.0, 1.0, -1.0], [2.0, 0.0, 1.0]], [[1.0, 1.0, 0.0], [0.0, 0.5, 0.5]]]
+
+    def made(self, objectives: Objectives | None = None, **options: Any) -> PredictiveEncoder:
+        return PredictiveEncoder(network(3, 4, 2, batch=2), forward=network(4, 2, batch=2, seed=1), inverse=network(4, 2, batch=2, seed=2),
+                                 actions=2, objectives=objectives, **INSTANT, **options)
+
+    @staticmethod
+    def values(encoder: PredictiveEncoder) -> list[list[float]]:
+        assert encoder.forward is not None and encoder.inverse is not None and encoder.slow is not None
+        return [list(buffer) for trainer in (encoder.encoder, encoder.forward, encoder.inverse, encoder.slow)
+                for buffer in parameters(trainer.network)]
+
+    def test_nothing_moves_where_an_objective_fails(self) -> None:
+        class Failing(VarianceFloor):
+            def _add(self, *arguments: Any) -> float:
+                raise KeyError("not today")
+
+        encoder = self.made(Objectives(failing=Failing(1.0)))
+        before = self.values(encoder)
+        with self.assertRaisesRegex(KeyError, "not today"):
+            encoder.learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+        self.assertEqual(self.values(encoder), before)
+
+    def test_an_objective_may_not_teach_the_encoder_that_asks_it(self) -> None:
+        class Eager(VarianceFloor):
+            def _add(self, *arguments: Any) -> float:
+                encoder.learn(LessonTests.SEEN, [0, 1, 1, 0], eta=0.1)
+                return 0.0
+
+        encoder = self.made(Objectives(eager=Eager(1.0)))
+        with self.assertRaisesRegex(RuntimeError, "still running"):
+            encoder.learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+
+    def test_a_pickled_encoder_goes_on_as_it_would_have(self) -> None:
+        encoder = self.made(Objectives(variance=VarianceFloor(1.0)), optimizer="adam")
+        encoder.learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+        other = pickle.loads(pickle.dumps(encoder))
+        self.assertEqual(other.learn(self.SEEN, [1, 1, None, 0], eta=0.1), encoder.learn(self.SEEN, [1, 1, None, 0], eta=0.1))
+        self.assertEqual(self.values(other), self.values(encoder))
+
+    def test_settings_count_from_the_next_lesson_on(self) -> None:
+        encoder, still = self.made(), self.made(slow_rate=0.0)
+        assert encoder.slow is not None
+        encoder.learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+        encoder.slow.rate = 0.0
+        slow = [list(buffer) for buffer in parameters(encoder.slow.network)]
+        encoder.learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+        self.assertEqual([list(buffer) for buffer in parameters(encoder.slow.network)], slow)
+        with self.assertRaisesRegex(ValueError, "eta"):
+            still.learn(self.SEEN, [0, 1, 1, 0], eta=float("nan"))
+
+    def test_lessons_refuse_what_the_library_would_pass_over(self) -> None:
+        encoder = self.made()
+        for seen, done, wrong in ((self.SEEN[:1], [], "two observations"), (self.SEEN, [0, 1, 1], "each of 4 rows"),
+                                  (self.SEEN, [0, 1, 2, 0], "outside")):
+            with self.assertRaisesRegex(ValueError, wrong):
+                encoder.learn(seen, done, eta=0.1)
+        with self.assertRaisesRegex(ValueError, "traces"):
+            self.made(credit="traces").learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+
+        class Counting(RowTrainer):
+            def step(self, eta: float) -> None:
+                super().step(eta)
+
+        encoder.forward = Counting(network(4, 2, batch=2, seed=1))
+        with self.assertRaisesRegex(TypeError, "own step"):
+            encoder.learn(self.SEEN, [0, 1, 1, 0], eta=0.1)
+
+
+class HabitTests(unittest.TestCase):
+    def test_an_unknown_vector_teaches_nothing(self) -> None:
+        policy = GoalPolicy(network(2, 3, seed=3), 1, action_width=1, guesses=1)
+        before = [list(buffer) for buffer in parameters(policy.network.network)]
+        self.assertEqual(policy.practise([0.0, 1.0, 2.0], [None, float("nan")], eta=0.1), 0.0)
+        self.assertEqual([list(buffer) for buffer in parameters(policy.network.network)], before)
+
+    def test_what_a_habit_refuses(self) -> None:
+        policy = GoalPolicy(network(4, 2, seed=3), 2, actions=2)
+        for way, done, wrong in (([[0.0, 1.0]] * 2, [0, 1], "one code more"), ([[0.0, 1.0]], [], "one code more"),
+                                 ([[0.0, 1.0]] * 2, [2], "outside")):
+            with self.assertRaisesRegex(ValueError, wrong):
+                policy.practise(way, done, eta=0.1)
+        with self.assertRaisesRegex(ValueError, "as many rows"):
+            policy.choose([0.0, 1.0], [0.0, 1.0, 2.0, 3.0])
+        policy.horizon = 0
+        with self.assertRaisesRegex(ValueError, "horizon"):
+            policy.practise([[0.0, 1.0]] * 2, [1], eta=0.1)
+
+    def test_choosing_leaves_the_network_without_moments(self) -> None:
+        policy = GoalPolicy(network(4, 2, seed=3), 2, actions=2, optimizer="adam")
+        self.assertIn(policy.choose([0.0, 1.0], [1.0, 0.0]), (0, 1))
+        self.assertEqual(len(policy.network.network.layers[0].velocity), 0)
 
 
 class LineTests(unittest.TestCase):

@@ -515,6 +515,8 @@ $(LIBRARY): $(LIBRARY_OBJECTS)
 build/%_consumer: tests/interface/%_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/code_consumer build/credit_consumer: tests/interface/growth.h
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES) $(COMPILER_STAMP)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
@@ -555,6 +557,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/processor_consumer \
 	build/world_consumer \
 	build/planner_consumer \
+	build/code_consumer \
 	build/hierarchy_consumer \
 	build/neuron_consumer \
 	build/adapter_consumer \
@@ -604,6 +607,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/processor_consumer
 	./build/world_consumer build/library_test/world
 	./build/planner_consumer
+	./build/code_consumer
 	./build/hierarchy_consumer build/library_test/hierarchy build/library_test/capacity
 	./build/neuron_consumer build/library_test/reach
 	./build/adapter_consumer

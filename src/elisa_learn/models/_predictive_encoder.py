@@ -2,25 +2,34 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, SupportsIndex
+from array import array
+from ctypes import byref, memmove
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, SupportsIndex
 
+from .._callers import refuse_own
 from .._credit import RowTrainer, SignalTrainer, SlowCopy
-from .._credit._buffers import Workspace, frames_view
-from .._layers import _cpu_backend
+from .._credit._buffers import Workspace, frames_view, zeros
+from .._credit._calls import SETTING as _LAYERS, checked
+from .._handles import RUNNING, still_running
+from .._library_calls import lend, quick, real
+from .._owned import at_home
 from ..objectives import ChoiceLikelihood, MixtureLikelihood, SquaredError, probabilities
 from ._buffers import Actions, beside, leading, rows_of
+from ._code_learners import JUDGE, SETTING, Judge, Learner, decays_of, form_of, lent, prepared
+from ._planning import copy_of
 
 if TYPE_CHECKING:
-    from array import array
-    from collections.abc import Sequence
-
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, NetworkFrames, Numbers, RowOptions
+    from .._types import NetworkFrames, Numbers, RowOptions
     from ..objectives._collection import Objectives
     from ..objectives._outcomes import Guess
     from ._buffers import ActionRows, Proposals
+
+# What the library answers where somebody judged the codes with a loss that is no number.
+_UNJUDGED = 2
 
 
 class PredictiveEncoder:
@@ -65,7 +74,6 @@ class PredictiveEncoder:
         self.slow: SlowCopy | None = None
         if forward is not None and slow_rate is not None:
             self.slow = SlowCopy(encoder, rate=slow_rate)
-            self._slow_encoder = SignalTrainer(self.slow.network, dt=dt, tau_m=tau_m, tau_r=tau_r)
 
     @staticmethod
     def _head(network: MultilayerGLE, inputs: int, outputs: int, name: str, options: RowOptions) -> RowTrainer:
@@ -120,65 +128,82 @@ class PredictiveEncoder:
         observations have shape (steps + 1, batch, inputs) and start from rest;
         actions lists the steps' actions, batch by batch. A None among actions,
         or a vector with a number that is not one, is where nothing is known
-        to connect two observations, as between episodes.
+        to connect two observations, as between episodes. Where one of the
+        objectives raises an error, no weight has moved.
         """
-        codes = self.encoder.forward(observations)
-        steps, batch, width = codes.shape  # type: ignore[misc]  # every view has a shape
-        rows, frame = (steps - 1) * batch, batch * width
+        frames, (steps, batch) = self.encoder._framed(observations)
+        rows = (steps - 1) * batch
         if not rows:
             raise ValueError("learning needs at least two observations in a row")
-        flat_codes = codes.cast("B").cast("f")
-        now, later = flat_codes[:rows * width], flat_codes[frame:]
-        known = self.actions.known(actions, rows)
-        taken = self.actions.inputs(actions, known)
-        signals = self.encoder.signals
-        losses: dict[str, float] = {}
-        if self.forward is not None:
-            self._teach_forward(self.forward, observations, now, later, taken, known, signals, losses)
-        if self.inverse is not None:
-            self._teach_inverse(self.inverse, now, later, taken, known, signals, losses)
-        if self._objectives is not None:
-            asked, backend = self._kept.take("asked", len(signals)), _cpu_backend()
-            backend.fill_values(asked, 0.0)
-            self._objectives.add(codes, asked)
-            losses.update(self._objectives.losses)
-            backend.add_scaled(signals, asked, 1.0 / steps)
-        self.encoder.backward()
-        for trainer in (self.encoder, self.forward, self.inverse):
+        done, judged = self.actions.rows(actions, rows), _Judged(self._objectives, (steps, batch, self.width))
+        self._refuse_own()
+        learners = [None if trainer is None else prepared(trainer, eta) for trainer in (self.encoder, self.forward, self.inverse)]
+        slow, found = None if self.slow is None else at_home(self.slow.network), array("d", bytes(24))
+        assert learners[0] is not None  # there always is an encoder
+        networks = (*(None if learner is None else learner[1] for learner in learners), slow)
+        handle = self._teaching.held((learners[0][0], form_of(self.actions, self._action_error), self._code_error.weight,
+                                      self._action_error.weight), networks, decays_of(self.encoder))
+        status = quick("encoder_learn")(handle.number, *(part for network in networks for part in lent(network)), *lend(frames),
+                                        *lend(done["choices"]), *lend(done["vectors"]), real(eta),
+                                        real(0.0 if self.slow is None else self.slow.rate), judged.lent(), *lend(found))
+        judged.raise_failure()
+        if status == RUNNING:
+            raise still_running(handle.key) or RuntimeError("this encoder is learning already")
+        if status == _UNJUDGED:
+            raise ValueError("what the objectives say of the codes is not a number")
+        for trainer in (self.encoder, self.forward, self.inverse, self.slow):
             if trainer is not None:
-                trainer.step(eta)
-        if self.slow is not None:
-            self.slow.follow()
+                checked(_LAYERS if status == SETTING else status, trainer.network, self.encoder._timing["dt"],
+                        "the networks must keep the shapes they had when the encoder was made")
+                trainer.network._block_learner.continues = False
+        heads = {"forward": self.forward, "inverse": self.inverse}
+        losses = {name: loss for (name, head), loss in zip(heads.items(), found[1:]) if head is not None}
+        if self._objectives is not None:
+            losses.update(self._objectives.losses)
         return losses
 
-    def _teach_forward(self, forward: RowTrainer, observations: NetworkFrames, now: memoryview[float],
-                       later: memoryview[float], taken: Floats, known: Sequence[int], signals: array[float],
-                       losses: dict[str, float]) -> None:
-        width, size, backend = self.width, self.width + self.actions.width, _cpu_backend()
-        wanted, targets = later, self._kept.take("targets", len(later))
-        if self.slow is not None:
-            frames = self._slow_encoder.forward(observations).cast("B").cast("f")
-            wanted = frames[len(frames) - len(later):]
-        backend.copy_known_rows(known, wanted, targets)
-        guess = forward.rows(beside(self._kept, "forward", (now, width), (taken, self.actions.width)))
-        shaped = frames_view(guess, (len(known), width))
-        losses["forward"] = self._code_error.add(shaped, forward.signals, targets=targets)
-        below = forward.backward(input_signals=self._kept.take("below", len(known) * size))
-        backend.hand_back_signals(below, size, 0, width, self.encoder._batch / len(known),
-                                  memoryview(signals)[:len(now)])
+    @cached_property
+    def _teaching(self) -> Learner:
+        return Learner("encoder")
 
-    def _teach_inverse(self, inverse: RowTrainer, now: memoryview[float], later: memoryview[float], taken: Floats,
-                       known: Sequence[int], signals: array[float], losses: dict[str, float]) -> None:
-        width, backend = self.width, _cpu_backend()
-        guess = inverse.rows(beside(self._kept, "inverse", (now, width), (later, width)))
-        shaped = frames_view(guess, (len(known), inverse._outputs))
-        if self.actions.discrete:
-            losses["inverse"] = self._action_error.add(shaped, inverse.signals, answers=taken)
-        else:
-            targets = self._kept.take("targets", len(taken))
-            backend.copy_known_rows(known, taken, targets)
-            losses["inverse"] = self._action_error.add(shaped, inverse.signals, targets=targets)
-        below = inverse.backward(input_signals=self._kept.take("below", len(known) * 2 * width))
-        parts = memoryview(signals)
-        backend.hand_back_signals(below, 2 * width, 0, width, self.encoder._batch / len(known), parts[:len(now)])
-        backend.hand_back_signals(below, 2 * width, width, width, 1.0, parts[len(signals) - len(now):])
+    def _refuse_own(self) -> None:
+        """Refuse what the library cannot teach, or would pass over."""
+        instead = "learn() teaches every network in one call of the library's"
+        if self.encoder.network.device != "cpu":
+            raise ValueError("learn() teaches encoders on the CPU")
+        refuse_own(self.encoder, SignalTrainer, ("forward", "backward", "step"), instead)
+        for head in (self.forward, self.inverse):
+            if head is not None:
+                if self.encoder._credit == "traces":
+                    raise ValueError("an encoder with credit by traces hears nothing of a model: leave forward and inverse out")
+                refuse_own(head, RowTrainer, ("rows", "backward", "step"), instead)
+        if self.slow is not None:
+            refuse_own(self.slow, SlowCopy, ("follow",), instead)
+
+
+class _Judged:
+    """Lets the library ask what objectives say of a block's codes, and raises what they raised once it has returned."""
+
+    def __init__(self, objectives: Objectives | None, shape: tuple[int, int, int]) -> None:
+        self._objectives, self._shape = objectives, shape
+        self._error: BaseException | None = None
+        self._native = None if objectives is None else Judge(None, JUDGE(self._ask))
+
+    def lent(self) -> Any:  # noqa: ANN401 - what ctypes passes as it is
+        return None if self._native is None else byref(self._native)
+
+    def raise_failure(self) -> None:
+        if self._error is not None:
+            raise self._error
+
+    def _ask(self, _: int | None, codes: int, signals: int, count: int) -> float:
+        # Objectives of the caller's own may keep what they are given, so it lies in memory of Python's.
+        assert self._objectives is not None  # the library asks nobody otherwise
+        try:
+            asked = zeros(count)
+            loss = self._objectives.add(frames_view(copy_of("f", codes, count), self._shape), asked)
+            memmove(signals, asked.buffer_info()[0], 4 * count)
+            return loss
+        except BaseException as error:  # noqa: BLE001 - raised again once the library has returned
+            self._error = error
+            return float("nan")

@@ -70,9 +70,10 @@
 1 16 src/elisa_learn/exploration/_progress.py
 11 28 src/elisa_learn/hierarchy/_predictive_coding.py
 7 33 src/elisa_learn/models/_buffers.py
+5 8 src/elisa_learn/models/_code_learners.py
 4 34 src/elisa_learn/models/_goals.py
 13 72 src/elisa_learn/models/_planning.py
-4 36 src/elisa_learn/models/_predictive_encoder.py
+10 46 src/elisa_learn/models/_predictive_encoder.py
 10 57 src/elisa_learn/models/_world_model.py
 4 32 src/elisa_learn/networks/_between_passes.py
 1 8 src/elisa_learn/networks/_competing_mixture.py

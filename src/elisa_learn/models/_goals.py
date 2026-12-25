@@ -4,20 +4,21 @@ from __future__ import annotations
 
 from array import array
 from ctypes import CFUNCTYPE, Structure, byref, c_double, c_int32, c_uint32, c_uint64, c_void_p, memmove
-from functools import partial
+from functools import cached_property, partial
 from operator import index
 from struct import Struct
 from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex
 
-from .._callers import own_methods
+from .._callers import own_methods, refuse_own
 from .._credit import RowTrainer
-from .._credit._buffers import Workspace, copied, frames_view, zeros
-from .._layers import _cpu_backend
-from .._library_calls import _NOTHING, fields, lend, quick
+from .._credit._buffers import copied, zeros
+from .._credit._calls import SETTING as _LAYERS, checked
+from .._library_calls import _NOTHING, fields, lend, quick, real, whole
 from .._listener import Listener
 from .._owned import at_home
 from ..objectives import ChoiceLikelihood, MixtureLikelihood
-from ._buffers import Actions, beside, leading, rows_of
+from ._buffers import Actions, rows_of
+from ._code_learners import SETTING, Learner, answering, decays_of, form_of, prepared
 from ._planning import copy_of
 from ._predictive_encoder import PredictiveEncoder
 
@@ -25,7 +26,9 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Codes, Floats, LentRecord, Numbers, RowOptions
+    from .._handles import Handle
+    from .._owned import OwnedNetwork
+    from .._types import Floats, LentRecord, Numbers, RowOptions
     from ._buffers import ActionRows
 
 # What the library's statuses mean here: why no route was looked for, or that it has more steps than there is room for.
@@ -213,34 +216,55 @@ class GoalPolicy:
         self._error = error
         if (network._layers[0].inputs, network._layers[-1].outputs) != (2 * width, outputs):
             raise ValueError(f"the network needs {2 * width} inputs and {outputs} outputs")
-        self.network, self._kept = RowTrainer(network, **options), Workspace()
+        self.network = RowTrainer(network, **options)
+
+    # The learner that practises, and the one that only answers, for which the network needs no moments.
+    @cached_property
+    def _practising(self) -> Learner:
+        return Learner("habit")
+
+    @cached_property
+    def _choosing(self) -> Learner:
+        return Learner("habit")
+
+    def _habit(self, learner: Learner, pace: Structure, own: OwnedNetwork) -> Handle:
+        return learner.held((pace, form_of(self.actions, self._error), self.width), (own,), decays_of(self.network))
+
+    def _trainer(self) -> RowTrainer:
+        refuse_own(self.network, RowTrainer, ("rows", "backward", "step"), "a habit runs its network in one call of the library's")
+        return self.network
+
+    def _refuse(self, status: int, wrong: str) -> None:
+        """Raise what the library refused a call for: a layer's own settings, or else what `wrong` says."""
+        checked(_LAYERS if status == SETTING else status, self.network.network, 1.0, wrong)
 
     def practise(self, codes: Numbers, actions: ActionRows, *, eta: float) -> float:
         """Learn from one way, a code before each action and one at the end, and return the loss."""
-        way, width = copied(rows_of(codes, self.width, "codes")), self.width
-        each = 1 if self.actions.discrete else self.actions.width
-        done: Codes | array[float] = array("I", self.actions.encode(actions)) if self.actions.discrete else copied(
-            rows_of(actions, each, "actions"))
-        count = len(done) // each
-        if len(way) != (count + 1) * width:
+        way, trainer = rows_of(codes, self.width, "codes"), self._trainer()
+        done = self.actions.encode(actions) if self.actions.discrete else rows_of(actions, self.actions.width, "actions")
+        count = len(way) // self.width - 1
+        if len(done) != count * (1 if self.actions.discrete else self.actions.width) or not count:
             raise ValueError("a way has one code more than it has actions")
-        # Every code beside each one that it led to at most `horizon` actions later, and what was done there.
-        backend, horizon = _cpu_backend(), min(max(self.horizon, 0), count)
-        rows = backend.goal_pairs(count, horizon)
-        pairs, taken = self._kept.take("pairs", 2 * rows * width), array(done.typecode, bytes(4 * rows * each))
-        pair = backend.goal_pair_choices if self.actions.discrete else backend.goal_pair_vectors
-        pair(way, width, done, each, horizon, pairs, taken)
-        answers = self.network.rows(pairs)
-        taken = memoryview(taken)
-        wanted = self.actions.inputs(taken, self.actions.known(taken, rows))
-        name = "answers" if self.actions.discrete else "targets"
-        loss = self._error.add(frames_view(answers, (rows, self.network._outputs)), self.network.signals,
-                               **{name: wanted})
-        self.network.learn(eta)
-        return loss
+        if self.horizon < 1:
+            raise ValueError("horizon must be at least 1")
+        (pace, own), loss = prepared(trainer, eta), array("d", (0.0,))
+        choices, vectors = (done, zeros(0)) if self.actions.discrete else (array("I"), done)
+        status = quick("habit_practise")(self._habit(self._practising, pace, own).number, *own.lent(), *lend(way), *lend(choices),
+                                         *lend(vectors), whole(min(self.horizon, count)), real(eta), *lend(loss))
+        self._refuse(status, "the network must keep the shape it had when the policy was made")
+        trainer.network._block_learner.continues = False
+        return loss[0]
 
     def choose(self, code: Numbers, goal: Numbers) -> int | tuple[float, ...]:
         """The action that most likely leads from a code toward a goal."""
-        answers = self.network.rows(beside(self._kept, "pairs", (rows_of(code, self.width, "a code"), self.width),
-                                           (rows_of(goal, self.width, "a goal"), self.width)))
-        return leading(self.actions, self._error, answers, 1)[0][0]
+        here, there = rows_of(code, self.width, "a code"), rows_of(goal, self.width, "a goal")
+        if len(here) != len(there):
+            raise ValueError("every part needs as many rows as the others")
+        rows, (pace, own) = len(here) // self.width, answering(self._trainer())
+        choices = array("I", bytes(4 * rows if self.actions.discrete else 0))
+        vectors = zeros(0 if self.actions.discrete else rows * self.actions.width)
+        status = quick("habit_choose")(self._habit(self._choosing, pace, own).number, *own.lent(), *lend(here), *lend(there),
+                                       *lend(choices), *lend(vectors))
+        self._refuse(status, "the network must keep the shape it had when the policy was made")
+        self.network.network._block_learner.continues = False
+        return choices[0] - 1 if self.actions.discrete else tuple(vectors[:self.actions.width])
