@@ -5,6 +5,8 @@ from __future__ import annotations
 from array import array
 from functools import partial
 from math import exp
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 
@@ -53,6 +55,23 @@ class ContextRecognition(unittest.TestCase):
         belief = recognizer.observe(moment, 0, (0.1,))
         self.assertAlmostEqual(dict(belief.probabilities)["right"], scores[1] / sum(scores), places=13)
         self.assertEqual(belief.unknown_probability, 0.0)
+
+    def test_a_belief_goes_on_from_a_file(self) -> None:
+        adapter, states, moment = bank({"left": (-1.0, 0.5), "right": (1.0, 0.5)})
+        first = SuccessorContextFilter(adapter, states, switch_probability=0.1)
+        other = SuccessorContextFilter(adapter, states)
+        other.probe_scores(moment, actions=(0, 1))
+        first.observe(moment, 0, (0.4,))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "belief"
+            first.save(path)
+            self.assertEqual(other.restore(path), first.belief)
+            with self.assertRaisesRegex(ValueError, "another number"):
+                SuccessorContextFilter(adapter, {"left": states["left"]}).restore(path)
+        self.assertEqual(other.probe_scores(moment, actions=(0, 1)), first.probe_scores(moment, actions=(0, 1)))
+        self.assertEqual(other.observe(moment, 0, (0.6,)), first.observe(moment, 0, (0.6,)))
+        first.activate("right")
+        self.assertEqual(adapter.state_dict(), states["right"])
 
     def test_active_probe_drops_already_resolved_questions(self) -> None:
         vectors = {"00": (-1, -1, 0.0), "01": (-1, 1, 0.0), "10": (1, -1, 0.0), "11": (1, 1, 0.0)}

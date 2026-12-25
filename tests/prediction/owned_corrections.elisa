@@ -111,6 +111,21 @@ module OwnedCorrectionTests:
             left, right = (OwnedValues::lent[Correction](one), OwnedValues::lent[Correction](other))
             all index in 0..<one.counts[CorrectionCount::Heads].usize() where all place, value in CorrectionLayout::head(left, index).upper.enumerate() where value == CorrectionLayout::head(right, index).upper[place]
 
+        # What another correction has learned replaces what was learned here, and only the prior tells a stranger apart.
+        def takes_over() -> bool error[CorrectionError, SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            model: mutable SuccessorPredictor = try predictor(Effects[0:0])
+            one: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, Read[:], Rule)
+            other: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, Read[:], Rule)
+            stranger: mutable Owned[Correction] = try OwnedCorrections::made_for(&model, Read[:], CorrectionRule{precision: 0.002, noise: 0.01})
+            return false if (try taught(&one, &model, 0, 30)) != Actions.u64() or (try taught(&other, &model, 7, 1)) != 1
+            _ = |one, other|
+                revision = other.counts[CorrectionCount::Revision]
+                try OwnedCorrections::take_over(&other, &one)
+                return false if other.counts[CorrectionCount::Revision] != revision + 1 or not (try foretold_alike(&one, &other))
+            catch OwnedCorrections::take_over(&stranger, &one):
+                _: false
+                error _: stranger.counts[CorrectionCount::Heads] == 0
+
         def refuses() -> bool error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
             model: mutable SuccessorPredictor = try predictor(Effects[0:0])
             twice: u64[2] = [1, 1]
@@ -138,6 +153,7 @@ module OwnedCorrectionTests:
             return 1 if not (try goes_on(Effects[0:0], 3))
             return 2 if not (try goes_on(Effects[:], 1))
             return 3 if not (try follows())
+            return 6 if not (try takes_over())
             0 if (try refuses()) else 4
 
     public:

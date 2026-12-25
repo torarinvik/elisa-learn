@@ -154,7 +154,7 @@ def _library() -> dict[str, Callable[..., int]]:
 
 
 def best_path(network: DenseNetwork, timing: Dynamics, judge: Judge, observation: array[float], *, features: int,
-              actions: int, catalog: array[float], correction: tuple[array[int], array[float]], width: int,
+              actions: int, catalog: array[float], correction: tuple[array[int] | memoryview[int], array[float] | memoryview[float]], width: int,
               horizon: int, budget: int, queueing: bool, meeting: bool) -> PlannedSuccessor | None:
     """The best path that a search finds, or None where nothing can be done."""
     aim = _Aim(features, actions, width, horizon, budget, queueing, meeting)

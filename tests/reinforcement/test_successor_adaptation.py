@@ -420,6 +420,47 @@ class SuccessorAdaptation(unittest.TestCase):
             older.save(path)
             self.assertEqual(path.read_bytes()[:8], b"ELCORRE2")
 
+    def test_a_state_that_is_taken_over_goes_its_own_way(self) -> None:
+        predictor = SuccessorPredictor(1, 2, (3,), 5, 2, seed=38, **TIMING)
+        predictor.observe([(.25, -.5)])
+        adapter, other = SuccessorAdapter(predictor), SuccessorAdapter(predictor)
+        snapshot = adapter.capture()
+        for action in range(5):
+            adapter.update(snapshot, action, (action, -action))
+        state, revision = adapter.state_dict(), other.revision
+        other.load_state_dict(state)
+        self.assertGreater(other.revision, revision)
+        other.update(snapshot, 4, (9., 9.))
+        self.assertEqual(adapter.state_dict(), state)
+        self.assertNotEqual(other.state_dict(), state)
+        with TemporaryDirectory() as folder, self.assertRaises(OSError):
+            adapter.save(Path(folder) / "nowhere" / "correction")
+
+    def test_what_is_learned_during_a_search_waits_for_the_next(self) -> None:
+        predictor = SuccessorPredictor(1, 2, (3,), 40, 2, seed=38, **TIMING)
+        predictor.observe([(.25, -.5)])
+        still, taught = SuccessorAdapter(predictor), SuccessorAdapter(predictor)
+        snapshot = still.capture()
+        for adapter in (still, taught):
+            adapter.update(snapshot, 1, (.5, .25))
+        lessons = iter(range(40))
+
+        def score(features: tuple[float, ...], path: tuple[int, ...]) -> float:
+            return features[0] - features[1]
+
+        def teaching(features: tuple[float, ...], path: tuple[int, ...]) -> float:
+            # Every lesson is about another action, so the adapter needs more room again and again.
+            for action in lessons:
+                taught.update(snapshot, action, (9., -9.))
+                break
+            return score(features, path)
+
+        quiet, busy = (SuccessorPlanner(predictor, adapter=adapter) for adapter in (still, taught))
+        first = quiet.plan((.25, -.5), range(40), score, horizon=3)
+        self.assertEqual(busy.plan((.25, -.5), range(40), teaching, horizon=3), first)
+        self.assertEqual(len(taught.state_dict()["factors"]), 40)
+        self.assertNotEqual(busy.plan((.25, -.5), range(40), score, horizon=3), first)
+
     @staticmethod
     def without_low_parts(whole: bytes) -> bytes:
         """A correction's checkpoint as files were before its heads had low parts."""

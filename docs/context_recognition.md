@@ -62,6 +62,10 @@ installed in the live adapter with `activate`; this copies the stored
 correction so subsequent updates to the live adapter cannot alter the
 bank.
 
+`save(path)` keeps the belief and its settings in a file, and `restore(path)`
+goes on from it in a filter of the same contexts in the same order. Keep the
+adapter's states too.
+
 ## Reproduce the returning-context comparison
 
 ```sh

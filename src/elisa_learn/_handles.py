@@ -21,7 +21,8 @@ _STORAGE, _NO_MEMORY = 6, 52
 # A function of the caller's asks for a change to the learner that the call around it works with.
 RUNNING: Final = 56
 # The kinds whose `copy` opens another learner that goes its own way.
-_COPIED: Final = frozenset(("followed_state", "followed_situation", "guess_cloud", "estimator_trust", "owned_hierarchy"))
+_COPIED: Final = frozenset(("followed_state", "followed_situation", "guess_cloud", "estimator_trust", "owned_hierarchy",
+                                     "owned_correction"))
 _KINDS: Final = {"Q": c_uint64, "I": c_uint32, "B": c_ubyte, "f": c_float, "d": c_double}
 
 

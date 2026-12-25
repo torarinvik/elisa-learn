@@ -258,10 +258,6 @@ export pymodule _cpu:
     fn ridge_coefficients = SquareRootRidge::coefficients
     fn successor_read = SuccessorInterface::read
     fn successor_chances = SuccessorInterface::chances
-    fn correction_counts = CorrectionInterface::counts
-    fn correction_describe = CorrectionInterface::describe
-    fn correction_values = CorrectionInterface::values
-    fn correction_begin = CorrectionInterface::begin
     fn correction_predict = CorrectionInterface::predict
     fn correction_predict_wide = CorrectionInterface::predict_wide
     fn correction_predict_one = CorrectionInterface::predict_one

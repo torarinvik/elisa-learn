@@ -70,6 +70,23 @@ static void probes_that_differ_tell_more(void) {
     REQUIRE(none == 0);
 }
 
+/* A belief that the library owns is the same array, and goes on from a file. */
+static void belief_is_kept(void) {
+    const char *file = "build/library_test/owned_context";
+    const double actual[FEATURES] = {0.2, 0.4};
+    double belief[LENGTH];
+    uint64_t own = 0, other = 0, place[2];
+    REQUIRE(elisa_learn_context_begin(belief, LENGTH, 0.1, 0.2, 0.04, 4.0, weights, CONTEXTS) == 0);
+    REQUIRE(elisa_learn_owned_context_open(0.1, 0.2, 0.04, -1, weights, CONTEXTS, &own, 1) != 0 && own == 0);
+    REQUIRE(elisa_learn_owned_context_open(0.1, 0.2, 0.04, 4.0, weights, CONTEXTS, &own, 1) == 0);
+    REQUIRE(elisa_learn_owned_context_lend(own, place, 2) == 0 && place[1] == LENGTH);
+    REQUIRE(elisa_learn_context_observe((double *)(uintptr_t)place[0], LENGTH, FORECASTS, actual, FEATURES) == 0);
+    REQUIRE(elisa_learn_context_observe(belief, LENGTH, FORECASTS, actual, FEATURES) == 0);
+    REQUIRE(elisa_learn_owned_context_save(own, file) == 0 && elisa_learn_owned_context_load(file, &other, 1) == 0);
+    REQUIRE(elisa_learn_owned_context_lend(other, place, 2) == 0 && memcmp((const double *)(uintptr_t)place[0], belief, sizeof belief) == 0);
+    REQUIRE(elisa_learn_owned_context_close(own) == 0 && elisa_learn_owned_context_close(other) == 0 && elisa_learn_owned_context_lend(0, place, 2) != 0);
+}
+
 static void refusals(void) {
     const double nothing[CONTEXTS] = {0, 0}, negative[CONTEXTS] = {1, -1}, endless[FEATURES] = {INFINITY, 0}, far[FEATURES] = {1e200, 0};
     double belief[LENGTH], chances[CANDIDATES], score;
@@ -157,6 +174,7 @@ static void corrections_say_what_to_expect(void) {
 int main(void) {
     belief_follows_bayes();
     corrections_say_what_to_expect();
+    belief_is_kept();
     probes_that_differ_tell_more();
     refusals();
     puts("contexts: success");
