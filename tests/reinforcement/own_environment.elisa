@@ -8,6 +8,7 @@ include "../../src/networks/owned_copies.elisa"
 include "../../src/networks/lending.elisa"
 include "../../src/reward/actor_networks.elisa"
 include "../../src/reward/owned_actor.elisa"
+include "../../src/reward/owned_policy.elisa"
 
 const Rooms: usize = 4
 const Lights: usize = 2
@@ -16,6 +17,7 @@ const LastTurns: usize = 50
 # After how many turns the lights come again as they were.
 const Again: usize = 2
 const Pace: f64 = 0.1
+const PolicyPath: cstr = "build/test_own_environment.checkpoint"
 
 error Failure:
     Case(number: i32)
@@ -74,26 +76,10 @@ def rule() -> PolicyRule:
 def critic() -> f64[4]:
     [0.95, 0.9, 0.01, 1.0]
 
-struct PolicyMemory:
-    counts: darray[u64]
-    cells: darray[f32]
-    values: darray[f64]
-
-def policy_of(memory: mutable PolicyMemory&) -> PolicyLearner can[Abort.Panic]:
-    PolicyLearner{counts: memory.counts[:], cells: memory.cells[:], values: memory.values[:]}
-
-def policy_memory() -> PolicyMemory error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
-    counts: mutable darray[u64] = [0 for _ in 0..<PolicyLearners::counts(2, Rooms.u64())]
-    _ = |counts|
-        network: mutable OwnedNetwork = try network_made(1, 1)
-        try PolicyLearners::describe(counts[:], network.counts[:], Rooms.u64(), Lights.u64(), 1, 0, false)
-    sizes = try PolicyLearners::sizes(counts[:])
-    PolicyMemory{counts: counts, cells: [0.0 for _ in 0..<sizes.cells], values: [0.0 for _ in 0..<sizes.values]}
-
-def begin(policy: PolicyLearner) -> void error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
-    network: mutable OwnedNetwork = try network_made(1, 1)
+def policy_made(outputs: u64 = 1) -> Owned[PolicyLearner] error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    network: mutable OwnedNetwork = try network_made(1, outputs)
     critics = critic()
-    try PolicyLearners::begin(policy, DenseNetworks::views(&network), rule(), critics[:], 3)
+    try OwnedPolicies::made(DenseNetworks::views(&network), PolicyDesign{environments: Rooms.u64(), actions: Lights.u64(), layer: 0, rule: rule(), critics: critics[:], seed: 3})
 
 # Take as many turns as GAINED has rows, wherever the caller says. Answers how many the policy learned from.
 def practised(policy: PolicyLearner, gained: mutable view[f64]) -> usize error[Failure, PolicyError] can[EnvironmentTurns, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -119,16 +105,53 @@ def practised_from_film(policy: PolicyLearner, gained: mutable view[f64]) -> voi
         _ = try practised(policy, gained[701 * Rooms:])
 
 def policies() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-    here: mutable PolicyMemory = try policy_memory()
-    there: mutable PolicyMemory = try policy_memory()
-    try begin(policy_of(&here))
-    try begin(policy_of(&there))
+    here: mutable Owned[PolicyLearner] = try policy_made()
+    there: mutable Owned[PolicyLearner] = try policy_made()
     _ = |here, there|
         gained: mutable darray[f64] = [0.0 for _ in 0..<Turns * Rooms]
-        try practised_in_rooms(policy_of(&here), gained[:])
+        try practised_in_rooms(OwnedValues::lent[PolicyLearner](&here), gained[:])
         try require(success(gained[:]) > 0.9, 4)
-        try practised_from_film(policy_of(&there), gained[:])
-    try require(all place, value in here.values[:].enumerate() where value == there.values[place], 5)
+        try practised_from_film(OwnedValues::lent[PolicyLearner](&there), gained[:])
+    try require(all place, value in here.doubles[:].enumerate() where value == there.doubles[place], 5)
+
+# Take a few turns in rooms that are lit as at the beginning.
+def went_on(owned: mutable Owned[PolicyLearner]&) -> darray[f64] error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    gained: mutable darray[f64] = [0.0 for _ in 0..<20 * Rooms]
+    lamps: mutable Lamps = Lamps{}
+    can EnvironmentTurns with InRooms(&lamps):
+        _ = try practised(OwnedValues::lent[PolicyLearner](owned), gained[:])
+    gained
+
+def same(left: mutable Owned[PolicyLearner]&, right: mutable Owned[PolicyLearner]&) -> bool can[Abort.Panic]:
+    return false if left.counts.count != right.counts.count or left.singles.count != right.singles.count or left.doubles.count != right.doubles.count
+    return false if (any place, count in left.counts[:].enumerate() where count != right.counts[place]) or (any place, cell in left.singles[:].enumerate() where cell != right.singles[place])
+    all place, value in left.doubles[:].enumerate() where value == right.doubles[place]
+
+# A copy, a policy out of a file and one that took over from it go on as the first does.
+def kept() -> void error[Failure, NetworkError, PolicyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    first: mutable Owned[PolicyLearner] = try policy_made()
+    _ = try went_on(&first)
+    copy: mutable Owned[PolicyLearner] = OwnedValues::copied[PolicyLearner](&first)
+    again: mutable Owned[PolicyLearner] = try OwnedPolicies::copied(OwnedValues::lent[PolicyLearner](&first))
+    try OwnedValues::save[PolicyLearner](&first, PolicyPath)
+    loaded: mutable Owned[PolicyLearner] = try OwnedValues::load[PolicyLearner](PolicyPath)
+    other: mutable Owned[PolicyLearner] = try policy_made()
+    try require(not same(&other, &first), 11)
+    try OwnedPolicies::take_over(&other, &loaded)
+    _ = try went_on(&first)
+    _ = try went_on(&copy)
+    _ = try went_on(&again)
+    _ = try went_on(&loaded)
+    _ = try went_on(&other)
+    try require(same(&copy, &first) and same(&again, &first) and same(&loaded, &first) and same(&other, &first), 12)
+
+# A policy over another network cannot be taken over, and stays as it was.
+def apart() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: mutable Owned[PolicyLearner] = try policy_made()
+    wider: mutable Owned[PolicyLearner] = try policy_made(2)
+    catch OwnedPolicies::take_over(&first, &wider):
+        _: raise Failure.Case(13)
+        error reason: try require(reason == PolicyError.Shape, 14)
 
 # Rooms that close after the fourth turn.
 def closed(policy: PolicyLearner, gained: mutable view[f64]) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -145,12 +168,12 @@ def unfit(policy: PolicyLearner, gained: mutable view[f64], actions: usize, posi
         try require((try practised(policy, gained)) == 0, 7)
 
 def endings() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-    memory: mutable PolicyMemory = try policy_memory()
-    try begin(policy_of(&memory))
+    owned: mutable Owned[PolicyLearner] = try policy_made()
+    policy = OwnedValues::lent[PolicyLearner](&owned)
     gained: mutable f64[10 * Rooms] = []
-    try closed(policy_of(&memory), gained[:])
-    try unfit(policy_of(&memory), gained[:], 1, 0)
-    try unfit(policy_of(&memory), gained[:], Lights, Again)
+    try closed(policy, gained[:])
+    try unfit(policy, gained[:], 1, 0)
+    try unfit(policy, gained[:], Lights, Again)
 
 # A network for each room, one after another.
 def networks_made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
@@ -182,12 +205,14 @@ def actors() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, 
         try acted(actor, try ActorNetworks::every(networks, actor, 1), gained[:])
     try require(success(gained[:]) > 0.9, 10)
 
-def run() -> void error[Failure, NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def run() -> void error[Failure, NetworkError, PolicyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     try policies()
+    try kept()
+    try apart()
     try endings()
     try actors()
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch run():
         _: 0
         error reason:

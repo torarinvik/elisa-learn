@@ -150,6 +150,7 @@ others learn the same to the last digit.
 | `ContingentSuccessorPlanner` asked for one forecast where two states gave the same rates of the last layer | It may ask for a few more, as it also compares the hidden rates. `distinct_forecasts` counts them, and the plan is the same. Let the outcomes depend on the forecast and the action alone. |
 | `ContingentSuccessorPlanner` refused predictors whose layers had changed their sizes since it was made | It plans with them as they are. |
 | Any attribute could be put on a `SuccessorAdapter` | Refused, as it would change nothing. A class of your own may have them. |
+| `BatchActorCritic.save` and `load` raised a `ValueError` where the file could not be written or read | An `OSError`, as everywhere. A damaged file, or one of an agent of another shape, is still a `ValueError`. |
 | `SuccessorAdapter.save` and `load` raised a `ValueError` where the file could not be written or read | An `OSError`, as everywhere. A damaged file, or one of another predictor, is still a `ValueError`. |
 | A `SuccessorPlanner` read its adapter's own numbers, which your functions could change during the search | It plans with what the adapter had learned when the search began. |
 | `SuccessorPredictor(seed=...)` took negative seeds and seeds of 2**64 and more | A `ValueError`. Seeds from 0 to 2**64 - 1 give the weights that they gave. |

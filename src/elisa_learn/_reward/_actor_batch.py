@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from array import array
 from ctypes import (
     POINTER,
     Structure,
     byref,
-    c_char_p,
     c_double,
     c_float,
     c_int32,
@@ -25,11 +23,11 @@ from .. import _library_binding
 from .._arguments import _step_parameters, _thread_count
 from .._callers import Closed
 from .._layers import _sequence_buffer
-from .._library_calls import choice, lend, quick
+from .._handles import Handle
+from .._library_calls import choice, fields, lend, quick
 from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
-from .._owned import _extras
-from ..networks._native_fit import dense_network_of
+from .._owned import at_home
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
 from ._environment import turns_taken
 from .._live import as_view, live
@@ -40,9 +38,10 @@ if TYPE_CHECKING:
 
     from typing_extensions import Buffer
 
-    from .._types import Borrowed, NetworkFrames, Numbers
+    from .._types import Borrowed, FilePath, NetworkFrames, Numbers
     from ._environment import NativeEnvironment
 
+_KIND: Final = "owned_policy"
 _SEEDS: Final = 2**32
 _COUNTS: Final = (POINTER(c_uint64), c_size_t)
 _CELLS: Final = (POINTER(c_float), c_size_t)
@@ -67,19 +66,19 @@ class Rule(Structure):
                                               "hidden_decay", "hidden_limit")]
 
 
+class _Design(Structure):
+    """`ElisaLearnPolicyDesign`."""
+
+    _fields_ = [*fields(c_uint64, "environments", "actions", "layer"), *fields(c_uint32, "seed", "reserved")]
+
+
 # The parameters of each function that answers a status, as elisa_learn_policies.h declares them.
 SIGNATURES: Final = {
-    "describe": (*_COUNTS, *_COUNTS, c_uint64, c_uint64, c_uint64, c_uint64, c_uint32),
-    "sizes": (*_COUNTS, *_COUNTS, *_COUNTS),
     "place": (*_COUNTS, c_uint64, *_COUNTS),
-    "begin": (*_POLICY, *_COUNTS, *_CELLS, POINTER(Rule), *_REALS, c_uint32),
     "act": (*_POLICY, *_CELLS, c_uint32, *_CHOICES),
     "learn": (*_POLICY, *_REALS, *_REALS, *_CHOICES, *_CELLS, c_uint32, *_CHOICES),
     "practise": (*_POLICY, c_void_p, c_uint32, *_CHOICES, *_REALS, *_COUNTS, POINTER(c_uint32)),
     "reweigh": (*_POLICY, *_REALS),
-    "save": (*_POLICY, c_char_p),
-    "saved": (c_char_p, *_COUNTS),
-    "load": (*_POLICY, c_char_p),
 }
 
 
@@ -129,8 +128,7 @@ class BatchActorCritic(Closed):
     ActorCritic. hidden_update_limit then caps how far one environment's
     reward moves them, and critics adds critics by name.
 
-    The state is three arrays this object owns, and everything else happens
-    in the library. save() writes the state, pending actions included, and
+    The library owns the state, and does everything else. save() writes the state, pending actions included, and
     load() carries on from it. A copy or a pickled agent carries on too.
     """
 
@@ -168,16 +166,12 @@ class BatchActorCritic(Closed):
             raise ValueError("hidden_learning_rate requires hidden layers without time constants of their own")
         copied = model.with_batch(rows)
         copied._check(dt)
-        native = dense_network_of(copied)
-        counts, cells, values = array("Q", bytes(8 * (_NETWORK + len(native._counts) + rows))), c_uint64(), c_uint64()
-        _call("describe", *_borrowed(counts), *_borrowed(native._counts), rows, actions, len(self._critics), layer, taught)
-        _call("sizes", *_borrowed(counts), byref(cells), 1, byref(values), 1)
-        self._hold(copied, counts, array("f", bytes(4 * cells.value)), array("d", bytes(8 * values.value)))
-        _call("begin", *self._policy, *_borrowed(native._counts), *_borrowed(native._cells), byref(rule),
-              *_borrowed(self._critics.settings), seed)
+        self._hold(copied, Handle(_KIND, *at_home(copied).lent(), byref(_Design(rows, actions, layer, seed)), byref(rule),
+                                  *lend(self._critics.settings)))
 
-    def _hold(self, model: MultilayerGLE, counts: array[int], cells: array[float], values: array[float]) -> None:
-        """Own these arrays, and show `model`'s layers and the live views from them."""
+    def _hold(self, model: MultilayerGLE, policy: Handle) -> None:
+        """Go on with a policy of the library's, and show `model`'s layers and the live views from it."""
+        self._handle, (counts, cells, values) = policy, policy.lent("Qfd")
         self._counts, self._cells, self._values = counts, cells, values
         self._policy = (*_borrowed(counts), *_borrowed(cells), *_borrowed(values))
         self._steps = {name: partial(quick(f"policy_{name}"), *lend(counts), *lend(cells), *lend(values))
@@ -185,23 +179,20 @@ class BatchActorCritic(Closed):
         self._rows, self._inputs = counts[_NETWORK], model._layers[0].inputs
         self._pending = array("I", counts[-self._rows:])
         self._answer = choice(self._threads), *lend(self._pending)
-        self._own = {id(owned) for owned in (counts, cells, values, self._pending)}
+        self._own = {id(owned) for owned in (counts.obj, cells.obj, values.obj, self._pending)}
         self._chosen = memoryview(self._pending).toreadonly()
         self._errors: memoryview[float] = self._part(_ERRORS).toreadonly()  # type: ignore[assignment]  # FP64
         self._seen: NetworkFrames | None = None
         self._frames: tuple[Borrowed, int] = None, 0
         # Only where the parts of a network of this shape lie is asked of this one.
-        shape = DenseNetwork._described(1, self._rows, [self._inputs, *(layer.outputs for layer in model._layers)],
-                                        [layer.activation for layer in model._layers],
-                                        [_extras(layer) for layer in model._layers], counts[_NETWORK + 4])
-        whole = memoryview(cells)
+        shape = DenseNetwork.lying_in(counts[_NETWORK:-self._rows], cells)
         for position, layer in enumerate(model._layers):
             views = {}
             for name in _SHOWN:
                 shown = getattr(layer, name)
                 if shown is not None and len(shown):
                     first, length = shape._place(position, name)
-                    views[name] = live(whole[first:first + length])
+                    views[name] = live(cells[first:first + length])
             layer._install_packed_views(views)
         self._model = model
 
@@ -212,35 +203,24 @@ class BatchActorCritic(Closed):
         return memoryview(self._values)[found[0]:found[0] + found[1]]  # type: ignore[return-value]  # its values are FP64
 
     def __getstate__(self) -> dict[str, Any]:
-        return {"counts": self._counts[:], "cells": self._cells[:], "values": self._values[:],
+        return {"counts": array("Q", self._counts), "cells": array("f", self._cells), "values": array("d", self._values),
                 "network": self._model.state_dict(), "critics": self._critics, "threads": self._threads}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self._critics, self._threads = state["critics"], state["threads"]
-        self._hold(MultilayerGLE.from_state_dict(state["network"]), state["counts"][:], state["cells"][:],
-                   state["values"][:])
+        self._hold(MultilayerGLE.from_state_dict(state["network"]),
+                   Handle(_KIND, *lend(state["counts"]), *lend(state["cells"]), *lend(state["values"]), how="over"))
 
-    def save(self, path: str | os.PathLike[str]) -> None:
+    def save(self, path: FilePath) -> None:
         """Replace the file at `path` in one step with a checkpoint, which any language can load."""
-        _call("save", *self._policy, os.fsencode(path))
+        self._handle.save(path)
 
-    def load(self, path: str | os.PathLike[str]) -> None:
+    def load(self, path: FilePath) -> None:
         """Carry on from the checkpoint at `path`, whose agent must have this one's shape. Its settings come with it."""
-        name, lengths = os.fsencode(path), (c_uint64 * 3)()
-        _call("saved", name, lengths, 3)
-        counts, cells, values = (array(code, bytes(size * length)) for code, size, length
-                                 in zip("Qfd", (8, 4, 8), lengths))
-        _call("load", *_borrowed(counts), *_borrowed(cells), *_borrowed(values), name)
-        # Seeds, draws and steps differ between agents of one shape, and so do the pending actions.
-        alike = counts[:]
-        for moving in (slice(4, 7), slice(_STEPS, _STEPS + 2), slice(len(counts) - self._rows, len(counts))):
-            alike[moving] = self._counts[moving]
-        if alike != self._counts:
-            raise ValueError("the checkpoint holds an agent of another shape")
-        pending = array("I", counts[-self._rows:])
-        for kept, loaded in ((self._counts, counts), (self._cells, cells), (self._values, values), (self._pending, pending)):
-            memoryview(kept)[:] = memoryview(loaded)
-        self._model._steps, self._model._adam_steps = counts[_STEPS], counts[_STEPS + 1]
+        saved = Handle.load(_KIND, path)
+        self._handle.does("take_over", saved.number, refusal="the checkpoint holds an agent of another shape")
+        memoryview(self._pending)[:] = memoryview(array("I", self._counts[-self._rows:]))
+        self._model._steps, self._model._adam_steps = self._counts[_STEPS:_STEPS + 2]
 
     @property
     def actor_weights(self) -> tuple[tuple[float, ...], ...]:
