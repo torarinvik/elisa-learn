@@ -13,7 +13,7 @@ from ._data._datasets import (final_rates, folds, mean_rates, present, rescale, 
 from ._held_out_score import HeldOutScore
 from ._history import FitHistory
 from ._layers import (DenseGLE, _ACTIVATIONS, _MODEL_FIELDS, _MODEL_PARTS, _borrowed, _cpu_backend, _frozen_rates,
-                      _host_parts, _layer_checkpoint, _record, _sequence_buffer)
+                      _host_parts, _layer_checkpoint, _sequence_buffer)
 from ._metrics import (accuracy, balanced_accuracy, class_scores, confusion_matrix, cross_entropy, one_hot,
                        predicted_labels, roc_auc, top_k_accuracy)
 from ._regression_metrics import mean_absolute_error, mean_squared_error, r2_score

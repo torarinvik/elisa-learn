@@ -369,59 +369,12 @@ class ClassScore(TypedDict):
     support: int
 
 
-class LayerRecord(TypedDict):
-    """A CPU layer's buffers, as the CPU backend borrows them."""
-    weights: Lent
-    bias: Lent
-    soma: Lent
-    error_state: Lent
-    rates: Lent
-    errors: Lent
-    feedback: Lent
-    eta_scale: float
-    velocity: Lent
-    second_moment: Lent
-    plasticity: Lent
-
-
-class LayerModel(TypedDict):
-    """What sets a layer apart from a plain one, as the CPU backend takes it."""
-    activation: int
-    tau_m: Buffer
-    tau_r: Buffer
-    backward: Buffer
-    error_slope: Buffer
-    aligned: Buffer
-    time_rate: float
-    time_state: Buffer
-    time_moments: Buffer
-
-
 class AdamRule(TypedDict):
     """Adam's settings for one chunk, as every backend takes them."""
     stepping: bool
     second_decay: float
     epsilon: float
     first_step: int
-
-
-class BlockTiming(Dynamics):
-    """How a block of a `SignalTrainer` runs, as the CPU backend takes it."""
-    batch: int
-    steps: int
-    elapsed: Lent
-    gates: Lent
-    threads: int
-    fresh: bool
-
-
-class Pace(TypedDict):
-    """How a step moves the weights, as the CPU backend takes it."""
-    eta: float
-    weight_keep: float
-    momentum: float
-    nesterov: bool
-    adam: AdamRule
 
 
 class Goal(TypedDict):
@@ -433,15 +386,6 @@ class Goal(TypedDict):
     even: float
     parts: int
     any_right: bool
-
-
-class BlockPractice(TypedDict):
-    """How a fit of blocks goes, as the CPU backend takes it."""
-    goal: Goal
-    pace: Pace
-    timing: BlockTiming
-    decays: Lent
-    partners: Lent
 
 
 class Lessons(TypedDict):

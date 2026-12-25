@@ -39,7 +39,6 @@ include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
 include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
-include "./python_signals.elisa"
 
 # The binding may batch exact lists and tuples. Other rows can run user
 # code and must be consumed individually before their producer advances.
@@ -189,11 +188,6 @@ export pymodule _cpu:
     fn known_outcomes
     fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance
-    fn advance_pair = DenseLayer::advance_pair
-    fn train_prediction_block = DenseLayer::train_prediction_block
-    fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
-    fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
-    fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
     fn valid_outcomes = Grouping::valid_outcomes
     fn prediction_event_codes = Grouping::prediction_event_codes
     fn schema_prediction_event_codes = Grouping::schema_prediction_event_codes
@@ -203,8 +197,6 @@ export pymodule _cpu:
     fn actor_draw = DenseLayer::actor_draw
     fn actor_describe = ActorCalls::describe
     fn actor_begin = ActorCalls::begin
-    fn run_block = DenseLayer::run_block
-    fn practise_rows
     fn encode_actions = Grouping::encode_actions
     fn replay_event_codes = Grouping::replay_event_codes
     fn schema_replay_event_codes = Grouping::schema_replay_event_codes
@@ -214,7 +206,6 @@ export pymodule _cpu:
     fn valid_examples = Grouping::valid_examples
     fn narrow_example_indices = Grouping::narrow_example_indices
     fn gather_examples = Grouping::gather_examples
-    fn epoch_order = Grouping::epoch_order
     fn reorder_blocks = Grouping::reorder_blocks
     fn epoch_order_from_seed = Grouping::epoch_order_from_seed
     fn epoch_order_from_words = Grouping::epoch_order_from_words
@@ -226,13 +217,8 @@ export pymodule _cpu:
     fn choice_signals = Outcomes::choice
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
-    fn goal_distances = GoalRoutes::distances
     fn goal_choices = GoalRoutes::choices
     fn goal_vectors = GoalRoutes::vectors
-    fn goal_pairs = GoalRoutes::paired
-    fn goal_pair_choices = GoalRoutes::pair_choices
-    fn goal_pair_vectors = GoalRoutes::pair_vectors
-    fn hand_back_signals = GoalRoutes::hand_back
     fn bandit_begin = BanditCalls::begin
     fn bandit_choose = BanditCalls::choose
     fn bandit_choose_any = BanditCalls::choose_any
@@ -254,10 +240,6 @@ export pymodule _cpu:
     fn recognition_steps = Objectives::recognition_steps
     fn distance_steps = Objectives::distance_steps
     fn cosine_steps = Objectives::cosine_steps
-    fn distance_signals = Pairs::distances
-    fn cosine_signals = Pairs::cosines
-    fn triplet_signals = Pairs::triplets
-    fn recognition_signals = Pairs::recognition
     fn streaming_block = LocalObjectives::block
     fn streaming_signals = LocalObjectives::step
     fn streaming_stable_rate = LocalObjectives::stable_rate
@@ -271,7 +253,6 @@ export pymodule _cpu:
     fn rollout_finish = RolloutCalls::finish
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
-    fn trust_targets = Amounts::trust_targets
     fn pool_beliefs = Pooling::pool
     fn track_cells = TrackInterface::cells
     fn track_begin = TrackInterface::begin
@@ -308,31 +289,20 @@ export pymodule _cpu:
     fn switch_trust = Beliefs::switch_trust
     fn combine_evidence = Beliefs::combine_evidence
     fn combine_sequence = Beliefs::posterior_sequence
-    fn normalise_weights = Beliefs::normalise
     fn scale_values = Amounts::scale
-    fn copy_scaled = Amounts::copy_scaled
     fn fill_values = Matrices::fill
-    fn add_scaled = Amounts::add_scaled
     fn put_columns = Amounts::put_columns
     fn add_columns = Amounts::add_columns
     fn take_columns = Amounts::take_columns
     fn mark_indices = Amounts::mark
-    fn mark_present = Amounts::present
-    fn copy_known_rows = Amounts::copy_known_rows
     fn known_rows = Amounts::known_rows
     fn choices_from_one = Amounts::choices_from_one
     fn fill_missing = Amounts::fill_missing
-    fn withhold_rows = Amounts::withhold
-    fn follow_progress = Progress::follow
-    fn regulate = Progress::regulate
     fn explore_begin = ExplorationRates::begin
     fn explore = ExplorationRates::update
     fn explore_steps = ExplorationRates::run
     fn explore_actions = ExplorationRates::run_mixed
     fn mix_exploration = ExplorationRates::mix
-    fn progress_verdict = Progress::verdict
-    fn intrinsic_reward = IntrinsicRewards::once
-    fn progress_made = Progress::made
     fn choose_experts = Routing::choose
     fn gather_rows = Routing::gather
     fn put_back_rows = Routing::put_back
@@ -348,8 +318,6 @@ export pymodule _cpu:
     fn complete_rows = Hierarchies::complete
     fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
-    fn weigh_quantiles = Quantiles::weigh
-    fn best_options = Quantiles::best
     fn look_ahead = Quantiles::look_ahead
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle

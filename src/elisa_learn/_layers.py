@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 
     from ._network import MultilayerGLE
     from ._owned import OwnedNetwork
-    from ._types import (Activation, Dynamics, Floats, LayerModel, LayerParts, LayerRecord,
-                         LayerState, Matrix, ModelOptions, NetworkFrames, StateBuffers)
+    from ._types import (Activation, Dynamics, Floats, LayerParts, LayerState, Matrix, ModelOptions, NetworkFrames,
+                         StateBuffers)
 
 _STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
 _STATE = attrgetter(*_STATE_FIELDS)
@@ -259,20 +259,6 @@ class DenseGLE(Uncopied, InitializedLayer):
         """Whether a call's eta_tau moves the layer's time constants."""
         return self.time_state is not None
 
-    def _model(self) -> LayerModel:
-        """What sets the layer apart from a plain one, as the CPU backend takes it, for a step that moves no time constant."""
-        empty = array("f")
-        state, moments = self.time_state, self.time_moments
-        return {"activation": _ACTIVATIONS.index(self.activation),
-                "tau_m": empty if self.tau_m is None else self.tau_m,
-                "tau_r": empty if self.tau_r is None else self.tau_r,
-                "backward": empty if self.backward_weights is None else self.backward_weights,
-                "error_slope": empty if self.error_slope is None else self.error_slope,
-                "aligned": empty if self.aligned_weights is None else self.aligned_weights,
-                "time_rate": 0.0,
-                "time_state": empty if state is None else state,
-                "time_moments": empty if state is None or moments is None else moments}
-
     @property
     def rates_view(self) -> memoryview[float]:
         """Live, read-only FP32 matrix of shape (batch, outputs)."""
@@ -454,14 +440,6 @@ def _layer_checkpoint(layer: DenseGLE, parts: LayerParts, detach: Callable[[Floa
     if model["time_state"] is not None:
         entry["learns_time_constants"] = True
     return entry  # type: ignore[return-value]  # built by the names of LayerState
-
-
-def _record(layer: DenseGLE, state: tuple[Floats, ...]) -> LayerRecord:
-    """A CPU layer's buffers, learning-rate scale and moments, as the CPU backend takes them."""
-    weights, bias, soma, error_state, rates, errors, feedback = state
-    return {"weights": weights, "bias": bias, "soma": soma, "error_state": error_state,
-            "rates": rates, "errors": errors, "feedback": feedback, "eta_scale": layer.eta_scale,
-            "velocity": layer.velocity, "second_moment": layer.second_moment, "plasticity": layer.plasticity}
 
 
 def _model_part(layer: DenseGLE, name: str) -> Floats | None:
