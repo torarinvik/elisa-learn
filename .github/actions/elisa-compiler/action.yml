@@ -11,8 +11,8 @@ runs:
       shell: bash
       run: |
         {
-          echo "STAGE1_COMMIT=40cc551d4343cb5f56dddecd9ee7273128919466"
-          echo "STAGE0_COMMIT=e9ffcd9cb5c48455b378980811f8ce586c35c6c0"
+          echo "STAGE1_COMMIT=3d83fe09b12dbe5afd6192c30b33c15f75d20b0c"
+          echo "STAGE0_COMMIT=8b83abfbda9ccd62254b6cb6843b164beb43167e"
           echo "LLVM_SERIES=23"
           echo "ELISAC_PREFIX=$HOME/.elisac"
         } >> "$GITHUB_ENV"

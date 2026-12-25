@@ -3,10 +3,14 @@
 ELISAC ?= elisac-stage1
 PYTHON ?= python3
 
-# A source file and every file that it includes, so that a change to one of them builds again what is made of it.
-included = $(or $(shell sh scripts/included_sources.sh $(1)),$(error cannot read what $(1) includes))
+# A source file and its stamp, so that a change to a file that it includes builds again what is made of it. The stamp has
+# the name of the source, with ~ for /.
+included = $(1) build/sources/$(subst /,~,$(1))
 
-CPU_SOURCES := src/cpu.elisa $(wildcard src/*.elisa) $(filter-out src/gpu/%,$(wildcard src/*/*.elisa))
+# When make was started. What a stamp is for was built before that, and a stamp that changes gets a later second.
+STARTED := $(shell date +%s)
+
+CPU_SOURCES := $(call included,src/cpu.elisa)
 
 # Python loads extension modules named .pyd on Windows and .so elsewhere.
 CPU_MODULE := src/elisa_learn/_cpu$(if $(filter Windows_NT,$(OS)),.pyd,.so)
@@ -24,12 +28,14 @@ $(CPU_MODULE): $(CPU_SOURCES) $(COMPILER_STAMP)
 # no compiler, what was built stays as it is, so a stamp that is missing there gets an old date.
 .PHONY: look-at-compiler
 $(COMPILER_STAMP): look-at-compiler
-	@mkdir -p build
-	@new="$@.$$$$"; if scripts/compiler_identity.sh "$(ELISAC)" > "$$new"; then \
-		if cmp -s "$$new" "$@"; then rm -f "$$new"; else mv -f "$$new" "$@"; fi; \
-	else \
-		rm -f "$$new"; [ -f "$@" ] || touch -t 197001020000 "$@"; \
-	fi
+	@scripts/write_if_changed.sh "$@" "$(STARTED)" scripts/compiler_identity.sh "$(ELISAC)" || \
+		[ -f "$@" ] || touch -t 197001020000 "$@"
+
+# The stamp of a source: what it and every file that it includes say. It is written only when that changes.
+.PHONY: look-at-sources
+.PRECIOUS: build/sources/%
+build/sources/%: look-at-sources
+	@scripts/note_sources.sh "$@" "$(STARTED)" "$(subst ~,/,$*)"
 
 .PHONY: test-native-estimation
 test-native-estimation:
@@ -654,7 +660,8 @@ python-free-run:
 .PHONY: ridge-qr test-ridge-qr
 ridge-qr: $(QR_MODULE)
 
-$(QR_MODULE): src/matrices/ridge_qr.elisa src/matrices/ridge_clock.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa $(COMPILER_STAMP)
+QR_SOURCES := $(call included,src/matrices/ridge_qr.elisa)
+$(QR_MODULE): $(QR_SOURCES) $(COMPILER_STAMP)
 	mkdir -p build
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so $(QR_LIBRARIES) -o "build/$(@F)" "$<"
 	cp "build/$(@F)" "$@"

@@ -1,4 +1,4 @@
-"""What the compiler wrote is written anew when the compiler changes, and only then."""
+"""What the compiler wrote is written anew when the compiler changes or a source that it was made of, and only then."""
 
 from __future__ import annotations
 
@@ -6,20 +6,23 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
+MODULE = "src/elisa_learn/_cpu.so"
 # Stands in for the compiler: it notes what it was asked for, and writes that file.
 PRODUCT = """#!/bin/sh
 # {version}
 while [ $# -gt 1 ]; do [ "$1" = -o ] && output=$2; shift; done
 echo "$output" >> "{log}"
 echo "written by {version}" > "$output"
+if [ -x "{log}.meanwhile" ]; then "{log}.meanwhile"; fi
 """
-TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/ridge_direct")
+TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/ridge_direct", MODULE)
 
 
 @unittest.skipUnless(shutil.which("make"), "needs make")
@@ -41,6 +44,7 @@ class CompilerStampTests(unittest.TestCase):
 
     def setUp(self) -> None:
         shutil.rmtree(self.root / "build", ignore_errors=True)
+        (self.root / MODULE).unlink(missing_ok=True)
         shutil.rmtree(self.root / "compiler", ignore_errors=True)
         self.log = self.root / "log"
         # A launcher and the program behind it, as the compiler's checkout has them, and an installed script that starts those.
@@ -62,9 +66,6 @@ class CompilerStampTests(unittest.TestCase):
     def built(self, compiler: Path | str) -> set[str]:
         """What the compiler wrote while make brought the targets up to date."""
         self.log.write_text("")
-        # Some versions of make compare whole seconds, and all this happens within one.
-        for path in self.root.glob("build/*"):
-            os.utime(path, ns=(0, path.stat().st_mtime_ns - 5 * 10**9))
         subprocess.run(["make", f"ELISAC={compiler}", *TARGETS], cwd=self.root, check=True, capture_output=True, timeout=60)
         return set(self.log.read_text().split())
 
@@ -81,6 +82,49 @@ class CompilerStampTests(unittest.TestCase):
                 self.release(f"second for {compiler.parent.name}")
                 self.assertEqual(self.built(compiler), everything)
                 self.assertEqual(self.built(compiler), set())
+
+    def test_an_edit_builds_what_includes_the_file(self) -> None:
+        self.built(self.launcher)
+        for source, reached in (("samples/tables", {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"}),
+                                ("blocks/block_learner", {"build/elisa_learn_credit.o"}),
+                                ("exploration/bandit_layout", {MODULE})):
+            with self.subTest(source=source):
+                path = self.root / f"src/{source}.elisa"
+                text = path.read_text()
+                self.addCleanup(path.write_text, text)
+                path.write_text(text + "# edited\n")
+                self.assertEqual(self.built(self.launcher), reached)
+                self.assertEqual(self.built(self.launcher), set())
+                # Put back at once, in the second in which the build ended.
+                path.write_text(text)
+                self.assertEqual(self.built(self.launcher), reached)
+                self.assertEqual(self.built(self.launcher), set())
+
+    def test_an_edit_while_the_compiler_runs_is_built_next(self) -> None:
+        self.built(self.launcher)
+        path = self.root / "src/samples/tables.elisa"
+        text = path.read_text()
+        self.addCleanup(path.write_text, text)
+        meanwhile = self.log.with_name("log.meanwhile")
+        self.addCleanup(meanwhile.unlink)
+        # The edit comes when the source was read, and before what is made of it is finished.
+        self.script(meanwhile, f'#!/bin/sh\necho "# edited again" >> "{path}"\n')
+        path.write_text(text + "# edited\n")
+        self.assertEqual(self.built(self.launcher), {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"})
+        self.script(meanwhile, "#!/bin/sh\n")
+        self.assertEqual(self.built(self.launcher), {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"})
+        self.assertEqual(self.built(self.launcher), set())
+
+    def test_what_was_built_before_there_were_stamps_goes_by_the_time_of_the_sources(self) -> None:
+        self.built(self.launcher)
+        shutil.rmtree(self.root / "build/sources")
+        self.assertEqual(self.built(self.launcher), set())
+        shutil.rmtree(self.root / "build/sources")
+        path = self.root / "src/samples/tables.elisa"
+        later = time.time() + 2
+        os.utime(path, (later, later))
+        self.addCleanup(os.utime, path, (0, 0))
+        self.assertEqual(self.built(self.launcher), {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"})
 
     def test_sources_that_the_compiler_names_count_too(self) -> None:
         provenance = self.product.with_name("elisac-stage1.provenance.json")

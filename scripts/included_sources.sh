@@ -1,8 +1,11 @@
 #!/bin/sh
 # Prints an Elisa source file and every file that it includes, directly or through others, each once.
 # Files of the standard library are left out, as the compiler's stamp stands for them.
-# usage: scripts/included_sources.sh FILE
-exec awk -v first="$1" '
+# With --contents each file's text follows its name.
+# usage: scripts/included_sources.sh [--contents] FILE
+contents=0
+if [ "$1" = --contents ]; then contents=1; shift; fi
+exec awk -v contents="$contents" -v first="$1" '
 # A path without "." and "folder/.." in it.
 function plain(path,    parts, kept, count, place, depth) {
     count = split(path, parts, "/")
@@ -22,7 +25,9 @@ BEGIN {
         file = files[current]
         folder = file
         if (!sub(/\/[^\/]*$/, "/", folder)) folder = ""
+        print file
         while ((status = (getline line < file)) > 0) {
+            if (contents) print line
             if (line !~ /^[ \t]*include[ \t]+"/) continue
             split(line, quoted, "\"")
             if (quoted[2] ~ /^std:/) continue
@@ -31,6 +36,5 @@ BEGIN {
         }
         if (status < 0) { print "cannot read " file > "/dev/stderr"; exit 1 }
         close(file)
-        print file
     }
 }'
