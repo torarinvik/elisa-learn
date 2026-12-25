@@ -18,26 +18,24 @@ from .._arguments import (
 )
 from .._descent import (
     _ADAM_STEP_LIMIT,
-    _MOMENTS,
     _descent,
     _wanted_moments,
 )
-from .._layers import DenseGLE, _latest_change
-from .._owned import MOMENTS, at_home
+from .._layers import _latest_change
+from .._library_calls import lend, whole
+from .._owned import MOMENTS, OwnedNetwork, _extras, _Room, at_home, made
 from .._library_binding import Cancellation
 from .._schedules import foreseeable
 from ._dense_network import (
     _CANCELLED,
     _DIVERGED,
     _STORAGE,
-    PARTS,
     DenseNetwork,
     DensePopulation,
     FitStopped,
     NetworkError,
 )
 from ._observed_fit import GIVEN_UP, Observation
-from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -45,6 +43,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Buffer, Unpack
 
+    from .._layers import DenseGLE
     from .._network import MultilayerGLE
     from .._owned_population import OwnedPopulation
     from .._population import GLEPopulation
@@ -279,12 +278,6 @@ def _guarded(work: Callable[[Cancellation | None], Made], observation: Observati
             raise errors[0]
 
 
-def _extras(layer: DenseGLE) -> list[str]:
-    """What the layer has besides its weights, by the library's names."""
-    extras = [name for name in ("tau_m", "tau_r", "backward_weights") if getattr(layer, name) is not None]
-    return extras + ["plasticity"] * (len(layer.plasticity) > 0) + ["learns_time_constants"] * layer.learns_time_constants
-
-
 def settled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Callable[[int], float] | None, seed: int,
             steps: int, timing: Timing, settings: Mapping[str, Any],
             threads: int = 1) -> tuple[list[float], FitRule, tuple[str, ...]] | None:
@@ -390,48 +383,17 @@ def population_fit(owner: GLEPopulation, epochs: int, schedule: Callable[[int], 
     return PopulationFit(owner, rates, rule)
 
 
-def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetwork:
-    """A copy of a CPU network in the library's layout, with all it has learned, and with its moments unless told not to."""
-    layers, kept = model._layers, 0
-    if moments:
-        kept = 2 if any(len(layer.second_moment) for layer in layers) else int(any(len(layer.velocity) for layer in layers))
-    native = DenseNetwork._described(1, layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)],
-                                     [layer.activation for layer in layers], [_extras(layer) for layer in layers], kept)
-    for position, layer in enumerate(layers):
-        native.part(position, "eta_scale")[0] = layer.eta_scale
-        for name in PARTS:
-            values = None if name == "eta_scale" or (not moments and name in _MOMENTS) else getattr(layer, name)
-            if values is not None and len(values):
-                native.part(position, name)[:] = as_view(values)
-    native._counts[2], native._counts[3] = model._steps, model._adam_steps
-    return native
-
-
-def network_to_read(model: MultilayerGLE) -> DenseNetwork:
-    """A CPU network for a call that leaves it as it is: its own memory, or a copy where its layers lie elsewhere."""
-    owned = model._owned
-    return owned.arrays() if owned is not None and owned.holds(model._layers) else dense_network_of(model, moments=False)
+def dense_network_of(model: MultilayerGLE) -> DenseNetwork:
+    """A copy of a CPU network in arrays of its own, with all that it has learned."""
+    own = at_home(model).arrays()
+    return DenseNetwork.lying_in(array("Q", own._counts), array("f", own._cells))
 
 
 def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
     """The networks that the library's arrays hold, on the CPU."""
     from .._network import MultilayerGLE
-    networks, widths = [], native.widths
+    room, networks = _Room(made("own", *lend(native._counts), *lend(native._cells))), []
     for place in range(native._networks):
-        layers = []
-        for position, activation in enumerate(native.activations):
-            parts = {name: native._part(place, position, name) for name in PARTS}
-            given = {name: parts[name] if len(parts[name]) else None for name in ("tau_m", "tau_r", "backward_weights")}
-            layer = DenseGLE(native.batch, widths[position], widths[position + 1], parts["weights"], activation=activation,
-                             eta_scale=parts["eta_scale"][0], learns_time_constants=len(parts["time_state"]) > 0, **given)
-            if len(parts["plasticity"]):
-                layer.plasticity = array("f", parts["plasticity"])
-            layer.velocity, layer.second_moment = array("f", parts["velocity"]), array("f", parts["second_moment"])
-            for name, values in parts.items():
-                if name != "eta_scale" and len(values):
-                    as_view(getattr(layer, name))[:] = values
-            layers.append(layer)
-        network = MultilayerGLE(layers)
-        network._steps, network._adam_steps = native._taken_by(place)
-        networks.append(network)
+        own = OwnedNetwork.adopted(made("part", whole(room.number), whole(place)))
+        networks.append(MultilayerGLE(own._layers))
     return networks

@@ -61,12 +61,6 @@ module LayerCapacities:
                 size: return DenseNetworks::holding(counts[:], size)
                 error reason: raise refused(reason)
 
-        # The network that the plan asks for.
-        def replaced(capacity: mutable LayerCapacity&, network: DenseNetwork, plan: NeuronPlan) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
-            other: mutable OwnedNetwork = try room_for(network, capacity.layer, plan.kept.count + plan.added)
-            try LayerCapacities::carry(capacity, network, DenseNetworks::views(&other), plan)
-            move other
-
         # The cells of a watch over a layer that is WIDTH wide.
         def begun(rule: CapacityRule, width: usize) -> darray[f64] error[CapacityError] can[Abort.Panic, Memory.Allocate]:
             cells: mutable darray[f64] = [0.0 for _ in 0..<Capacity::cells(rule.most if rule.most > width else width)]
@@ -136,6 +130,13 @@ module LayerCapacities:
             if plan.added == 0:
                 _ = Capacity::absorb(capacity.cells[:], plan.kept[:], weights_above(network, capacity.layer), bias_above(changed, capacity.layer))
             raise CapacityError.Shape if not Capacity::moved(capacity.cells[:], width_of(changed, capacity.layer))
+
+        # The network that the plan asks for, with what NETWORK has learned. It is watched from now on.
+        def replaced(capacity: mutable LayerCapacity&, network: DenseNetwork, plan: NeuronPlan) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            raise CapacityError.Shape if not follows(capacity, network)
+            other: mutable OwnedNetwork = try room_for(network, capacity.layer, plan.kept.count + plan.added)
+            try carry(capacity, network, DenseNetworks::views(&other), plan)
+            move other
 
         """
         Take in a lesson as `judge` does, and change the network if need be. Answer whether

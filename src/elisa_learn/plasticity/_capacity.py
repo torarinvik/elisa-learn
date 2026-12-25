@@ -9,10 +9,9 @@ from typing import TYPE_CHECKING
 from .._callers import Closed
 from .._credit._buffers import flat, zeros
 from .._handles import Handle, done
-from .._layers import DenseGLE
 from .._library_calls import lend, quick, real, sizing, whole
 from .._network import MultilayerGLE
-from .._owned import MOMENTS, at_home
+from .._owned import OwnedNetwork, at_home, made
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -23,17 +22,10 @@ if TYPE_CHECKING:
     from .._types import FilePath, Numbers, Seed
 
 
-def _room_for(network: MultilayerGLE, position: int, width: int) -> MultilayerGLE:
-    """A network at rest like this one, but with so many neurons in one layer, for the library to fill in."""
-    def room(place: int, layer: DenseGLE) -> DenseGLE:
-        inputs, outputs = width if place == position + 1 else layer.inputs, width if place == position else layer.outputs
-        nothing, ones = zeros(inputs * outputs), array("f", (1.0,)) * outputs
-        return DenseGLE(layer.batch, inputs, outputs, nothing, activation=layer.activation, eta_scale=layer.eta_scale,
-                        tau_m=None if layer.tau_m is None else ones, tau_r=None if layer.tau_r is None else ones,
-                        backward_weights=None if layer.backward_weights is None else nothing,
-                        learns_time_constants=layer.time_state is not None, plasticity=1.0 if len(layer.plasticity) else None)
-
-    return MultilayerGLE([room(place, layer) for place, layer in enumerate(network._layers)])
+def _taken(number: int) -> MultilayerGLE:
+    """The network that the library has just made."""
+    own = OwnedNetwork.adopted(number)
+    return MultilayerGLE(own._layers)
 
 
 def resized(network: MultilayerGLE, layer: int, neurons: Sequence[int], *, added: int = 0,
@@ -46,27 +38,19 @@ def resized(network: MultilayerGLE, layer: int, neurons: Sequence[int], *, added
     share its weights above. New neurons of the last layer answer zero.
     """
     if network.device != "cpu":
-        changed = resized(MultilayerGLE.from_state_dict(network.state_dict()), layer, neurons, added=added, seed=seed)
-        return MultilayerGLE.from_state_dict(changed.state_dict(), device=network.device)
+        return resized(network.copy(device="cpu"), layer, neurons, added=added, seed=seed).copy(device=network.device)
     position = range(len(network._layers))[layer]
     if not len(neurons) + added or not all(0 <= neuron < network._layers[position].outputs for neuron in neurons):
         raise ValueError("neurons must list neurons of the layer, and some must be left")
     if any(own.time_state is not None for own in network._layers[position:position + 2]):
         raise ValueError("a layer that learns its time constants keeps its neurons")
     drawn = seed if isinstance(seed, int) and 0 <= seed < 2**64 else Random(seed).getrandbits(64)
-    changed = _room_for(network, position, len(neurons) + added)
-    done(quick("network_resize")(*_lent(network), *_lent(changed, _moments(network)), whole(position), *lend(array("I", neurons)),
-                                 whole(drawn)))
-    return changed
+    return _taken(made("resized", whole(at_home(network).told()), whole(position), *lend(array("I", neurons)), whole(added), whole(drawn)))
 
 
-def _moments(network: MultilayerGLE) -> int:
-    return at_home(network).counts[MOMENTS]
-
-
-def _lent(network: MultilayerGLE, moments: int = 0) -> tuple[object, ...]:
+def _lent(network: MultilayerGLE) -> tuple[object, ...]:
     """The network, as the library takes it."""
-    return at_home(network, moments).lent()
+    return at_home(network).lent()
 
 
 class AdaptiveCapacity(Closed):
@@ -141,8 +125,8 @@ class AdaptiveCapacity(Closed):
         staying, added = change
         if staying == width and not added:
             return False
-        changed = _room_for(network, self.layer, staying + added)
-        done(quick("growth_carry")(self._handle.number, *_lent(network), *_lent(changed, _moments(network)), *lend(kept[:staying])))
-        network._take_over(changed)
+        number = array("Q", (0,))
+        self._handle.does("change", *_lent(network), *lend(kept[:staying]), whole(added), *lend(number))
+        network._take_over(_taken(number[0]))
         self.trainer.refit()
         return True
