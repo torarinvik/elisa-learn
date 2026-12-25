@@ -678,6 +678,10 @@ their signals. `looping` makes a trainer for a network that reads its own output
 its runs then keep the inputs with the missing ones filled in. Otherwise your inputs are never copied; give the same block to `forward` and `backward`.
 `SignalCheckpoints` of `src/credit/signal_checkpoint.elisa` keeps the trainer in a file,
 beside the network's own checkpoint, and a run in another where a block still waits.
+Put each lesson of a long loop in a function of its own. The compiler has a fault: a loop
+frees nothing that a fallible call returned until the loop's function ends. A plain loop of
+lessons for a small `PredictiveEncoder` so grows by about 2.3 KB a lesson, and larger
+networks take more. Calls from C or Python do not: 50,000 lessons leave nothing behind.
 For an agent that acts, include `src/reward/actor_checkpoint.elisa` and
 `src/reward/actor_networks.elisa`. `OwnedActors` makes an actor that owns its
 memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, as

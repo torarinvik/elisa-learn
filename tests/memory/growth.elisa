@@ -18,8 +18,8 @@ module MemoryGrowth:
         const Few: usize = 100
         const Many: usize = 10000
 
-        # How many more bytes many rounds may take than few: some fifty for each of many rounds.
-        const Allowed: i64 = 524288
+        # How many more bytes a round may take where there are many than where there are few.
+        const Allowed: i64 = 52
 
         """
         The bytes that this process needs. On a Mac everything comes from the
@@ -50,10 +50,16 @@ module MemoryGrowth:
                 usage[4] * 1024
 
     public:
+        # How many more bytes many rounds of one of them take than few, for each round, or null where it fails.
+        def of_a_round(owner: usize) -> i64? can[Lasting, Abort.Panic]:
+            return null if not Lasting.lasts(owner, Few)
+            before = needed()
+            return null if not Lasting.lasts(owner, Many)
+            (needed() - before + Many.i64() - 1) / Many.i64()
+
         # The number of the first, counted from 1, that fails or needs more memory for many rounds than for few, or 0.
         def first_to_grow(owners: usize) -> i32 can[Lasting, Abort.Panic]:
             for owner in 0..<owners:
-                return owner.i32() + 1 if not Lasting.lasts(owner, Few)
-                before = needed()
-                return owner.i32() + 1 if not Lasting.lasts(owner, Many) or needed() - before > Allowed
+                grown = get of_a_round(owner) else return owner.i32() + 1
+                return owner.i32() + 1 if grown > Allowed
             0
