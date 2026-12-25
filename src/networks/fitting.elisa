@@ -227,21 +227,26 @@ module NetworkFitting:
 
         # Take one pass by its rule and note every network's loss and score, where COUNT networks are here.
         def noted(network: DenseNetwork, count: usize, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, memory: FitMemory, pass_number: usize) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation, FitDevice]:
-            if plan.rested:
-                try rested(network)
             own: mutable darray[f64] = [0.0 for _ in 0..<count]
-            try ordered_pass(network, rule, plan, lessons, pass_number, own[:])
+            if count > 0:
+                if plan.rested:
+                    try rested(network)
+                try ordered_pass(network, rule, plan, lessons, pass_number, own[:])
             try assembled(own[:], FitCourse::pass_of(record.losses, plan.rates.len, pass_number))
             record.passes[0] <- pass_number.u64() + 1
             raise FitError.Diverged if any loss in FitCourse::pass_of(record.losses, plan.rates.len, pass_number) where not FitCourse::finite(loss)
             if record.validation.len > 0:
-                try FitDevice.examined(network, rule, plan, held_out, own[:])
+                if count > 0:
+                    try FitDevice.examined(network, rule, plan, held_out, own[:])
                 try assembled(own[:], FitCourse::pass_of(record.validation, plan.rates.len, pass_number))
             if memory.scores.len > 0:
-                _ =
-                    rates: darray[f32] = try rates_of(network, rule, plan, memory.examination)
-                    raise FitError.Refused if not Observation.scored(pass_number, rates[:], own[:])
+                if count > 0:
+                    try scored(network, rule, plan, memory.examination, pass_number, own[:])
                 try assembled(own[:], FitCourse::pass_of(memory.scores, plan.rates.len, pass_number))
+
+        def scored(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, examination: Examination, pass_number: usize, scores: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Observation, FitDevice]:
+            rates: darray[f32] = try rates_of(network, rule, plan, examination)
+            raise FitError.Refused if not Observation.scored(pass_number, rates[:], scores)
 
         def rates_of(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, examination: Examination) -> darray[f32] error[FitError] can[Abort.Panic, Memory.Allocate, FitDevice]:
             return [] if examination.inputs.len == 0
@@ -263,6 +268,12 @@ module NetworkFitting:
             _ = try FitCourse::frames_of(widths_of(network), count, held_out) if held_out.inputs.len > 0 else 0
             count
 
+        # Raise unless a place without networks can follow the fit of the others.
+        def following(network: DenseNetwork, plan: FitPlan, record: FitRecord, memory: FitMemory) -> void error[FitError] can[Abort.Panic, Companions]:
+            raise FitError.Shape if network.cells.len > 0 or memory.examination.inputs.len > 0
+            raise FitError.Shape if not FitCourse::plan_valid(plan, record, memory.scores.len, try everyone(0), plan.hold, record.validation.len > 0)
+            raise FitError.Shape if not memory_valid(network, plan, record, memory)
+
         def passes_taken(network: DenseNetwork, count: usize, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, memory: FitMemory) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation, FitDevice]:
             if not memory.resumed:
                 record.passes[0] <- 0
@@ -273,12 +284,14 @@ module NetworkFitting:
                     started = monotonic_microseconds() can Time.Read
                     try noted(network, count, try rule_of_pass(network, rule, plan, pass_number), plan, lessons, held_out, record, memory, pass_number)
                     ((monotonic_microseconds() can Time.Read) - started).f64() / 1000000.0
-                improved = FitCourse::judged(plan, record, memory.scores, pass_number)
-                copied(network, memory.best) if improved and plan.restored
-                match Observation.finished(pass_number, network, improved):
+                own =
+                    improved = FitCourse::judged(plan, record, memory.scores, pass_number)
+                    copied(network, memory.best) if improved and plan.restored
+                    Observation.finished(pass_number, network, improved)
+                match Companions.agreed(own):
                     FitObserver::Verdict.Onward: pass
                     FitObserver::Verdict.Ended: break
-                    FitObserver::Verdict.GivenUp: raise FitError.Refused
+                    FitObserver::Verdict.GivenUp: raise (FitError.Refused if own == FitObserver::Verdict.GivenUp else FitError.Parted)
             copied(memory.best, network) if plan.restored and record.passes[1] > 0
 
         # The networks learn on this processor.
@@ -306,6 +319,20 @@ module NetworkFitting:
             raise FitError.Setting if plan.timed
             can FitDevice with OnProcessor():
                 try observed_there(network, rule, plan, lessons, held_out, record, memory)
+
+        # `fit` for a place that has none of the networks which learn together. It takes no pass, but hears every loss and ends when
+        # the others do. NETWORK has the counts of theirs, and no cells.
+        def followed(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, record: FitRecord) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions]:
+            kept: mutable Kept = room(network, plan)
+            can Observation with Unobserved():
+                try watched(network, rule, plan, record, FitMemory{scores: record.validation[0:0], best: DenseNetwork{counts: kept.counts[:], cells: kept.cells[:]}, examination: Examination{inputs: network.cells[0:0], hold: 1}, resumed: false})
+
+        # `followed` with an observer, who is asked as in the other places but has nothing to score.
+        def watched(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, record: FitRecord, memory: FitMemory) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation]:
+            try following(network, plan, record, memory)
+            nothing = Lessons{inputs: network.cells[0:0], targets: network.cells[0:0]}
+            can FitDevice with OnProcessor():
+                try passes_taken(network, 0, rule, plan, nothing, nothing, record, memory)
 
         # `observed` wherever the networks learn.
         def observed_there(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, memory: FitMemory) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation, FitDevice]:

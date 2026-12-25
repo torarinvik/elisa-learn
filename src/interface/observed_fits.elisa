@@ -128,6 +128,21 @@ module ObservedFits:
                 _: Success
                 error reason: keeping(reason)
 
+        # Have the networks in all places kept in one file, which one of the places writes.
+        def together_kept(observer: ElisaLearnFitObserver&, network: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Companions]:
+            _: u8& = get observer.network_path else return Success
+            kept =
+                brought = Companions.gathered(network)
+                match brought.keeper:
+                    Gathering::Keeper.Itself: network_kept(observer, network)
+                    Gathering::Keeper.ForAll: network_kept(observer, DenseNetwork{counts: brought.counts[:], cells: brought.cells[:]})
+                    Gathering::Keeper.Elsewhere: Success
+                    Gathering::Keeper.Nobody: Cancelled
+            # Nobody goes on to a caller's own work before all know that the file is there.
+            match Companions.agreed(FitObserver::Verdict.Onward if kept == Success else FitObserver::Verdict.GivenUp):
+                FitObserver::Verdict.GivenUp: kept if kept != Success else Cancelled
+                _: Success
+
         # STATUS receives why a fit was given up.
         handler static Observing(observer: ElisaLearnFitObserver&, solutions: Solutions, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, status: mutable view[i32]) for Observation:
             def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
@@ -141,9 +156,9 @@ module ObservedFits:
                 status[0] <- examined(observer, solutions, rates, scores) can Memory.Allocate
                 status[0] == Success
 
-            def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict:
+            def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict can[Companions]:
                 if improved or record.validation.len + memory.scores.len == 0:
-                    status[0] <- network_kept(observer, network) can Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast
+                    status[0] <- together_kept(observer, network) can Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast
                     return FitObserver::Verdict.GivenUp if status[0] != Success
                 answer = called(observer, pass_number, Stage::Finished, record.losses[0:0])
                 status[0] <- Cancelled
@@ -155,6 +170,8 @@ module ObservedFits:
 
         # Take the passes where SITE says.
         def learned(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, place: mutable ElisaLearnFitPlace&, site: FitSite, message: mutable view[u8], cancelled: u32&?) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
+            # Only a fit in several places comes here without networks.
+            return try NetworkFitting::watched(network, rule, plan, record, memory) if network.cells.len == 0 and lessons.inputs.len == 0
             match site:
                 FitSite.Placed(runs):
                     try DeviceFits::observed(network, rule, plan, lessons, held_out, record, memory, place, runs, message, cancelled)
@@ -162,21 +179,13 @@ module ObservedFits:
                     try DeviceNetworks::fitted(DeviceNetworks::lying_at(copy), rule, NetworkFitting::FitPlan{..plan, timed: timed}, lessons, held_out, record, memory, message, DeviceFits::address_of(cancelled))
 
         def fit_at(network: DenseNetwork, rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, site: FitSite, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            record = NetworkFitting::FitRecord{losses: losses, validation: validation, seconds: seconds, passes: passes}
-            # What a caller scores by itself needs no answers from here.
-            examination = NetworkFitting::Examination{inputs: scored_inputs if observer.measure != 0 else scored_inputs[0:0], hold: observer.hold.usize()}
-            memory = NetworkFitting::FitMemory{scores: scores, best: DenseNetwork{counts: best_counts, cells: best_cells}, examination: examination, resumed: observer.resumed != 0}
-            status: mutable i32[1] = [taken_up(observer, network, record, memory)]
-            return status[0] if status[0] != Success
-            solutions = Solutions{labels: labels, answers: answers, width: NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()}
+            return Shape if network.cells.len == 0
+            status: mutable i32[1] = [Success]
             can Cancellation with Flagged(cancelled):
                 can Companions with Alone():
-                    can Observation with Observing(observer, solutions, record, memory, status[:]):
-                        catch learned(network, DeviceFits::rule_at(place, rule), DeviceFits::plan_at(place, plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, record, memory, place, site, message, cancelled):
-                            _:
-                                Success
-                            error reason:
-                                status[0] if reason == FitError.Refused else NetworkSettings::status(reason)
+                    catch observed(network, rule, plan, observer, rates, inputs, targets, held_inputs, held_targets, scored_inputs, labels, answers, losses, validation, scores, seconds, passes, best_counts, best_cells, place, site, message, status[:], cancelled):
+                        _: Success
+                        error reason: status_of(reason, status[0])
 
         # PLACE has no trainer: the copy is on its own.
         def fit_there(copy: u64, timed: bool, rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -186,6 +195,23 @@ module ObservedFits:
                 error _: Refused
 
     public:
+        # The status of a fit that ended for REASON, where the observer noted GIVEN_UP as it gave the fit up.
+        def status_of(reason: FitError, given_up: i32) -> i32:
+            given_up if reason == FitError.Refused else NetworkSettings::status(reason)
+
+        # The passes of a fit in one place or in several, as the C functions take them. STATUS receives why the observer
+        # gave the fit up.
+        def observed(network: DenseNetwork, rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, site: FitSite, message: mutable view[u8], status: mutable view[i32], cancelled: u32&?) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions]:
+            record = NetworkFitting::FitRecord{losses: losses, validation: validation, seconds: seconds, passes: passes}
+            # What a caller scores by itself needs no answers from here.
+            examination = NetworkFitting::Examination{inputs: scored_inputs if observer.measure != 0 else scored_inputs[0:0], hold: observer.hold.usize()}
+            memory = NetworkFitting::FitMemory{scores: scores, best: DenseNetwork{counts: best_counts, cells: best_cells}, examination: examination, resumed: observer.resumed != 0}
+            status[0] <- taken_up(observer, network, record, memory)
+            raise FitError.Refused if status[0] != Success
+            solutions = Solutions{labels: labels, answers: answers, width: NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()}
+            can Observation with Observing(observer, solutions, record, memory, status):
+                try learned(network, DeviceFits::rule_at(place, rule), DeviceFits::plan_at(place, plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, record, memory, place, site, message, cancelled)
+
         def fit_on(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, runs: view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall]:
             fit_at(DenseNetwork{counts: counts, cells: cells}, rule, plan, observer, rates, inputs, targets, held_inputs, held_targets, scored_inputs, labels, answers, losses, validation, scores, seconds, passes, best_counts, best_cells, place, FitSite.Placed(runs), message, cancelled)
 
@@ -201,8 +227,3 @@ module ObservedFits:
             silent: mutable u8[1] = []
             whole: darray[u32] = []
             fit_on(counts, cells, rule, plan, observer, rates, inputs, targets, held_inputs, held_targets, scored_inputs, labels, answers, losses, validation, scores, seconds, passes, best_counts, best_cells, &here, whole[:], silent[:], cancelled)
-
-export fn elisa_learn_network_fit_observed(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], cancelled: u32&?) -> i32 = ObservedFits::fit
-export fn elisa_learn_network_fit_observed_on(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, runs: view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 = ObservedFits::fit_on
-export fn elisa_learn_device_network_fit(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, message: mutable view[u8], cancelled: u32&?) -> i32 = ObservedFits::fit_copy
-export fn elisa_learn_device_network_fit_timed(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, observer: ElisaLearnFitObserver&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], scored_inputs: view[f32], labels: view[i64], answers: view[f64], losses: mutable view[f64], validation: mutable view[f64], scores: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], best_counts: mutable view[u64], best_cells: mutable view[f32], place: mutable ElisaLearnFitPlace&, message: mutable view[u8], cancelled: u32&?) -> i32 = ObservedFits::fit_copy_timed

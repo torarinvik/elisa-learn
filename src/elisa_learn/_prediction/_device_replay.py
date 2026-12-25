@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Final, SupportsIndex
 from weakref import ref
 
 from .._gpu_training._block_calls import watched
-from .._gpu_training._blocks import _check_learns_blocks
+from .._gpu_training._blocks import _on_device
 from .._gpu_training._examples import _examples_of, _numbers
 from .._handles import done
 from .._library_binding import flag
@@ -98,7 +98,7 @@ def keep_replay(predictor: SuccessorPredictor, observations: Examples, actions: 
                 event_schema: EventSchema | None = None) -> SuccessorReplay:
     """What `SuccessorPredictor.keep_replay` does, or for events, `OutcomeSuccessor.keep_replay`."""
     network = predictor.network
-    gpu = _check_learns_blocks(network._gpu)
+    gpu = _on_device(network._gpu)
     inputs, width = network._layers[0].inputs, predictor._feature_width
     # Converting the actions may run a caller's code, so the histories are copied before.
     frames, (count, steps) = _examples_of(observations, inputs, "observations", immutable_snapshot=True)
@@ -145,7 +145,7 @@ def train_replay(predictor: SuccessorPredictor, replay: SuccessorReplay, batches
     most = 0 if max_batches is None else index(max_batches)
     if max_batches is not None and most < 1:
         raise ValueError("max_batches must be positive")
-    gpu = _check_learns_blocks(network._gpu)
+    gpu = _on_device(network._gpu)
     way = way_there(steps, predictor._timing["dt"], matrix_precision, most)
     own = rule_there(predictor, eta, rule)
     losses = array("d", bytes(8 * len(batches)))
@@ -156,7 +156,6 @@ def train_replay(predictor: SuccessorPredictor, replay: SuccessorReplay, batches
                                                 *lend(batches._numbers), *lend(losses), *lend(gpu._message), flag(cancelled))
 
     status = watched(gpu, steps * len(batches), len(batches) == 1, taken)
-    gpu.settled_passes, gpu._holds_blocks = gpu._report().passes, gpu._holds_blocks or status == 0
     # A loss that is no longer finite says so itself.
     if status not in (0, _DIVERGED, _CANCELLED):
         gpu.refused(status)

@@ -11,11 +11,11 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from backends.bare_trainer import GRADIENT, REVERSE, TAPE, BareTrainer, block_plan
 from elisa_learn import GLEPopulation, MultilayerGLE, _sequence_buffer
 from elisa_learn._gpu_training import _blocks
 
 if TYPE_CHECKING:
-    from elisa_learn._gpu_training._gpu import GPUTraining
     from elisa_learn._types import Checkpoint, Dynamics
     from elisa_learn._types import MatrixPrecision as Precision
 
@@ -72,12 +72,11 @@ def held_by_halves(checkpoint: Checkpoint) -> Checkpoint:
                                      for layer in checkpoint["layers"]]}
 
 
-def spanned(gpu: GPUTraining | None) -> None:
+def spanned(taken: int | None) -> None:
     """Fails unless the backend's last call ran its blocks as spans, so that no test here passes on passes that
     take no matrix products."""
-    assert gpu is not None
-    if gpu.settled_passes != _blocks._SPAN_PASSES:
-        raise AssertionError(f"asked for spans, the backend took passes {gpu.settled_passes}")
+    if taken != _blocks._SPAN_PASSES:
+        raise AssertionError(f"asked for spans, the backend took passes {taken}")
 
 
 def trained(matrix_precision: Precision, size: float = 1., widths: tuple[int, ...] = WIDTHS,
@@ -89,7 +88,7 @@ def trained(matrix_precision: Precision, size: float = 1., widths: tuple[int, ..
         model.reset_state()
         losses.append(model.train_blocks(inputs_of(size=size), targets_of(size=size), block=STEPS, boundary="zero",
                                          matrix_precision=matrix_precision, **choice, **INTEGRATION))
-        spanned(model._gpu)
+        spanned(model._gpu.settled_passes)
     return losses, parameters(model.state_dict())
 
 
@@ -100,7 +99,7 @@ def recorded(checkpoint: Checkpoint, matrix_precision: Precision, layer: int, si
     model, first = MultilayerGLE.from_state_dict(checkpoint, device=BLOCK_DEVICE), checkpoint["layers"][0]
     rates = model.run_blocks(inputs_of(size=size, steps=steps, width=first["inputs"], batch=first["batch"]),
                              block=steps, record_layer=layer, matrix_precision=matrix_precision, **INTEGRATION)
-    spanned(model._gpu)
+    spanned(model._gpu.settled_passes)
     return [value for step in rates.tolist() for sample in step for value in sample]
 
 
@@ -113,7 +112,7 @@ def stepped(checkpoint: Checkpoint, matrix_precision: Precision, steps: int) -> 
                               targets_of(steps=steps, width=last["outputs"], batch=first["batch"]), block=steps,
                               boundary="zero", optimizer="sgd", eta=.02, matrix_precision=matrix_precision,
                               **INTEGRATION)
-    spanned(model._gpu)
+    spanned(model._gpu.settled_passes)
     return [loss], [after - before for after, before in zip(parameters(model.state_dict()), parameters(checkpoint))]
 
 
@@ -131,9 +130,8 @@ def taped_gradients(networks: int, matrix_precision: Precision, calls: tuple[int
         frames = owner._packed([inputs_of(network, width=first) for network in range(networks)], first, "inputs")
         wanted = owner._packed([targets_of(network, width=last) for network in range(networks)], last, "targets")
     for phases in calls:
-        owner._gpu.run_blocks(frames, wanted, BATCH, STEPS, (*INTEGRATION.values(), 0.0, 1.0),
-                              _blocks._plan(settings, phases, False))
-        spanned(owner._gpu)
+        spanned(BareTrainer(owner._gpu).run_blocks(frames, wanted, BATCH, STEPS, (*INTEGRATION.values(), 0.0, 1.0),
+                                                   block_plan(settings, phases)))
     return [list(owner._gpu.gradient(network)) for network in range(networks)]
 
 
@@ -185,15 +183,15 @@ class MatrixPrecision(unittest.TestCase):
         network, which are still where the forward pass left them. Narrowed by the same power of two, they are the
         same halves: a call that tapes and reverses leaves the gradient a call that only tapes and one that reverses
         after it leave, whether each layer keeps its narrowed inputs or every layer's share one region."""
-        credit = _blocks._REVERSE | _blocks._GRADIENT
+        credit = REVERSE | GRADIENT
         cases: list[tuple[tuple[str, Any], int, Precision]] = [
             (each, networks, precision) for each in INPUT_HALVES.items() for networks in (1, 2)
             for precision in HALF_PRECISIONS]
         for (layout, input_halves), networks, precision in cases:
             with self.subTest(input_halves=layout, networks=networks, precision=precision), \
                     mock.patch.object(_blocks, "_INPUT_HALVES", input_halves):
-                together = taped_gradients(networks, precision, (_blocks._TAPE | credit,))
-                separate = taped_gradients(networks, precision, (_blocks._TAPE, credit))
+                together = taped_gradients(networks, precision, (TAPE | credit,))
+                separate = taped_gradients(networks, precision, (TAPE, credit))
                 self.assertTrue(all(any(gradient) for gradient in together))
                 self.assertEqual([len(gradient) for gradient in separate], [len(gradient) for gradient in together])
                 # The first few values that differ, rather than a diff of every value, which takes minutes.
@@ -271,7 +269,7 @@ class MatrixPrecision(unittest.TestCase):
             losses = population.train_blocks([inputs_of(0), inputs_of(1)], [targets_of(0), targets_of(1)], block=STEPS,
                                              boundary="zero", optimizer="sgd", eta=.02,
                                              matrix_precision=matrix_precision, **INTEGRATION)
-            spanned(population._gpu)
+            spanned(population._gpu.settled_passes)
             results.append(list(losses))
         self.assert_close(*results, "losses")
 

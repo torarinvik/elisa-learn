@@ -7,6 +7,7 @@ and the folder of its backend. Without them there is nothing to test.
 include "../../src/blocks/device_examples.elisa"
 include "../../src/blocks/device_fitting.elisa"
 include "../../src/blocks/host_device.elisa"
+include "../../src/networks/owned_copies.elisa"
 include "std:elisacore_program.elisa"
 
 const Batch: usize = 4
@@ -203,6 +204,44 @@ def fitted(copy: u64, network: DenseNetwork, losses: mutable view[f64], message:
                         _: pass
                         error _: raise Mishap.Refused
 
+# Let the first layer of the second network behind NUMBER learn at SCALE.
+def scaled(number: u64, scale: f32) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    place: mutable view[f32] =
+        catch DenseNetworks::values(DenseNetworks::views(NetworkHandles::network(number)), 1, 0, NetworkPart::LearningScale):
+            found: found
+            error _: raise Mishap.Refused
+    place[0] <- scale
+
+# Two networks from different seeds, which a copy may take together.
+def pair() -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64()}]
+    catch DenseNetworks::made_together(2, Batch.u64(), Inputs.u64(), layers[:], Descent.Plain, 3):
+        made:
+            catch NetworkHandles::held(move made):
+                number: number
+                error _: raise Mishap.Refused
+        error _: raise Mishap.Refused
+
+# A device teaches every network at the first one's learning scales, so networks with others are refused before anything is learned.
+def minds_the_scales(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    copy =
+        networks = try pair()
+        try scaled(networks, 0.5)
+        _ =
+            refused =
+                catch DeviceNetworks::lent(networks, device, message):
+                    _: false
+                    error reason: reason == BlockError.Setting
+            return false if not refused
+        try scaled(networks, 1.0)
+        try copied(networks, device, message)
+    defer block:
+        DeviceNetworks::released(copy)
+    try scaled(DeviceNetworks::lying_at(copy).network, 0.5)
+    catch DeviceNetworks::sent(DeviceNetworks::lying_at(copy), message):
+        _: false
+        error reason: reason == BlockError.Setting
+
 # A backend of functions that its caller names has those and no others.
 def finds_named_functions() -> bool can[Abort.Panic, Unsafe.PointerCast]:
     functions: NamedFunction[2] = [NamedFunction{name: "elisa_gpu_read", address: 40}, NamedFunction{name: "elisa_gpu_write", address: 0}]
@@ -216,6 +255,7 @@ def failing(device: uintptr, message: mutable view[u8]) -> i32 error[Mishap] can
     return 3 if not try learns_from_examples(device, message)
     return 4 if not try fits(device, message)
     return 5 if not try takes_numbers_back(device, message)
+    return 7 if not try minds_the_scales(device, message)
     0
 
 def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:

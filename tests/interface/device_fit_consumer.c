@@ -165,6 +165,45 @@ static void refused(uint64_t device) {
     free(learned.cells);
 }
 
+typedef struct {
+    float *scale;
+    int passes;
+} Slowing;
+
+static int32_t slows_one(void *context, uint64_t pass, uint32_t stage, double *values, uint64_t count) {
+    Slowing *slowing = context;
+    (void)values, (void)count;
+    REQUIRE(stage == 4);
+    if (pass == 1) *slowing->scale = 0.5f;
+    slowing->passes++;
+    return 0;
+}
+
+/* Networks of one fit may learn at scales of their own on the processor. A device, which has one scale for each layer, refuses
+   them, also where they get other scales between two passes. */
+static void minds_the_scales(uint64_t device) {
+    Fit fit = begun(2, 0);
+    uint64_t place[2];
+    REQUIRE(elisa_learn_network_place(fit.counts, LENGTH, 0, 9, place, 2) == 0 && place[1] == 1);
+    float *scale = fit.cells + fit.size / 2 + place[0], before = fit.cells[0];
+    *scale = 0.5f;
+    REQUIRE(fitted(&fit, device, plan, NULL) == (device == 0 ? 0 : SETTING) && (fit.cells[0] == before) == (device != 0));
+    *scale = 1;
+    Slowing slowing = {.scale = scale};
+    ElisaLearnFitObserver observer = {.context = &slowing, .watch = slows_one, .stages = 4, .hold = 1};
+    ElisaLearnFitPlan asked = {.copies = 2, .hold = 1, .rested = 1};
+    ElisaLearnFitPlace there = {.device = device};
+    uint8_t message[256] = "";
+    const size_t given = 2 * FRAMES * BATCH;
+    const int32_t status = elisa_learn_network_fit_observed_on(
+        fit.counts, LENGTH, fit.cells, fit.size, &rule, &asked, &observer, rates, PASSES, inputs, given * INPUTS, targets, given, NULL, 0,
+        NULL, 0, NULL, 0, NULL, 0, NULL, 0, fit.losses, 2 * PASSES, NULL, 0, NULL, 0, fit.seconds, PASSES, fit.passes, 2, NULL, 0, NULL, 0,
+        &there, NULL, 0, message, sizeof message, NULL);
+    REQUIRE(status == (device == 0 ? 0 : SETTING) && slowing.passes == (device == 0 ? PASSES : 2));
+    REQUIRE(device == 0 || strstr((const char *)message, "learning-rate scale") != NULL);
+    free(fit.cells);
+}
+
 int main(int count, char **words) {
     REQUIRE(elisa_learn_abi_version() == 1);
     uint32_t state = 3;
@@ -179,6 +218,7 @@ int main(int count, char **words) {
     on_the_processor();
     observed_on(0);
     refused(0);
+    minds_the_scales(0);
     if (count != 3) return 0;
     uint64_t device = 0;
     uint8_t message[256] = "";
@@ -190,6 +230,7 @@ int main(int count, char **words) {
     on_a_gpu(device, 2);
     observed_on(device);
     refused(device);
+    minds_the_scales(device);
     elisa_learn_device_close(device);
     return 0;
 }

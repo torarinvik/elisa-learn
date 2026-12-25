@@ -56,11 +56,6 @@ class Curvature(NamedTuple):
         return found
 
 
-def factor_values(shapes: Sequence[Widths]) -> int:
-    """How many numbers the factors of such layers take."""
-    return sum(size * size for size in _sizes(shapes))
-
-
 def _sizes(shapes: Sequence[Widths]) -> list[int]:
     """The rows of every layer's two factors."""
     return [size for outputs, inputs in shapes for size in (outputs, inputs + 1)]

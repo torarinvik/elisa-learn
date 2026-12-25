@@ -1,13 +1,37 @@
 """How networks in several places take one fit together: each place trains its own, and all see every loss."""
+include "./observing.elisa"
+
+module Gathering:
+    public:
+        # Who writes the file that a fit keeps of its networks.
+        enum Keeper:
+            # This place, of its own networks.
+            Itself
+            # This place, of the networks of all places.
+            ForAll
+            Elsewhere
+            # The other places are out of reach.
+            Nobody
+
+        struct Gathered:
+            keeper: Keeper
+            # The networks of all places, or none where this place has no use for them.
+            counts: darray[u64]
+            cells: darray[f32]
 
 # Performed by a fit. Every place performs the same operations in the same order.
 effect Companions:
     # How many networks there are in all places, where OWN of them are here. Zero ends the fit.
     def everyone(own: usize) -> usize
-    # Fill in every network's loss from those of the networks here. False ends the fit.
+    # Fill in the losses of the networks in all places from those of the networks here. False ends the fit.
     def assembled(own: view[f64], losses: mutable view[f64]) -> bool
+    # How the fit goes on, where this place would have it go on as OWN says. A place that gives it up does so for all,
+    # and so does one that ends it.
+    def agreed(own: FitObserver::Verdict) -> FitObserver::Verdict
+    # Bring the networks to the place that keeps the file of them.
+    def gathered(network: DenseNetwork) -> Gathering::Gathered
 
-# All the networks are here.
+# All networks are here.
 handler static Alone for Companions:
     def everyone(own: usize) -> usize:
         own
@@ -16,3 +40,9 @@ handler static Alone for Companions:
         return false if own.len != losses.len
         losses[0:own.len] <- own
         true
+
+    def agreed(own: FitObserver::Verdict) -> FitObserver::Verdict:
+        own
+
+    def gathered(network: DenseNetwork) -> Gathering::Gathered:
+        Gathering::Gathered{keeper: Gathering::Keeper.Itself, counts: [], cells: []}

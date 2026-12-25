@@ -152,15 +152,16 @@ class HalfTape(unittest.TestCase):
         self.assertIn("tape_precision", self.refusal(matrix_precision="half", tape_precision="double"))
 
     def test_half_rates_name_every_need_the_call_lacks(self) -> None:
-        """Neither single-precision products nor blocks too short for spans can keep them, and Metal never does."""
+        """Neither single-precision products nor blocks too short for spans can keep them, and Metal never does. A plan that no
+        device can follow is refused before the device is asked."""
         lacking: tuple[dict[str, int | str], ...] = ({"matrix_precision": "single"}, {"matrix_precision": "half", "passes": _blocks._LAYER_PASSES},
                                                      {"matrix_precision": "half", "block": TOO_FEW_STEPS, "passes": _blocks._FASTEST_PASSES})
         for options in lacking:
             with self.subTest(**options), mock.patch.object(_blocks, "_PASSES", options.get("passes", _blocks._SPAN_PASSES)):
                 message = self.refusal(tape_precision="half", **{name: value for name, value in options.items() if name != "passes"})
                 self.assertIn("CUDA or ROCm", message)
-                self.assertEqual("half-precision products" in message, KEEPS_HALF_RATES)
-                self.assertEqual("at least 64 steps" in message, KEEPS_HALF_RATES)
+                needs = KEEPS_HALF_RATES or options["matrix_precision"] == "single"
+                self.assertEqual(("half-precision products" in message, "at least 64 steps" in message), (needs, needs))
 
     def test_a_network_learns_on_after_half_rates_were_refused(self) -> None:
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)

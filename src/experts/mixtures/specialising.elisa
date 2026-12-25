@@ -21,8 +21,9 @@ extend ExpertMixtures:
 
         # Which experts there are after CHANGE. One that is to be split is there twice.
         def members_after(experts: usize, change: SpecialistChange) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
-            now: darray[u32] = [expert.u32() for expert in 0..<experts if change.advice != SpecialistAdvice::Remove or expert.u32() != change.expert]
-            now.push(change.expert) if change.advice == SpecialistAdvice::Split else now
+            now: mutable darray[u32] = [expert.u32() for expert in 0..<experts if change.advice != SpecialistAdvice::Remove or expert.u32() != change.expert]
+            now <- now.push(change.expert) if change.advice == SpecialistAdvice::Split else now
+            now
 
     public:
         # Change the experts as CHANGE advises, and let SPECIALISTS follow those there are then.

@@ -23,12 +23,10 @@ from ._population_fit import PopulationFitting
 from ._population_frames import PackedFrames
 from ._gpu_training._sequences import train_sequences
 from ._history import _fit_history
-from ._schedules import foreseeable
 from .networks import _native_fit
 from ._workflow import _FITTED_BY, _RUN_BY, _chunk, _fitting_threads, _repeat
 from ._network_rule import network_rule
 from ._owned_population import OwnedPopulation
-from .networks._dense_network import WIDE_SEED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -349,22 +347,19 @@ class GLEPopulation(Uncopied, PackedFrames, PopulationFitting):
 
     def _native_fit(self, *fit: Unpack[PopulationFit], **plan: Unpack[ObservedPlan]) -> FitHistory[tuple[float, ...]] | None:
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
-        take = self._prepared_fit(*fit, alone=True, **plan)
+        take = self._prepared_fit(*fit, **plan)
         return None if take is None else _fit_history(take())
 
     def _prepared_fit(self, lessons: tuple[PopulationFrames, PopulationFrames],
                       sequences: tuple[Sequence[Floats], Sequence[Floats]], steps: int, epochs: int,
                       schedule: Schedule | None, timing: Timing,
-                      validation: tuple[PopulationFrames, PopulationFrames] | None, settings: PopulationStep, *,
-                      alone: bool = False,
+                      validation: tuple[PopulationFrames, PopulationFrames] | None, settings: PopulationStep,
                       **plan: Unpack[ObservedPlan]) -> Callable[..., Fitted[tuple[float, ...]]] | None:
         """A function that has the library take every pass, or None where Python has to take them.
 
-        `take(companions=...)` takes them together with networks elsewhere, unless this population is `alone`.
+        `take(companions=...)` takes them together with networks elsewhere.
         """
-        if not self._fits_natively() or "eta_tau" in settings or not (alone or abs(plan["seed"]) < WIDE_SEED):
-            return None
-        if "between" not in plan and (self._gpu is not None or not (schedule is None or foreseeable(schedule))):
+        if not self._fits_natively() or "eta_tau" in settings:
             return None
         if validation is not None:
             from .networks._between_passes import held_out

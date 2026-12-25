@@ -118,6 +118,12 @@ scores networks by themselves, and the handler `ScoresHeldOut` lets
 `NetworkFitting::observed` do so after each pass.
 [`scored_fit.elisa`](../tests/networks/scored_fit.elisa) is a complete program.
 
+Networks in several places can take one fit together. A handler of `Companions`
+([`companions.elisa`](../src/networks/companions.elisa)) then carries the losses
+between the places, lets them agree after each pass on how the fit goes on, and
+brings all networks to the place that keeps the file of them. Elisa Distributed has
+one for the processes of a group. `Alone` is for a fit whose networks are all here.
+
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
 and so has a whole fit.
@@ -160,7 +166,9 @@ learning as it would alone. For networks behind numbers, `elisa_learn_networks_j
 makes such a population and says which network does not fit, and
 `elisa_learn_network_part` takes a copy of one out. A population's files hold those counts too:
 `elisa_learn_network_saved_sizes` says how many counts and cells `load` needs for any
-file. A population's copy on a GPU goes on in the same way.
+file. A population's copy on a GPU goes on in the same way. There the networks share each
+layer's learning-rate scale, and those with scales of their own are refused with status 11.
+On the processor each learns at its own.
 
 ## Learning in blocks and on a GPU
 

@@ -15,12 +15,9 @@
 3 19 src/elisa_learn/_gpu_training/_blocks.py
 4 10 src/elisa_learn/_gpu_training/_curvature.py
 3 83 src/elisa_learn/_gpu_training/_examples.py
-14 43 src/elisa_learn/_gpu_training/_gpu.py
+13 31 src/elisa_learn/_gpu_training/_gpu.py
 2 11 src/elisa_learn/_gpu_training/_pause.py
-15 63 src/elisa_learn/_gpu_training/_processor.py
 4 70 src/elisa_learn/_gpu_training/_sequences.py
-3 23 src/elisa_learn/_gpu_training/_signatures.py
-1 6 src/elisa_learn/_gpu_training/_trainer.py
 1 3 src/elisa_learn/_handles.py
 4 43 src/elisa_learn/_held_out_score.py
 1 16 src/elisa_learn/_initialization.py

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, SupportsIndex
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._block_calls import Lessons, taught
-from ._blocks import _block_plan, _check_learns_blocks, _details, _half_rates, _rule, _settings
+from ._blocks import _block_plan, _checked, _half_rates, _on_device, _rule, _settings
 from .._layers import _sequence_buffer
 from .._live import as_view
 
@@ -52,7 +52,7 @@ def train_sequences(model: Trained, inputs: PopulationSequences, targets: Popula
     """What `train_sequences` does for the network or population it is called on. Returns one loss per sequence,
     or for a population one per network for each sequence."""
     first, last = model._layers[0], model._layers[-1]
-    networks = _check_learns_blocks(model._gpu).networks
+    networks = _on_device(model._gpu).networks
     frames, sequences, steps = _networks_sequences(inputs, networks, first.batch, first.inputs, "inputs")
     wanted, wanted_sequences, wanted_steps = _networks_sequences(targets, networks, first.batch, last.outputs,
                                                                  "targets")
@@ -75,7 +75,7 @@ def train_source(model: Trained, source: Packed | _Gathered, steps: int, *, dt: 
                  matrix_precision: MatrixPrecision, tape_precision: TapePrecision, curvature_block: int,
                  invert_every: int) -> tuple[Losses, ...]:
     """Trains on the sequences `source` holds, of `steps` steps each, as `train_sequences` does."""
-    gpu, sequences = _check_learns_blocks(model._gpu), source.count
+    gpu, sequences = _on_device(model._gpu), source.count
     rates = _rates(eta, sequences)
     _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
     _weight_keep(max(rates), weight_decay)
@@ -83,9 +83,10 @@ def train_source(model: Trained, source: Packed | _Gathered, steps: int, *, dt: 
                          rates=_half_rates(tape_precision))
     plan = _block_plan(settings, optimizer, damping, curvature_decay, False, probe_seed, probe_every, damping_floor, step_bound,
                        curvature_block, invert_every, sequence=steps)
+    details = _checked(plan, settings, dt, model._layers[0].batch)
     rule = _rule((dt, tau_m, tau_r, 0.0), weight_decay, model, optimizer, momentum, nesterov, betas, epsilon)
     lessons = Lessons(*source.lessons(), steps * sequences, rates, True, source.picked())
-    losses = taught(gpu, rule, plan, _details(settings), lessons)
+    losses = taught(gpu, rule, plan, details, lessons)
     return tuple(_per_sequence(losses, gpu.networks))
 
 

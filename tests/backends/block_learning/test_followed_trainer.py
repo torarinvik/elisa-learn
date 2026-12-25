@@ -22,8 +22,9 @@ from random import Random
 from typing import TYPE_CHECKING, Any
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+from backends.bare_trainer import NOTHING_RECORDED, BareTrainer
+from backends.bare_trainer import BlockPlan as DevicePlan
 from elisa_learn import MultilayerGLE
-from elisa_learn._gpu_training._trainer import BlockPlan as DevicePlan
 from elisa_learn._library_binding import explained, functions
 from elisa_learn.networks import BlockLearner, DenseNetwork
 from elisa_learn.networks._block_learner import BlockPlan
@@ -47,7 +48,6 @@ TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
 SCALES = (0.5, 2.0)
 DAMPING, FLOOR, DECAY, BOUND, PROBE_EVERY, PROBE_SEED = 0.3, 0.01, 0.9, 0.005, 2, 5
 GAUSS_NEWTON = 1
-NOTHING_RECORDED = 0xffffffff
 # Under `BlockProgress::Curved`, of a learner whose device keeps its curvature.
 APART = 2
 
@@ -102,11 +102,9 @@ def on_trainer(rates: list[float], trust: bool, sequence: int) -> list[float]:
                                       device=BLOCK_DEVICE)
     for layer, scale in enumerate(SCALES):
         model.set_eta_scale(layer, scale)
-    gpu = model._gpu
-    assert gpu is not None
-    gpu._hold_blocks()
+    trainer = BareTrainer(model._gpu)
     settings = DevicePlan(length=BLOCK, supervised=1, record_layer=NOTHING_RECORDED)
-    live = LiveTrainer(gpu._library._handle, gpu._handle, addressof(gpu._layout), addressof(settings), gpu._count)
+    live = LiveTrainer(trainer.library, trainer.handle, addressof(trainer.layout), addressof(settings), trainer.state_count)
     rule = Rule(*TIMING.values(), rates[0])
     plan = BlockPlan(length=BLOCK, sequence=sequence, damping_floor=FLOOR, curvature_decay=DECAY, step_bound=BOUND,
                      curvature=GAUSS_NEWTON, probe_every=PROBE_EVERY, invert_every=1, probe_seed=PROBE_SEED, trust=trust)
@@ -115,11 +113,11 @@ def on_trainer(rates: list[float], trust: bool, sequence: int) -> list[float]:
     learner = (*lent(counts, c_uint64), *lent(progress, c_uint64), *lent(array("d", (DAMPING,)), c_double))
     lessons = (*lent(frames(2, WIDTHS[0]), c_float), *lent(frames(3, WIDTHS[-1]), c_float), *lent(losses, c_double))
     status = followers()["sequences_follow" if sequence else "blocks_follow"](
-        byref(live), *learner, gpu._dynamic, len(gpu._dynamic), byref(rule), byref(plan),
+        byref(live), *learner, trainer.ranges, len(trainer.ranges), byref(rule), byref(plan),
         *(lent(array("d", rates), c_double) if sequence else ()), *lessons, *lent(settled, c_uint32), message, len(message), None)
     if status:
         raise RuntimeError(message.value.decode() or explained(status))
-    gpu._returned()
+    trainer.worked()
     return [value for layer in model.state_dict()["layers"] for part in ("weights", "bias") for value in layer[part]]
 
 

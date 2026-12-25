@@ -53,8 +53,10 @@ class PopulationFitting:
       targets and the number of frames they hold.
 
     It may override `_scores(score)`, which turns what `score(self)` returns
-    into one number per network, `_report(line)`, which prints a line of
-    `verbose`, and `_native_fit`, which may take every pass at once. elisa-distributed's
+    into one number per network, `_prepared_score(score)`, which gives the
+    part of a HeldOutScore that is for the networks here, `_report(line)`,
+    which prints a line of `verbose`, and `_native_fit`, which may take every
+    pass at once. elisa-distributed's
     DistributedPopulation, whose networks are shared out among processes,
     is one such class. One whose `_native_fit` also takes `between`, a
     BetweenPasses, says so with `_library_observes`.
@@ -131,7 +133,7 @@ class PopulationFitting:
             raise ValueError("chunk_steps must be at least 1")
         timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         if isinstance(score, HeldOutScore):
-            score.prepare(self._count, *self._shape[0][:2], self._shape[-1][2])
+            score = self._prepared_score(score)
         between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
         history: FitHistory[tuple[float, ...]] | None = None
         best_state: list[Checkpoint] | None = None
@@ -183,6 +185,11 @@ class PopulationFitting:
                     **plan: Unpack[ObservedPlan]) -> FitHistory[tuple[float, ...]] | None:
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
         return None
+
+    def _prepared_score(self, score: HeldOutScore) -> HeldOutScore:
+        """The score of the networks here, checked for all networks."""
+        score.prepare(self._count, *self._shape[0][:2], self._shape[-1][2])
+        return score
 
     def _report(self, line: str) -> None:
         """Show one line of what `verbose` asks for."""

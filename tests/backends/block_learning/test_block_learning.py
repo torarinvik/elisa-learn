@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from array import array
 from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, held_afterwards
+from backends.bare_trainer import GRADIENT, REVERSE, TAPE, BareTrainer, block_plan
 from elisa_learn import MultilayerGLE, _sequence_buffer
 from elisa_learn._gpu_training import _blocks
 
 if TYPE_CHECKING:
-    from elisa_learn._gpu_training._gpu import GPUTraining
     from elisa_learn._types import Dynamics
 
 BATCH, WIDTHS, STEPS = 3, (2, 7, 3), 12
@@ -39,14 +38,6 @@ def moved(model: MultilayerGLE, layer: int, name: str, place: int, change: float
     checkpoint = model.state_dict()
     checkpoint["layers"][layer][name][place] += change
     return MultilayerGLE.from_state_dict(checkpoint, device=BLOCK_DEVICE)
-
-
-def kept_values(gpu: GPUTraining | None) -> array[float]:
-    """What every network keeps in the block buffer from call to call: its gradient, then its sums and gains."""
-    assert gpu is not None
-    values = array("f", [0.]) * (gpu.networks * gpu._block_kept)
-    gpu._copy(gpu._library.elisa_gpu_read_blocks, values, 0)
-    return values
 
 
 def block_loss(model: MultilayerGLE, steps: int = STEPS) -> float:
@@ -254,13 +245,13 @@ class BlockLearning(unittest.TestCase):
         model = network()
         model.reset_state()
         model.train_blocks(INPUTS[:4], TARGETS[:4], block=2, eta=.01, **INTEGRATION)
-        before = kept_values(model._gpu)
-        self.assertTrue(any(before[model._gpu.parameter_count:]), "the second block fits gains")
+        before = BareTrainer(model._gpu).kept_values()
+        self.assertTrue(any(before[model._gpu.block_sizes[0]:]), "the second block fits gains")
         settings = _blocks._settings(STEPS, "calibrated", .99, 0.0, None, 0.0, INTEGRATION["dt"], "single")
-        model._gpu.run_blocks(_sequence_buffer(INPUTS, BATCH, WIDTHS[0], "inputs"),
-                              _sequence_buffer(TARGETS, BATCH, WIDTHS[-1], "targets"), BATCH, STEPS,
-                              (*INTEGRATION.values(), 0.0, 1.0), _blocks._plan(settings, _blocks._TAPE, True))
-        self.assertEqual(kept_values(model._gpu), before)
+        BareTrainer(model._gpu).run_blocks(
+            _sequence_buffer(INPUTS, BATCH, WIDTHS[0], "inputs"), _sequence_buffer(TARGETS, BATCH, WIDTHS[-1], "targets"), BATCH, STEPS,
+            (*INTEGRATION.values(), 0.0, 1.0), block_plan(settings, TAPE, continues=True))
+        self.assertEqual(BareTrainer(model._gpu).kept_values(), before)
 
     def test_a_reverse_in_a_call_of_its_own_reads_what_the_call_before_taped(self) -> None:
         """A call that only tapes needs fewer tapes than one that reverses, so the reverse's call may need a larger
@@ -269,23 +260,15 @@ class BlockLearning(unittest.TestCase):
         settings = _blocks._settings(STEPS, "zero", .99, 0.0, None, 0.0, INTEGRATION["dt"], "single")
         chunk = (_sequence_buffer(INPUTS, BATCH, WIDTHS[0], "inputs"), _sequence_buffer(TARGETS, BATCH, WIDTHS[-1], "targets"),
                  BATCH, STEPS, (*INTEGRATION.values(), 0.0, 1.0))
-        credit = _blocks._REVERSE | _blocks._GRADIENT
+        credit = REVERSE | GRADIENT
         gradients = []
-        for calls in ((_blocks._TAPE | credit,), (_blocks._TAPE, credit)):
+        for calls in ((TAPE | credit,), (TAPE, credit)):
             model = network()
             for phases in calls:
-                model._gpu.run_blocks(*chunk, _blocks._plan(settings, phases, False))
+                BareTrainer(model._gpu).run_blocks(*chunk, block_plan(settings, phases))
             gradients.append(list(model._gpu.gradient(0)))
         self.assertTrue(any(gradients[0]))
         self.assertEqual(gradients[1], gradients[0])
-
-    def test_a_trainer_takes_the_block_kernels_when_it_first_learns_in_blocks(self) -> None:
-        """CUDA and ROCm load them apart, so that a network that never learns in blocks never pays for them."""
-        model = network()
-        loads_apart = hasattr(model._gpu._library, "elisa_gpu_load_blocks")
-        self.assertEqual(model._gpu._holds_blocks, not loads_apart)
-        model.train_blocks(INPUTS[:4], TARGETS[:4], block=2, eta=.01, **INTEGRATION)
-        self.assertTrue(model._gpu._holds_blocks)
 
     def test_adams_first_call_lets_go_of_the_state_from_before_its_moments(self) -> None:
         model = network()

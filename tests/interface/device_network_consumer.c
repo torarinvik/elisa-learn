@@ -963,6 +963,65 @@ static void is_written_to(void) {
     close_both(copy, network);
 }
 
+typedef struct {
+    uint64_t network;
+    size_t place;
+} Slowing;
+
+/* Slows the first layer of one of the networks down. */
+static int32_t slows_one(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
+    const Slowing *slowing = context;
+    REQUIRE(kind == 0 && block == 0 && steps == 10 && count == NETWORKS && losses[0] >= 0);
+    lent(slowing->network).cells[slowing->place] = 0.5f;
+    return 0;
+}
+
+static int told_of_scales(int32_t status) {
+    const int told = status == SETTING && strstr((const char *)message, "learning-rate scale") != NULL;
+    message[0] = 0;
+    return told;
+}
+
+/* A device teaches all networks at the scales of the first, so it takes none that have others, whenever they get them. */
+static void refuses_other_scales(void) {
+    const uint64_t network = owned(NETWORKS);
+    const double rate = 0.05;
+    double taught_losses[NETWORKS];
+    float losses[NETWORKS];
+    uint64_t place[2], copy = 7;
+    ElisaLearnBlockPlan plan = planned(0, 0);
+    ElisaLearnDeviceChunk chunk = {.supervised = 1};
+    for (uint64_t layer = 0; layer < LAYERS; layer++) {
+        const Lent both = lent(network);
+        REQUIRE(elisa_learn_network_place(both.counts, LENGTH, layer, 9, place, 2) == 0 && place[1] == 1);
+        both.cells[both.size / NETWORKS + place[0]] = 0.5f;
+        REQUIRE(told_of_scales(elisa_learn_device_network_open(network, device, &copy, 1, message, sizeof message)) && copy == 0);
+        both.cells[place[0]] = 0.5f;
+        copy = copied(network);
+        elisa_learn_device_network_close(copy);
+        both.cells[place[0]] = both.cells[both.size / NETWORKS + place[0]] = 1;
+    }
+    REQUIRE(elisa_learn_network_place(lent(network).counts, LENGTH, 0, 9, place, 2) == 0);
+    const size_t other = lent(network).size / NETWORKS + (size_t)place[0];
+    copy = copied(network);
+#define TEACH(watcher)                                                                                                             \
+    elisa_learn_device_network_train(copy, &rule, &plan, &nothing, &rate, 1, inputs, NETWORKS * FRAMES * INPUTS, targets, NETWORKS * FRAMES, \
+                                     taught_losses, NETWORKS, watcher, message, sizeof message, NULL)
+    lent(network).cells[other] = 0.5f;
+    REQUIRE(told_of_scales(elisa_learn_device_network_send(copy, message, sizeof message)));
+    REQUIRE(told_of_scales(ran(copy, &rule, chunk, NETWORKS, losses, NULL, 0)));
+    REQUIRE(told_of_scales(TEACH(&nobody)));
+    lent(network).cells[other] = 1;
+    REQUIRE(elisa_learn_device_network_send(copy, message, sizeof message) == 0);
+    REQUIRE(ran(copy, &rule, chunk, NETWORKS, losses, NULL, 0) == 0 && TEACH(&nobody) == 0);
+    Slowing slowing = {.network = network, .place = other};
+    REQUIRE(told_of_scales(TEACH(&((ElisaLearnBlockWatcher){.context = &slowing, .paused = slows_one, .watches = 1}))));
+    lent(network).cells[other] = 1;
+    REQUIRE(elisa_learn_device_network_send(copy, message, sizeof message) == 0 && TEACH(&nobody) == 0);
+#undef TEACH
+    close_both(copy, network);
+}
+
 /* A borrower's blocks can follow the copy's: what the copy counts can be taken out, changed and put back. */
 static void hands_over(uint32_t curvature, double floor) {
     const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
@@ -1086,6 +1145,7 @@ int main(int count, char **values) {
     practises();
     times_a_fit();
     is_written_to();
+    refuses_other_scales();
     loses_what_nobody_read(1);
     loses_what_nobody_read(NETWORKS);
     is_lent(1);

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from .._arguments import _step_parameters
 from .._descent import _MOMENTS
 from .._gpu_training._block_calls import watched
-from .._gpu_training._blocks import _check_learns_blocks, _passes, _settings
+from .._gpu_training._blocks import _on_device, _passes, _settings
 from .._library_binding import flag
 from .._library_calls import fields, lend, quick, whole
 from .._live import as_view
@@ -69,7 +69,7 @@ def way_there(block: int, dt: float, matrix_precision: MatrixPrecision, most: in
 def train_on_device(predictor: SuccessorPredictor, frames: Floats, followed: Followed, schedule: Schedule, eta: float,
                     rule: LearningRule, matrix_precision: MatrixPrecision) -> float:
     """Learn from the histories on the network's GPU, and return the mean squared error of the features."""
-    gpu = _check_learns_blocks(predictor.network._gpu)
+    gpu = _on_device(predictor.network._gpu)
     way = way_there(schedule.block, predictor._timing["dt"], matrix_precision)
     own = rule_there(predictor, eta, rule)
     plan = Plan(features=predictor._feature_width, actions=predictor._actions, block=schedule.block, passes=schedule.passes,
@@ -85,7 +85,6 @@ def train_on_device(predictor: SuccessorPredictor, frames: Floats, followed: Fol
                                                    *lend(gpu._message), flag(cancelled))
 
     status = watched(gpu, schedule.steps * schedule.passes, schedule.passes == 1 and schedule.steps <= schedule.block, taken)
-    gpu.settled_passes, gpu._holds_blocks = gpu._report().passes, gpu._holds_blocks or status == 0
     if status == _NO_SUCH:
         raise ValueError("actions contains an index outside the predictor" if followed.events is None else
                          "observed event is outside the action's event schema")

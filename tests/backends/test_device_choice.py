@@ -43,7 +43,7 @@ class NumberedDevices(unittest.TestCase):
 
     def test_a_number_the_machine_lacks_is_refused(self) -> None:
         count = device_count(BLOCK_DEVICE)
-        with self.assertRaisesRegex(RuntimeError, rf"{BLOCK_DEVICE}:{count} names a device this machine does not have"):
+        with self.assertRaisesRegex(RuntimeError, rf"{BLOCK_DEVICE}:{count}: this machine has no device of that number"):
             MultilayerGLE.from_widths(2, (3, 2), device=f"{BLOCK_DEVICE}:{count}")
 
 

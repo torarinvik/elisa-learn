@@ -31,6 +31,7 @@ from ._observed_fit import FitArrays, Observation, Observer
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
     from ctypes import Array, c_char, _CArgObject
+    from threading import Lock
 
     from typing_extensions import Buffer, Self, Unpack
 
@@ -126,6 +127,9 @@ SIGNATURES: Final = {
 
 # What a fit on the copy of a network that lies on a GPU takes, by the copy's number.
 ON_A_COPY: Final = (c_uint64, *_OBSERVED[len(_NETWORK):], POINTER(FitPlace), *_ENDS)
+# What a fit in several places takes for the networks here: the number of their copy on a GPU, or zero, whether its phases are
+# timed, and all that a fit in one place takes.
+ANYWHERE: Final = (c_uint64, c_uint32, *_OBSERVED, POINTER(FitPlace), *_ENDS)
 
 
 class NetworkError(ValueError):
@@ -164,13 +168,16 @@ class Companions:
     """Networks of the same population that learn elsewhere, for a fit that all of them take together.
 
     `everyone` counts the networks in all places, and every loss of the fit then covers them all. `fit` takes the
-    arguments of the library's own, whose types are `SIGNATURES["fit"]`, and answers a status that `explained` puts
-    into words.
+    arguments of the library's own, whose types are `SIGNATURES["fit"]`. `observed` takes those of `ANYWHERE`, with an
+    `Elsewhere` in place of the first two. Both answer a status that `explained` puts into words. They may hold `lock`
+    until they return, but not while code of the caller's runs between the passes.
     """
 
     everyone: int
     fit: Callable[..., int]
+    observed: Callable[..., int]
     explained: Callable[[int], str]
+    lock: Lock | None = None
 
 
 class Elsewhere:
@@ -442,22 +449,18 @@ class NetworkArrays(Generic[Loss]):
         The other settings mean what they do in `MultilayerGLE.fit`, and the losses are the same. chunk_steps is
         how often a cancellation is looked for, and zero takes a pass whole. A fit that is cancelled or diverges
         raises FitStopped. With `companions`, networks elsewhere take the same passes. An `observation` says what
-        happens between the passes, for networks that are all here. `elsewhere` names the networks' copy on a GPU to
-        take the passes on. `vectorized` sums as it does in `MultilayerGLE.train`.
+        happens between the passes. `elsewhere` names the networks' copy on a GPU to take the passes on. `vectorized`
+        sums as it does in `MultilayerGLE.train`.
         """
         if min(patience, chunk_steps, repeat, hold) < 0:
             raise ValueError("patience, chunk_steps, repeat and hold are not negative")
         if vectorized or abs(seed) >= WIDE_SEED:
-            if companions is not None:
-                raise ValueError("a fit in several places takes seeds of at most 64 bits, and sums in order")
             elsewhere = Elsewhere() if elsewhere is None else elsewhere
         if elsewhere is not None:
             elsewhere.tell(seed, vectorized)
             observation = Observation() if observation is None else observation
         if companions is None:
-            companions = Companions(self._networks, _functions()["fit"], _library_binding.explained)
-        elif observation is not None:
-            raise ValueError("a fit in several places has no observation")
+            companions = Companions(self._networks, _functions()["fit"], _observed, _library_binding.explained)
         networks = companions.everyone
         losses = array("d", bytes(8 * networks * len(rates)))
         observed = observation is not None
@@ -482,8 +485,9 @@ class NetworkArrays(Generic[Loss]):
             asked = (*self._network, self._rule(**rule), byref(plan), byref(observer), *given, *_frames(scored), labels,
                      len(labels), answers, len(answers), *_reals(losses), *_reals(arrays.validation), *_reals(arrays.scores),
                      *record, *best_counts, *_frames(arrays.best_cells))
-            status = (_functions()["fit_observed"](*asked, stop) if elsewhere is None
-                      else _observed(elsewhere, *asked, *elsewhere.lent(), stop))
+            elsewhere = Elsewhere() if elsewhere is None else elsewhere
+            with observation.outside(companions.lock):
+                status = companions.observed(elsewhere, *asked, *elsewhere.lent(), stop)
         if status == _DEVICE and elsewhere is not None:
             raise RuntimeError(elsewhere.message.value.decode(errors="replace"))
         if status not in (0, _CANCELLED, _DIVERGED):

@@ -5,7 +5,8 @@ a network that the library owns, or a population of them, to a device that
 runs and learns there until `close`. The network outlives it and lets nobody
 read its cells before they have what the copy learned: `elisa_learn_network_lend`
 sees to that, and `bring_back` does it at once. After writing to the cells,
-call `send`. An array that was lent before does not see what the copy learns
+call `send`. Networks of a population whose layers learn at different scales are refused
+with status 11, as a device has one scale for each layer. An array that was lent before does not see what the copy learns
 later, so ask again. What nobody has read when the copy closes, or its device fails, is
 lost, and the network does not count its steps. One thread at a time uses a network and
 its copy.
