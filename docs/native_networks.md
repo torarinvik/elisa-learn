@@ -63,6 +63,8 @@ itself, and is freed with the block that holds it.
 others: a population of new networks or of copies, one network of it by itself, the
 same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
+Networks join a population whatever they have learned by: missing moments start at zero, and each
+network keeps its own count of steps. `mismatch` says which network cannot join, and why.
 `DenseNetworks::run` takes a network or a population through a chunk of steps, on
 `DenseNetworks::Lesson.Targets`, whose errors it works out, or on `DenseNetworks::Lesson.Signals`, the last layer's
 errors as the program has them. `DenseNetworks::Recording.Layer` also keeps the rates of one layer at

@@ -1,0 +1,129 @@
+"""Networks that learned each in its own way become one population, in which every one learns on as it would alone."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+
+const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
+const TARGETS: f32[3] = [1.0, -1.0, 0.5]
+const WAYS: usize = 4
+const STEPS: usize = 10
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same(left: view[f32], right: view[f32]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+def way(number: usize) -> Descent:
+    match number:
+        0: Descent.Momentum(0.9, false)
+        1: Descent.Plain
+        2: Descent.Adam(0.9, 0.999, 1e-8)
+        _: Descent.Momentum(0.8, true)
+
+def taught(network: DenseNetwork, descent: Descent, steps: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<try DenseNetworks::networks_together(network)]
+    inputs: darray[f32] = [INPUTS[place % 6] for place in 0..<losses.count * 6]
+    targets: darray[f32] = [TARGETS[place % 3] for place in 0..<losses.count * 3]
+    for _ in 0..<steps |losses|:
+        try DenseNetworks::train(network, DenseNetworks::rule_for_rows(0.05, descent), inputs[:], targets[:], losses[:])
+
+# A network that has learned in its own way for longer than those before it.
+def member(number: usize, layers: view[LayerPlan]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers, way(number), number.u64())
+    _ = |owned|
+        try taught(DenseNetworks::views(&owned), way(number), number + 1)
+    move owned
+
+# The weights, biases and state of every layer, which two networks share whatever moments they keep.
+def alike(left: DenseNetwork, right: DenseNetwork) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    for layer in 0..<NetworkLayout::layers(left.counts):
+        for part in NetworkPart::Weights..=NetworkPart::Feedback:
+            return false if not same(try DenseNetworks::values(left, 0, layer, part), try DenseNetworks::values(right, 0, layer, part))
+    true
+
+# Whether the network at INDEX of a population is where OWN is, and has taken as many steps.
+def goes_as(joined: DenseNetwork, index: usize, own: DenseNetwork) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    found: mutable OwnedNetwork = try DenseNetworks::network_of(joined, index)
+    return false if found.counts[2] != own.counts[2] or found.counts[3] != own.counts[3]
+    try alike(own, DenseNetworks::views(&found))
+
+# Let the networks and a population of them learn on by the same kind of descent. A network by itself keeps no more moments than that takes.
+def learn_on(layers: view[LayerPlan], descent: Descent, number: i32) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: mutable OwnedNetwork = try member(0, layers)
+    second: mutable OwnedNetwork = try member(1, layers)
+    third: mutable OwnedNetwork = try member(2, layers)
+    fourth: mutable OwnedNetwork = try member(3, layers)
+    joined: mutable OwnedNetwork = |first, second, third, fourth|
+        apart: DenseNetwork[WAYS] = [DenseNetworks::views(&first), DenseNetworks::views(&second), DenseNetworks::views(&third), DenseNetworks::views(&fourth)]
+        try DenseNetworks::gathered(apart[:])
+    try require(joined.counts[4] == 2, number)
+    try taught(DenseNetworks::views(&joined), descent, STEPS)
+    _ = |first, second, third, fourth|
+        try learned_alone(&first, descent)
+        try learned_alone(&second, descent)
+        try learned_alone(&third, descent)
+        try learned_alone(&fourth, descent)
+    whole = DenseNetworks::views(&joined)
+    try require(try goes_as(whole, 0, DenseNetworks::views(&first)), number + 1)
+    try require(try goes_as(whole, 1, DenseNetworks::views(&second)), number + 2)
+    try require(try goes_as(whole, 2, DenseNetworks::views(&third)), number + 3)
+    try require(try goes_as(whole, 3, DenseNetworks::views(&fourth)), number + 4)
+
+def learned_alone(owned: mutable OwnedNetwork&, descent: Descent) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try DenseNetworks::remember(owned, DenseNetworks::moments(descent))
+    try taught(DenseNetworks::views(owned), descent, STEPS)
+
+# What sets a network of these layers, inputs and rows apart from one of BASE with two inputs and three rows.
+def beside(base: view[LayerPlan], rows: u64, inputs: u64, layers: view[LayerPlan]) -> Mismatch? error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    first: mutable OwnedNetwork = try DenseNetworks::made(3, 2, base, Descent.Plain, 0)
+    other: mutable OwnedNetwork = try DenseNetworks::made(rows, inputs, layers, Descent.Plain, 1)
+    DenseNetworks::mismatch([DenseNetworks::views(&first), DenseNetworks::views(&other)][:])
+
+# Networks of other shapes are refused, and it is said which one differs and in what.
+def told_apart(base: view[LayerPlan]) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate]:
+    try require((try beside(base, 3, 2, base)) == null, 100)
+    try require(says(try beside(base, 4, 2, base), 1, 0), 101)
+    try require(says(try beside(base, 3, 2, base[0:1]), 2, 0), 102)
+    try require(says(try beside(base, 3, 3, base), 3, 0), 103)
+    try require(says(try beside(base, 3, 2, [LayerPlan{outputs: 5, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}][:]), 3, 1), 104)
+    try require(says(try beside(base, 3, 2, [base[0], LayerPlan{outputs: 1, activation: Activation::Kind.HyperbolicTangent}][:]), 4, 1), 105)
+    try require(says(try beside(base, 3, 2, [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent, extras: NetworkExtra::MembraneTimes}, LayerPlan{outputs: 1}][:]), 5, 0), 106)
+
+# Whether it is the second network that differs, in this way and in this layer.
+def says(found: Mismatch?, kind: usize, place: usize) -> bool:
+    known = get found else return false
+    match known:
+        Mismatch.Rows(network): network == 1 and kind == 1
+        Mismatch.Layers(network): network == 1 and kind == 2
+        Mismatch.Width(network, layer): network == 1 and kind == 3 and layer == place
+        Mismatch.Activation(network, layer): network == 1 and kind == 4 and layer == place
+        Mismatch.Parts(network, layer): network == 1 and kind == 5 and layer == place
+
+# Two networks that do not go together make no population.
+def refused(base: view[LayerPlan]) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch joined_with(base, base[0:1]):
+        _: false
+        error reason: reason == NetworkError.Shape
+
+def joined_with(base: view[LayerPlan], layers: view[LayerPlan]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    first: mutable OwnedNetwork = try DenseNetworks::made(3, 2, base, Descent.Plain, 0)
+    other: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers, Descent.Plain, 1)
+    try DenseNetworks::gathered([DenseNetworks::views(&first), DenseNetworks::views(&other)][:])
+
+def run() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    for number in 0..<WAYS:
+        try learn_on(layers[:], way(number), 10 * (number.i32() + 1))
+    try told_apart(layers[:])
+    try require(refused(layers[:]), 107)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error reason:
+            match reason:
+                Failure.Case(number): number
+                _: 1

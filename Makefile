@@ -188,6 +188,8 @@ test-native-networks:
 	./build/test_learner_fit
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_populations tests/networks/populations.elisa
 	./build/test_populations
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_joined_networks tests/networks/joined_networks.elisa
+	./build/test_joined_networks
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_averages tests/networks/averages.elisa
 	./build/test_averages
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_reshaping tests/networks/reshaping.elisa

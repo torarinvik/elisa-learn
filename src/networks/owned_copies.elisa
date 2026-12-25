@@ -14,6 +14,15 @@ struct LayerTimes:
     membrane: view[f32]
     prospective: view[f32]
 
+# What sets a network of several apart from the first of them: its number, and the layer. The width before the first layer is
+# the inputs' and has the number 0.
+enum Mismatch:
+    Rows(network: usize)
+    Layers(network: usize)
+    Width(network: usize, layer: usize)
+    Activation(network: usize, layer: usize)
+    Parts(network: usize, layer: usize)
+
 extend DenseNetworks:
     public:
         # So many networks at rest whose weights are drawn from SEED and the seeds that follow, none like another.
@@ -25,15 +34,27 @@ extend DenseNetworks:
             try begin(views(&owned), seed)
             move owned
 
-        # A population of copies of these networks, which have the same shape. Each goes by its own steps where they differ.
+        # What keeps these networks from being one population, or null where nothing does. They may keep different moments and
+        # have taken different numbers of steps.
+        def mismatch(sources: view[DenseNetwork]) -> Mismatch? can[Abort.Panic]:
+            for index, source in sources.enumerate():
+                found = get difference(sources[0].counts, source.counts, index) else continue
+                return found
+            null
+
+        # A population of copies of these networks. Each goes by its own steps where they differ. All keep as many moments as the
+        # one that keeps the most, and those that a network did not have are zero, from which it learns on as it would have.
         def gathered(sources: view[DenseNetwork]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            raise NetworkError.Shape if sources.len == 0
+            raise NetworkError.Shape if sources.len == 0 or mismatch(sources) != null
             owned: mutable OwnedNetwork =
-                size = try cells(sources[0].counts)
-                raise NetworkError.Shape if any source in sources where source.cells.len != size or not alike(source.counts, sources[0].counts)
-                holding(counts_together(sources)[:], sources.len * size)
-            for index, source in sources.enumerate() |owned|:
-                copied(source.cells, member(views(&owned), source.cells.len, index).cells)
+                counts = counts_together(sources)
+                holding(counts[:], sources.len * (try cells(counts[0:sources[0].counts.len])))
+            _ = |owned|
+                size = owned.cells.count / sources.len
+                counts: mutable darray[u64] = owned.counts[0:sources[0].counts.len].clone()
+                for index, source in sources.enumerate() |owned, counts|:
+                    raise NetworkError.Shape if source.cells.len != (try cells(source.counts))
+                    try carry(source, DenseNetwork{counts: counts[:], cells: member(views(&owned), size, index).cells})
             move owned
 
         def cloned(source: DenseNetwork) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
@@ -96,15 +117,24 @@ extend DenseNetworks:
             move owned
 
     private:
-        # Whether two networks have the same shape, whatever steps they have taken.
-        def alike(left: view[u64], right: view[u64]) -> bool:
-            left.len == right.len and not any index, count in left.enumerate() where index != 2 and index != 3 and count != right[index]
+        # How a network's shape differs from that of the first, by the counts of both.
+        def difference(first: view[u64], other: view[u64], index: usize) -> Mismatch? can[Abort.Panic]:
+            return Mismatch.Rows(index) if other[0] != first[0]
+            return Mismatch.Layers(index) if other.len != first.len or other[1] != first[1]
+            for layer in 0..=NetworkLayout::layers(first):
+                return Mismatch.Width(index, layer) if NetworkLayout::width(other, layer) != NetworkLayout::width(first, layer)
+            for layer in 0..<NetworkLayout::layers(first):
+                return Mismatch.Activation(index, layer) if NetworkLayout::activation(other, layer) != NetworkLayout::activation(first, layer)
+                return Mismatch.Parts(index, layer) if NetworkLayout::extras(other, layer) != NetworkLayout::extras(first, layer)
+            null
 
-        # The counts of a population of these networks, with the steps of each where they differ.
+        # The counts of a population of these networks, with the most moments of any and the steps of each where they differ.
         def counts_together(sources: view[DenseNetwork]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            first = sources[0].counts
-            return first.clone() if not any source in sources where source.counts[2] != first[2] or source.counts[3] != first[3]
-            first.clone().extend([count for source in sources for count in source.counts[2:4]])
+            shared: darray[u64] =
+                moments = (max(most, source.counts[4]) for source in sources with most: u64 = 0)
+                [moments if place == 4 else count for place, count in sources[0].counts.enumerate()]
+            return shared if not any source in sources where source.counts[2] != shared[2] or source.counts[3] != shared[3]
+            shared.clone().extend([count for source in sources for count in source.counts[2:4]])
 
         def retimed(counts: view[u64], times: view[LayerTimes]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             changed: mutable darray[u64] = counts.clone()
