@@ -1,4 +1,4 @@
-"""What the compiler wrote is written anew when the compiler changes, and only then."""
+"""What the compiler wrote is written anew when the compiler changes or a source that it was made of, and only then."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
+MODULE = "src/elisa_learn/_cpu.so"
 # Stands in for the compiler: it notes what it was asked for, and writes that file.
 PRODUCT = """#!/bin/sh
 # {version}
@@ -19,7 +20,7 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && output=$2; shift; done
 echo "$output" >> "{log}"
 echo "written by {version}" > "$output"
 """
-TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/ridge_direct")
+TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/ridge_direct", MODULE)
 
 
 @unittest.skipUnless(shutil.which("make"), "needs make")
@@ -41,6 +42,7 @@ class CompilerStampTests(unittest.TestCase):
 
     def setUp(self) -> None:
         shutil.rmtree(self.root / "build", ignore_errors=True)
+        (self.root / MODULE).unlink(missing_ok=True)
         shutil.rmtree(self.root / "compiler", ignore_errors=True)
         self.log = self.root / "log"
         # A launcher and the program behind it, as the compiler's checkout has them, and an installed script that starts those.
@@ -63,7 +65,7 @@ class CompilerStampTests(unittest.TestCase):
         """What the compiler wrote while make brought the targets up to date."""
         self.log.write_text("")
         # Some versions of make compare whole seconds, and all this happens within one.
-        for path in self.root.glob("build/*"):
+        for path in (*self.root.glob("build/*"), *self.root.glob(MODULE)):
             os.utime(path, ns=(0, path.stat().st_mtime_ns - 5 * 10**9))
         subprocess.run(["make", f"ELISAC={compiler}", *TARGETS], cwd=self.root, check=True, capture_output=True, timeout=60)
         return set(self.log.read_text().split())
@@ -81,6 +83,18 @@ class CompilerStampTests(unittest.TestCase):
                 self.release(f"second for {compiler.parent.name}")
                 self.assertEqual(self.built(compiler), everything)
                 self.assertEqual(self.built(compiler), set())
+
+    def test_an_edit_builds_what_includes_the_file(self) -> None:
+        self.built(self.launcher)
+        for source, reached in (("samples/tables", {"build/elisa_learn.o", "build/elisa_learn.h", "build/ridge_direct"}),
+                                ("blocks/block_learner", {"build/elisa_learn_credit.o"}),
+                                ("exploration/bandit_layout", {MODULE})):
+            with self.subTest(source=source):
+                path = self.root / f"src/{source}.elisa"
+                os.utime(path)
+                self.assertEqual(self.built(self.launcher), reached)
+                os.utime(path, (0, 0))
+                self.assertEqual(self.built(self.launcher), set())
 
     def test_sources_that_the_compiler_names_count_too(self) -> None:
         provenance = self.product.with_name("elisac-stage1.provenance.json")
