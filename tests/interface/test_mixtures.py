@@ -147,6 +147,32 @@ class MixtureTest(unittest.TestCase):
                     for one, another in zip(own, other, strict=True):
                         self.assertAlmostEqual(one, another, places=5)
 
+    def test_an_expert_network_ends_in_the_same_weights(self) -> None:
+        """In single lessons with and without rewards, with a sleeping expert, and in a fit."""
+        settings: dict[str, Any]
+        for optimizer, settings in KINDS_OF_DESCENT.items():
+            for keep in (1, 2, EXPERTS):
+                with self.subTest(optimizer=optimizer, keep=keep):
+                    aims: dict[str, Any] = {"keep": keep, "price": 0.1, "entropy": 0.02}
+                    mixture = self.learner(optimizer, **aims)
+                    team = self.twin(mixture, EXPERTS, **aims, **settings)
+                    for lesson in range(20):
+                        explore, inputs, signals = lesson % 2 == 1, self.normal(ROWS * INPUTS), self.normal(ROWS * OUTPUTS)
+                        if keep < EXPERTS and lesson in (8, 14):
+                            for each in (mixture, team):
+                                (each.sleep if lesson == 8 else each.wake)(1)
+                        self.assertEqual(mixture.rows(inputs, explore=explore).tolist(), team.rows(inputs, explore=explore).tolist())
+                        rewards = self.normal(ROWS) if explore else None
+                        mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01, **self.momentum(settings))
+                        team.learn(0.02, signals, rewards=rewards)
+                        self.assertEqual((mixture.usage, mixture.chosen), (team.usage, team.chosen))
+                    inputs, targets = self.normal(4 * ROWS * INPUTS), self.normal(4 * ROWS * OUTPUTS)
+                    how: dict[str, Any] = {"eta": 0.02, "epochs": 5, "explore": True, "seed": 7}
+                    self.assertEqual(mixture.fit(inputs, targets, SquaredError(), weight_decay=0.01, **how, **self.momentum(settings)),
+                                     team.fit(inputs, targets, SquaredError(), batch=ROWS, **how))
+                    self.assertEqual(mixture.usage, team.usage)
+                    self.assert_alike(mixture, team)
+
     def test_a_fit_stops_early_and_says_what_is_wrong(self) -> None:
         inputs, targets = self.normal(20 * INPUTS), self.normal(20 * OUTPUTS)
         mixture = self.learner(keep=2)
