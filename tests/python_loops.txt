@@ -45,7 +45,7 @@
 4 12 src/elisa_learn/_quickstart/playground.py
 2 5 src/elisa_learn/_reward/_actor_arguments.py
 6 51 src/elisa_learn/_reward/_actor_batch.py
-11 64 src/elisa_learn/_reward/_actor_critic.py
+9 51 src/elisa_learn/_reward/_actor_critic.py
 7 34 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
 1 21 src/elisa_learn/_reward/_policy.py
@@ -60,7 +60,7 @@
 1 13 src/elisa_learn/experts/_growth.py
 13 71 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
-9 63 src/elisa_learn/experts/_team.py
+9 62 src/elisa_learn/experts/_team.py
 8 28 src/elisa_learn/experts/_tree.py
 2 8 src/elisa_learn/exploration/_bandits.py
 4 16 src/elisa_learn/exploration/_curiosity.py

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from copy import deepcopy
+import pickle
 from random import Random
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -293,6 +294,13 @@ class LearningTests(unittest.TestCase):
     def test_learners_whose_critics_read_other_streams_are_asked(self) -> None:
         experts = [learner(3, 2, seed=seed, critics={"far": Critic(0.9, 0.1, stream)}) for seed, stream in ((1, "reward"), (2, "far"))]
         self.assertIsNone(ExpertTeam(experts, learner(3, 2, seed=3, critics={"far": Critic(0.9, 0.1)}))._members(0))
+
+    def test_a_copied_or_pickled_team_goes_on(self) -> None:
+        team = ExpertTeam([learner(3, 2, seed=seed) for seed in (1, 2)], learner(3, 2, seed=3), sleep="decay")
+        team.select_action(frame(1, 0, 0))
+        others = [deepcopy(team), pickle.loads(pickle.dumps(team))]
+        ended = [(each.report_reward(1.0, frame(0, 1, 0)), each.select_action(), each.usage, each.acting()) for each in (team, *others)]
+        self.assertEqual(ended, ended[:1] * 3)
 
     def test_bad_teams_are_refused(self) -> None:
         experts = [learner(3, 2), learner(3, 2)]

@@ -104,10 +104,19 @@ def _extras(layer: DenseGLE) -> tuple[str, ...]:
                                         ("learns_time_constants", layer.time_state is not None)) if has)
 
 
+def _outline(layers: Sequence[DenseGLE]) -> tuple[int, tuple[int, ...], tuple[str, ...]]:
+    """The rows, the widths and the activations of a network of these layers."""
+    return layers[0].batch, (layers[0].inputs, *(layer.outputs for layer in layers)), tuple(layer.activation for layer in layers)
+
+
 def _shape_of(layers: Sequence[DenseGLE]) -> tuple[Any, ...]:
     """What `_layout` goes by, but for the moments."""
-    return (layers[0].batch, (layers[0].inputs, *(layer.outputs for layer in layers)),
-            tuple(layer.activation for layer in layers), tuple(map(_extras, layers)))
+    return (*_outline(layers), tuple(map(_extras, layers)))
+
+
+def counts_of(network: MultilayerGLE) -> tuple[Any, ...]:
+    """The outline of a network, wherever it runs, as the library's functions take what describes one."""
+    return lend(array("Q", _layout(*_outline(network._layers), ((),) * len(network._layers), 0).counts))
 
 
 def _moments_in(layers: Sequence[DenseGLE]) -> int:

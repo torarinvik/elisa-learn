@@ -8,6 +8,7 @@ What is remembered is one array of doubles, which `elisa_learn_teams_cells` size
 meaning of `ways`, `half_life` and `slowdown`. `prices` is what the router pays for each
 expert that acts. Copying the array copies all of it. `save` writes it, and `load` fills
 as many cells as `saved` answers. The learners are saved by themselves.
+`owned_teams.elisa` describes teams that the library keeps.
 
 `ElisaLearnLearners` says how the learners do what the team asks. They count from 0, the
 experts first and then the router, whose actions are the experts. What they see, the

@@ -45,7 +45,9 @@ that the critics read, and what each action shows where the plan has a layer for
 that. `choose` then takes no network, no observation and 0 threads. Rewards
 cannot teach the hidden layers there.
 
-The library can own an actor too. `elisa_learn_agent_open` copies the three arrays of
+The library can own an actor too. `elisa_learn_agent_begin` makes one that has learned
+nothing yet, for networks with these counts, which it does not look at otherwise:
+`elisa_learn_agent_fits` tells whether rewards can teach them. `elisa_learn_agent_open` copies the three arrays of
 one that has begun into memory of the library's, and writes the number that stands for
 it. `lend` says where they are then: the address and the length of the counts, of the
 cells and of the values, for every function that takes them. They stay there until
@@ -140,6 +142,23 @@ module ActorInterface:
                     Success if ActorCalls::fits(first.layers, first.models, counts, cells, values) else Setting
                 error _:
                     Shape
+
+        # Let the library own an actor for networks with these counts, which has learned nothing yet.
+        def begin_owned(network_counts: view[u64], plan: ElisaLearnActorPlan&, rule: ElisaLearnPolicyRule&, critics: view[f64], seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            return Setting if plan.taught > 1
+            described =
+                catch ActorNetworks::described(network_counts, planned(plan)):
+                    counts: counts
+                    error reason:
+                        match reason:
+                            NetworkError.Shape: return Shape
+                            PolicyError.Shape: return Shape
+                            _: return Setting
+            settings = PolicyRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, actor_rate: rule.actor_rate, actor_decay: rule.actor_decay, hidden_rate: rule.hidden_rate, hidden_decay: rule.hidden_decay, hidden_limit: rule.hidden_limit}
+            catch OwnedActors::begun(described[:], settings, critics, seed):
+                owned: return OwnedLearners::keep[OwnedActor](move owned, handle)
+                error reason: ActorCalls::refused(reason)
 
         def watch(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: u64, observations: view[f32], threads: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             networks = DenseNetwork{counts: network_counts, cells: network_cells}
@@ -268,6 +287,7 @@ module AgentInterface:
             OwnedLearners::close[OwnedActor](agent)
 
 export fn elisa_learn_agent_open(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], handle: mutable view[u64]) -> i32 = AgentInterface::open
+export fn elisa_learn_agent_begin(network_counts: view[u64], plan: ElisaLearnActorPlan&, rule: ElisaLearnPolicyRule&, critics: view[f64], seed: u64, handle: mutable view[u64]) -> i32 = ActorInterface::begin_owned
 export fn elisa_learn_agent_lend(agent: u64, found_at: mutable view[u64]) -> i32 = AgentInterface::lend
 export fn elisa_learn_agent_fading(agent: u64) -> f64 = AgentInterface::fading
 export fn elisa_learn_agent_save(agent: u64, path: cstr) -> i32 = AgentInterface::save

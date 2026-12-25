@@ -9,11 +9,12 @@ from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, SupportsIndex, Union
 
 from .._callers import Closed, ShownList, own_methods
+from .._handles import Handle
 from .._layers import _sequence_buffer
 from .._library_calls import lend, quick, sizing, whole
 from .._reward._actor_critic import ActionDecision, ActorCritic, refusal
 from .._reward._critics import CriticSet, elapsed_time
-from ..estimation._saved import named, room_for, settled
+from ..estimation._saved import settled
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     Learner = Union[ActorCritic, "ExpertTeam"]
     Sleep = Literal["freeze", "reset", "decay", "slow"]
 
+_KIND: Final = "owned_team"
 # How many numbers come before how each expert sleeps, and what the library answers where nobody has acted, or it cannot go on.
 _FIXED: Final = 4
 _UNSTARTED: Final = 30
@@ -75,10 +77,23 @@ class ExpertTeam(Closed):
         self._wake = dict(wake or {})
         self._seen: list[NetworkFrames | None] = [None] * environments
         # Who acts in every environment and how long the others have slept, which the library follows.
-        self._cells = array("d", bytes(8 * sizing("teams_cells")(whole(count), whole(environments))))
-        ways = array("I", map(self.SLEEPS.index, asleep))
-        settled(quick("teams_begin")(*lend(self._cells), *lend(ways), *lend(prices), whole(environments), c_double(half_life),
-                                     whole(slowdown)), "a team needs experts, and an environment to act in")
+        ways, number = array("I", map(self.SLEEPS.index, asleep)), array("Q", (0,))
+        settled(quick(f"{_KIND}_open")(*lend(ways), *lend(prices), whole(environments), c_double(half_life), whole(slowdown),
+                                       *lend(number)), "a team needs experts, and an environment to act in")
+        self._hold(Handle.adopted(_KIND, number[0]))
+
+    def _hold(self, team: Handle) -> None:
+        """Keep the library's record, and a live view of its cells."""
+        self._team, (self._cells,) = team, team.lent("d")
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = {**self.__dict__, "_cells": array("d", self._cells.tobytes())}
+        del state["_team"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._hold(Handle(_KIND, *lend(state["_cells"]), how="over"))
 
     @property
     def usage(self) -> list[int]:
@@ -91,18 +106,17 @@ class ExpertTeam(Closed):
 
         The experts and the router are saved by themselves.
         """
-        settled(quick("teams_save")(*lend(self._cells), named(path)))
+        self._team.save(path)
 
     def restore(self, path: FilePath) -> None:
         """Go on as `save` wrote it of a team of as many experts and environments. How they sleep, and what they cost, comes from it too.
 
         Where an episode was under way, give the next select_action() what was seen last.
         """
-        cells = room_for("teams", path)
-        settled(quick("teams_load")(*lend(cells), named(path)))
-        if cells[:2] != self._cells[:2]:
+        team = Handle.load(_KIND, path)
+        if team.lent("d")[0][:2] != self._cells[:2]:
             raise ValueError("the file is about another number of experts or environments")
-        self._cells = cells
+        self._hold(team)
         self._seen = [None for _ in self._seen]
 
     @property

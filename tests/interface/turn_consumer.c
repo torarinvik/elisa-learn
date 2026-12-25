@@ -98,8 +98,40 @@ static void teams(void) {
     free(again);
 }
 
+/* Teams by their numbers hold the cells that a program would. */
+static void owned_teams(void) {
+    const uint32_t ways[2] = {FREEZE, RESET};
+    const double prices[2] = {0, 0.25};
+    Asked asked = {.next = 1};
+    const ElisaLearnLearners learners = {&asked, choose, reward, learn, nothing, nothing, keep, fading, nothing, 1, 0};
+    const size_t length = elisa_learn_teams_cells(2, 1);
+    double *cells = calloc(length, sizeof *cells);
+    uint32_t chosen[2];
+    uint64_t numbers[3] = {0}, found[2], again[2];
+    REQUIRE(cells != NULL && elisa_learn_teams_begin(cells, length, ways, 2, prices, 2, 1, 2, 2) == 0);
+    REQUIRE(elisa_learn_owned_team_open(ways, 2, prices, 1, 1, 2, 2, numbers, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_team_open(ways, 2, prices, 2, 1, 0, 2, numbers, 1) == SETTING && numbers[0] == 0);
+    REQUIRE(elisa_learn_owned_team_open(ways, 2, prices, 2, 1, 2, 2, numbers, 1) == 0);
+    REQUIRE(elisa_learn_owned_team_lend(numbers[0], found, 2) == 0 && found[1] == length);
+    double *own = (double *)(uintptr_t)found[0];
+    REQUIRE(memcmp(own, cells, length * sizeof *cells) == 0);
+    REQUIRE(elisa_learn_teams_choose(own, length, 0, (ElisaLearnLearners *)&learners, chosen, 2) == 0 && chosen[0] == 1);
+    REQUIRE(elisa_learn_owned_team_save(numbers[0], "build/teams.checkpoint") == 0);
+    REQUIRE(elisa_learn_owned_team_load("build/teams.checkpoint", &numbers[1], 1) == 0);
+    REQUIRE(elisa_learn_owned_team_over(own, length, &numbers[2], 1) == 0);
+    for (int place = 1; place < 3; place++) {
+        REQUIRE(elisa_learn_owned_team_lend(numbers[place], again, 2) == 0 && again[1] == length && again[0] != found[0]);
+        REQUIRE(memcmp((const double *)(uintptr_t)again[0], own, length * sizeof *own) == 0);
+    }
+    REQUIRE(elisa_learn_owned_team_over(own, length - 1, again, 1) == SHAPE);
+    REQUIRE(elisa_learn_owned_team_load("build/no_such_team", again, 1) == 6);
+    for (int place = 0; place < 3; place++) REQUIRE(elisa_learn_owned_team_close(numbers[place]) == 0);
+    free(cells);
+}
+
 int main(void) {
     teams();
+    owned_teams();
     const uint32_t ways[LEARNERS] = {FREEZE, RESET, DECAY, SLOW}, unknown[LEARNERS] = {FREEZE, RESET, DECAY, 4};
     const double fading[LEARNERS] = {0.9, 0.9, 0.9, 0.9};
     size_t length = elisa_learn_turns_cells(LEARNERS, ENVIRONMENTS);
