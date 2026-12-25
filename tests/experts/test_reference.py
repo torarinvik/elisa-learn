@@ -13,10 +13,11 @@ from elisa_learn._library_calls import lend, quick
 from elisa_learn.experts import ExpertNetwork, PackedTrainingRoutes, RouteFlags, SpecialisingExperts
 from elisa_learn.objectives import SquaredError
 
+from .members import networks, within
 from .reference import ReferenceExperts, zeros
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable
 
     from elisa_learn._types import Floats
 
@@ -26,16 +27,6 @@ DESCENTS: tuple[dict[str, Any], ...] = ({}, {"momentum": 0.8}, {"momentum": 0.6,
 KINDS = ("tanh", "relu", "logistic", "elu", "softplus", "linear")
 # Where the library keeps how far apart misses are, and what its advice means.
 SPREAD, REMOVE, SPLIT = 6, 2, 3
-
-
-def networks(experts: ExpertNetwork) -> Iterator[MultilayerGLE]:
-    """The router, and then every expert or the networks in it, as `ReferenceExperts` lists them."""
-    yield experts.router.network
-    for expert in experts.experts:
-        if isinstance(expert, ExpertNetwork):
-            yield from networks(expert)
-        else:
-            yield expert.network
 
 
 def learned(models: Iterable[MultilayerGLE]) -> list[Any]:
@@ -162,16 +153,16 @@ class History:
 
     def change(self) -> None:
         """Another set of experts."""
-        draw, count = self.draw, len(self.team.experts)
+        draw, count = self.draw, len(self.team)
         kind, expert = draw.choice(("sleep", "wake", "split", "remove")), draw.randrange(count)
         idle = sum(self.slow._awake) - self.slow._awake[expert] < self.slow.keep
         if kind == "wake" or (kind in ("sleep", "remove") and not idle):
             for team in (self.team, self.slow):
                 getattr(team, kind)(expert)
-        elif kind == "split" and not isinstance(self.team.experts[expert], ExpertNetwork):
+        elif kind == "split" and within(self.team, expert) is None:
             seed = draw.randrange(1 << 64)
             self.test.assertEqual(self.team.split(expert, nudge=0.1, seed=seed), count)
-            self.slow.split(expert, self.team.experts[-1].network)
+            self.slow.split(expert, self.team.network(count))
 
 
 class ReferenceTest(unittest.TestCase):
@@ -211,7 +202,7 @@ class ReferenceTest(unittest.TestCase):
                     if advice[0] == REMOVE:
                         slow.remove(advice[1])
                     elif advice[0] == SPLIT:
-                        slow.split(advice[1], team.experts[-1].network)
+                        slow.split(advice[1], team.network(len(team) - 1))
                     if advice[0]:
                         self.assertEqual(quick("specialists_restart")(*lend(state), c_uint64(len(slow.experts))), 0)
                     sizes.add(len(slow.experts))

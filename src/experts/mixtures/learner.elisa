@@ -347,9 +347,14 @@ module ExpertMixtures:
             mixture.state[MixtureCell::Kept] <- shape.kept.f64()
             mixture.state[MixtureCell::Seed] <- rule.seed.f64()
             mixture.state[MixtureCell::Entropy] <- rule.entropy
-            for expert in 0..<shape.experts |priced: mutable view[f64] = MixtureLayout::part(mixture.state, MixturePart::Costs)|:
-                priced[expert] <- rule.price * (1.0 if costs.len == 0 else costs[expert])
+            charged(mixture, rule.price, costs)
             filled(MixtureLayout::part(mixture.state, MixturePart::Awake), 1.0)
+
+        # Take PRICE times its cost off a reward for each expert from now on, or PRICE for every one where there are no COSTS.
+        def charge(mixture: ExpertMixture, price: f64, costs: view[f64]) -> void error[MixtureError] can[Abort.Panic]:
+            raise MixtureError.Shape if costs.len != 0 and costs.len != (try member(mixture)).experts
+            raise MixtureError.Setting if not finite(price) or (any cost in costs where not finite(cost))
+            charged(mixture, price, costs)
 
         # Forget the latest answer and whatever its lesson left unfinished.
         def rested(mixture: ExpertMixture) -> void error[MixtureError] can[Abort.Panic]:
@@ -418,6 +423,10 @@ module ExpertMixtures:
             shape = try shaped(mixture.router.counts, mixture.experts.counts, rows.u64(), kept.u64())
             raise MixtureError.Shape if not holds(mixture, shape) or mixture.state[MixtureCell::Experts] != shape.experts.f64()
             shape
+
+        def charged(mixture: ExpertMixture, price: f64, costs: view[f64]) -> void can[Abort.Panic]:
+            priced = MixtureLayout::part(mixture.state, MixturePart::Costs)
+            priced[:] <- [price * (1.0 if costs.len == 0 else costs[expert]) for expert in 0..<priced.len]
 
         # How many cells one network of these counts has, or nought where they are no network's.
         def cells_of(counts: view[u64]) -> usize can[Abort.Panic]:

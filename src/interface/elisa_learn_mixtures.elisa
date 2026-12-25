@@ -250,3 +250,4 @@ export fn elisa_learn_mixture_contend(router_counts: mutable view[u64], router_c
 export fn elisa_learn_mixture_regroup(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], new_router_counts: mutable view[u64], new_router_cells: mutable view[f32], new_expert_counts: mutable view[u64], new_expert_cells: mutable view[f32], new_state: mutable view[f64], new_choices: mutable view[u32], new_cells: mutable view[f32], kept: u64, members: view[u32], nudge: f64, seed: u64) -> i32 = MixtureInterface::regroup
 
 include "./expert_networks.elisa"
+include "./owned_mixtures.elisa"

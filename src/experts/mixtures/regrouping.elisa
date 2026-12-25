@@ -1,0 +1,215 @@
+"""
+Mixtures that own their memory while their experts change: split, taken out, taken along as
+a network of its own, or replaced by another. Each number of experts takes memory of its own,
+so views from before are over once there are more or fewer.
+
+What changes is the outermost mixture, or the one that has the place INSIDE in the list that
+`ExpertMixtures::whole` answers. Every mixture forgets its latest answer then.
+"""
+include "./owned.elisa"
+include "./growth.elisa"
+
+extend ExpertMixtures:
+    private:
+        # The counts of the experts with these numbers, or of one of them where all are alike.
+        def member_counts(experts: DenseNetwork, members: view[u32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            return experts.counts.clone() if MixtureLayout::alike(experts.counts)
+            own = networks_of(experts)
+            for member in members |counts: darray[u64] = []| -> counts:
+                counts <- counts.extend(own[member.usize()].counts)
+
+        # The counts of the router once it scores so many experts.
+        def scoring(router: DenseNetwork, experts: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            last = NetworkLayout::Fixed + NetworkLayout::layers(router.counts)
+            [(experts.u64() if place == last else count) for place, count in router.counts.enumerate()]
+
+        # The mixtures among these experts of the first one in the list, each with all that are in it.
+        def inner_ones(list: view[ExpertMixture], members: view[u32]) -> darray[ExpertMixture] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            for member in members |found: darray[ExpertMixture] = []| -> found:
+                found <- found.extend(try within(list, member.usize())) if (try place_of(try member_at(list, 0), 0, member.usize())) != 0
+
+        # Tell the mixture at NUMBER, and all that are in it, where in the list those among its experts are, and answer where the
+        # next one is.
+        def linked(list: view[ExpertMixture], number: usize) -> usize error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Shape if number >= list.len
+            return number + 1 if MixtureLayout::alike(list[number].experts.counts)
+            for own in networks_of(list[number].experts) |next: usize = number + 1| -> next:
+                if MixtureLayout::nested(own.counts):
+                    own.counts[NestedCount::Behind] <- (next - number).u64()
+                    next <- try linked(list, next)
+
+        # A plan for another mixture like this one, as far as its networks have a say in it.
+        def plan_like(mixture: ExpertMixture, shape: MixtureShape) -> MixturePlan can[Abort.Panic]:
+            MixturePlan{rows: mixture.router.counts[0], inputs: shape.inputs.u64(), outputs: shape.outputs.u64(), kept: shape.kept.u64(), descent: descent_with(mixture.router.counts[4]), rule: MixtureRule{price: 0.0, entropy: 0.0, seed: 0}, seed: 0}
+
+        # Whether a network's place can take this one without other memory.
+        def takes(own: DenseNetwork, network: DenseNetwork) -> bool can[Abort.Panic]:
+            DenseNetworks::same_layers(own.counts, network.counts) and network.counts[4] <= own.counts[4]
+
+        # A mixture like the first of the list, one of whose experts is another.
+        def replaced(list: view[ExpertMixture], expert: usize, replacement: ExpertPlan) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            changed: mutable OwnedMixture =
+                own = networks_of(list[0].experts)
+                experts: mutable darray[ExpertPlan] = []
+                for place in 0..<own.count |experts|:
+                    planned: ExpertPlan =
+                        if place == expert:
+                            replacement
+                        elif MixtureLayout::nested(own[place].counts):
+                            ExpertPlan.Mixture(try within(list, place))
+                        else:
+                            ExpertPlan.Copy(own[place])
+                    experts <- experts.push(planned)
+                plan = plan_like(list[0], try member(list[0]))
+                try made_with(&plan, list[0].router, experts[:])
+            _ = |changed|
+                lent = views(&changed)
+                counted = MixtureLayout::part(lent.state, MixturePart::Steps)[expert]
+                lent.state[:] <- list[0].state
+                lent.state[MixtureCell::Rows] <- lent.router.counts[0].f64()
+                lent.state[MixtureCell::Answered] <- 0.0
+                MixtureLayout::part(lent.state, MixturePart::Steps)[expert] <- counted
+            move changed
+
+        # The mixtures of a list where the one at INSIDE, with all that are in it, is another.
+        def spliced(list: view[ExpertMixture], inside: usize, changed: view[ExpertMixture]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            try copied_whole(list[0:inside].clone().extend(changed).extend(list[try end_of(list, inside):])[:])
+
+        # Let CHANGED take the place of the mixture at INSIDE.
+        def put_inside(owned: mutable OwnedMixture&, inside: usize, changed: mutable OwnedMixture&) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            exchanged(owned, try spliced(whole(owned)[:], inside, whole(changed)[:]))
+
+        # The mixture at INSIDE and all that are in it.
+        def list_inside(owned: mutable OwnedMixture&, inside: usize) -> darray[ExpertMixture] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            list = whole(owned)
+            list[inside:try end_of(list[:], inside)].clone()
+
+    public:
+        # A mixture that goes on where the first one in the list is, with all that are in it, also with the gradients that wait. It
+        # cannot learn from their latest answer.
+        def copied_whole(list: view[ExpertMixture]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture =
+                lengths: mutable darray[MixtureLengths] = []
+                for source in list |lengths|:
+                    lengths <- lengths.push(try roomier(source, 1))
+                raise MixtureError.Shape if lengths.count == 0
+                try moved_into(list, lengths[:])
+            _ = |owned|
+                copies = whole(&owned)
+                raise MixtureError.Shape if (try linked(copies[:], 0)) != copies.count
+            move owned
+
+        # The same of the mixture at INSIDE.
+        def copy_inside(owned: mutable OwnedMixture&, inside: usize) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            list = try list_inside(owned, inside)
+            copied: mutable OwnedMixture = try copied_whole(list[:])
+            move copied
+
+        # A descent that keeps so many moments, for a plan that says nothing else of it.
+        def descent_with(moments: u64) -> Descent:
+            match moments:
+                0: Descent.Plain
+                1: Descent.Momentum(0.0, false)
+                _: Descent.Adam(0.0, 0.0, 1.0)
+
+        # How many numbers an expert to be made answers a row with.
+        def answered_by(expert: ExpertPlan) -> u64 error[MixtureError] can[Abort.Panic]:
+            match expert:
+                ExpertPlan.Network(layers):
+                    raise MixtureError.Shape if layers.len == 0
+                    layers[layers.len - 1].outputs
+                ExpertPlan.Copy(network):
+                    raise MixtureError.Shape if network.counts.len <= NetworkLayout::Fixed
+                    NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts))
+                ExpertPlan.Mixture(members):
+                    (try member_at(members, 0)).shape.outputs.u64()
+
+        # A mixture of the experts with these numbers of the first one in the list, as `regroup` says, that has room for as many
+        # rows. An expert that is a mixture comes with all that are in it.
+        def regrouped(list: view[ExpertMixture], kept: u64, members: view[u32], nudge: f64, seed: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                shape = (try member_at(list, 0)).shape
+                raise MixtureError.Shape if members.len == 0 or (any member in members where member.usize() >= shape.experts)
+            inner = try inner_ones(list, members)
+            changed: mutable OwnedMixture =
+                lengths: mutable darray[MixtureLengths] =
+                    rows = max(list[0].router.counts[0], (try member(list[0])).rows.u64())
+                    [try lengths_for(scoring(list[0].router, members.len)[:], member_counts(list[0].experts, members)[:], rows, kept)]
+                for one in inner |lengths|:
+                    lengths <- lengths.push(try roomier(one, 1))
+                holding(lengths[:])
+            _ = |changed|
+                target = whole(&changed)
+                target[0].router.counts[:] <- scoring(list[0].router, members.len)[:]
+                target[0].experts.counts[:] <- member_counts(list[0].experts, members)[:]
+                try regroup(list[0], target[0], kept, members, nudge, seed)
+                for number, one in inner.enumerate():
+                    try go_on_in(one, target[number + 1])
+                raise MixtureError.Shape if (try linked(target[:], 0)) != target.count
+            move changed
+
+        # Add a copy of an expert that is a network as the last one, scored as it is and with weights NUDGE of their size away from
+        # its own, which SEED draws.
+        def split(owned: mutable OwnedMixture&, expert: u32, nudge: f64, seed: u64, inside: usize = 0) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            _ = |owned|
+                list = try list_inside(owned, inside)
+                shape = try member(list[0])
+                members: darray[u32] = [place.u32() if place < shape.experts else expert for place in 0..=shape.experts]
+                changed: mutable OwnedMixture = try regrouped(list[:], shape.kept.u64(), members[:], nudge, seed)
+                try put_inside(owned, inside, &changed)
+
+        # Do without an expert. Those after it move one place forward, and as many as answer a row have to be left awake.
+        def remove(owned: mutable OwnedMixture&, expert: u32, inside: usize = 0) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            _ = |owned|
+                list = try list_inside(owned, inside)
+                shape = try member(list[0])
+                raise MixtureError.Shape if expert.usize() >= shape.experts
+                members: darray[u32] = [place.u32() for place in 0..<shape.experts if place != expert.usize()]
+                changed: mutable OwnedMixture = try regrouped(list[:], shape.kept.u64(), members[:], 0.0, 0)
+                try put_inside(owned, inside, &changed)
+
+        # A copy of the network that one expert is, which goes on from the steps that its Adam has counted.
+        def expert_of(mixture: ExpertMixture, expert: usize) -> OwnedNetwork error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Shape if expert >= (try member(mixture)).experts
+            own = networks_of(mixture.experts)[expert]
+            raise MixtureError.Shape if MixtureLayout::nested(own.counts)
+            taken: mutable OwnedNetwork = DenseNetworks::holding(own.counts, own.cells.len)
+            _ = |taken|
+                taken.cells[:] <- own.cells
+                taken.counts[3] <- MixtureLayout::part(mixture.state, MixturePart::Steps)[expert].u64()
+            move taken
+
+        # A copy of the router.
+        def router_of(mixture: ExpertMixture) -> OwnedNetwork error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ = try member(mixture)
+            taken: mutable OwnedNetwork = DenseNetworks::holding(mixture.router.counts, mixture.router.cells.len)
+            _ = |taken|
+                taken.cells[:] <- mixture.router.cells
+            move taken
+
+        # Let another take an expert's place, which keeps its number, its cost and what the router thinks of it. Where the new one
+        # is not a network with the layers of the old one, the memory moves too.
+        def replace(owned: mutable OwnedMixture&, expert: usize, replacement: ExpertPlan, inside: usize = 0) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            _ = |owned|
+                list = try list_inside(owned, inside)
+                _ =
+                    shape = try member(list[0])
+                    raise MixtureError.Shape if expert >= shape.experts
+                    raise MixtureError.Waiting if waits(list[0], shape)
+                match replacement:
+                    ExpertPlan.Copy(network):
+                        own = networks_of(list[0].experts)[expert]
+                        if takes(own, network):
+                            MixtureLayout::part(list[0].state, MixturePart::Steps)[expert] <- (try learned_from(own, network)).f64()
+                            list[0].state[MixtureCell::Answered] <- 0.0
+                            return
+                    _: pass
+                changed: mutable OwnedMixture = try replaced(list[:], expert, replacement)
+                try put_inside(owned, inside, &changed)
+
+        # Let the router of a mixture go on from what a network of the same layers has learned.
+        def replace_router(mixture: ExpertMixture, router: DenseNetwork) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Waiting if waits(mixture, try member(mixture))
+            raise MixtureError.Shape if not takes(mixture.router, router)
+            mixture.router.counts[3] <- try learned_from(mixture.router, router)
+            mixture.state[MixtureCell::Answered] <- 0.0

@@ -11,7 +11,7 @@ from random import Random
 from typing import Any
 
 from elisa_learn import MultilayerGLE
-from elisa_learn.experts import ExpertNetwork, SpecialisingExperts, _arrays
+from elisa_learn.experts import ExpertNetwork, SpecialisingExperts, _tree
 from elisa_learn.networks import (
     CompetingMixture,
     DenseNetwork,
@@ -45,7 +45,7 @@ KINDS_OF_DESCENT: dict[str, dict[str, Any]] = {"sgd": {}, "momentum": {"momentum
 class HeaderTest(unittest.TestCase):
     def test_the_binding_declares_what_the_header_does(self) -> None:
         header, found = HEADER.read_text(), {}
-        for call, parameters in re.findall(r"^int32_t elisa_learn_mixture_(\w+)\((.*)\);$", header, re.MULTILINE):
+        for call, parameters in re.findall(r"^int32_t elisa_learn_mixture_(?!tree_)(\w+)\((.*)\);$", header, re.MULTILINE):
             found[call] = [KINDS[re.sub(r"arg\d+(_len)?$|^const (?=Elisa)", "", part).strip()] for part in parameters.split(", ")]
         self.assertEqual(found, {call: [part.__name__ for part in parts]
                                  for call, parts in _mixture_learner.SIGNATURES.items()})
@@ -62,7 +62,7 @@ class HeaderTest(unittest.TestCase):
         header = HEADER.read_text()
         letters = {"uint64_t ": "c_ulong", "uintptr_t *": "LP_c_ulong", "uint64_t *": "LP_c_ulong", "uint32_t *": "LP_c_uint",
                    "float *": "LP_c_float", "double *": "LP_c_double", "ElisaLearnLentNetwork ": "LentNetwork"}
-        for name, kind in (("LentNetwork", _arrays.LentNetwork), ("Mixture", _arrays.LentMixture)):
+        for name, kind in (("LentNetwork", _tree.LentNetwork), ("Mixture", _tree.LentMixture)):
             fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\}}", header, re.DOTALL)
             self.assertIsNotNone(fields)
             self.assertEqual([(field, letters[letter]) for letter, field in re.findall(r"(\w+ \*?)(\w+);", fields.group(1))],
@@ -101,8 +101,8 @@ class MixtureTest(unittest.TestCase):
 
     @staticmethod
     def weights(mixture: MixtureLearner, team: ExpertNetwork) -> list[tuple[memoryview, Any]]:
-        networks = [(mixture.router, 0, team.router.network),
-                    *((mixture.experts, place, expert.network) for place, expert in enumerate(team.experts))]
+        networks = [(mixture.router, 0, team.router()),
+                    *((mixture.experts, place, team.network(place)) for place in range(len(team)))]
         return [((owner.part(position, name) if owner is mixture.router else owner.part(place, position, name)),
                  getattr(layer, name)) for owner, place, network in networks
                 for position, layer in enumerate(network.layers) for name in ("weights", "bias")]
@@ -120,7 +120,7 @@ class MixtureTest(unittest.TestCase):
         return {} if "optimizer" in settings else {"momentum": settings.get("momentum", 0.0)}
 
     def assert_alike(self, mixture: MixtureLearner, team: ExpertNetwork) -> None:
-        self.assertEqual(len(mixture.experts), len(team.experts))
+        self.assertEqual(len(mixture.experts), len(team))
         for own, other in self.weights(mixture, team):
             self.assertEqual(own.tolist(), list(other))
 

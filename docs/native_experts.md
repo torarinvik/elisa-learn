@@ -18,7 +18,7 @@ router: LayerPlan[1] = [LayerPlan{outputs: 2}]
 layers: LayerPlan[2] = [LayerPlan{outputs: 16, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
 experts: ExpertPlan[2] = [ExpertPlan.Network(layers[:]), ExpertPlan.Network(layers[1:])]
 owned: mutable OwnedMixture = try ExpertMixtures::made(&plan, router[:], experts[:])
-team: ExpertMixture[1] = [ExpertMixtures::views(&owned)]
+team = ExpertMixtures::whole(&owned)
 rules: NetworkRule[1] = [DenseNetworks::rule_for_rows(0.01, adam)]
 try ExpertMixtures::answer_all(team[:], 1, inputs[:], false, answers[:])
 # Fill in the signals, which say how the answers should change.
@@ -27,12 +27,33 @@ try ExpertMixtures::step(team[:], rules[:])
 ```
 
 `credit` adds up over several answers until `step`, and `reward` teaches the
-router which experts to choose. A team is a list because an expert may be a
-mixture itself: `ExpertPlan.Mixture(1)` stands for the one that comes next in the
-list. [`tests/experts/mixtures.elisa`](../tests/experts/mixtures.elisa) teaches such
-a team. Nothing but the memory belongs to these types. A program can lend arrays
-of its own as an `ExpertMixture` instead, which is what the
-[C interface](library.md#experts-from-c) and the Python class do.
+router which experts to choose.
+
+An expert can also be a copy of a network that has learned already,
+`ExpertPlan.Copy(network)`, or of a mixture with all that is in it,
+`ExpertPlan.Mixture(team[:])`. The result is still one value. `whole` lists its
+outermost mixture and then those within, and that list is what the functions above
+take. `within(team[:], 1)` is the part of the list that expert 1 is, which answers
+and learns by itself too. All mixtures learn by one rule, or each by its own if
+there are as many rules.
+
+[`mixtures/regrouping.elisa`](../src/experts/mixtures/regrouping.elisa) changes the
+experts between two steps. `split` adds a copy of one and `remove` takes one out.
+`expert_of` and `router_of` answer copies of the networks. Train one as you like
+and put it back:
+
+```elisa
+own: mutable OwnedNetwork = try ExpertMixtures::expert_of(team[0], 0)
+# Train `own` here.
+try ExpertMixtures::replace(&owned, 0, ExpertPlan.Copy(DenseNetworks::views(&own)))
+```
+
+After such a change, and after `make_room` for more rows, call `whole` again: the
+memory may be another. `OwnedMixtures` of
+[`owned_checkpoint.elisa`](../src/experts/mixtures/owned_checkpoint.elisa) keeps the
+whole team in one file. [`tests/experts/mixtures.elisa`](../tests/experts/mixtures.elisa)
+does all of this. A program can also lend arrays of its own as an `ExpertMixture`,
+as the [C interface](library.md#experts-from-c) does.
 
 ## One block
 

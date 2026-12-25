@@ -30,9 +30,9 @@
 1 11 src/elisa_learn/_library_files.py
 2 8 src/elisa_learn/_listener.py
 10 24 src/elisa_learn/_metrics.py
-14 107 src/elisa_learn/_network.py
+13 102 src/elisa_learn/_network.py
 21 53 src/elisa_learn/_owned.py
-11 31 src/elisa_learn/_owned_population.py
+14 42 src/elisa_learn/_owned_population.py
 5 53 src/elisa_learn/_planning/__init__.py
 12 77 src/elisa_learn/_planning/_contingent.py
 2 12 src/elisa_learn/_planning/_paths.py
@@ -61,11 +61,11 @@
 1 15 src/elisa_learn/estimation/_least_squares.py
 5 30 src/elisa_learn/estimation/_particles.py
 5 15 src/elisa_learn/estimation/_uncertainty.py
-3 18 src/elisa_learn/experts/_arrays.py
-1 12 src/elisa_learn/experts/_growth.py
-20 128 src/elisa_learn/experts/_network.py
+1 13 src/elisa_learn/experts/_growth.py
+12 64 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
 9 63 src/elisa_learn/experts/_team.py
+8 28 src/elisa_learn/experts/_tree.py
 2 8 src/elisa_learn/exploration/_bandits.py
 4 16 src/elisa_learn/exploration/_curiosity.py
 1 4 src/elisa_learn/exploration/_horizons.py
@@ -85,7 +85,6 @@
 2 33 src/elisa_learn/networks/_learner_fit.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
 21 122 src/elisa_learn/networks/_native_fit.py
-3 15 src/elisa_learn/networks/_resident.py
 1 12 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py
 6 26 src/elisa_learn/plasticity/_adapters.py

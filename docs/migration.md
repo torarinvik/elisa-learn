@@ -54,7 +54,11 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `prepare_flat_routes(experts)` | Gone. Delete the call: the networks always lie side by side. |
 | `with retain_route_parameters(experts):` | Gone. Delete the line and keep its body: nothing is packed for a call. |
 | `split(...)` and `SpecialisingExperts` drew a copy's weights with Python's `random` | They draw with the library's generator, just as wide around the old weights, but a seed gives other numbers. Save a team rather than making it again from its seeds. |
-| `mixture.experts` was a list | It is a tuple. Use `split`, `remove` or a new `ExpertNetwork` to change the experts. |
+| `ExpertNetwork(experts, router)` trained your own networks in place | It takes them over. Using one afterwards raises `RuntimeError`, which names the mixture. Pass `network.copy()` to keep one as it was. |
+| `mixture.experts[n].network` and `mixture.router.network` were the networks that learned | `mixture.network(n)` and `mixture.router()` give copies as they are now, and `len(mixture)` says how many experts there are. Where you wrote to live weights or trained an expert by itself, take it out, change it, and put it back with `mixture.replace(n, network)` or `mixture.replace_router(network)`. |
+| `mixture.experts[n]` was an `ExpertNetwork` of its own | `mixture.inner(n)` is that expert, and learns by itself too. It goes with its place: `mixture.inner(n).copy()` is one of its own. |
+| `ExpertPlan.Mixture(behind)` in Elisa counted the places to a mixture in a list of the caller's | `ExpertPlan.Mixture(members)` takes the mixture's own list, `ExpertMixtures::whole(&owned)[:]`, and copies all that are in it. |
+| A file of an Elisa mixture with mixtures among its experts held only the outer one | Refused when it is read, since the others were in files of their own. Save the outer one again with this version, which keeps them all. |
 | `ExpertTeam.usage` was a live list that could be set | It is a new list each time, which refuses to be written. Ask for it again after a step. |
 | `mixture.usage[0] = 0`, and the same for `shares` and `errors` of `SpecialisingExperts` | Refused. Assign the whole list: `mixture.usage = [0, 0]`. |
 | `SpecialisingExperts`, or an `ExpertNetwork` around another, called `rows()`, `backward()`, `reward()` and `step()` of a class of your own | Refused when it is made: the library does them in one call. `learn()` of such a class still calls them. |

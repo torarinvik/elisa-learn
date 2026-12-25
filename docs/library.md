@@ -417,6 +417,14 @@ wanted, whose gradients add up until `_step`. `elisa_learn_mixtures_follow` trai
 mixture on many batches whose signals are known beforehand.
 [`expert_networks.elisa`](../src/interface/expert_networks.elisa) is their contract,
 and [`expert_consumer.c`](../tests/interface/expert_consumer.c) is a complete program.
+
+`elisa_learn_mixture_tree_open` makes a mixture and all that are in it from networks that
+the library owns, and one number stands for them. `_lend` writes the list that the calls
+above take. `_split`, `_remove` and `_replace` change the experts of any mixture in it,
+`_network` answers a copy of an expert's network, and `_save` and `_load` keep everything in
+one file.
+[`owned_mixtures.elisa`](../src/interface/owned_mixtures.elisa) is the contract, and
+[`mixture_tree_consumer.c`](../tests/interface/mixture_tree_consumer.c) a complete program.
 Python's `ExpertNetwork` is made of these calls.
 
 `elisa_learn_turns_begin` and the functions beside it follow

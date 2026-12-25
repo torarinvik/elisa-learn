@@ -5,18 +5,14 @@ from __future__ import annotations
 from array import array
 from math import exp, isnan
 from random import Random
-from typing import TYPE_CHECKING, Any
+from typing import Any
 import unittest
 
 from elisa_learn import MultilayerGLE, RowTrainer, _cpu
 from elisa_learn.experts import ExpertNetwork
 
+from .members import networks
 from .reference import Choice
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from elisa_learn._types import Floats
 
 ROWS, INPUTS, OUTPUTS = 12, 3, 2
 
@@ -35,22 +31,15 @@ def team(keep: int = 2, count: int = 3, seed: int = 5, **options: Any) -> Expert
                          network(INPUTS, 5, count, seed=seed + 50), keep=keep, **options)
 
 
-def every_network(experts: ExpertNetwork) -> Iterator[MultilayerGLE]:
-    """The networks in an ExpertNetwork and those in it."""
-    for expert in (*experts.experts, experts.router):
-        yield from every_network(expert) if isinstance(expert, ExpertNetwork) else (expert.network,)
-
-
-def parameters(experts: ExpertNetwork) -> list[Floats]:
-    """The weights and biases themselves, which change as the experts learn."""
-    return [buffer for model in every_network(experts) for layer in model.layers
-            for buffer in (layer.weights, layer.bias)]
-
-
 def learned(experts: ExpertNetwork) -> list[list[list[float]]]:
     """All that descent has changed so far."""
     return [[list(values) for layer in model.layers for values in (layer.weights, layer.bias, layer.velocity, layer.second_moment)]
-            + [[model._adam_steps]] for model in every_network(experts)]
+            + [[model._adam_steps]] for model in networks(experts)]
+
+
+def steps(experts: ExpertNetwork) -> list[int]:
+    """How often Adam has moved the router, and then each of the networks among the experts."""
+    return [model._adam_steps for model in networks(experts)]
 
 
 def ran(experts: ExpertNetwork) -> set[int]:
@@ -63,14 +52,12 @@ class NestedForwardTests(unittest.TestCase):
         experts = team(optimizer="adam")
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
         experts.rows(inputs)
-        models = list(every_network(experts))
         experts.step(.01)
-        self.assertTrue(all(model._adam_steps == 0 for model in models))
+        self.assertEqual(steps(experts), [0] * 4)
         experts.backward(signals)
         experts.backward(signals)
         experts.step(.01)
-        steps = [model._adam_steps for model in models]
-        self.assertEqual(steps, [int(i in ran(experts)) for i in range(len(experts.experts))] + [1])
+        self.assertEqual(steps(experts), [1] + [int(place in ran(experts)) for place in range(len(experts))])
         after = learned(experts)
         experts.step(.01)
         self.assertEqual(after, learned(experts))
@@ -80,8 +67,8 @@ class NestedForwardTests(unittest.TestCase):
             experts.reward(noise(ROWS))
 
     def test_nested_routes_skip_dense_work_until_a_leaf_receives_credit(self) -> None:
-        child = team(optimizer="adam")
-        parent = ExpertNetwork([child, network(INPUTS, OUTPUTS)], network(INPUTS, 2), optimizer="adam")
+        parent = ExpertNetwork([team(optimizer="adam"), network(INPUTS, OUTPUTS)], network(INPUTS, 2), optimizer="adam")
+        child = parent.inner(0)
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
         parent.sleep(1)
         for batches in (1, 2):
@@ -89,8 +76,8 @@ class NestedForwardTests(unittest.TestCase):
                 parent.rows(inputs)
                 self.assertTrue(any(parent.backward(signals, input_signals=True) or ()))
             parent.step(.01)
-        self.assertEqual(child.router.network._adam_steps, 2)
-        self.assertEqual(parent.experts[1].network._adam_steps, 0)
+        self.assertEqual(child.router()._adam_steps, 2)
+        self.assertEqual(parent.network(1)._adam_steps, 0)
 
         # The last route has no dense tape, but the accumulated schedule does.
         parent.wake(1)
@@ -102,12 +89,12 @@ class NestedForwardTests(unittest.TestCase):
         parent.rows(inputs)
         parent.backward(signals)
         parent.step(.01)
-        self.assertEqual(parent.experts[1].network._adam_steps, 1)
-        self.assertEqual(child.router.network._adam_steps, 3)
+        self.assertEqual(parent.network(1)._adam_steps, 1)
+        self.assertEqual(child.router()._adam_steps, 3)
 
     def test_reward_only_steps_follow_the_original_router_across_inference(self) -> None:
-        child, idle = team(optimizer="adam"), team(optimizer="adam")
-        parent = ExpertNetwork([child, idle], network(INPUTS, 2), optimizer="adam")
+        parent = ExpertNetwork([team(optimizer="adam") for _ in range(2)], network(INPUTS, 2), optimizer="adam")
+        child, idle = parent.inner(0), parent.inner(1)
         parent.sleep(1)
         parent.rows(noise(ROWS * INPUTS), explore=True)
         parent.reward(noise(ROWS))
@@ -115,27 +102,25 @@ class NestedForwardTests(unittest.TestCase):
         parent.sleep(0)
         parent.rows(noise(ROWS * INPUTS))
         parent.step(.01)
-        self.assertEqual(parent.router.network._adam_steps, 1)
-        self.assertEqual(child.router.network._adam_steps, 1)
-        self.assertTrue(all(member.network._adam_steps == 0 for member in child.experts))
-        self.assertTrue(all(model._adam_steps == 0 for model in every_network(idle)))
+        self.assertEqual(parent.router()._adam_steps, 1)
+        self.assertEqual(child.router()._adam_steps, 1)
+        self.assertEqual((steps(child), steps(idle)), ([1, 0, 0, 0], [0] * 4))
 
     def test_router_and_leaf_credit_on_the_same_child_step_once(self) -> None:
-        child = team(optimizer="adam")
-        parent = ExpertNetwork([child], network(INPUTS, 1), optimizer="adam")
+        parent = ExpertNetwork([team(optimizer="adam")], network(INPUTS, 1), optimizer="adam")
+        child = parent.inner(0)
         inputs = noise(ROWS * INPUTS)
         parent.rows(inputs, explore=True)
         parent.reward(noise(ROWS))
         parent.rows(inputs)
         parent.backward(noise(ROWS * OUTPUTS))
         parent.step(.01)
-        self.assertEqual(child.router.network._adam_steps, 1)
-        self.assertEqual([member.network._adam_steps for member in child.experts],
-                         [int(i in ran(child)) for i in range(len(child.experts))])
+        self.assertEqual(child.router()._adam_steps, 1)
+        self.assertEqual(steps(child)[1:], [int(place in ran(child)) for place in range(len(child))])
 
     def test_independent_child_step_invalidates_parent_tape(self) -> None:
-        child = team(optimizer="adam")
-        parent = ExpertNetwork([child], network(INPUTS, 1))
+        parent = ExpertNetwork([team(optimizer="adam")], network(INPUTS, 1))
+        child = parent.inner(0)
         parent.rows(noise(ROWS * INPUTS))
         child.backward(noise(ROWS * OUTPUTS))
         child.step(.01)
@@ -143,9 +128,8 @@ class NestedForwardTests(unittest.TestCase):
             parent.backward()
 
     def test_reused_grandchild_rejects_training_before_touching_siblings(self) -> None:
-        child, sibling = team(), team()
-        inner = ExpertNetwork([child], network(INPUTS, 1))
-        parent = ExpertNetwork([sibling, inner], network(INPUTS, 2), keep=2)
+        parent = ExpertNetwork([team(), ExpertNetwork([team()], network(INPUTS, 1))], network(INPUTS, 2), keep=2)
+        child = parent.inner(1).inner(0)
         inputs = noise(ROWS * INPUTS)
         parent.rows(inputs, explore=True)
         child.rows(noise(len(inputs), seed=9), explore=True)
@@ -162,8 +146,8 @@ class NestedForwardTests(unittest.TestCase):
         parent.reward(noise(ROWS))
 
     def test_a_refused_call_leaves_the_answers_as_they_were(self) -> None:
-        child = team()
-        parent = ExpertNetwork([child], network(INPUTS, 1))
+        parent = ExpertNetwork([team()], network(INPUTS, 1))
+        child = parent.inner(0)
         parent.rows(noise(ROWS * INPUTS))
         with self.assertRaises(ValueError):
             child.rows(noise(INPUTS + 1))
@@ -173,22 +157,23 @@ class NestedForwardTests(unittest.TestCase):
 
     def test_a_child_may_get_other_children_of_its_own(self) -> None:
         """What comes after it in the parent's list of mixtures moves."""
-        child, later = ExpertNetwork([team(), network(INPUTS, OUTPUTS)], network(INPUTS, 2)), team(seed=9)
-        parent = ExpertNetwork([child, later], network(INPUTS, 2), keep=2)
+        parent = ExpertNetwork([ExpertNetwork([team(), network(INPUTS, OUTPUTS)], network(INPUTS, 2)), team(seed=9)],
+                               network(INPUTS, 2), keep=2)
+        child, later = parent.inner(0), parent.inner(1)
         parent.rows(noise(ROWS * INPUTS))
         child.remove(0)
         answers, used = parent.rows(noise(ROWS * INPUTS)), sum(later.usage)
         self.assertEqual(used, 2 * 2 * ROWS)
         own = [list(expert.rows(noise(ROWS * INPUTS))) for expert in (child, later)]
-        scores = parent.router.rows(noise(ROWS * INPUTS))
+        scores = RowTrainer(parent.router()).rows(noise(ROWS * INPUTS))
         for row in range(ROWS):
             first = 1 / (1 + exp(scores[2 * row + 1] - scores[2 * row]))
             for place in range(row * OUTPUTS, (row + 1) * OUTPUTS):
                 self.assertAlmostEqual(answers[place], first * own[0][place] + (1 - first) * own[1][place], places=5)
 
     def test_idle_child_can_run_independently(self) -> None:
-        idle = team()
-        parent = ExpertNetwork([team(), idle], network(INPUTS, 2))
+        parent = ExpertNetwork([team(), team()], network(INPUTS, 2))
+        idle = parent.inner(1)
         parent.sleep(1)
         parent.rows(noise(ROWS * INPUTS))
         idle.rows(noise(ROWS * INPUTS))
@@ -254,8 +239,7 @@ class CreditTests(unittest.TestCase):
     def test_nearly_full_schedule_preserves_idle_adam_state(self) -> None:
         experts = team(count=5, keep=4, optimizer="adam")
         experts.sleep(4)
-        idle = experts.experts[4].network
-        before = list(idle.layers[0].weights)
+        before = list(experts.network(4).layers[0].weights)
         for seed in (3, 7):
             experts.rows(noise(ROWS * INPUTS, seed))
             experts.backward(noise(ROWS * OUTPUTS))
@@ -263,15 +247,15 @@ class CreditTests(unittest.TestCase):
         experts.sleep(0)
         experts.rows(noise(ROWS * INPUTS))
         experts.step(0.01)
-        self.assertEqual([child.network._adam_steps for child in experts.experts], [1, 1, 1, 1, 0])
-        self.assertEqual(list(idle.layers[0].weights), before)
+        self.assertEqual(steps(experts)[1:], [1, 1, 1, 1, 0])
+        self.assertEqual(list(experts.network(4).layers[0].weights), before)
 
 class RunningTests(unittest.TestCase):
     def test_the_best_experts_answer_and_the_rest_do_not_run(self) -> None:
         experts = team(keep=1)
         inputs = noise(ROWS * INPUTS)
         answers = experts.rows(inputs)
-        scores = list(experts.router.rows(inputs))
+        scores = list(RowTrainer(experts.router()).rows(inputs))
         self.assertEqual(sum(experts.usage), ROWS)
         for row in range(ROWS):
             own = scores[row * 3:row * 3 + 3]
@@ -279,14 +263,16 @@ class RunningTests(unittest.TestCase):
             self.assertEqual(experts.chosen[row], [best])
         experts.rows(inputs)
         for row, (best,) in enumerate(experts.chosen):
-            alone = experts.experts[best].rows(inputs[row * INPUTS:(row + 1) * INPUTS])
+            alone = RowTrainer(experts.network(best)).rows(inputs[row * INPUTS:(row + 1) * INPUTS])
             for own, other in zip(alone, answers[row * OUTPUTS:(row + 1) * OUTPUTS]):
                 self.assertAlmostEqual(own, other, places=5)
 
     def test_exploring_draws_by_the_scores(self) -> None:
         experts = team(keep=1)
-        experts.router.network.layers[-1].weights[:] = array("f", [0.0] * 15)
-        experts.router.network.layers[-1].bias[:] = array("f", [0.0, 1.0, 2.0])
+        router = experts.router()
+        router.layers[-1].weights[:] = array("f", [0.0] * 15)
+        router.layers[-1].bias[:] = array("f", [0.0, 1.0, 2.0])
+        experts.replace_router(router)
         for _ in range(50):
             experts.rows(noise(ROWS * 10 * INPUTS), explore=True)
         for share, expected in zip(experts.usage, (0.0900, 0.2447, 0.6652)):
@@ -321,9 +307,8 @@ class RunningTests(unittest.TestCase):
         self.assertEqual(choice.chosen, places)
 
     def test_nested_selection_and_adam_steps_follow_only_this_batch(self) -> None:
-        inner = team(optimizer="adam")
-        left, right = network(INPUTS, OUTPUTS), network(INPUTS, 5, OUTPUTS)
-        experts = ExpertNetwork([left, inner, right], network(INPUTS, 3), keep=2, optimizer="adam")
+        experts = ExpertNetwork([network(INPUTS, OUTPUTS), team(optimizer="adam"), network(INPUTS, 5, OUTPUTS)],
+                                network(INPUTS, 3), keep=2, optimizer="adam")
         for sleeping, rows in ((0, 12), (1, 3), (2, 7), (1, 1)):
             experts.sleep(sleeping)
             experts.rows(noise(rows * INPUTS))
@@ -331,8 +316,8 @@ class RunningTests(unittest.TestCase):
             experts.learn(0.001, noise(rows * OUTPUTS, 2))
             experts.wake(sleeping)
         self.assertEqual(experts.usage, [11, 19, 16])
-        self.assertEqual((left._adam_steps, right._adam_steps), (3, 3))
-        self.assertEqual(sum(inner.usage), 2 * 19)
+        self.assertEqual((experts.network(0)._adam_steps, experts.network(2)._adam_steps), (3, 3))
+        self.assertEqual(sum(experts.inner(1).usage), 2 * 19)
 
     def test_step_uses_all_backward_batches_once_even_after_inference(self) -> None:
         for nested in (False, True):
@@ -341,8 +326,12 @@ class RunningTests(unittest.TestCase):
                 first = (ExpertNetwork([left], network(INPUTS, 1), optimizer="adam")
                          if nested else left)
                 experts = ExpertNetwork([first, right, idle], network(INPUTS, 3), optimizer="adam")
+
+                def leaves(experts: ExpertNetwork = experts, nested: bool = nested) -> list[MultilayerGLE]:
+                    return [(experts.inner(0) if nested else experts).network(0), experts.network(1), experts.network(2)]
+
                 inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
-                before = [list(model.layers[0].weights) for model in (left, right, idle)]
+                before = [list(model.layers[0].weights) for model in leaves()]
                 for position in (0, 1, 0, 2):
                     for index in range(3):
                         experts.wake(index)
@@ -353,13 +342,11 @@ class RunningTests(unittest.TestCase):
                     if position != 2:
                         experts.backward(signals, over=3 * ROWS)
                 experts.step(0.01)
-                self.assertEqual([model._adam_steps for model in (left, right, idle)], [1, 1, 0])
-                self.assertNotEqual(list(left.layers[0].weights), before[0])
-                self.assertNotEqual(list(right.layers[0].weights), before[1])
-                self.assertEqual(list(idle.layers[0].weights), before[2])
+                self.assertEqual([model._adam_steps for model in leaves()], [1, 1, 0])
+                self.assertEqual([list(model.layers[0].weights) == own for model, own in zip(leaves(), before)], [False, False, True])
                 experts.rows(inputs)
                 experts.learn(0.01, signals)
-                self.assertEqual([model._adam_steps for model in (left, right, idle)], [1, 1, 1])
+                self.assertEqual([model._adam_steps for model in leaves()], [1, 1, 1])
 
     def test_disjoint_routes_match_one_update_per_expert_across_steps(self) -> None:
 
@@ -380,7 +367,7 @@ class RunningTests(unittest.TestCase):
             experts.step(0.1)
             for position in sorted(set(route)):
                 references[position].step(0.1)
-            for model, reference in zip(models, references):
+            for model, reference in zip(map(experts.network, range(3)), references):
                 for field in ("weights", "bias"):
                     actual = getattr(model.layers[0], field)
                     expected = getattr(reference.network.layers[0], field)
@@ -388,7 +375,7 @@ class RunningTests(unittest.TestCase):
                         self.assertAlmostEqual(value, target, places=6)
 
     def test_shapes_are_checked(self) -> None:
-        good = [network(INPUTS, OUTPUTS) for _ in range(2)]
+        good = [network(INPUTS, OUTPUTS, seed=place) for place in range(2)]
         for experts, router, keep in ((good, network(INPUTS, 3), 1), (good, network(2, 2), 1),
                                       (good, network(INPUTS, 2), 3),
                                       ([good[0], network(INPUTS, 3)], network(INPUTS, 2), 1)):

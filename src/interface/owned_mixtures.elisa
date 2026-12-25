@@ -1,0 +1,196 @@
+"""
+Mixtures that the library owns, as part of `elisa_learn_mixtures.elisa`. One number stands
+for a mixture and all that are in it, and `lend` writes the list of them that the functions
+of `expert_networks.elisa` take. The arrays of one of them are what the functions that begin
+with `elisa_learn_mixture_` take.
+
+`open` copies the router and the experts, which stay their owner's. `experts` has the number
+of a network for each, or 0 for one that is a mixture itself; those come from `within` in
+their order. All of them have to have settled: no gradient may wait for a step. The networks
+keep `moments` moments, or as many as any of them does. An expert costs `price` times its
+`costs`, or `price` where there are none. `copy` makes another of the mixture at the place
+`inside` in the list, with all that are in it.
+
+What `lend` wrote is over once `room`, `split`, `remove` or `replace` has come back, whatever
+it answered. `room` makes room for answers to so many rows, in the mixture `inside` by `kept`
+experts each, and does nothing where there is enough. `split` adds a copy of an expert as the
+last one, and `remove` takes one out. They work on the mixture `inside`. `within` writes
+which place in the list an expert of that mixture has that is a mixture itself, and how many
+places it takes with all that are in it. `network` writes the number of a copy of an expert's network,
+which is the caller's to close, and `replace` lets the expert go on as a copy of `network`,
+or of `mixture` where that is 0. The router comes after the last expert, and its place takes
+only a network of the same layers.
+
+Files hold a mixture with all that are in it. `save` refuses one whose gradients wait: 7.
+"""
+include "../experts/mixtures/owned_checkpoint.elisa"
+include "../experts/mixtures/regrouping.elisa"
+include "../networks/network_handles.elisa"
+include "./owned_learners.elisa"
+
+module OwnedMixtureInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Memory: i32 = 52
+
+        def at(tree: u64) -> mutable OwnedMixture& can[Unsafe.PointerCast]:
+            Handles::at[OwnedMixture](tree)
+
+        def network_at(network: u64) -> DenseNetwork can[Unsafe.PointerCast]:
+            DenseNetworks::views(NetworkHandles::network(network))
+
+        def refused(reason: MixtureError) -> i32:
+            MixtureInterface::refused(reason)
+
+        def first_of[Number](numbers: mutable view[Number]) -> mutable Number&? can[Abort.Panic]:
+            return null if numbers.len == 0
+            &numbers[0]
+
+        def lent_network(network: DenseNetwork) -> ElisaLearnLentNetwork can[Abort.Panic]:
+            ElisaLearnLentNetwork{counts: first_of[u64](network.counts), count_length: network.counts.len.u64(), cells: first_of[f32](network.cells), cell_length: network.cells.len.u64()}
+
+        def lent(mixture: ExpertMixture) -> ElisaLearnMixture can[Abort.Panic]:
+            ElisaLearnMixture{router: lent_network(mixture.router), experts: lent_network(mixture.experts), state: first_of[f64](mixture.state), state_length: mixture.state.len.u64(), choices: first_of[u32](mixture.choices), choice_length: mixture.choices.len.u64(), cells: first_of[f32](mixture.cells), cell_length: mixture.cells.len.u64()}
+
+        # A plan for a mixture of these networks, whose rule says nothing of costs.
+        def plan_for(router: DenseNetwork, outputs: u64, moments: u64, kept: u64, rule: ElisaLearnMixtureRule&) -> MixturePlan can[Abort.Panic]:
+            MixturePlan{rows: router.counts[0], inputs: NetworkLayout::width(router.counts, 0), outputs: outputs, kept: kept, descent: ExpertMixtures::descent_with(moments), rule: MixtureRule{price: 0.0, entropy: rule.entropy, seed: rule.seed}, seed: 0}
+
+        def gathered(router: u64, experts: view[u64], within: view[u64], moments: u64, kept: u64, rule: ElisaLearnMixtureRule&, costs: view[f64]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise MixtureError.Shape if router == 0 or experts.len == 0 or moments > 2 or (any tree in within where tree == 0)
+            lists: darray[ExpertMixture] = [mixture for tree in within for mixture in ExpertMixtures::whole(at(tree))]
+            owned: mutable OwnedMixture =
+                planned =
+                    for expert in experts |planned: darray[ExpertPlan] = [], next: usize = 0, first: usize = 0| -> (experts: planned, taken: next):
+                        if expert != 0:
+                            planned <- planned.push(ExpertPlan.Copy(network_at(expert)))
+                        else:
+                            raise MixtureError.Shape if next >= within.len
+                            members = lists[first:first + at(within[next]).lengths.count]
+                            planned <- planned.push(ExpertPlan.Mixture(members))
+                            next <- next + 1
+                            first <- first + members.len
+                raise MixtureError.Shape if planned.taken != within.len
+                plan = plan_for(network_at(router), try ExpertMixtures::answered_by(planned.experts[0]), moments, kept, rule)
+                try ExpertMixtures::made_with(&plan, network_at(router), planned.experts[:])
+            try ExpertMixtures::charge(ExpertMixtures::views(&owned), rule.price, costs)
+            move owned
+
+        def replaced(tree: mutable OwnedMixture&, inside: usize, place: u64, network: u64, mixture: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            if mixture != 0:
+                try ExpertMixtures::replace(tree, place.usize(), ExpertPlan.Mixture(ExpertMixtures::whole(at(mixture))[:]), inside)
+            elif is_router(tree, inside, place):
+                try ExpertMixtures::replace_router(ExpertMixtures::whole(tree)[inside], network_at(network))
+            else:
+                try ExpertMixtures::replace(tree, place.usize(), ExpertPlan.Copy(network_at(network)), inside)
+
+        # Whether a place is the one after the last expert.
+        def is_router(tree: mutable OwnedMixture&, inside: usize, place: u64) -> bool can[Abort.Panic, Memory.Allocate]:
+            place.f64() == ExpertMixtures::whole(tree)[inside].state[MixtureCell::Experts]
+
+        def network_of(tree: mutable OwnedMixture&, inside: usize, place: u64) -> OwnedNetwork error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            own: mutable OwnedNetwork = |tree|
+                mixture = ExpertMixtures::whole(tree)[inside]
+                try ExpertMixtures::router_of(mixture) if is_router(tree, inside, place) else try ExpertMixtures::expert_of(mixture, place.usize())
+            move own
+
+        def kept_network(owned: OwnedNetwork, network: mutable view[u64]) -> i32 can[Unsafe.PointerCast]:
+            catch NetworkHandles::held(move owned):
+                number:
+                    network[0] <- number
+                    Success
+                error _:
+                    Memory
+
+    public:
+        def open(router: u64, experts: view[u64], within: view[u64], moments: u64, kept: u64, rule: ElisaLearnMixtureRule&, costs: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch gathered(router, experts, within, moments, kept, rule, costs):
+                owned: return OwnedLearners::keep[OwnedMixture](move owned, handle)
+                error reason: refused(reason)
+
+        def copy(tree: u64, inside: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if tree == 0 or handle.len != 1 or inside >= at(tree).lengths.count.u64()
+            catch ExpertMixtures::copy_inside(at(tree), inside.usize()):
+                owned: return OwnedLearners::keep[OwnedMixture](move owned, handle)
+                error reason: refused(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedMixtures::load(path):
+                owned: return OwnedLearners::keep[OwnedMixture](move owned, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def save(tree: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if tree == 0
+            catch OwnedMixtures::save(at(tree), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def count(tree: u64) -> u64 can[Unsafe.PointerCast]:
+            0 if tree == 0 else at(tree).lengths.count.u64()
+
+        def lend(tree: u64, mixtures: mutable view[ElisaLearnMixture]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if tree == 0 or mixtures.len != at(tree).lengths.count
+            for number, mixture in ExpertMixtures::whole(at(tree)).enumerate() |mixtures|:
+                mixtures[number] <- lent(mixture)
+            Success
+
+        def within(tree: u64, inside: u64, expert: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or expert > 0xffffffff or found.len != 2
+            list = ExpertMixtures::whole(at(tree))
+            catch ExpertMixtures::span_within(list[:], inside.usize(), expert.usize()):
+                span:
+                    found[0] <- span.first.u64()
+                    found[1] <- span.count.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def room(tree: u64, inside: u64, rows: u64, kept: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64()
+            catch ExpertMixtures::make_room(at(tree), rows, kept, inside.usize()):
+                _: Success
+                error reason: refused(reason)
+
+        def split(tree: u64, inside: u64, expert: u64, nudge: f64, seed: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or expert > 0xffffffff
+            catch ExpertMixtures::split(at(tree), expert.u32(), nudge, seed, inside.usize()):
+                _: Success
+                error reason: refused(reason)
+
+        def remove(tree: u64, inside: u64, expert: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or expert > 0xffffffff
+            catch ExpertMixtures::remove(at(tree), expert.u32(), inside.usize()):
+                _: Success
+                error reason: refused(reason)
+
+        def replace(tree: u64, inside: u64, place: u64, network: u64, mixture: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or place > 0xffffffff or (network == 0) == (mixture == 0) or mixture == tree
+            catch replaced(at(tree), inside.usize(), place, network, mixture):
+                _: Success
+                error reason: refused(reason)
+
+        def network(tree: u64, inside: u64, place: u64, network: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if tree == 0 or inside >= at(tree).lengths.count.u64() or place > 0xffffffff or network.len != 1
+            catch network_of(at(tree), inside.usize(), place):
+                owned: return kept_network(move owned, network)
+                error reason: refused(reason)
+
+        def close(tree: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[OwnedMixture](tree)
+
+export fn elisa_learn_mixture_tree_open(router: u64, experts: view[u64], within: view[u64], moments: u64, kept: u64, rule: ElisaLearnMixtureRule&, costs: view[f64], handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::open
+export fn elisa_learn_mixture_tree_copy(tree: u64, inside: u64, handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::copy
+export fn elisa_learn_mixture_tree_load(path: cstr, handle: mutable view[u64]) -> i32 = OwnedMixtureInterface::load
+export fn elisa_learn_mixture_tree_save(tree: u64, path: cstr) -> i32 = OwnedMixtureInterface::save
+export fn elisa_learn_mixture_tree_count(tree: u64) -> u64 = OwnedMixtureInterface::count
+export fn elisa_learn_mixture_tree_lend(tree: u64, mixtures: mutable view[ElisaLearnMixture]) -> i32 = OwnedMixtureInterface::lend
+export fn elisa_learn_mixture_tree_within(tree: u64, inside: u64, expert: u64, found: mutable view[u64]) -> i32 = OwnedMixtureInterface::within
+export fn elisa_learn_mixture_tree_room(tree: u64, inside: u64, rows: u64, kept: u64) -> i32 = OwnedMixtureInterface::room
+export fn elisa_learn_mixture_tree_split(tree: u64, inside: u64, expert: u64, nudge: f64, seed: u64) -> i32 = OwnedMixtureInterface::split
+export fn elisa_learn_mixture_tree_remove(tree: u64, inside: u64, expert: u64) -> i32 = OwnedMixtureInterface::remove
+export fn elisa_learn_mixture_tree_replace(tree: u64, inside: u64, place: u64, network: u64, mixture: u64) -> i32 = OwnedMixtureInterface::replace
+export fn elisa_learn_mixture_tree_network(tree: u64, inside: u64, place: u64, network: mutable view[u64]) -> i32 = OwnedMixtureInterface::network
+export fn elisa_learn_mixture_tree_close(tree: u64) -> i32 = OwnedMixtureInterface::close

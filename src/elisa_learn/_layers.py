@@ -55,9 +55,8 @@ def _shuffle_words(magnitude: int) -> array[int]:
     return words
 
 
-# Every change to any layer's settings or buffers takes the next number. _latest_change holds the last one taken, and after it
-# the last one of a layer that lives in a mixture.
-_CHANGES, _latest_change = count(1), [0, 0]
+# Every change to any layer's settings or buffers takes the next number. _latest_change holds the last one taken.
+_CHANGES, _latest_change = count(1), [0]
 
 
 class DenseGLE(Uncopied, InitializedLayer):
@@ -240,9 +239,6 @@ class DenseGLE(Uncopied, InitializedLayer):
         change = next(_CHANGES)
         object.__setattr__(self, "_revision", change)
         _latest_change[0] = change
-        home = self._home_network()
-        if home is not None and home.clock is not None:
-            _latest_change[1] = change
 
     def __repr__(self) -> str:
         return (f"DenseGLE(batch={self.batch}, inputs={self.inputs}, outputs={self.outputs}, "

@@ -84,7 +84,7 @@ REFUSING: dict[str, tuple[Callable[[], Any], str]] = {
     "categorical filter": (categorical, "deepcopy"), "Kalman filter": (kalman, "deepcopy"),
     "particle filter": (particles, "deepcopy"), "mixture of estimators": (mixture, "deepcopy"),
     "hierarchy": (lambda: PredictiveHierarchy([2, 1]), "deepcopy"),
-    "expert network": (experts, "copies of its networks"),
+    "expert network": (experts, r"its copy\(\)"),
     "specialising experts": (lambda: SpecialisingExperts(experts()), "another ExpertNetwork"),
     "policy trainer": (policy, "deepcopy"), "rollout learner": (rollout, r"load\(\)s what its save\(\) wrote"),
     "context filter": (recognition, "the same contexts"),
@@ -141,20 +141,17 @@ class ShallowCopies(unittest.TestCase):
                 self.assertEqual(trainer.network.state_dict()["adam_steps"], steps)
 
     def test_an_expert_network_of_copies_learns_on_its_own(self) -> None:
+        def learned(mixture: ExpertNetwork) -> list[float]:
+            return [weight for network in (mixture.router(), *map(mixture.network, range(len(mixture)))) for weight in weights(network)]
+
         own = experts()
-        other = ExpertNetwork([expert.network.copy() for expert in own.experts if isinstance(expert, RowTrainer)],
-                              own.router.network.copy())
-        before = weights(own.router.network)
-        for expert in own.experts:
-            assert isinstance(expert, RowTrainer)
-            before += weights(expert.network)
-        other.rows(ROWS)
-        other.learn(0.5, array("f", [1.0] * 8))
-        after = weights(own.router.network)
-        for expert in own.experts:
-            assert isinstance(expert, RowTrainer)
-            after += weights(expert.network)
-        self.assertEqual(after, before)
+        before = learned(own)
+        for other in (own.copy(), ExpertNetwork(list(map(own.network, range(len(own)))), own.router())):
+            self.assertEqual(learned(other), before)
+            other.rows(ROWS)
+            other.learn(0.5, array("f", [1.0] * 8))
+            self.assertNotEqual(learned(other), before)
+            self.assertEqual(learned(own), before)
 
     def test_a_learner_from_rollouts_goes_on_twice(self) -> None:
         trainer = policy()

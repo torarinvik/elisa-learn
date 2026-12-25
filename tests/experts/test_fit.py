@@ -93,7 +93,7 @@ class FitTest(unittest.TestCase):
                     lessons = [taught.learn(0.02, inputs[first * INPUTS:(first + ROWS) * INPUTS],
                                             targets[first * OUTPUTS:(first + ROWS) * OUTPUTS]) for first in (0, ROWS)]
                     self.assertAlmostEqual(losses[epoch], sum(lessons) / 2)
-                self.assertNotEqual(len(fitted.experts.experts), EXPERTS)
+                self.assertNotEqual(len(fitted.experts), EXPERTS)
                 self.assertEqual(self.state(fitted.experts), self.state(taught.experts))
                 self.assertEqual((fitted.shares, fitted.errors), (taught.shares, taught.errors))
         with self.assertRaises(ValueError):
@@ -142,7 +142,7 @@ class FitTest(unittest.TestCase):
         self.assertLess(sum(team.usage), 32 * 2 * 10**6)
         # The call ended between two batches.
         self.assertEqual(sum(team.usage) % 32, 0)
-        self.assertEqual(sum(expert.network._adam_steps > 0 for expert in team.experts), sum(used > 0 for used in team.usage))
+        self.assertEqual(sum(team.network(place)._adam_steps > 0 for place in range(len(team))), sum(used > 0 for used in team.usage))
 
 
 if __name__ == "__main__":

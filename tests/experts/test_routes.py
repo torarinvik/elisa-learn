@@ -81,16 +81,13 @@ class RouteTests(unittest.TestCase):
     def test_refusals_leave_everything_as_it_was(self) -> None:
         experts, route = team(optimizer="adam", weight_decay=0.6), TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         experts.train_routes([route], eta=0.01)
-        weights = experts.experts[0].network.layers[0].weights  # type: ignore[union-attr]  # as the experts here are networks
-        rows = len(weights) // INPUTS
         for routes, eta, says in ((packed(), None, "supply eta"), (packed(rates=[0.01]), 0.01, "supply eta"),
                                   (packed(2, rates=[0.01, 2.0]), None, "settings"), ([], 0.01, "at least one route"),
                                   ([route, TrainingRoute(route.inputs, [])], 0.01, "same positive number"),
                                   ([TrainingRoute(route.inputs, route.signals, update=False)], 0.01, "end with an update"),
                                   (packed(), float("nan"), "eta"),
                                   (PackedTrainingRoutes(route.inputs, route.signals, [1], batch_size=ROWS), 0.01, "outside"),
-                                  (PackedTrainingRoutes(route.inputs, route.signals[:-1], [0], batch_size=ROWS), 0.01, "same number"),
-                                  ([TrainingRoute(weights, noise(rows * OUTPUTS))], 0.01, "must not lie in the weights")):
+                                  (PackedTrainingRoutes(route.inputs, route.signals[:-1], [0], batch_size=ROWS), 0.01, "same number")):
             with self.subTest(says=says):
                 self.refuse(experts, lambda routes=routes, eta=eta: experts.train_routes(routes, eta=eta), says)
         nested = ExpertNetwork([experts], network(INPUTS, 1))

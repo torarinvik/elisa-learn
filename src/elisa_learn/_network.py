@@ -15,7 +15,7 @@ from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
 from ._network_rule import network_rule
 from ._owned import ADAM_STEPS, MOMENTS, STEPS, OwnedNetwork, at_home, belong_together
-from ._layers import (DenseGLE, _STATE_FIELDS, _host_parts, _latest_change,
+from ._layers import (DenseGLE, _STATE_FIELDS, _host_parts,
                       _layer_checkpoint, _model_options, _sequence_buffer, _templates)
 from ._workflow import NetworkWorkflow
 
@@ -85,27 +85,13 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             home.counts[STEPS] = value
 
     @property
-    def _adam_clock(self) -> memoryview[Any] | None:
-        """Where a mixture that the network belongs to counts its Adam steps."""
-        return None if self._owned is None else self._owned.clock
-
-    @_adam_clock.setter
-    def _adam_clock(self, clock: memoryview[Any] | None) -> None:
-        assert self._owned is not None  # a network on the CPU has one
-        self._owned.clock = clock
-
-    @property
     def _adam_steps(self) -> int:
-        clock, home = self._adam_clock, self._home
-        if clock is not None:
-            return int(clock[0])
+        home = self._home
         return self.__dict__["_adam_steps"] if home is None else home.counts[ADAM_STEPS]
 
     @_adam_steps.setter
     def _adam_steps(self, value: int) -> None:
-        if self._adam_clock is not None:
-            self._adam_clock[0] = value
-        elif self._home is not None:
+        if self._home is not None:
             self._home.counts[ADAM_STEPS] = value
         else:
             self.__dict__["_adam_steps"] = value
@@ -114,28 +100,17 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         """Move the layers into a network of the library, with at least so many moments.
 
         Layers that make up such a network already stay in it, and it goes on for everybody who has them. own=True
-        refuses layers that belong to another network: each belongs to one. A mixture that has them takes them in again
-        at its next call.
+        refuses layers that belong to another network: each belongs to one.
         """
-        clock, steps = self._adam_clock, (self._steps, self._adam_steps)
         home = belong_together(self._layers) if own or self._owned is None else self._owned
         if home is None or not home.consists_of(self._layers):
-            self._owned = OwnedNetwork(self._layers, steps, moments)
+            self._owned = OwnedNetwork(self._layers, (self._steps, self._adam_steps), moments)
         else:
             self._layers, self._owned = home._layers, home
-            if clock is not None:
-                home.counts[ADAM_STEPS] = steps[1]
             if home.holds(home._layers):
                 home.remember(moments)
             else:
                 home.renew(moments)
-        self._stay_at_home(clock)
-
-    def _stay_at_home(self, clock: memoryview[Any] | None) -> None:
-        """Count Adam's steps here again, and let the mixture whose `clock` did so see that the network has changed."""
-        if clock is not None:
-            self._adam_clock = None
-            _latest_change[1] = _latest_change[0]
 
     def _duplicate(self) -> Self | None:
         """A copy that the library makes of its own memory, or None where the layers lie elsewhere."""
@@ -152,10 +127,9 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
         return network
 
     def __getstate__(self) -> dict[str, Any]:
-        """What a deep or pickled copy keeps, which belongs to no mixture and gets memory of its own."""
+        """What a deep or pickled copy keeps, which gets memory of its own."""
         state = {**self.__dict__, "_steps": self._steps, "_adam_steps": self._adam_steps}
-        for name in ("_adam_clock", "_owned"):
-            state.pop(name, None)
+        state.pop("_owned", None)
         return state
 
     def __setstate__(self, state: dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]) -> None:
@@ -434,12 +408,11 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
     def _replace_cpu_layers(self, other: MultilayerGLE) -> None:
         # Both caches own the previous layers. Only the incoming constructor
         # checks can be reused, subject to the usual revision and size checks.
-        self._layers, clock = other._layers, self._adam_clock
+        self._layers = other._layers
         # The other network goes, and leaves its memory and its layers to this one.
         self._owned = other._owned
-        # The layers may be older than what a mixture has last seen of this network.
+        # The layers may be older than what somebody has last seen of this network.
         self._layers[0]._bindings_changed()
-        self._stay_at_home(clock)
 
     def _take_over(self, other: MultilayerGLE) -> None:
         """Become the CPU network `other`, whose layers may have other widths."""
