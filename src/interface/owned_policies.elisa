@@ -1,0 +1,89 @@
+"""
+Policies that the library owns, as part of `elisa_learn_policies.elisa`. A program holds a
+number for each, which `open`, `over`, `copy` or `load` writes and `close` gives back. One
+thread at a time uses a number.
+
+`open` makes a policy that has a copy of what the network has learned. `design` says what it
+is for, and `rule` and `critics` are those of `elisa_learn_policy_begin`. It teaches the
+hidden layers too where the rule's `hidden_rate` is more than 0. `over` makes one that goes
+on where a policy in arrays of the program's own is.
+
+`lend` writes where the counts, the cells and the values lie and how long each is: the three
+arrays that all other functions for policies take, which stay there until `close`.
+`take_over` lets a policy go on where another of the same shape is, with its settings.
+"""
+include "./owned_learners.elisa"
+include "../reward/owned_policy.elisa"
+
+# What a policy is made for.
+struct ElisaLearnPolicyDesign layout(c):
+    environments: u64
+    actions: u64
+    # The layer that the policy reads, counted from 0, which must not be the last.
+    layer: u64
+    # Picks the actions that are drawn.
+    seed: u32
+    reserved: u32
+
+extend PolicyInterface:
+    private:
+        def at(policy: u64) -> mutable Owned[PolicyLearner]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[PolicyLearner]](policy)
+
+        def kept(made: Owned[PolicyLearner], handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[Owned[PolicyLearner]](move made, handle)
+
+    public:
+        def open(network_counts: mutable view[u64], network_cells: mutable view[f32], design: ElisaLearnPolicyDesign&, rule: ElisaLearnPolicyRule&, critics: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedPolicies::made(DenseNetwork{counts: network_counts, cells: network_cells}, PolicyDesign{environments: design.environments, actions: design.actions, layer: design.layer, rule: rule_of(rule), critics: critics, seed: design.seed}):
+                made: kept(move made, handle)
+                error reason: refused(reason)
+
+        def over(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedPolicies::copied(PolicyLearner{counts: counts, cells: cells, values: values}):
+                made: kept(move made, handle)
+                error reason: refused(reason)
+
+        def copy(policy: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if policy == 0 or handle.len != 1
+            kept(OwnedValues::copied[PolicyLearner](at(policy)), handle)
+
+        def lend(policy: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if policy == 0 or found_at.len != 6
+            _ = |found_at|
+                own = at(policy)
+                found_at[:] <- [OwnedLearners::place(own.counts[:]), own.counts.count.u64(), OwnedLearners::place(own.singles[:]), own.singles.count.u64(), OwnedLearners::place(own.doubles[:]), own.doubles.count.u64()]
+            Success
+
+        def take_over(policy: u64, other: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if policy == 0 or other == 0
+            return Success if policy == other
+            catch OwnedPolicies::take_over(at(policy), at(other)):
+                _: Success
+                error reason: refused(reason)
+
+        def save_owned(policy: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if policy == 0
+            catch OwnedValues::save[PolicyLearner](at(policy), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_owned(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[PolicyLearner](path):
+                loaded: kept(move loaded, handle)
+                error reason: keeping(reason)
+
+        def close(policy: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[PolicyLearner]](policy)
+
+export fn elisa_learn_owned_policy_open(network_counts: mutable view[u64], network_cells: mutable view[f32], design: ElisaLearnPolicyDesign&, rule: ElisaLearnPolicyRule&, critics: view[f64], handle: mutable view[u64]) -> i32 = PolicyInterface::open
+export fn elisa_learn_owned_policy_over(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], handle: mutable view[u64]) -> i32 = PolicyInterface::over
+export fn elisa_learn_owned_policy_copy(policy: u64, handle: mutable view[u64]) -> i32 = PolicyInterface::copy
+export fn elisa_learn_owned_policy_lend(policy: u64, found_at: mutable view[u64]) -> i32 = PolicyInterface::lend
+export fn elisa_learn_owned_policy_take_over(policy: u64, other: u64) -> i32 = PolicyInterface::take_over
+export fn elisa_learn_owned_policy_save(policy: u64, path: cstr) -> i32 = PolicyInterface::save_owned
+export fn elisa_learn_owned_policy_load(path: cstr, handle: mutable view[u64]) -> i32 = PolicyInterface::load_owned
+export fn elisa_learn_owned_policy_close(policy: u64) -> i32 = PolicyInterface::close

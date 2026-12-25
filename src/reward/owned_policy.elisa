@@ -1,0 +1,80 @@
+"""
+Policies that hold their own memory, which has the network that they read: made, copied,
+lent, kept in a file and loaded. What acts and learns are the functions of
+`PolicyLearners`, which take the learner that `OwnedValues::lent` gives.
+"""
+include "../handles/owned_values.elisa"
+include "./policy_checkpoint.elisa"
+
+# What a policy is made for, and how it learns.
+struct PolicyDesign:
+    environments: u64
+    actions: u64
+    # Which layer of the network the policy reads, counted from the first. It must not be the last.
+    layer: u64
+    # The policy teaches the layers up to that one where `hidden_rate` is more than 0.
+    rule: PolicyRule
+    # Four numbers for each critic: its discount, trace decay, learning rate and say in what teaches the policy.
+    critics: view[f64]
+    # Picks the actions that are drawn.
+    seed: u32
+
+impl LiesInArrays for PolicyLearner:
+    def over(arrays: LentArrays) -> PolicyLearner can[Abort.Panic]:
+        PolicyLearner{counts: arrays.counts, cells: arrays.singles, values: arrays.doubles}
+
+    def sizes(path: cstr) -> ArraySizes error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        needed = try PolicyCheckpoints::sizes(path)
+        ArraySizes{counts: needed.counts, singles: needed.cells, doubles: needed.values}
+
+    def resume(arrays: LentArrays, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try PolicyCheckpoints::resume(PolicyLearner{counts: arrays.counts, cells: arrays.singles, values: arrays.doubles}, path)
+
+    def keep(self: Self&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        try PolicyCheckpoints::save(self, path)
+
+module OwnedPolicies:
+    private:
+        # Memory for a learner with these counts, whose cells and values are zero.
+        def room(counts: view[u64]) -> Owned[PolicyLearner] error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            sizes = try PolicyLearners::sizes(counts)
+            owned: mutable Owned[PolicyLearner] = OwnedValues::empty[PolicyLearner](ArraySizes{counts: counts.len, singles: sizes.cells, doubles: sizes.values})
+            owned.counts[:] <- counts
+            move owned
+
+        def described(network: view[u64], design: PolicyDesign) -> darray[u64] error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            raise PolicyError.Shape if network.len < NetworkLayout::Fixed or design.critics.len % 4 != 0
+            counts: mutable darray[u64] = [0 for _ in 0..<PolicyLearners::counts(network[1], design.environments)]
+            try PolicyLearners::describe(counts[:], network, design.environments, design.actions, (design.critics.len / 4).u64(), design.layer, design.rule.hidden_rate > 0.0)
+            counts
+
+        # Whether counts say the same but for the seed, the draws, the steps taken and the actions that wait for their rewards.
+        def alike(left: view[u64], right: view[u64]) -> bool can[Abort.Panic]:
+            return false if left.len != right.len or any place in 0..<PolicyCount::Seed where left[place] != right[place]
+            network = PolicyLayout::network(right)
+            all place, count in PolicyLayout::network(left).enumerate() where place == 2 or place == 3 or count == network[place]
+
+    public:
+        # A policy with a copy of what NETWORK has learned, whose own heads are zero.
+        def made(network: DenseNetwork, design: PolicyDesign) -> Owned[PolicyLearner] error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable Owned[PolicyLearner] =
+                counts = try described(network.counts, design)
+                try room(counts[:])
+            try PolicyLearners::begin(OwnedValues::lent[PolicyLearner](&owned), network, design.rule, design.critics, design.seed)
+            move owned
+
+        # One that goes on where a policy in arrays of somebody else's is.
+        def copied(source: PolicyLearner) -> Owned[PolicyLearner] error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            try PolicyLearners::checked(source)
+            raise PolicyError.Setting if not PolicyLearners::usable(source)
+            owned: mutable Owned[PolicyLearner] = try room(source.counts)
+            owned.singles[:] <- source.cells
+            owned.doubles[:] <- source.values
+            move owned
+
+        # Go on where OTHER is, which has the same shape, with its settings. The memory stays where it is.
+        def take_over(owned: mutable Owned[PolicyLearner]&, other: mutable Owned[PolicyLearner]&) -> void error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Shape if not alike(owned.counts[:], other.counts[:])
+            owned.counts[:] <- other.counts[:]
+            owned.singles[:] <- other.singles[:]
+            owned.doubles[:] <- other.doubles[:]

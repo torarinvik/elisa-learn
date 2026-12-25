@@ -105,6 +105,9 @@ module PolicyInterface:
                 PolicyError.Diverged: Diverged
                 PolicyError.Early: Unstarted
 
+        def rule_of(rule: ElisaLearnPolicyRule&) -> PolicyRule:
+            PolicyRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, actor_rate: rule.actor_rate, actor_decay: rule.actor_decay, hidden_rate: rule.hidden_rate, hidden_decay: rule.hidden_decay, hidden_limit: rule.hidden_limit}
+
         def keeping(reason: CheckpointError) -> i32:
             match reason:
                 CheckpointError.Storage: Storage
@@ -144,8 +147,7 @@ module PolicyInterface:
                     refused(reason)
 
         def begin(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnPolicyRule&, critics: view[f64], seed: u32) -> i32 can[Abort.Panic, Memory.Allocate]:
-            policy = PolicyRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, actor_rate: rule.actor_rate, actor_decay: rule.actor_decay, hidden_rate: rule.hidden_rate, hidden_decay: rule.hidden_decay, hidden_limit: rule.hidden_limit}
-            catch PolicyLearners::begin(PolicyLearner{counts: counts, cells: cells, values: values}, DenseNetwork{counts: network_counts, cells: network_cells}, policy, critics, seed):
+            catch PolicyLearners::begin(PolicyLearner{counts: counts, cells: cells, values: values}, DenseNetwork{counts: network_counts, cells: network_cells}, rule_of(rule), critics, seed):
                 _: Success
                 error reason: refused(reason)
 
@@ -194,6 +196,8 @@ module PolicyInterface:
             catch PolicyCheckpoints::resume(PolicyLearner{counts: counts, cells: cells, values: values}, path):
                 _: Success
                 error reason: keeping(reason)
+
+include "./owned_policies.elisa"
 
 export fn elisa_learn_policy_counts(layers: u64, environments: u64) -> u64 = PolicyInterface::counts
 export fn elisa_learn_policy_describe(counts: mutable view[u64], network_counts: view[u64], environments: u64, actions: u64, critics: u64, layer: u64, taught: u32) -> i32 = PolicyInterface::describe

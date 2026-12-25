@@ -203,8 +203,10 @@ as if it had never stopped.
 
 [`elisa_learn_policies.elisa`](../src/interface/elisa_learn_policies.elisa) is
 the contract, and [`policy_consumer.c`](../tests/interface/policy_consumer.c)
-a complete program. Elisa programs include
-`src/reward/policy_checkpoint.elisa` and lend `PolicyLearner` its arrays.
+a complete program. The functions `elisa_learn_owned_policy_*` keep a policy for you: `_open`
+answers a number for it, and `_lend` tells where the three arrays are that the calls above take.
+In Elisa, `OwnedPolicies::made` of [`owned_policy.elisa`](../src/reward/owned_policy.elisa) makes one
+that holds its own memory, and `OwnedValues` lends, copies, saves and loads it.
 `elisa_learn_policy_practise` takes many turns in one call, in which a function
 of yours or a recording [answers the actions](environments.md#from-a-simulator).
 In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)

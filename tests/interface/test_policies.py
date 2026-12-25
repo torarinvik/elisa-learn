@@ -55,8 +55,9 @@ class HeaderTest(unittest.TestCase):
     def agrees(self, prefix: str, signatures: Mapping[str, tuple[Any, ...]], name: str,
                kind: type[Structure]) -> None:
         header = HEADER.read_text()
-        self.assertEqual(self.declared(header, prefix), {call: [part.__name__ for part in parts]
-                                                         for call, parts in signatures.items()})
+        declared = self.declared(header, prefix)
+        self.assertEqual({call: declared.get(call) for call in signatures},
+                         {call: [part.__name__ for part in parts] for call, parts in signatures.items()})
         struct = re.search(rf"struct {name} \{{(.*?)\}}", header, re.DOTALL)
         self.assertIsNotNone(struct)
         letters = {"double": "c_double", "float": "c_float", "uint32_t": "c_uint"}

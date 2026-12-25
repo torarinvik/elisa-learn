@@ -60,6 +60,54 @@ static void released(Policy *policy) {
     free(policy->values);
 }
 
+static int same(const Policy *first, const Policy *second) {
+    return first->length == second->length && first->cell_count == second->cell_count && first->value_count == second->value_count &&
+           memcmp(first->counts, second->counts, first->length * sizeof *first->counts) == 0 &&
+           memcmp(first->cells, second->cells, first->cell_count * sizeof *first->cells) == 0 &&
+           memcmp(first->values, second->values, first->value_count * sizeof *first->values) == 0;
+}
+
+static void alike(Policy left, Policy right) { REQUIRE(same(&left, &right)); }
+
+/* The arrays of a policy that the library owns. */
+static Policy lent_by(uint64_t number) {
+    uint64_t found[6];
+    REQUIRE(elisa_learn_owned_policy_lend(number, found, 6) == 0);
+    return (Policy){(uint64_t *)(uintptr_t)found[0], (float *)(uintptr_t)found[2], (double *)(uintptr_t)found[4],
+                    (size_t)found[1], (size_t)found[3], (size_t)found[5]};
+}
+
+/* A policy that the library makes, copies and keeps is the one that a program begins in arrays of its own. */
+static void owned(Policy apart, uint64_t *network, size_t length, float *cells, size_t size, const ElisaLearnPolicyRule *rule,
+                  const double *critics) {
+    static const char path[] = "build/library_test/owned_policy";
+    ElisaLearnPolicyDesign design = {.environments = ROWS, .actions = ACTIONS, .layer = 0, .seed = 11};
+    uint64_t number = 0, over = 0, copy = 0, loaded = 0, refused = 0;
+    uint32_t actions[ROWS];
+    float seen[ROWS * INPUTS] = {1.0f};
+    REQUIRE(elisa_learn_owned_policy_open(network, length, cells, size, &design, rule, critics, 4 * CRITICS, &number, 1) == 0);
+    alike(lent_by(number), apart);
+    REQUIRE(elisa_learn_owned_policy_over(WHOLE(apart), &over, 1) == 0);
+    REQUIRE(elisa_learn_policy_act(WHOLE(lent_by(number)), seen, ROWS * INPUTS, 1, actions, ROWS) == 0);
+    REQUIRE(elisa_learn_owned_policy_copy(number, &copy, 1) == 0);
+    REQUIRE(elisa_learn_owned_policy_save(number, path) == 0 && elisa_learn_owned_policy_load(path, &loaded, 1) == 0);
+    alike(lent_by(copy), lent_by(number));
+    alike(lent_by(loaded), lent_by(number));
+    alike(lent_by(over), apart);
+    REQUIRE(elisa_learn_owned_policy_take_over(over, loaded) == 0);
+    alike(lent_by(over), lent_by(number));
+
+    REQUIRE(elisa_learn_owned_policy_open(network, length, cells, size, &design, rule, critics, 4 * CRITICS - 1, &refused, 1) == SHAPE);
+    design.layer = 1;
+    REQUIRE(elisa_learn_owned_policy_open(network, length, cells, size, &design, rule, critics, 4 * CRITICS, &refused, 1) == SETTING);
+    design.layer = 0, design.actions = ACTIONS + 1;
+    REQUIRE(elisa_learn_owned_policy_open(network, length, cells, size, &design, rule, critics, 4 * CRITICS, &refused, 1) == 0);
+    REQUIRE(elisa_learn_owned_policy_take_over(over, refused) == SHAPE && elisa_learn_owned_policy_take_over(over, 0) == SHAPE);
+    alike(lent_by(over), lent_by(number));
+    const uint64_t all[] = {number, over, copy, loaded, refused, 0};
+    for (size_t place = 0; place < sizeof all / sizeof *all; place++) REQUIRE(elisa_learn_owned_policy_close(all[place]) == 0);
+}
+
 /* A policy whose hidden layer learns too, over a network of one row that the library copies for every environment. */
 static Policy begun(void) {
     const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, 1}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
@@ -85,6 +133,7 @@ static Policy begun(void) {
     rule.actor_decay = 0.9;
     REQUIRE(elisa_learn_policy_begin(WHOLE(policy), network, length, weights, size, &rule, critics, 4 * CRITICS, 11) == 0);
     REQUIRE(memcmp(policy.cells, weights, INPUTS * HIDDEN * sizeof *weights) == 0);
+    owned(policy, network, length, weights, size, &rule, critics);
     free(weights);
     return policy;
 }
@@ -141,12 +190,6 @@ static int32_t lit(void *context, ElisaLearnTurn *turn) {
     show(world, 1);
     memcpy(turn->observations, world->seen, sizeof world->seen);
     return 0;
-}
-
-static int same(const Policy *first, const Policy *second) {
-    return memcmp(first->counts, second->counts, first->length * sizeof *first->counts) == 0 &&
-           memcmp(first->cells, second->cells, first->cell_count * sizeof *first->cells) == 0 &&
-           memcmp(first->values, second->values, first->value_count * sizeof *first->values) == 0;
 }
 
 /* Many turns in one call end where the same turns do that are taken one by one, also when the world interrupts them. */

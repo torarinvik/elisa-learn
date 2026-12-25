@@ -153,6 +153,8 @@ class BatchActorCriticChecks(unittest.TestCase):
             resumed.load(Path(folder) / "agent")
             with self.assertRaisesRegex(ValueError, "shape"):
                 self.batch.load(Path(folder) / "agent")
+            with self.assertRaises(OSError):
+                resumed.load(Path(folder) / "missing")
             (Path(folder) / "agent").write_bytes(b"nothing")
             with self.assertRaisesRegex(ValueError, "damaged"):
                 resumed.load(Path(folder) / "agent")
