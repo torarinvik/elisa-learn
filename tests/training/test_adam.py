@@ -117,17 +117,21 @@ class AdamTests(unittest.TestCase):
                             network.train([[1.]], [[0.]], **OPTIONS, **optimizer)
                         self.assertEqual(model.state_dict(), reference.state_dict())
 
-    def test_starting_adam_refreshes_other_networks_sharing_layers(self) -> None:
-        model = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
-        shared = MultilayerGLE(model.layers)
-        trainer = RowTrainer(shared)
-        prior = trainer._described()
-        model.train([[1.]], [[0.]], **OPTIONS, **ADAM)
-        current = trainer._described()
-        self.assertIsNot(current, prior)
-        for layer, record in zip(model.layers, current[0]):
-            self.assertIs(record["velocity"], layer.velocity)
-            self.assertIs(record["second_moment"], layer.second_moment)
+    def test_a_trainer_goes_on_with_the_averages_that_the_network_began(self) -> None:
+        model, reference = (MultilayerGLE.from_widths(1, (1, 2, 1), seed=17) for _ in range(2))
+        options: dict[str, Any] = dict(optimizer="adam")
+        trainer = RowTrainer(model, **options)
+        trainer.rows([1.0])
+        model.reset_state()
+        for network in (model, reference):
+            network.train([[1.]], [[0.]], **OPTIONS, **ADAM)
+        fresh = RowTrainer(reference, **options)
+        for one in (trainer, fresh):
+            one.rows([1.0])
+            one.backward([0.5])
+            one.step(0.1)
+        self.assertEqual(model.state_dict()["layers"], reference.state_dict()["layers"])
+        self.assertGreater(max(map(abs, model.layers[0].velocity)), 0)
 
     def test_partial_adam_restart_validates_retained_moment_before_allocating(self) -> None:
         for retained, cleared in (("velocity", "second_moment"), ("second_moment", "velocity")):

@@ -146,23 +146,25 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dimensions must match"):
             network._check(1.0)
 
-    def test_trainers_of_one_network_look_its_layers_up_again_only_where_these_have_changed(self) -> None:
+    def test_trainers_of_one_network_answer_by_what_its_layers_have_now(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
-        trainers = [RowTrainer(network), RowTrainer(MultilayerGLE(network.layers))]
-        other = MultilayerGLE.from_widths(2, (3, 3), seed=7)
-        found = [trainer._described() for trainer in trainers]
-        other.layers[0].eta_scale = 0.5
-        for trainer, previous in zip(trainers, found):
-            self.assertIs(trainer._described(), previous)
+        trainers = [RowTrainer(network), RowTrainer(network)]
+        shown = [0.5, -1.0, 0.25]
+        before = [list(trainer.rows(shown)) for trainer in trainers]
+        self.assertEqual(before[0], before[1])
         layer = network.layers[1]
-        layer.weights = array("f", layer.weights)
-        layer.eta_scale = 0.25
-        other.layers[0].eta_scale = 0.75
-        for trainer, previous in zip(trainers, found):
-            current = trainer._described()
-            self.assertIsNot(current, previous)
-            self.assertIs(current[0][1]["weights"], layer.weights)
-            self.assertEqual(current[0][1]["eta_scale"], 0.25)
+        layer.weights = array("f", [2.0 * weight for weight in layer.weights])
+        fresh = list(RowTrainer(network.copy()).rows(shown))
+        self.assertNotEqual(fresh, before[0])
+        for trainer in trainers:
+            self.assertEqual(list(trainer.rows(shown)), fresh)
+        layer.eta_scale = 0.0
+        kept = array("f", layer.weights)
+        for trainer in trainers:
+            trainer.rows(shown)
+            trainer.backward([1.0, 1.0, 1.0])
+            trainer.step(0.1)
+            self.assertEqual(array("f", layer.weights), kept)
 
     def test_a_time_constant_shorter_than_the_step_is_refused(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3))

@@ -185,6 +185,24 @@ class MultilayerGLE(Uncopied, NetworkWorkflow, BlockMethods):
             return self._layers
         return self.from_state_dict(self.state_dict()).layers
 
+    def memory(self, *, moments: SupportsIndex = 0) -> tuple[memoryview[int], memoryview[float]]:
+        """The network's own counts and cells, live, for native code of yours that takes a `DenseNetwork`.
+
+        Such code may run and teach the network, as `src/credit/signal_trainer.elisa`
+        does, and the network goes on from there. Ask for the moments that
+        its descent keeps: 1 with momentum and 2 with Adam. Ask again for
+        each call, as a layer that gets another part moves the memory.
+        """
+        moments = index(moments)
+        if not 0 <= moments <= 2:
+            raise ValueError("moments must be 0, 1 or 2")
+        if self._gpu is not None:
+            raise ValueError("a network on a GPU has no memory that the CPU can use")
+        owned = at_home(self, moments)
+        owned.scaled()
+        self._block_learner.continues = False
+        return owned.counts, owned._cells
+
     def reset_state(self) -> None:
         """Start a new trajectory with the current weights and biases."""
         if self._gpu is not None:

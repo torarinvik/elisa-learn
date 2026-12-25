@@ -1,0 +1,156 @@
+"""
+The part of the C interface that keeps a trainer from signals and the memory of the blocks
+that it runs. `elisa_learn_credit.elisa` includes it and has the rules for all of it. It
+does what `run`, `reverse`, `trace` and `step` do there, for a caller who does not want to
+hold rates and gradients.
+
+A trainer has the settings and the gradients of networks of one shape, and a run has the
+memory of one block: every layer's rates, and what was asked of them. The library owns
+both, for which a program holds a number that `open` writes and `close` gives back. The
+network stays the program's, which lends it to every call. One thread at a time uses a
+number.
+
+`elisa_learn_signal_trainer_open` takes the constants of time and the threads of `block`.
+How steps move the weights is said with each of them, and the network needs no moments
+before the first. `decays` is empty where credit is exact, or what traces keep from step to
+step. `partners` is empty, or has for each input of a network that reads its own outputs
+one more than the output that fills it in where it is missing.
+
+`elisa_learn_signal_run_open` makes a run for blocks of `steps` steps of `rows` rows, with
+as many `gates` as each of them has. A nonzero `keeps` makes room for what credit by traces
+asks of every layer's rates. Many blocks of that size may go through one run, and several
+runs may wait for their signals.
+
+`forward` runs a block, whose rates the run then has, and `backward` adds what `signals`
+ask to the trainer's gradients: divided by `count`, which is most often the number of
+rows. Both take the same block, and nobody copies it. `input_signals` may be empty.
+Signals may go back more than once, and stay as they are. `step` moves the weights along
+the gradients as `rule` says from then on, and clears them.
+
+The two `lend` write where arrays of the library's own lie and how long each is. A trainer
+has its gradients and its decays. A run has its rates, what was asked of the gates or of
+the rates, and the inputs as they were filled in with the partners that did so. They stay
+where they are until `close`; `fade` makes a trainer's decays anew.
+`elisa_learn_signal_trainer_added` answers how many blocks the gradients come from, and
+`elisa_learn_signal_run_stage` whether a run has had no block yet, which is 0, has the rates
+of one, which is 1, or has also been asked by signals for that one, which is 2.
+
+Status 40 says that a setting is outside its range.
+"""
+include "./owned_learners.elisa"
+include "./signal_statuses.elisa"
+
+module SignalInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        # More rows of a block than there is memory for.
+        const Largest: u64 = 0xffffffff
+
+        def at(trainer: u64) -> mutable SignalTrainer& can[Unsafe.PointerCast]:
+            Handles::at[SignalTrainer](trainer)
+
+        def run_at(run: u64) -> mutable SignalRun& can[Unsafe.PointerCast]:
+            Handles::at[SignalRun](run)
+
+        def network(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
+            DenseNetwork{counts: counts, cells: cells}
+
+        def whole(counts: view[u64], cells: view[f32]) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                size: size == cells.len
+                error _: false
+
+        def answered(reason: SignalError) -> i32:
+            SignalStatuses::refused(reason)
+
+        # The trainer's settings with another way to move the weights.
+        def moving(own: NetworkRule, rule: ElisaLearnCreditRule&) -> NetworkRule:
+            NetworkRule{..own, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon}
+
+        # Settings under which a network runs, and that ask for no moments.
+        def running(block: ElisaLearnCreditBlock&) -> NetworkRule:
+            rows = DenseNetworks::rule_for_rows(0.0, Descent.Plain, 0.0, block.threads if block.threads > 0 else 1)
+            NetworkRule{..rows, dt: block.dt, tau_m: block.tau_m, tau_r: block.tau_r}
+
+    public:
+        def open(block: ElisaLearnCreditBlock&, counts: mutable view[u64], cells: mutable view[f32], decays: view[f32], partners: view[u32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or not whole(counts, cells) or (decays.len > 0 and partners.len > 0)
+            catch SignalTrainers::looping(network(counts, cells), running(block), partners) if partners.len > 0 else SignalTrainers::begin(network(counts, cells), running(block), decays):
+                trainer: return OwnedLearners::keep[SignalTrainer](move trainer, handle)
+                error reason: answered(reason)
+
+        def open_run(trainer: u64, counts: mutable view[u64], cells: mutable view[f32], steps: u64, rows: u64, gates: u64, keeps: u32, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if trainer == 0 or handle.len != 1 or not whole(counts, cells) or steps == 0 or rows == 0 or steps > Largest or rows > Largest / steps or gates > Largest * NetworkLayout::layers(counts).u64()
+            OwnedLearners::keep[SignalRun](SignalTrainers::run_sized(at(trainer), network(counts, cells), rows.usize(), (steps * rows).usize(), gates.usize(), keeps != 0), handle)
+
+        def forward(trainer: u64, run: u64, counts: mutable view[u64], cells: mutable view[f32], inputs: view[f32], elapsed: view[f32], gates: view[f32], fresh: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if trainer == 0 or run == 0 or not whole(counts, cells)
+            catch SignalTrainers::forward(at(trainer), run_at(run), network(counts, cells), SignalBlock{inputs: inputs, rows: run_at(run).rows, elapsed: elapsed, gates: gates, fresh: fresh != 0}):
+                _: Success
+                error reason: answered(reason)
+
+        def backward(trainer: u64, run: u64, counts: mutable view[u64], cells: mutable view[f32], inputs: view[f32], elapsed: view[f32], gates: view[f32], signals: view[f32], count: f64, input_signals: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if trainer == 0 or run == 0 or not whole(counts, cells)
+            block = SignalBlock{inputs: inputs, rows: run_at(run).rows, elapsed: elapsed, gates: gates, fresh: false}
+            catch SignalTrainers::backward_over(at(trainer), run_at(run), network(counts, cells), block, signals, input_signals, count):
+                _: Success
+                error reason: answered(reason)
+
+        def step(trainer: u64, counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if trainer == 0 or not whole(counts, cells)
+            own = at(trainer)
+            own.rule <- moving(own.rule, rule)
+            catch SignalTrainers::step(own, network(counts, cells), rule.eta):
+                _: Success
+                error reason: answered(reason)
+
+        def fade(trainer: u64, counts: mutable view[u64], cells: mutable view[f32], decays: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if trainer == 0 or not whole(counts, cells)
+            catch SignalTrainers::fade_by(at(trainer), network(counts, cells), decays):
+                _: Success
+                error reason: answered(reason)
+
+        def lend(trainer: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if trainer == 0 or found_at.len != 4
+            _ = |found_at|
+                own = at(trainer)
+                found_at[:] <- [OwnedLearners::place(own.gradients[:]), own.gradients.count.u64(), OwnedLearners::place(own.decays[:]), own.decays.count.u64()]
+            Success
+
+        def lend_run(run: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if run == 0 or found_at.len != 8
+            _ = |found_at|
+                own = run_at(run)
+                found_at[:] <- [OwnedLearners::place(own.rates[:]), own.rates.count.u64(), OwnedLearners::place(own.asked[:]), own.asked.count.u64(), OwnedLearners::place(own.inputs[:]), own.inputs.count.u64(), OwnedLearners::place(own.filled[:]), own.filled.count.u64()]
+            Success
+
+        def added(trainer: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if trainer == 0
+            at(trainer).added.u64()
+
+        def stage(run: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if run == 0
+            match run_at(run).stage:
+                RunStage.Empty: 0
+                RunStage.Ran: 1
+                RunStage.Credited: 2
+
+        def close(trainer: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[SignalTrainer](trainer)
+
+        def close_run(run: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[SignalRun](run)
+
+export fn elisa_learn_signal_trainer_open(block: ElisaLearnCreditBlock&, counts: mutable view[u64], cells: mutable view[f32], decays: view[f32], partners: view[u32], handle: mutable view[u64]) -> i32 = SignalInterface::open
+export fn elisa_learn_signal_trainer_forward(trainer: u64, run: u64, counts: mutable view[u64], cells: mutable view[f32], inputs: view[f32], elapsed: view[f32], gates: view[f32], fresh: u32) -> i32 = SignalInterface::forward
+export fn elisa_learn_signal_trainer_backward(trainer: u64, run: u64, counts: mutable view[u64], cells: mutable view[f32], inputs: view[f32], elapsed: view[f32], gates: view[f32], signals: view[f32], count: f64, input_signals: mutable view[f32]) -> i32 = SignalInterface::backward
+export fn elisa_learn_signal_trainer_step(trainer: u64, counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&) -> i32 = SignalInterface::step
+export fn elisa_learn_signal_trainer_fade(trainer: u64, counts: mutable view[u64], cells: mutable view[f32], decays: view[f32]) -> i32 = SignalInterface::fade
+export fn elisa_learn_signal_trainer_lend(trainer: u64, found_at: mutable view[u64]) -> i32 = SignalInterface::lend
+export fn elisa_learn_signal_trainer_added(trainer: u64) -> u64 = SignalInterface::added
+export fn elisa_learn_signal_trainer_close(trainer: u64) -> i32 = SignalInterface::close
+export fn elisa_learn_signal_run_open(trainer: u64, counts: mutable view[u64], cells: mutable view[f32], steps: u64, rows: u64, gates: u64, keeps: u32, handle: mutable view[u64]) -> i32 = SignalInterface::open_run
+export fn elisa_learn_signal_run_lend(run: u64, found_at: mutable view[u64]) -> i32 = SignalInterface::lend_run
+export fn elisa_learn_signal_run_stage(run: u64) -> u64 = SignalInterface::stage
+export fn elisa_learn_signal_run_close(run: u64) -> i32 = SignalInterface::close_run

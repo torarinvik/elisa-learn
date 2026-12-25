@@ -29,6 +29,10 @@ module OwnedLearners:
                 error _:
                     Memory
 
+        # Where numbers that a learner lends lie, or 0 where there are none.
+        def place[Number](numbers: view[Number]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            0 if numbers.len == 0 else (&numbers[0]).uintptr().u64()
+
         # Give back what a number stands for, unless a call on it has not come back. Zero stands for nothing.
         def close[Value](handle: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
             return Success if handle == 0

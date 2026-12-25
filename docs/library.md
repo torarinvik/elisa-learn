@@ -132,7 +132,9 @@ elisa_learn_credit_step(counts, 12, cells, size, &rule, gradients, lengths[1], r
 ```
 
 `_trace` gives credit by traces, `_run_loop` and `_reverse_loop` are for networks
-that read their own outputs back, `_practise` learns from many examples in one
+that read their own outputs back. `elisa_learn_signal_trainer_open` makes a trainer
+that the library owns, and `elisa_learn_signal_run_open` the memory of one block, so
+that several blocks can wait for their signals at once. `_practise` learns from many examples in one
 call, `_practise_blocks` from many blocks of steps and `_practise_loop` from those
 of a network that reads its own outputs, until a flag cancels it, and
 `_follow` moves one network slowly toward another. `_practise_device` takes the
@@ -672,7 +674,8 @@ at its output into gradients and takes the steps, as
 [`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows. The trainer keeps
 the settings and the gradients. A `SignalRun` is the memory of one block's rates: use one
 for all blocks of a size, `suit` it to another, or keep several while they wait for
-their signals. Your inputs are never copied; give the same block to `forward` and `backward`.
+their signals. `looping` makes a trainer for a network that reads its own outputs back, and
+its runs then keep the inputs with the missing ones filled in. Otherwise your inputs are never copied; give the same block to `forward` and `backward`.
 `SignalCheckpoints` of `src/credit/signal_checkpoint.elisa` keeps the trainer in a file,
 beside the network's own checkpoint, and a run in another where a block still waits.
 For an agent that acts, include `src/reward/actor_checkpoint.elisa` and

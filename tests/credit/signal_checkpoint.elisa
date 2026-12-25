@@ -18,6 +18,8 @@ module SignalCheckpointTests:
             Exact
             Gated
             Traced
+            # By a network that reads its own outputs.
+            Looped
 
         def made(hidden: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             layers: LayerPlan[2] = [LayerPlan{outputs: hidden, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 2}]
@@ -27,9 +29,12 @@ module SignalCheckpointTests:
             [0.25 * (((place + seed) * 7 % 11).f32() - 5.0) for place in 0..<count]
 
         def trained(network: DenseNetwork, credit: Credit) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            plain = DenseNetworks::rule_for_rows(0.5, Descent.Adam(0.9, 0.999, 1e-8), 0.01)
             shares: darray[f32] = [0.5 + 0.05 * place.f32() for place in 0..<(Neurons if credit == Credit.Traced else 0)]
-            try SignalTrainers::begin(network, NetworkRule{..plain, dt: 0.2, tau_m: 0.6, tau_r: 0.4}, shares[:])
+            settings =
+                plain = DenseNetworks::rule_for_rows(0.5, Descent.Adam(0.9, 0.999, 1e-8), 0.01)
+                NetworkRule{..plain, dt: 0.2, tau_m: 0.6, tau_r: 0.4}
+            partners: u32[Inputs] = [2, 0]
+            try SignalTrainers::looping(network, settings, partners[:]) if credit == Credit.Looped else try SignalTrainers::begin(network, settings, shares[:])
 
         # A block with times of its own for each step, and gates where they are wanted.
         def forward(trainer: SignalTrainer&, network: DenseNetwork, shown: Shown) -> SignalRun error[SignalError] can[Abort.Panic, Memory.Allocate]:
@@ -43,7 +48,7 @@ module SignalCheckpointTests:
 
         def shown_at(credit: Credit, turn: usize) -> Shown can[Abort.Panic, Memory.Allocate]:
             Shown{
-                inputs: wave(Steps * Rows * Inputs, turn), spans: [0.1 + 0.1 * step.f32() for step in 0..<Steps],
+                inputs: [0.0 / 0.0 if credit == Credit.Looped and place % 3 == 0 else value for place, value in wave(Steps * Rows * Inputs, turn).enumerate()], spans: [0.1 + 0.1 * step.f32() for step in 0..<Steps],
                 gates: [0.5 + 0.1 * (place % 5).f32() for place in 0..<(Steps * Rows * (Inputs + 4) if credit == Credit.Gated else 0)], fresh: turn == 0
             }
 
@@ -124,6 +129,7 @@ module SignalCheckpointTests:
                 2: try goes_on(Credit.Gated)
                 3: try goes_on(Credit.Traced)
                 4: try refuses()
+                5: try goes_on(Credit.Looped)
                 _: try reads_earlier()
 
         def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -134,7 +140,7 @@ module SignalCheckpointTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            for number in 1..<6:
+            for number in 1..<7:
                 return number if not passes(number)
             0
 

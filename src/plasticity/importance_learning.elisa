@@ -71,7 +71,7 @@ module ImportanceLearning:
 
         # The same for a block that the trainer ran, which must have had no gates.
         def observe(found: mutable FoundImportance&, trainer: SignalTrainer&, run: SignalRun&, network: DenseNetwork, block: SignalBlock, signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            raise SignalError.Unrun if not run.ran
+            raise SignalError.Unrun if run.stage == RunStage.Empty
             own = DenseNetworks::lent(network)
             try weigh(found, own.layers, own.models, ImportanceBlock{inputs: block.inputs, rates: run.rates[:], timing: SignalTrainers::timing(trainer, network, SignalBlock{..block, fresh: false})}, signals)
 

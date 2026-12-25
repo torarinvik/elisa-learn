@@ -80,7 +80,7 @@ module SignalTrainerTests:
                 return false if place(&run) != first
             _ = |run|
                 try SignalTrainers::suit(&trainer, &run, network, shown(inputs[0:Rows * Inputs]))
-                return false if run.ran or run.frames != Rows or SignalRuns::answers(&run, network).len != 0
+                return false if run.stage != RunStage.Empty or run.frames != Rows or SignalRuns::answers(&run, network).len != 0
                 try SignalTrainers::forward(&trainer, &run, network, shown(inputs[0:Rows * Inputs]))
             near(run.rates[0:Rows * 4], before[0:Rows * 4], 0.0)
 
@@ -195,6 +195,29 @@ module SignalTrainerTests:
                 run.asked.count
             asked == Rows * 6 and near(whole.gradients[:], traced.gradients[:], 1e-6)
 
+        # Where the second input is missing, the first output of the step before stands for it. So two trainers agree of which one was given what the other filled in.
+        def reads_back(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            partners: u32[Inputs] = [0, 1]
+            looping: mutable SignalTrainer = try SignalTrainers::looping(network, rule(true), partners[:])
+            missing: darray[f32] = [0.0 / 0.0 if place % Inputs == 1 else value for place, value in wave(Steps * Rows * Inputs, 1.0).enumerate()]
+            run: mutable SignalRun = try SignalTrainers::ran(&looping, network, shown(missing[:]))
+            answers = SignalRuns::answers(&run, network).clone()
+            return false if any place, value in run.inputs.enumerate() where place % Inputs == 1 and value != (answers[(place / Inputs - Rows) * 2] if place >= Rows * Inputs else 0.0)
+            _ = |looping, run|
+                signals = wave(Steps * Rows * 2, 0.5)
+                nowhere: mutable darray[f32] = []
+                asked: mutable darray[f32] = [0.0 for _ in missing]
+                return false if not backward_refused_for_inputs(&looping, &run, network, shown(missing[:]), signals[:], asked[:])
+                try SignalTrainers::backward(&looping, &run, network, shown(missing[:]), signals[:], nowhere[:])
+            plain: mutable SignalTrainer = try exact(network, true)
+            again = try SignalTrainers::ran(&plain, network, shown(run.inputs[:]))
+            near(SignalRuns::answers(&again, network), answers[:], 0.0) and any place, gradient in looping.gradients.enumerate() where gradient != plain.gradients[place]
+
+        def backward_refused_for_inputs(trainer: mutable SignalTrainer&, run: mutable SignalRun&, network: DenseNetwork, block: SignalBlock, signals: view[f32], asked: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch SignalTrainers::backward(trainer, run, network, block, signals, asked):
+                _: false
+                error reason: reason == SignalError.Shape
+
         def step_refused(trainer: mutable SignalTrainer&, network: DenseNetwork, eta: f64, wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
             catch SignalTrainers::step(trainer, network, eta):
                 _: false
@@ -229,7 +252,7 @@ module SignalTrainerTests:
             _ = |trainer|
                 inputs = wave(Steps * Rows * Inputs, 1.0)
                 block = shown(inputs[:])
-                run: mutable SignalRun = try SignalTrainers::run_for(&trainer, network, block)
+                run: mutable SignalRun = try SignalTrainers::run_for(&trainer, network, block, true)
                 return false if not step_refused(&trainer, network, 0.1, SignalError.Unrun) or not backward_refused(&trainer, &run, network, block, inputs[:], SignalError.Unrun)
                 try SignalTrainers::forward(&trainer, &run, network, block)
                 return false if not step_refused(&trainer, network, 0.1, SignalError.Unrun) or not backward_refused(&trainer, &run, network, block, inputs[1:], SignalError.Shape)
@@ -248,7 +271,8 @@ module SignalTrainerTests:
                 6: try refuses_blocks(own)
                 7: try refuses_turns(own)
                 8: try reuses_memory(own)
-                _: try waits(own)
+                9: try waits(own)
+                _: try reads_back(own)
 
         def tried(number: i32) -> bool error[SignalError, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             own: mutable OwnedNetwork = try made()
@@ -263,7 +287,7 @@ module SignalTrainerTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            for number in 1..<10:
+            for number in 1..<11:
                 return number if not passes(number)
             0
 

@@ -160,9 +160,11 @@ class ReverseTests(unittest.TestCase):
         trainer = SignalTrainer(model, **TIMING)
         trainer.forward(INPUTS)
         trainer.backward(frames(SIGNALS, WIDTHS[-1]))
-        gradients = trainer._gradients[:]
+        gradients = array("f", trainer._gradients)
         trainer.step(0.3)
-        self.assertEqual(set(trainer._gradients), {0.0})
+        self.assertIsNone(trainer._gradients)
+        with self.assertRaisesRegex(RuntimeError, "backward"):
+            trainer.step(0.3)
         moved = [value for buffer in parameters(model) for value in buffer]
         started = [value for buffer in parameters(reference) for value in buffer]
         for new, old, slope in zip(moved, started, gradients):
@@ -297,7 +299,7 @@ class RowTests(unittest.TestCase):
         wanted = noise(8, 6)
         trainer.signals[:] = wanted
         below = trainer.backward(input_signals=True)
-        slopes = trainer._gradients[:]
+        slopes = array("f", trainer._gradients)
 
         def value() -> float:
             return sum(map(float.__mul__, RowTrainer(model).rows(rows), wanted))

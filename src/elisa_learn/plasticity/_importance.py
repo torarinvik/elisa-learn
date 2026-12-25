@@ -158,7 +158,7 @@ class PathImportance(Closed):
         """Take the trainer's step, and note what it gained."""
         trainer = self._trainer
         before = read_parameters(trainer)
-        gradients = trainer._gradients and trainer._gradients[:]
+        gradients = None if trainer._gradients is None else array("f", trainer._gradients)
         trainer.step(eta)
         assert gradients is not None  # step() refuses to go without
         done(quick("guard_follow")(self._handle.number, *lent_network(trainer), *lend(before), *lend(gradients)))

@@ -392,32 +392,23 @@ change with the next `forward()`. Calls that train on thousands of rows
 at once spend about one part in a hundred in Python, and small calls
 more. So gather rows into large blocks where you can, and where small
 steps learn better, let `RowTrainer.fit()` take many of them in one call.
+A trainer keeps memory for the last two sizes of block, so more than two in turn
+cost a small network about 3 µs more a step.
 
 `threads=` never changes a result. A Mac's results can differ from another
 machine's in the last bits.
 
-### Native row training
+### Training loops of your own in Elisa
 
-For custom sampling or loss rules, include `src/credit/rows.elisa` from
-the matching Elisa Learn source distribution. It defines the CPU row
-operations without a Python module. Link Accelerate on macOS. Use
-`DenseLayer::neuron_count` rates per row and start with
-`DenseLayer::parameter_count` zero gradients. Call `run_block` for one
-step, fill the output signals, then call `reverse_block` and `step_block`.
-The latter divides by the supplied count and clears gradients. Advance
-Adam with `later_step(pace.adam, offset)` at zero-based update offsets.
+For sampling or loss rules of your own, write the loop in Elisa. Include
+`src/credit/signal_trainer.elisa` from the matching source distribution, and
+link Accelerate on macOS. `SignalTrainers::begin` makes a trainer for a
+`DenseNetwork`, `forward` runs a block, and `backward` and `step` learn from
+your signals, as [`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa)
+shows. The network counts its own steps.
 
-Python callers can use `trainer.fit_native(train, *args, eta=rate, steps=n)`
-with a trusted compiled entry point. It receives the two dense layer
-arrays (buffers and models), a `DenseLayer::Pace`, the network batch
-count, thread count and update count (all three `usize`), then the extra
-arguments. Validate inputs before training. The entry borrows all state
-exclusively and must complete exactly n updates on success. Its return
-value passes through to the caller. Exceptions leave the Python step
-counters unchanged and do not roll back native writes.
-
-For inference, `trainer.rows_native(predict, *args)` supplies the same
-two layer arrays and thread count before the extra arguments. The native
-predictor owns input preparation and forward passes. It may change
-activations and must preserve weights and optimizer state. Each successful
-call counts as one logical row step regardless of internal blocking.
+An extension module that you compile with it can teach a network of Python's.
+Take `counts: mutable view[u64]` and `cells: mutable view[f32]`, make
+`DenseNetwork{counts: counts, cells: cells}` of them, and call it with
+`train(*network.memory(moments=2), ...)`. The call borrows the network, so
+nothing else may use it meanwhile.

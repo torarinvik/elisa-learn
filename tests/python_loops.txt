@@ -5,7 +5,7 @@
 2 10 src/elisa_learn/_credit/_buffers.py
 1 10 src/elisa_learn/_credit/_loop_trainer.py
 1 2 src/elisa_learn/_credit/_row_trainer.py
-12 78 src/elisa_learn/_credit/_signal_trainer.py
+11 71 src/elisa_learn/_credit/_signal_trainer.py
 26 71 src/elisa_learn/_data/_datasets.py
 3 17 src/elisa_learn/_data/_library_samples.py
 3 21 src/elisa_learn/_data/_sample_sets.py

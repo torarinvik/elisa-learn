@@ -332,6 +332,7 @@ module CreditInterface:
                     refused(reason)
 
 include "./protection.elisa"
+include "./signal_trainers.elisa"
 include "./device_signals.elisa"
 include "./teaching.elisa"
 include "./neuron_paces.elisa"

@@ -4,32 +4,22 @@ from __future__ import annotations
 
 from array import array
 from ctypes import byref
-from operator import attrgetter, index
-from typing import TYPE_CHECKING, Final, SupportsIndex, TypeVar
+from operator import index
+from typing import TYPE_CHECKING, SupportsIndex
 
-from .._descent import _adam_steps_after
-from .._layers import DenseGLE, _cpu_backend, _latest_change, _record
 from .._history import _min_delta, _patience
 from .._library_calls import lend
-from .._owned import at_home
 from ._buffers import flat
 from ._calls import descending, fitted, practice_of, seed_of
-from ._signal_trainer import SignalTrainer, named_pace
+from ._signal_trainer import SignalTrainer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
 
     from typing_extensions import Unpack
 
     from .._network import MultilayerGLE
-    from .._types import Floats, Gates, LayerModel, LayerRecord, Numbers, RowOptions
+    from .._types import Floats, Gates, Numbers, RowOptions
     from ..objectives._objective import Objective
-
-    Result = TypeVar("Result")
-    Found = tuple[tuple[DenseGLE, ...], int, tuple[list[LayerRecord], list[LayerModel]]]
-
-_REVISION: Final = attrgetter("_revision")
-_PLAIN: Final = attrgetter("is_plain")
 
 
 class RowTrainer(SignalTrainer):
@@ -49,10 +39,6 @@ class RowTrainer(SignalTrainer):
         super()._start_over()
         if self._has_memory():
             raise ValueError("RowTrainer teaches networks whose layers have no time constants of their own")
-        # What the latest signals were multiplied by, as step() divides every gradient by the network's batch.
-        self._share = 1.0
-        # The layers as `_described` found them last, and the number of the latest change that it had seen.
-        self._found: Found | None = None
 
     @property
     def work(self) -> int:
@@ -74,15 +60,6 @@ class RowTrainer(SignalTrainer):
         self._run_block(inputs, True, None, gates)  # type: ignore[arg-type]  # _framed reads rows here
         return self._answers
 
-    @property
-    def _gate_signal_scale(self) -> float:
-        return 1.0 / self._share
-
-    def gate_signals(self, layer: int) -> array[float]:
-        signals = super().gate_signals(layer)
-        _cpu_backend().scale_values(signals, self._gate_signal_scale)
-        return signals
-
     def backward(self, signals: Numbers | None = None, *, input_signals: bool | Floats = False,
                  over: float | None = None) -> Floats | None:
         """Add the rows' gradient for `signals`, the trainer's own by default, without moving a weight yet.
@@ -97,13 +74,7 @@ class RowTrainer(SignalTrainer):
         given = self.signals if signals is None else flat(signals, "signals")
         if len(given) != len(self.signals):
             raise ValueError("signals must match the rows' outputs")
-        self._share = self._batch / (self._shape[1] if over is None else over)
-        asked = self._kept.take("signals", len(given))
-        _cpu_backend().copy_scaled(given, asked, self._share)
-        below = super().backward(asked, input_signals=input_signals)
-        if below is not None:
-            _cpu_backend().scale_values(below, 1.0 / self._share)
-        return below
+        return self._credit_block(given, input_signals, self._shape[1] if over is None else over)
 
     def fit(self, inputs: Numbers, targets: Numbers, objective: Objective, *, eta: float, epochs: SupportsIndex = 1,
             batch: SupportsIndex = 32, shuffled: bool = True, seed: int = 0, patience: SupportsIndex | None = None,
@@ -137,48 +108,3 @@ class RowTrainer(SignalTrainer):
                byref(practice), *lend(goal["precision"]), *lend(frames), *lend(wanted), *lend(losses), *lend(completed))
         del losses[completed[0]:]
         return losses
-
-    def _described(self) -> tuple[list[LayerRecord], list[LayerModel]]:
-        """The buffers and the models of the network's layers, looked up again only where a layer has changed."""
-        network = self.network
-        layers = network._layers
-        if self._found is None or self._found[0] is not layers or max(map(_REVISION, layers)) > self._found[1]:
-            if not all(map(DenseGLE._lies_in_memory, layers)):
-                at_home(network)
-            network._check(self._timing["dt"])
-            # Plain layers need no models.
-            models = [] if all(map(_PLAIN, layers)) else list(map(DenseGLE._model, layers))
-            self._found = network._layers, _latest_change[0], (list(map(_record, layers, network._validated_state())), models)
-        return self._found[2]
-
-    def rows_native(self, predict: Callable[..., Result], *args: object) -> Result:
-        """Run a trusted native prediction loop with borrowed layers, models and thread count.
-
-        The loop can update activations but must leave parameters and optimizer state unchanged.
-        """
-        network = self.network
-        result = predict(*self._described(), self._threads, *args)
-        network._steps += 1
-        network._block_learner.continues = False
-        return result
-
-    def fit_native(self, train: Callable[..., Result], *args: object, eta: float, steps: SupportsIndex) -> Result:
-        """Call a trusted native row loop once with the network and optimizer.
-
-        train(layers, models, pace, count, threads, steps, *args) must validate
-        before updating, perform exactly steps updates and return its result.
-        It borrows the buffers exclusively for this call. See docs/signals.md.
-        """
-        steps = index(steps)
-        if steps < 1 or self._credit != "reverse":
-            raise ValueError("native row training requires positive steps and reverse credit")
-        network, pace = self.network, self._pace(eta)
-        result = train(*self._described(), named_pace(*pace),
-                       self._batch, self._threads, steps, *args)
-        network._steps += steps
-        network._block_learner.continues = False
-        network._adam_steps = _adam_steps_after(network._layers[0], network._adam_steps, steps, pace[-1])
-        return result
-
-    def _taken(self, signals: Floats) -> Floats:
-        return signals

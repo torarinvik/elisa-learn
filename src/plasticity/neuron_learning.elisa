@@ -106,6 +106,6 @@ module TraceReaches:
         # Take in a block that the trainer ran and whose signals have gone back, and let every neuron's traces fade by its best decay from now on.
         def update(reach: mutable TraceReach&, trainer: mutable SignalTrainer&, run: SignalRun&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Setting if trainer.decays.count == 0
-            raise SignalError.Unrun if trainer.added == 0 or not run.ran
+            raise SignalError.Unrun if trainer.added == 0 or run.stage != RunStage.Credited
             best = try choose(reach, widths(network)[:], run.rows, run.rates[:], run.asked[:])
             try SignalTrainers::fade_by(trainer, network, best[:])

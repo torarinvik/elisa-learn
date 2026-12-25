@@ -320,13 +320,13 @@ class AdapterTests(unittest.TestCase):
                 contexts = [2, 0, 2]
                 mapping = adapters.gates(contexts)
                 expected = bytes(trainer.rows(inputs, gates=mapping))
-                expected_gates = bytes(trainer._packed_gates(mapping))
+                expected_gates = bytes(trainer._packed_gates(mapping, 3))
                 packed = adapters.packed_gates(contexts)
                 self.assertEqual(bytes(trainer.rows(inputs, gates=packed)), expected)
-                self.assertEqual(bytes(trainer._packed_gates(packed)), expected_gates)
+                self.assertEqual(bytes(trainer._packed_gates(packed, 3)), expected_gates)
                 trainer.backward([0.3, -0.7, 0.1])
                 adapters.learn(0.17)
-                self.assertEqual(bytes(trainer._packed_gates(packed)), expected_gates)
+                self.assertEqual(bytes(trainer._packed_gates(packed, 3)), expected_gates)
 
     def test_packed_gates_require_matching_trainer_and_row_count(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))

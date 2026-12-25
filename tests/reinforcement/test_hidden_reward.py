@@ -8,7 +8,7 @@ from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, RowTrainer, _cpu_backend
+from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
 from reinforcement.reference_actor import eligibility, policy
 
 if TYPE_CHECKING:
@@ -90,10 +90,14 @@ class HiddenSensitivity(unittest.TestCase):
         self.assertGreater(max(map(abs, eligibility(agent))), 0.01)
 
 
+# What the CPU's kernels read of a layer.
+PARTS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback", "velocity", "second_moment", "plasticity")
+
+
 class HiddenReward(unittest.TestCase):
     def test_native_credit_rejects_ragged_weights_before_decay_or_update(self) -> None:
         model = MultilayerGLE.from_widths(1, (2, 2, 1), seed=3)
-        layers, models = RowTrainer(model)._described()
+        layers = [{name: getattr(layer, name) for name in (*PARTS, "eta_scale")} for layer in model.layers]
         # Seven traces match the parameter count but five weights cannot
         # form two complete neuron rows.
         weights = array("f", [1.0] * 5)
@@ -103,7 +107,7 @@ class HiddenReward(unittest.TestCase):
         hidden = {"membrane": potentials[0], "prospective": potentials[1], "eligibility": traces, "top": 0, "rate": 0.1,
                   "limit": 0.0, "gamma": 0.99, "trace_decay": 0.0}
         before = (weights[:], traces[:], list(layers[0]["bias"]))
-        self.assertFalse(_cpu_backend().learn_hidden_from_error(ragged, models, hidden, 1.0, 1.0, False))
+        self.assertFalse(_cpu_backend().learn_hidden_from_error(ragged, [], hidden, 1.0, 1.0, False))
         self.assertEqual((weights, traces, list(layers[0]["bias"])), before)
 
     def test_a_late_reward_reaches_the_earlier_choice_through_forced_waits(self) -> None:

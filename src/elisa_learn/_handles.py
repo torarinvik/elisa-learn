@@ -77,11 +77,16 @@ class Handle:
 
     def lent(self, formats: str) -> list[memoryview[Any]]:
         """Live views of the arrays that the library's `lend` tells of, one of each of these formats. They keep the learner."""
-        places = array("Q", bytes(16 * len(formats)))
-        done(quick(f"{self._kind}_lend")(self.number, *lend(places)))
-        return [self._view(letter, *places[2 * position:2 * position + 2]) for position, letter in enumerate(formats)]
+        places = self.places(len(formats))
+        return [self.view(letter, places[2 * position], places[2 * position + 1]) for position, letter in enumerate(formats)]
 
-    def _view(self, letter: str, place: int, length: int) -> memoryview[Any]:
+    def places(self, count: int) -> array[int]:
+        """Where so many arrays that the library's `lend` tells of lie, and how long each is, in turn."""
+        places = array("Q", bytes(16 * count))
+        done(quick(f"{self._kind}_lend")(self.number, *lend(places)))
+        return places
+
+    def view(self, letter: str, place: int, length: int) -> memoryview[Any]:
         if not length:
             return memoryview(array(letter))
         memory = (_KINDS[letter] * length).from_address(place)

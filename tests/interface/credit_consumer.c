@@ -8,6 +8,7 @@
 #include "elisa_learn.h"
 #include "elisa_learn_credit.h"
 #include "elisa_learn_networks.h"
+#include "growth.h"
 
 enum { INPUTS = 2, HIDDEN = 6, OUTPUTS = 2, LAYERS = 2, STEPS = 5, ROWS = 3, LENGTH = 5 + 3 * LAYERS + 1 };
 enum { NEURONS = HIDDEN + OUTPUTS, WEIGHTS = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS, GATES = INPUTS + HIDDEN };
@@ -445,15 +446,105 @@ static void taught(void) {
     free(parts.cells);
 }
 
+static float *lent(int32_t (*lend)(uint64_t, uint64_t *, size_t), uint64_t handle, size_t arrays, int number, uint64_t length) {
+    uint64_t found[8];
+    REQUIRE(lend(handle, found, 2 * arrays) == 0 && found[2 * number + 1] == length);
+    return (float *)(uintptr_t)found[2 * number];
+}
+
+/* A trainer and a run that the library owns find what `run` and `reverse` do, and another run may wait beside the first. */
+static void owned(void) {
+    enum { SETTINGS = 40, UNSEEN = 0, RAN = 1, CREDITED = 2 };
+    Network network = begun(ROWS, 3), twin = begun(ROWS, 3);
+    uint64_t trainer = 0, run = 0, other = 0;
+    float gradients[WEIGHTS] = {0}, signals[FRAMES * OUTPUTS], below[FRAMES * INPUTS], opened[FRAMES * GATES], asked[FRAMES * INPUTS];
+    const float decays[2] = {0.5f, 0.5f};
+    REQUIRE(elisa_learn_signal_trainer_open(&block, WHOLE(network), decays, 2, NULL, 0, &trainer, 1) == SHAPE && trainer == 0);
+    REQUIRE(elisa_learn_signal_trainer_open(&block, WHOLE(network), NULL, 0, NULL, 0, &trainer, 1) == 0);
+    REQUIRE(elisa_learn_signal_run_open(trainer, WHOLE(network), 0, ROWS, 0, 0, &run, 1) == SHAPE);
+    REQUIRE(elisa_learn_signal_run_open(trainer, WHOLE(network), STEPS, ROWS, FRAMES * GATES, 0, &run, 1) == 0);
+    REQUIRE(elisa_learn_signal_run_open(trainer, WHOLE(network), 1, ROWS, 0, 0, &other, 1) == 0 && other != run);
+#define SHOWN inputs, FRAMES * INPUTS, spans, STEPS, gates, FRAMES * GATES
+    REQUIRE(elisa_learn_signal_trainer_backward(trainer, run, WHOLE(network), SHOWN, wanted, FRAMES * OUTPUTS, ROWS, NULL, 0) == SHAPE);
+    REQUIRE(elisa_learn_signal_run_stage(run) == UNSEEN && elisa_learn_signal_trainer_added(trainer) == 0);
+    REQUIRE(elisa_learn_signal_trainer_forward(trainer, run, WHOLE(network), SHOWN, 1) == 0);
+    REQUIRE(elisa_learn_signal_trainer_forward(trainer, other, WHOLE(network), SHOWN, 1) == SHAPE);
+    REQUIRE(elisa_learn_signal_trainer_forward(trainer, other, WHOLE(network), inputs, ROWS * INPUTS, NULL, 0, NULL, 0, 1) == 0);
+    REQUIRE(elisa_learn_signal_run_stage(run) == RAN);
+    worth(&twin);
+    REQUIRE(memcmp(lent(elisa_learn_signal_run_lend, run, 4, 0, FRAMES * NEURONS), rates, sizeof rates) == 0);
+    REQUIRE(elisa_learn_signal_trainer_backward(trainer, run, WHOLE(network), SHOWN, wanted, FRAMES * OUTPUTS, 0, NULL, 0) == SETTINGS);
+    REQUIRE(elisa_learn_signal_trainer_backward(trainer, run, WHOLE(network), SHOWN, wanted, FRAMES * OUTPUTS, ROWS, asked, FRAMES * INPUTS) == 0);
+    memcpy(signals, wanted, sizeof signals);
+    REQUIRE(elisa_learn_credit_reverse(WHOLE(twin), &block, SHOWN, rates, FRAMES * NEURONS, signals, FRAMES * OUTPUTS, gradients, WEIGHTS, below,
+                                       FRAMES * INPUTS, opened, FRAMES * GATES) == 0);
+    REQUIRE(memcmp(lent(elisa_learn_signal_trainer_lend, trainer, 2, 0, WEIGHTS), gradients, sizeof gradients) == 0);
+    REQUIRE(memcmp(lent(elisa_learn_signal_run_lend, run, 4, 1, FRAMES * GATES), opened, sizeof opened) == 0);
+    REQUIRE(memcmp(asked, below, sizeof below) == 0);
+    REQUIRE(elisa_learn_signal_run_stage(run) == CREDITED && elisa_learn_signal_trainer_added(trainer) == 1);
+
+    ElisaLearnCreditRule rule = {.eta = 0.01};
+    REQUIRE(elisa_learn_signal_trainer_step(trainer, WHOLE(network), &rule) == 0);
+    REQUIRE(elisa_learn_credit_step(WHOLE(twin), &rule, gradients, WEIGHTS, ROWS) == 0);
+    REQUIRE(*parameter(&network, 0) == *parameter(&twin, 0) && elisa_learn_signal_trainer_step(trainer, WHOLE(network), &rule) == SHAPE);
+    REQUIRE(elisa_learn_signal_trainer_fade(trainer, WHOLE(network), decays, 1) == SETTINGS);
+    REQUIRE(elisa_learn_signal_run_close(other) == 0 && elisa_learn_signal_run_close(run) == 0 && elisa_learn_signal_trainer_close(trainer) == 0);
+
+    /* What is missing is filled in with the output before it, and with zero in the first step. */
+    const uint32_t partners[INPUTS] = {0, 1};
+    float missing[FRAMES * INPUTS];
+    for (int place = 0; place < FRAMES * INPUTS; place++) missing[place] = place % INPUTS == 1 ? NAN : inputs[place];
+    REQUIRE(elisa_learn_signal_trainer_open(&block, WHOLE(network), NULL, 0, partners, INPUTS, &trainer, 1) == 0);
+    REQUIRE(elisa_learn_signal_run_open(trainer, WHOLE(network), STEPS, ROWS, 0, 0, &run, 1) == 0);
+    REQUIRE(elisa_learn_signal_trainer_forward(trainer, run, WHOLE(network), missing, FRAMES * INPUTS, NULL, 0, NULL, 0, 1) == 0);
+    const float *filled = lent(elisa_learn_signal_run_lend, run, 4, 2, FRAMES * INPUTS);
+    const float *answers = lent(elisa_learn_signal_run_lend, run, 4, 0, FRAMES * NEURONS) + FRAMES * HIDDEN;
+    REQUIRE(filled[1] == 0 && filled[ROWS * INPUTS + 1] == answers[0] && filled[0] == inputs[0]);
+    REQUIRE(elisa_learn_signal_run_close(run) == 0 && elisa_learn_signal_trainer_close(trainer) == 0);
+    free(network.cells);
+    free(twin.cells);
+}
+
+typedef struct {
+    Network network;
+    uint64_t trainer, runs[2];
+} Taught;
+
+/* Rows of two sizes in turn, as a program has them that keeps a run for each. */
+static void teaches_once(void *context, int number) {
+    Taught *own = context;
+    const uint64_t run = own->runs[number % 2], rows = number % 2 ? ROWS : 1;
+    const ElisaLearnCreditRule rule = {.eta = 0.001};
+    REQUIRE(elisa_learn_signal_trainer_forward(own->trainer, run, WHOLE(own->network), inputs, rows * INPUTS, NULL, 0, NULL, 0, 1) == 0);
+    REQUIRE(elisa_learn_signal_trainer_backward(own->trainer, run, WHOLE(own->network), inputs, rows * INPUTS, NULL, 0, NULL, 0, wanted, rows * OUTPUTS,
+                                                rows, NULL, 0) == 0);
+    REQUIRE(elisa_learn_signal_trainer_step(own->trainer, WHOLE(own->network), &rule) == 0);
+}
+
+static void learns_for_long(void) {
+    /* Rows on their own, whose membranes settle at once, need not be as many as the network's batch. */
+    ElisaLearnCreditBlock settled = {.dt = 1, .tau_m = 1, .tau_r = 1, .steps = 1, .fresh = 1};
+    Taught own = {.network = begun(ROWS, 9)};
+    REQUIRE(elisa_learn_signal_trainer_open(&settled, WHOLE(own.network), NULL, 0, NULL, 0, &own.trainer, 1) == 0);
+    REQUIRE(elisa_learn_signal_run_open(own.trainer, WHOLE(own.network), 1, 1, 0, 0, &own.runs[0], 1) == 0);
+    REQUIRE(elisa_learn_signal_run_open(own.trainer, WHOLE(own.network), 1, ROWS, 0, 0, &own.runs[1], 1) == 0);
+    REQUIRE(stays_small("rows", teaches_once, &own));
+    REQUIRE(elisa_learn_signal_run_close(own.runs[0]) == 0 && elisa_learn_signal_run_close(own.runs[1]) == 0);
+    REQUIRE(elisa_learn_signal_trainer_close(own.trainer) == 0);
+    free(own.network.cells);
+}
+
 int main(int count, char **arguments) {
     REQUIRE(elisa_learn_abi_version() == 1);
     exact();
+    owned();
     traced();
     looped();
     practised();
     practised_blocks(0);
     practised_blocks(1);
     taught();
+    learns_for_long();
     practised_on_a_device(count == 3 ? arguments[1] : NULL, count == 3 ? arguments[2] : NULL);
     return 0;
 }

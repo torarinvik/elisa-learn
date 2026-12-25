@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import byref
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE, RowTrainer
 from elisa_learn._credit._buffers import frames_view
+from elisa_learn._credit._calls import Rule, practice_of
+from elisa_learn._library_calls import lend, quick
 from elisa_learn.objectives import (ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, Sparsity,
                                                  SquaredError, YesNoLikelihood)
 
@@ -65,55 +68,23 @@ class PracticeTests(unittest.TestCase):
             self.assertAlmostEqual(value, wanted, places=5)
         self.assertEqual(quick.network._adam_steps, slow.network._adam_steps)
 
-    def test_native_prediction_counts_one_logical_step_only_on_success(self) -> None:
-        from elisa_learn._layers import _cpu_backend
-
-        trainer = RowTrainer(network(1), optimizer="adam")
-        expected = list(RowTrainer(network(1)).rows(self.inputs))
-        before = parameters(trainer.network)
-
-        def predict(layers: list[dict[str, Any]], models: list[dict[str, Any]], threads: int,
-                    inputs: array[float]) -> list[float]:
-            rates = array("f", [0]) * (11 * EXAMPLES)
-            timing = dict(batch=EXAMPLES, steps=1, dt=1.0, tau_m=1.0, tau_r=1.0, elapsed=array("f"),
-                          gates=array("f"), threads=threads, fresh=True)
-            if not _cpu_backend().run_block(layers, models, inputs, rates, timing):
-                raise ValueError("wrong size")
-            return list(rates[-EXAMPLES:])
-
-        with self.assertRaises(ValueError):
-            trainer.rows_native(predict, array("f"))
-        self.assertEqual(trainer.rows_native(predict, self.inputs), expected)
-        self.assertEqual(parameters(trainer.network), before)
-        self.assertEqual(trainer.network._steps, 1)
-        self.assertEqual(trainer.network._adam_steps, 0)
-
-    def test_native_loop_continues_adam_and_returns_its_result(self) -> None:
-        from elisa_learn._layers import _cpu_backend
-
-        direct = RowTrainer(network(1), optimizer="adam")
-        custom = RowTrainer(network(1), optimizer="adam")
+    def test_native_code_teaches_the_network_in_its_own_memory(self) -> None:
+        """What code of the caller does with network.memory() is what the network goes on from."""
+        direct, custom = (network(1) for _ in range(2))
         targets = self.numbers(EXAMPLES)
-        objective = SquaredError()
-
-        def train(layers: list[dict[str, Any]], models: list[dict[str, Any]], pace: dict[str, Any], count: int,
-                  threads: int, steps: int, inputs: array[float]) -> array[float]:
-            losses = array("d", [0.0]) * steps
-            practice = dict(rows=EXAMPLES, count=count, threads=threads, shuffled=False, seed=0)
-            if not _cpu_backend().practise_rows(layers, models, inputs, targets, objective._goal(),
-                                                practice, pace, losses, 0, 0.0, array("Q", [0])):
-                raise ValueError("bad examples")
-            return losses
-
-        with self.assertRaises(ValueError):
-            custom.fit_native(train, array("f"), eta=0.01, steps=1)
-        for steps in (3, 2):
-            expected = direct.fit(self.inputs, targets, objective, eta=0.01, epochs=steps,
-                                  batch=EXAMPLES, shuffled=False)
-            self.assertEqual(custom.fit_native(train, self.inputs, eta=0.01, steps=steps), expected)
-            self.assertEqual(parameters(custom.network), parameters(direct.network))
-            self.assertEqual(custom.network._steps, direct.network._steps)
-            self.assertEqual(custom.network._adam_steps, direct.network._adam_steps)
+        rule = Rule(eta=0.01, momentum=0.9, second_decay=0.999, epsilon=1e-8, adam=1)
+        RowTrainer(direct, optimizer="adam").fit(self.inputs, targets, SquaredError(), eta=0.01, epochs=3, batch=EXAMPLES,
+                                                 shuffled=False)
+        goal, practice = SquaredError()._goal(), practice_of(SquaredError()._goal(), 0, 0.0, rows=EXAMPLES, count=8,
+                                                             shuffled=False, seed=0, threads=1)
+        counts, cells = custom.memory(moments=2)
+        self.assertEqual(quick("credit_fit_rows")(
+            *lend(counts), *lend(cells), byref(rule), byref(practice), *lend(goal["precision"]), *lend(self.inputs),
+            *lend(targets), *lend(array("d", bytes(24))), *lend(array("Q", (0,))), None), 0)
+        self.assertEqual(parameters(custom), parameters(direct))
+        self.assertEqual((custom._steps, custom._adam_steps), (direct._steps, direct._adam_steps))
+        with self.assertRaisesRegex(ValueError, "moments"):
+            custom.memory(moments=3)
 
     def test_stopping_matches_a_fixed_prefix_including_partial_batches(self) -> None:
         from unittest.mock import patch

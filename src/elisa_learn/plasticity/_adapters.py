@@ -111,7 +111,7 @@ class ContextAdapters(Closed):
         if not signals:
             raise RuntimeError("run forward() with gates, and then backward(), first")
         try:
-            done(quick("fitting_adapt")(self._handle.number, *lend(signals), real(self._trainer._gate_signal_scale), real(eta)))
+            done(quick("fitting_adapt")(self._handle.number, *lend(signals), real(1.0), real(eta)))
         except ValueError as error:
             raise ValueError("gate signals must match the most recent context rows") from error
 

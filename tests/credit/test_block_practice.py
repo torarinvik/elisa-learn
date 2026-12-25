@@ -90,8 +90,7 @@ class BlockPracticeTest(unittest.TestCase):
             with self.subTest(words), self.assertRaisesRegex(ValueError, words):
                 teacher.fit(shown, wanted, SquaredError(), **{"eta": 0.1, "block": BLOCK, **options})
         apart = trainer(times=0.15, credit="traces")
-        apart.forward(SHOWN)
-        for call in (apart.backward, lambda: apart.fit(SHOWN, WANTED, SquaredError(), eta=0.1, block=BLOCK)):
+        for call in (lambda: apart.forward(SHOWN), lambda: apart.fit(SHOWN, WANTED, SquaredError(), eta=0.1, block=BLOCK)):
             with self.assertRaisesRegex(ValueError, "time constants of their own"):
                 call()
         with self.assertRaisesRegex(TypeError, "VarianceFloor"):

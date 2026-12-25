@@ -36,7 +36,23 @@ module SignalCheckpoints:
 
         def words_of(trainer: SignalTrainer&) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             words = with_rule([trainer.added.u64()], trainer.rule)
-            WordFiles::with_singles(WordFiles::with_singles(words, trainer.decays[:]), trainer.gradients[:])
+            with_partners(WordFiles::with_singles(WordFiles::with_singles(words, trainer.decays[:]), trainer.gradients[:]), trainer.partners[:])
+
+        def stage_number(stage: RunStage) -> u64:
+            match stage:
+                RunStage.Empty: 0
+                RunStage.Ran: 1
+                RunStage.Credited: 2
+
+        # Outputs counted from one, a word each.
+        def with_partners(words: mutable darray[u64], partners: view[u32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            numbers: darray[u64] = [partner.u64() for partner in partners]
+            WordFiles::with_words(words, numbers[:])
+
+        def partners_taken(left: mutable WordsLeft&) -> darray[u32] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            words = try WordFiles::take(left, try WordFiles::one(left))
+            raise CheckpointError.Format if any word in words where word > 0xffffffff
+            [word.u32() for word in words]
 
         # A trainer, after which there are only the arrays of its latest block in a file that has it.
         def taken(left: mutable WordsLeft&, network: DenseNetwork, with_block: bool) -> SignalTrainer error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
@@ -49,8 +65,9 @@ module SignalCheckpoints:
             for _ in 0..<(5 if with_block else 0):
                 _ = try WordFiles::singles(left)
             gradients = try WordFiles::singles(left)
+            partners: darray[u32] = [] if with_block else try partners_taken(left)
             try WordFiles::finish(left)
-            catch SignalTrainers::restored(network, rule, decays[:], gradients[:], added.usize()):
+            catch SignalTrainers::restored(network, rule, decays[:], partners[:], gradients[:], added.usize()):
                 trainer: return move trainer
                 error _: raise CheckpointError.Format
 
@@ -72,7 +89,10 @@ module SignalCheckpoints:
             try taken(&left, network, true)
 
         def save_run(run: SignalRun&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            words = WordFiles::with_singles(WordFiles::with_singles([run.rows.u64(), run.frames.u64(), 1 if run.ran else 0], run.rates[:]), run.asked[:])
+            words: mutable darray[u64] = [run.rows.u64(), run.frames.u64(), stage_number(run.stage)]
+            for part in [run.rates[:], run.asked[:], run.inputs[:]] |words|:
+                words <- WordFiles::with_singles(words, part)
+            words <- with_partners(words, run.filled[:])
             try WordFiles::save(words[:], run_magic(), path)
 
         # The run kept at PATH, of a network like this one.
@@ -81,10 +101,14 @@ module SignalCheckpoints:
             sizes = try WordFiles::take(&left, 3)
             rates = try WordFiles::singles(&left)
             asked = try WordFiles::singles(&left)
+            inputs = try WordFiles::singles(&left)
+            filled = try partners_taken(&left)
             try WordFiles::finish(&left)
-            raise CheckpointError.Format if sizes[0] > sizes[1] or sizes[1] > rates.count.u64() or sizes[2] > 1 or rates.count != sizes[1].usize() * SignalRuns::neurons(network)
-            run: mutable SignalRun = SignalRuns::made(network, sizes[0].usize(), sizes[1].usize(), asked.count)
+            raise CheckpointError.Format if sizes[0] > sizes[1] or sizes[1] > rates.count.u64() or sizes[2] > 2 or rates.count != sizes[1].usize() * SignalRuns::neurons(network) or inputs.count != filled.count
+            run: mutable SignalRun = SignalRuns::made(network, sizes[0].usize(), sizes[1].usize(), asked.count, inputs.count)
             run.rates[:] <- rates[:]
             run.asked[:] <- asked[:]
-            run.ran <- sizes[2] == 1
+            run.inputs[:] <- inputs[:]
+            run.filled[:] <- filled[:]
+            run.stage <- [RunStage.Empty, RunStage.Ran, RunStage.Credited][sizes[2].usize()]
             move run

@@ -69,7 +69,7 @@ class ImportanceTests(unittest.TestCase):
                 alone.backward(signals[2 * row:2 * row + 2], over=BATCH)
                 for place, slope in enumerate(alone._gradients):
                     expected[place] += size(slope) / rows
-                alone._gradients = None
+                alone.refit()
             for own, other in zip(found.values, expected):
                 self.assertAlmostEqual(own, other, places=4)
 
