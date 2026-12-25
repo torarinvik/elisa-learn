@@ -14,8 +14,8 @@ from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
 from .._layers import _cpu_backend
 from .._library_calls import choice, lend, quick
-from ..networks._mixture_learner import MixtureCalls, Rule, Step
 from ..networks._resident import finished
+from ._lessons import Rule, Step, practise
 from ._routes import PackedRouteResult, PackedTrainingRoutes, pack
 from ._tree import MixtureTree, Settings
 
@@ -68,7 +68,7 @@ def _take_over(value: MultilayerGLE | ExpertNetwork, what: str, how: str) -> Non
     take_from(value, f"this is {where}is a copy of it. Give `network.copy()` to keep a network too")
 
 
-class ExpertNetwork(Uncopied, Closed, MixtureCalls):
+class ExpertNetwork(Uncopied, Closed):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     router scores every expert, and for each row the `keep` best answer.
@@ -357,8 +357,8 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         """The mixture that save() kept, which goes on from there. It and all that are in it learn by these options.
 
         The experts cost what they did, or by their weights if a price is given.
-        A file that a MixtureLearner wrote needs the files of its `networks`
-        too: the router's, and then the experts', together or one by one.
+        A mixture whose networks are in files of their own needs those files as
+        `networks`: the router's, and then the experts', together or one by one.
         """
         tree = MixtureTree.load(path, networks)
         mixture = cls._on(tree)
@@ -484,8 +484,8 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         self._check_settled()
         self._arrange(rows, self._keep)
         self._step.eta = pace
-        return self._practise(seen, wanted, objective, self._step, epochs=epochs, explore=explore,
-                              shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
+        return practise(self._mixture, seen, wanted, objective, self._step, epochs=epochs, explore=explore,
+                        shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
 
     @overload
     def train_routes(self, routes: PackedTrainingRoutes, *, eta: float | None = None) -> PackedRouteResult: ...

@@ -11,8 +11,8 @@ from .._arguments import _finite_fp32
 from .._callers import Closed, ShownList, Uncopied, refuse_own
 from .._credit._buffers import flat
 from .._library_calls import lend, quick
-from ..networks._competing_mixture import Contest, SpecialistRule, copy_seed
 from ..networks._resident import finished
+from ._lessons import Contest, SpecialistRule, copy_seed
 from ._network import _CALLED, _EXPERTS, _KEPT, ExpertNetwork
 
 if TYPE_CHECKING:
@@ -120,7 +120,7 @@ class SpecialisingExperts(Uncopied, Closed):
         while advice:
             with self._competing(rows):
                 experts._step.eta = pace
-                advice, expert = contest.go_on(experts, experts._step, self._state)
+                advice, expert = contest.go_on(experts._mixture, experts._step, self._state)
             self._heed(advice, expert)
         return contest.losses
 

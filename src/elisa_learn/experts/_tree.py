@@ -14,8 +14,8 @@ from .._library_calls import count, lend, quick, sizing, whole
 from .._network import MultilayerGLE, _adam_count
 from .._owned import at_home
 from .._owned_population import OwnedPopulation
-from ..networks._mixture_learner import Rule, Step
 from ..networks._resident import finished
+from ._lessons import Rule, Step
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
