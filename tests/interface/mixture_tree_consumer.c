@@ -8,7 +8,7 @@
 #include "elisa_learn_mixtures.h"
 #include "elisa_learn_networks.h"
 
-enum { ROWS = 16, INPUTS = 2, HIDDEN = 5, ADAM = 2, MOST = 4, SHAPE = 1, FORMAT = 7, WAITING = 51 };
+enum { ROWS = 16, INPUTS = 2, HIDDEN = 5, ADAM = 2, MOST = 4, SHAPE = 1, FORMAT = 7, WAITING = 51, COUNT = 57 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -100,6 +100,38 @@ static int same(uint64_t first, uint64_t second, const char *path) {
     return lengths[0] == lengths[1] && memcmp(bytes[0], bytes[1], lengths[0]) == 0;
 }
 
+/* Write a mixture of networks as one file for what it remembers and one for each network, and gather them again. */
+static void in_parts(const char *path) {
+    enum { FILES = 3, LENGTH = 512 };
+    char names[FILES + 1][LENGTH], paths[FILES * LENGTH];
+    uint64_t tree = mixture(0, 21), again = 0, own = 0, arrays[4];
+    size_t used = 0;
+    lessons(tree, 0, 30);
+    for (uint64_t place = 0; place <= FILES; place++) REQUIRE(snprintf(names[place], LENGTH, "%s.%d", path, (int)place) < LENGTH);
+    const ElisaLearnMixture one = whole(tree).members[0];
+    REQUIRE(elisa_learn_mixture_save(one.router.counts, one.router.count_length, one.router.cells, one.router.cell_length, one.experts.counts,
+                                     one.experts.count_length, one.experts.cells, one.experts.cell_length, one.state, one.state_length,
+                                     one.choices, one.choice_length, one.cells, one.cell_length, names[FILES]) == 0);
+    for (uint64_t place = 0; place < FILES; place++) {
+        /* The router comes first, whose place in the mixture is the last one. */
+        REQUIRE(elisa_learn_mixture_tree_network(tree, 0, place == 0 ? FILES - 1 : place - 1, &own, 1) == 0);
+        REQUIRE(elisa_learn_network_lend(own, arrays, 4) == 0);
+        REQUIRE(elisa_learn_network_save((uint64_t *)(uintptr_t)arrays[0], arrays[1], (float *)(uintptr_t)arrays[2], arrays[3], names[place]) == 0);
+        REQUIRE(elisa_learn_network_disown(own) == 0);
+        memcpy(paths + used, names[place], strlen(names[place]) + 1);
+        used += strlen(names[place]) + 1;
+    }
+    const uint8_t *text = (const uint8_t *)paths;
+    const size_t two = strlen(names[0]) + strlen(names[1]) + 2;
+    REQUIRE(elisa_learn_mixture_tree_gather(names[FILES], text, used - 1, &again, 1) == SHAPE);
+    REQUIRE(elisa_learn_mixture_tree_gather(names[FILES], text, two, &again, 1) == COUNT);
+    REQUIRE(elisa_learn_mixture_tree_gather(names[0], text, used, &again, 1) == FORMAT);
+    REQUIRE(elisa_learn_mixture_tree_gather(names[FILES], text, used, &again, 1) == 0);
+    REQUIRE(lessons(tree, 30, 60) == lessons(again, 30, 60) && same(tree, again, path));
+    REQUIRE(elisa_learn_mixture_tree_close(tree) == 0 && elisa_learn_mixture_tree_close(again) == 0);
+    for (int place = 0; place <= FILES; place++) REQUIRE(remove(names[place]) == 0);
+}
+
 int main(int count, char **arguments) {
     REQUIRE(count == 2);
     const char *path = arguments[1];
@@ -141,6 +173,15 @@ int main(int count, char **arguments) {
     REQUIRE(elisa_learn_mixture_tree_replace(tree, 0, 0, 0, inner) == 0 && elisa_learn_mixture_tree_count(tree) == 3);
     REQUIRE(elisa_learn_mixture_tree_replace(tree, 0, 0, 0, tree) == SHAPE && elisa_learn_mixture_tree_replace(tree, 0, 0, 0, 0) == SHAPE);
     REQUIRE(elisa_learn_mixture_tree_room(tree, 1, 4 * ROWS, 2) == 0 && isfinite(lessons(tree, 0, 20)));
+
+    /* It goes over to Adam where it kept fewer moments, but not while a call is wrong. */
+    REQUIRE(elisa_learn_mixture_tree_remember(tree, 0, 3) == SHAPE && elisa_learn_mixture_tree_remember(tree, 9, 2) == SHAPE);
+    for (uint64_t inside = 0; inside < elisa_learn_mixture_tree_count(tree); inside++)
+        REQUIRE(elisa_learn_mixture_tree_remember(tree, inside, 2) == 0 && whole(tree).members[inside].router.counts[4] == 2);
+    REQUIRE(isfinite(lessons(tree, 0, 20)));
+
+    /* A mixture whose networks are in files of their own is one value again. */
+    in_parts(path);
 
     /* Gradients that wait keep the experts as they are, and out of a file. */
     list = whole(tree);

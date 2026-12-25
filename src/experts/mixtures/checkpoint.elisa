@@ -27,6 +27,13 @@ module MixtureCheckpoints:
             state[MixtureCell::Rows] <- mixture.router.counts[0].f64()
             try DoubleFiles::save(state[:], magic(), path)
 
+        # What a file says that a mixture remembered, whatever its networks were.
+        def remembered(path: cstr) -> darray[f64] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            state: mutable darray[f64] = [0.0 for _ in 0..<(try DoubleFiles::count(magic(), path))]
+            try DoubleFiles::load(state[:], magic(), path)
+            raise CheckpointError.Format if not sound(state[:])
+            state
+
         # Fill a mixture of networks with the checkpoint's shape. An answer from before the save cannot be learned from.
         # On failure its contents are not a mixture.
         def resume(mixture: ExpertMixture, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

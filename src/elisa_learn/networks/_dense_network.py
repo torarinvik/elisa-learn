@@ -312,7 +312,7 @@ class NetworkArrays(Generic[Loss]):
         return _library_binding.lent(memoryview(self._counts)[:6 + 3 * self._counts[1]], c_uint64, "Q")
 
     def _keep_in(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float]) -> None:
-        """Keep the state in these arrays, or in parts of a team's, from now on."""
+        """Keep the state in these arrays from now on."""
         self._counts, self._cells = counts, cells
         self._network = (*_library_binding.lent(counts, c_uint64, "Q"), *_library_binding.lent(cells, c_float, "f"))
 
@@ -569,14 +569,6 @@ class DensePopulation(NetworkArrays[tuple[float, ...]]):
 
     def __len__(self) -> int:
         return self._networks
-
-    @property
-    def _outputs(self) -> int:
-        return self.widths[-1]
-
-    def _like(self, members: Sequence[int], moments: int) -> DensePopulation:
-        """As many networks of this shape at rest, whose weights are zero until the library fills them in."""
-        return DensePopulation._described(len(members), 1, self.widths, self.activations, [()] * len(self.activations), moments)
 
     def counting_each(self) -> DensePopulation:
         """This population with a count of the steps that each network has taken, which it then learns by."""

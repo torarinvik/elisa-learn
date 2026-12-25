@@ -99,13 +99,24 @@ class CompetingTests(unittest.TestCase):
         learner.experts.rows([1., 2.])
         self.assertEqual(len(learner.experts.chosen[0]), 1)
 
+    def test_as_many_experts_stay_as_were_asked_for(self) -> None:
+        for least, left in ((None, 1), (3, 3)):
+            with self.subTest(least=least):
+                team = experts(4)
+                # Nobody wins every row, so all but those who have to stay are idle.
+                learner = SpecialisingExperts(team, candidates=1, least=least, good=1e9, most=4, idle=1.0, settle=2)
+                inputs, targets = Quarters().rows(16)
+                for _ in range(400):
+                    learner.learn(0.001, inputs, targets)
+                self.assertEqual((len(team), len(team.rows(inputs))), (left, 16))
+
     def test_bad_arguments_are_refused(self) -> None:
         learner = SpecialisingExperts(experts(2))
         with self.assertRaisesRegex(ValueError, "targets"):
             learner.learn(0.1, [0.0] * 4, [0.0])
         with self.assertRaisesRegex(ValueError, "compete"):
             SpecialisingExperts(ExpertNetwork([experts(2)], network(2, 1)))
-        for settings in ({"candidates": 0}, {"settle": 0}, {"good": float("nan")}):
+        for settings in ({"candidates": 0}, {"settle": 0}, {"least": 0}, {"good": float("nan")}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 SpecialisingExperts(experts(2), **settings)
 

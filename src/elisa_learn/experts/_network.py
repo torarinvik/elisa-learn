@@ -12,11 +12,10 @@ from .._arguments import _finite_fp32
 from .._callers import Closed, Gone, ShownList, Uncopied, own_methods, refuse_own, take_from
 from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
-from .._descent import _wanted_moments
 from .._layers import _cpu_backend
 from .._library_calls import choice, lend, quick
-from ..networks._mixture_learner import MixtureCalls, Rule, Step
 from ..networks._resident import finished
+from ._lessons import Rule, Step, practise
 from ._routes import PackedRouteResult, PackedTrainingRoutes, pack
 from ._tree import MixtureTree, Settings
 
@@ -69,7 +68,7 @@ def _take_over(value: MultilayerGLE | ExpertNetwork, what: str, how: str) -> Non
     take_from(value, f"this is {where}is a copy of it. Give `network.copy()` to keep a network too")
 
 
-class ExpertNetwork(Uncopied, Closed, MixtureCalls):
+class ExpertNetwork(Uncopied, Closed):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     router scores every expert, and for each row the `keep` best answer.
@@ -112,9 +111,8 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         if len(set(map(id, layers))) != len(layers) or len(set(map(id, members))) != len(members):
             raise ValueError("a mixture takes experts and a router that are networks of their own")
         settings = _settings(scoring, price if costs is None else None)
-        momentum, _, adam = scoring._rule
         self._hold(MixtureTree.made(router, [member._tree if isinstance(member, ExpertNetwork) else member for member in members],
-                                    len(_wanted_moments(momentum, adam)), keep, Rule(price, entropy, seed & 0xffffffff), costs,
+                                    settings.moments, keep, Rule(price, entropy, seed & 0xffffffff), costs,
                                     settings), ())
         self._set_prices()
         for place, member in enumerate(members):
@@ -129,7 +127,7 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         self._tree, self._way, self._found = tree, way, 0
         self._find()
         own = self._tree._members[self._inside]
-        self._inputs, self._outputs, self._moments = own.router.counts[5], self._answered_by(own), own.router.counts[4]
+        self._inputs, self._outputs = own.router.counts[5], self._answered_by(own)
         self._workers = choice(self._tree.settings[self._inside].step.threads)
         self.signals, self._answers = array("f"), memoryview(array("f"))
 
@@ -354,19 +352,33 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         (self._tree if not self._way else self._tree.copy(self._inside, self._span)).save(path)
 
     @classmethod
-    def load(cls, path: FilePath, *, price: float | None = None, **options: Unpack[RowOptions]) -> Self:
+    def load(cls, path: FilePath, *, networks: Sequence[FilePath] | None = None, price: float | None = None,
+             **options: Unpack[RowOptions]) -> Self:
         """The mixture that save() kept, which goes on from there. It and all that are in it learn by these options.
 
         The experts cost what they did, or by their weights if a price is given.
+        A mixture whose networks are in files of their own needs those files as
+        `networks`: the router's, and then the experts', together or one by one.
         """
-        mixture = cls._on(MixtureTree.load(path))
-        scoring = RowTrainer(mixture.router(), **options)
-        momentum, _, adam = scoring._rule
-        if len(_wanted_moments(momentum, adam)) > mixture._moments:
-            raise ValueError("the mixture was saved without the averages of gradients that this kind of descent goes by")
-        mixture._tree.learn_by(_settings(scoring, price))
+        tree = MixtureTree.load(path, networks)
+        mixture = cls._on(tree)
+        settings = _settings(RowTrainer(mixture.router(), **options), price)
+        for inside in range(len(tree.settings)):
+            tree.learn_by(inside, settings)
         mixture._set_prices()
         return mixture
+
+    def learn_by(self, **options: Unpack[RowOptions]) -> None:
+        """Learn by these options from the next step on, in place of those the mixture was made with.
+
+        A step has to have taken all gradients up. Going over to another kind
+        of descent starts its averages at zero. A mixture among the experts
+        keeps its own options: `inner(n).learn_by(...)` changes them.
+        """
+        self._check_settled()
+        price = self._tree.settings[self._inside].price
+        self._tree.learn_by(self._inside, _settings(RowTrainer(self.router(), **options), price))
+        self._workers = choice(self._step.threads)
 
     # Answering and learning.
 
@@ -472,8 +484,8 @@ class ExpertNetwork(Uncopied, Closed, MixtureCalls):
         self._check_settled()
         self._arrange(rows, self._keep)
         self._step.eta = pace
-        return self._practise(seen, wanted, objective, self._step, epochs=epochs, explore=explore,
-                              shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
+        return practise(self._mixture, seen, wanted, objective, self._step, epochs=epochs, explore=explore,
+                        shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
 
     @overload
     def train_routes(self, routes: PackedTrainingRoutes, *, eta: float | None = None) -> PackedRouteResult: ...

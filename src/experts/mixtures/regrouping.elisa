@@ -71,6 +71,39 @@ extend ExpertMixtures:
                 MixtureLayout::part(lent.state, MixturePart::Steps)[expert] <- counted
             move changed
 
+        # The counts of the experts, whose networks keep so many moments.
+        def counts_keeping(experts: DenseNetwork, moments: u64) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            sets = [experts] if MixtureLayout::alike(experts.counts) else networks_of(experts)
+            [moments if place == (NestedCount::Moments if MixtureLayout::nested(own.counts) else 4) else count for own in sets for place, count in own.counts.enumerate()]
+
+        # A mixture at rest like the first of the list, whose own networks keep so many moments, the new ones at zero.
+        def remembering(list: view[ExpertMixture], moments: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            routing: darray[u64] = [moments if place == 4 else count for place, count in list[0].router.counts.enumerate()]
+            answering = counts_keeping(list[0].experts, moments)
+            changed: mutable OwnedMixture =
+                lengths: mutable darray[MixtureLengths] =
+                    shape = try member(list[0])
+                    [try lengths_for(routing[:], answering[:], max(routing[0], shape.rows.u64()), shape.kept.u64())]
+                for one in list[1:] |lengths|:
+                    lengths <- lengths.push(try roomier(one, 1))
+                holding(lengths[:])
+            _ = |changed|
+                target = whole(&changed)
+                target[0].router.counts[:] <- routing[:]
+                target[0].experts.counts[:] <- answering[:]
+                _ = try learned_from(target[0].router, list[0].router)
+                _ =
+                    own = networks_of(list[0].experts)
+                    for place, network in networks_of(target[0].experts).enumerate():
+                        if not MixtureLayout::nested(network.counts):
+                            _ = try learned_from(network, own[place])
+                target[0].state[:] <- list[0].state
+                target[0].state[MixtureCell::Rows] <- routing[0].f64()
+                target[0].state[MixtureCell::Answered] <- 0.0
+                for number, one in list[1:].enumerate():
+                    try go_on_in(one, target[number + 1])
+            move changed
+
         # The mixtures of a list where the one at INSIDE, with all that are in it, is another.
         def spliced(list: view[ExpertMixture], inside: usize, changed: view[ExpertMixture]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             try copied_whole(list[0:inside].clone().extend(changed).extend(list[try end_of(list, inside):])[:])
@@ -205,6 +238,16 @@ extend ExpertMixtures:
                             return
                     _: pass
                 changed: mutable OwnedMixture = try replaced(list[:], expert, replacement)
+                try put_inside(owned, inside, &changed)
+
+        # Let the networks of a mixture go on by another kind of descent, which begins with empty averages. Where they keep less of
+        # their gradients than it needs, the memory moves. Mixtures among the experts go on as they do.
+        def learn_by(owned: mutable OwnedMixture&, descent: Descent, inside: usize = 0) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            _ = |owned|
+                list = try list_inside(owned, inside)
+                raise MixtureError.Waiting if waits(list[0], try member(list[0]))
+                return if list[0].router.counts[4] >= DenseNetworks::moments(descent)
+                changed: mutable OwnedMixture = try remembering(list[:], DenseNetworks::moments(descent))
                 try put_inside(owned, inside, &changed)
 
         # Let the router of a mixture go on from what a network of the same layers has learned.

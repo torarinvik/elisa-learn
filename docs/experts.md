@@ -80,10 +80,16 @@ else in between, or takes a step, run the outer team again before training. A te
 that was not chosen can run at any time. After `remove` or `replace` has taken it
 out, using it raises `RuntimeError`; `experts.inner(n).copy()` is a team of its own.
 
+`experts.learn_by(optimizer="adam")` changes how the team learns from the next step on.
+Going over to another kind of descent starts its averages at zero. A team among the
+experts keeps its own options: `experts.inner(n).learn_by(...)` changes them.
+
 `experts.save(path)` keeps a team and all that are in it in one file, and
 `ExpertNetwork.load(path, optimizer="adam")` goes on from there. The file has the
 averages of gradients, but not the options by which they learn. Elisa and C programs
-read the same file.
+read the same file. A team whose networks are in files of their own, from an earlier
+version or a C program, becomes one again with `ExpertNetwork.load(path,
+networks=[router, *experts])`, where one file may hold several experts.
 
 To accumulate gradients, call `rows` and `backward` for each batch before a
 single `step(eta)`. Pass the total number of rows as `over` to each
@@ -110,7 +116,8 @@ well: see [experts in native code](native_experts.md). C programs use
 misses least learns most from it, and the router learns who that was.
 Where the error stops falling and is not `good` yet, it splits the expert
 that misses most in two, and takes the copy out again if that did not
-help.
+help. Experts that hardly win a row are taken out too, as long as more than
+`least` are left, or than answer a row if you leave it out.
 
 Elisa computes the misses, assigns credit, follows the shares, errors and
 progress, decides whether to split an expert or take one out, and makes the

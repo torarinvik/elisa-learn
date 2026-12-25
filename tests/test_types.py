@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import elisa_learn as package
 from elisa_learn import DenseGLE, GLEPopulation, LoopTrainer, MultilayerGLE, RowTrainer, SignalTrainer, _types
-from elisa_learn.networks import DenseNetwork, MixtureLearner
+from elisa_learn.networks import DenseNetwork, RolloutLearner
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,7 +49,7 @@ class SettingsTest(unittest.TestCase):
             (_types.TrainerOptions, named(SignalTrainer.__init__)),
             (_types.RowOptions, named(SignalTrainer.__init__, settled=timing)),
             (_types.StepOptions, named(SignalTrainer.__init__, settled=(*timing, "optimizer", "credit", "trace_decay"))),
-            (_types.LessonRule, named(MixtureLearner._step)),
+            (_types.LessonRule, named(RolloutLearner._rule)),
         ):
             with self.subTest(settings=settings.__name__):
                 self.assertEqual((set(settings.__required_keys__), set(settings.__optional_keys__)), expected)

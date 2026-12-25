@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import POINTER, Structure, byref, c_double, c_float, c_uint32, c_uint64, sizeof
+from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_float, c_uint32, c_uint64, sizeof
+from os import fsencode
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from weakref import WeakValueDictionary
 
@@ -13,8 +14,8 @@ from .._library_calls import count, lend, quick, sizing, whole
 from .._network import MultilayerGLE, _adam_count
 from .._owned import at_home
 from .._owned_population import OwnedPopulation
-from ..networks._mixture_learner import Rule, Step
 from ..networks._resident import finished
+from ._lessons import Rule, Step
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,6 +54,11 @@ class Settings(NamedTuple):
     step: Step
     # What the costliest expert costs, where the others cost by their weights. None where the costs were given.
     price: float | None
+
+    @property
+    def moments(self) -> int:
+        """How many averages of its gradient each parameter keeps for this."""
+        return 2 if self.step.adam else int(self.step.momentum != 0.0)
 
 
 def network_behind(number: int) -> MultilayerGLE:
@@ -93,14 +99,21 @@ class MixtureTree:
         return cls(Handle.adopted(_KIND, made[0]), [settings, *(own for tree in within for own in tree.settings)])
 
     @classmethod
-    def load(cls, path: FilePath) -> MixtureTree:
-        """The mixture that a file holds, which does not say how it learns."""
-        handle = Handle.load(_KIND, path)
+    def load(cls, path: FilePath, networks: Sequence[FilePath] | None = None) -> MixtureTree:
+        """The mixture that a file holds, which does not say how it learns, or that lies in parts with `networks` in files of their own."""
+        if networks is None:
+            handle = Handle.load(_KIND, path)
+        else:
+            made = array("Q", (0,))
+            paths = memoryview(b"\0".join([*map(fsencode, networks), b""]))
+            finished(quick(f"{_KIND}_gather")(c_char_p(fsencode(path)), *lend(paths), *lend(made)))
+            handle = Handle.adopted(_KIND, made[0])
         return cls(handle, [Settings(Step(), None)] * sizing(f"{_KIND}_count")(handle.number))
 
-    def learn_by(self, settings: Settings) -> None:
-        """Let every mixture learn like this from now on."""
-        self.settings = [settings] * len(self.settings)
+    def learn_by(self, inside: int, settings: Settings) -> None:
+        """Let a mixture learn like this from now on."""
+        self._change("remember", inside, whole(settings.moments))
+        self.settings[inside] = settings
         self.look()
 
     def look(self) -> None:

@@ -48,10 +48,16 @@ own: mutable OwnedNetwork = try ExpertMixtures::expert_of(team[0], 0)
 try ExpertMixtures::replace(&owned, 0, ExpertPlan.Copy(DenseNetworks::views(&own)))
 ```
 
+`learn_by` prepares a mixture for another kind of descent: it gives the networks the
+averages that `Descent.Adam` needs, for example, where they were made without. The rule
+that you give to `step` says the rest.
+
 After such a change, and after `make_room` for more rows, call `whole` again: the
 memory may be another. `OwnedMixtures` of
 [`owned_checkpoint.elisa`](../src/experts/mixtures/owned_checkpoint.elisa) keeps the
-whole team in one file. [`tests/experts/mixtures.elisa`](../tests/experts/mixtures.elisa)
+whole team in one file, and `OwnedMixtures::load_parts` of
+[`parts_checkpoint.elisa`](../src/experts/mixtures/parts_checkpoint.elisa) reads a team
+whose networks are in files of their own. [`tests/experts/mixtures.elisa`](../tests/experts/mixtures.elisa)
 does all of this. A program can also lend arrays of its own as an `ExpertMixture`,
 as the [C interface](library.md#experts-from-c) does.
 

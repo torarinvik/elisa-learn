@@ -8,6 +8,7 @@ be taught by itself.
 """
 include "../../src/dense.elisa"
 include "../../src/experts/mixtures/owned_checkpoint.elisa"
+include "../../src/experts/mixtures/parts_checkpoint.elisa"
 include "../../src/experts/mixtures/regrouping.elisa"
 
 # What a row should be answered with.
@@ -44,32 +45,32 @@ def lesson(team: view[ExpertMixture], rules: view[NetworkRule], number: usize) -
 def adam() -> Descent:
     Descent.Adam(0.9, 0.999, 1e-8)
 
-def plan(kept: u64, seed: u64) -> MixturePlan:
-    MixturePlan{rows: 16, inputs: 2, outputs: 1, kept: kept, descent: adam(), rule: MixtureRule{price: 0.0, entropy: 0.01, seed: 7}, seed: seed}
+def plan(kept: u64, seed: u64, descent: Descent) -> MixturePlan:
+    MixturePlan{rows: 16, inputs: 2, outputs: 1, kept: kept, descent: descent, rule: MixtureRule{price: 0.0, entropy: 0.01, seed: 7}, seed: seed}
 
 def curved() -> LayerPlan[2]:
     [LayerPlan{outputs: 6, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
 
 # One of a network and a copy of a whole mixture answers each row.
-def team_around(inner: mutable OwnedMixture&) -> OwnedMixture error[MixtureError] can[Memory.Allocate, Abort.Panic]:
+def team_around(inner: mutable OwnedMixture&, descent: Descent = adam()) -> OwnedMixture error[MixtureError] can[Memory.Allocate, Abort.Panic]:
     layers = curved()
     router: LayerPlan[1] = [LayerPlan{outputs: 2}]
     lent = ExpertMixtures::whole(inner)
     experts: ExpertPlan[2] = [ExpertPlan.Network(layers[:]), ExpertPlan.Mixture(lent[:])]
-    settings = plan(1, 5)
+    settings = plan(1, 5, descent)
     try ExpertMixtures::made(&settings, router[:], experts[:])
 
 # Two of three networks answer each row, one of which is linear.
-def inner_team() -> OwnedMixture error[MixtureError] can[Memory.Allocate, Abort.Panic]:
+def inner_team(descent: Descent = adam()) -> OwnedMixture error[MixtureError] can[Memory.Allocate, Abort.Panic]:
     layers = curved()
     router: LayerPlan[1] = [LayerPlan{outputs: 3}]
     experts: ExpertPlan[3] = [ExpertPlan.Network(layers[:]), ExpertPlan.Network(layers[:]), ExpertPlan.Network(layers[1:])]
-    settings = plan(2, 9)
+    settings = plan(2, 9, descent)
     try ExpertMixtures::made(&settings, router[:], experts[:])
 
-def adapted(team: mutable OwnedMixture&, first: usize, last: usize, start: f64) -> f64 error[MixtureError] can[Memory.Allocate, Abort.Panic]:
+def adapted(team: mutable OwnedMixture&, first: usize, last: usize, start: f64, descent: Descent = adam()) -> f64 error[MixtureError] can[Memory.Allocate, Abort.Panic]:
     list = ExpertMixtures::whole(team)
-    rules: NetworkRule[1] = [DenseNetworks::rule_for_rows(0.01, adam())]
+    rules: NetworkRule[1] = [DenseNetworks::rule_for_rows(0.01, descent)]
     for number in first..<last |mean: f64 = start| -> mean:
         mean <- 0.98 * mean + 0.02 * (try lesson(list[:], rules[:], number))
 
@@ -185,6 +186,24 @@ def teaches_within() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocat
     second: view[f32] = ExpertMixtures::views(&untouched).experts.cells
     all place, cell in first.enumerate() where cell == second[place]
 
+# A team that goes over to Adam learns as one that had room for its averages from the start, each mixture by itself.
+def goes_over() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    slim_inner: mutable OwnedMixture = try inner_team(Descent.Plain)
+    slim: mutable OwnedMixture = try team_around(&slim_inner, Descent.Plain)
+    roomy_inner: mutable OwnedMixture = try inner_team()
+    roomy: mutable OwnedMixture = try team_around(&roomy_inner)
+    _ = |slim, roomy|
+        return false if (try adapted(&slim, 0, 5, 0.0, Descent.Plain)) != (try adapted(&roomy, 0, 5, 0.0, Descent.Plain))
+        _ =
+            size = slim.networks.count
+            try ExpertMixtures::learn_by(&slim, Descent.Plain)
+            return false if slim.networks.count != size
+        try ExpertMixtures::learn_by(&slim, adam(), 1)
+        try ExpertMixtures::learn_by(&slim, adam())
+    # What an expert that was not chosen since has left of its activity is no part of what it has learned.
+    return false if (try adapted(&slim, 5, 45, 0.0)) != (try adapted(&roomy, 5, 45, 0.0))
+    all place, number in slim.state.enumerate() where place == MixtureCell::Answered or number == roomy.state[place]
+
 # A file of version 2 with this mixture, and one of version 3 with numbers in it that make no tree.
 def write_older(mixture: ExpertMixture) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     words: mutable darray[u64] = WordFiles::with_words([], mixture.router.counts)
@@ -208,6 +227,50 @@ def reads_files() -> bool error[MixtureError, CheckpointError] can[Abort.Panic, 
     catch OwnedMixtures::load("build/damaged_mixture"):
         _: false
         error reason: reason == CheckpointError.Format
+
+# Keep what a mixture of three networks remembers in one file and its networks in others: the router, the first two experts as a
+# population, and the third.
+def write_parts(mixture: ExpertMixture) -> void error[MixtureError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try MixtureCheckpoints::save(mixture, "build/parts_state")
+    _ =
+        router: mutable OwnedNetwork = try ExpertMixtures::router_of(mixture)
+        try NetworkCheckpoints::save(DenseNetworks::views(&router), "build/parts_router")
+    _ =
+        pair: mutable OwnedNetwork =
+            first: mutable OwnedNetwork = try ExpertMixtures::expert_of(mixture, 0)
+            second: mutable OwnedNetwork = try ExpertMixtures::expert_of(mixture, 1)
+            try DenseNetworks::gathered([DenseNetworks::views(&first), DenseNetworks::views(&second)][:])
+        try NetworkCheckpoints::save(DenseNetworks::views(&pair), "build/parts_pair")
+    third: mutable OwnedNetwork = try ExpertMixtures::expert_of(mixture, 2)
+    try NetworkCheckpoints::save(DenseNetworks::views(&third), "build/parts_third")
+
+def in_order(first: cstr, second: cstr, third: cstr) -> darray[cstr] can[Memory.Allocate]:
+    [first, second, third]
+
+def refused_as(path: cstr, files: view[cstr], wanted: MixturePartsError) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch OwnedMixtures::load_parts(path, files):
+        _: false
+        error reason: reason == wanted
+
+# A mixture in parts goes on as the one that wrote them.
+def reads_parts() -> bool error[MixtureError, NetworkError, CheckpointError, MixturePartsError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    team: mutable OwnedMixture = try inner_team()
+    _ = try adapted(&team, 0, 20, 0.0)
+    try write_parts(ExpertMixtures::views(&team))
+    again: mutable OwnedMixture =
+        files = in_order("build/parts_router", "build/parts_pair", "build/parts_third")
+        try OwnedMixtures::load_parts("build/parts_state", files[:])
+    return false if (try adapted(&team, 20, 60, 0.0)) != (try adapted(&again, 20, 60, 0.0))
+    all place, number in team.state.enumerate() where place == MixtureCell::Answered or number == again.state[place]
+
+# Parts that do not fit together are refused for what is wrong with them.
+def refuses_parts() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    _ =
+        files = in_order("build/parts_router", "build/parts_pair", "build/parts_third")
+        return false if not refused_as("build/parts_state", files[0:2], MixturePartsError.Count) or not refused_as("build/parts_state", files[0:0], MixturePartsError.Count)
+        return false if not refused_as("build/no_such_file", files[:], MixturePartsError.Storage) or not refused_as("build/parts_router", files[:], MixturePartsError.Format)
+    turned = in_order("build/parts_third", "build/parts_pair", "build/parts_router")
+    refused_as("build/parts_state", turned[:], MixturePartsError.Shapes)
 
 # An expert that is a mixture is no network to take out, a mixture with a part missing is no expert, and gradients come first.
 def refuses() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
@@ -233,13 +296,15 @@ def refuses() -> bool error[MixtureError] can[Abort.Panic, Memory.Allocate, Memo
         _: false
         error reason: reason == MixtureError.Waiting
 
-def every() -> i32 error[MixtureError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def every() -> i32 error[MixtureError, NetworkError, CheckpointError, MixturePartsError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     return 1 if (try taught()) >= 0.1
     return 2 if not (try takes_back())
     return 3 if not (try grows_and_shrinks())
     return 4 if not (try teaches_within())
     return 5 if not (try reads_files())
-    0 if (try refuses()) else 6
+    return 6 if not (try refuses())
+    return 8 if not (try goes_over())
+    0 if (try reads_parts()) and refuses_parts() else 9
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch every():

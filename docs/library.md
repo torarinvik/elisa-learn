@@ -374,30 +374,16 @@ follow each other in the same order.
 
 The contract is [`elisa_learn_mixtures.elisa`](../src/interface/elisa_learn_mixtures.elisa),
 and [`mixture_consumer.c`](../tests/interface/mixture_consumer.c) is a complete
-program. From Python, `elisa_learn.networks.MixtureLearner` does the same with
-the same results as [`ExpertNetwork`](experts.md), which also takes mixtures as experts:
-
-```python
-from elisa_learn.networks import DenseNetwork, DensePopulation, MixtureLearner
-from elisa_learn.objectives import SquaredError
-
-router = DenseNetwork(64, (8, 4), ("linear",), seed=1)
-experts = DensePopulation(4, 1, (8, 32, 2), ("tanh", "linear"), seed=2)
-mixture = MixtureLearner(router, experts, keep=2)
-answers = mixture.rows(inputs)
-mixture.learn(0.05, signals)
-losses = mixture.fit(examples, targets, SquaredError(), eta=0.05, epochs=10)
-```
-
-`fit` learns from many examples in one call. Give `MixtureLearner` a list of `DenseNetwork`s for experts that differ in shape.
+program. In Python, [`ExpertNetwork`](experts.md) does the same, and also takes
+mixtures as experts.
 
 Instead of `answer` and `learn`, `elisa_learn_mixture_compete` lets the experts
 compete for each row, and says after a lesson whether to take one out or to add
 one. What it goes by is one array, from `elisa_learn_specialists_begin`.
 `elisa_learn_mixture_regroup` makes the change, in the arrays of a mixture
 described for that many experts. `elisa_learn_mixture_contend` goes through many
-examples and returns whenever there is a change to make. `CompetingMixture` does all from Python, with
-the same results as [`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities).
+examples and returns whenever there is a change to make. In Python,
+[`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities) does all of it.
 
 In Elisa, `ExpertMixtures::specialise` of
 [`specialising.elisa`](../src/experts/mixtures/specialising.elisa) does all of it with a mixture

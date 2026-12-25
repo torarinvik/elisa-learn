@@ -67,6 +67,29 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | An `ExpertTeam` asked each learner from Python | Where the experts and the router are all `ActorCritic`s on the CPU, with networks of their own and the same critics, the library takes the turn in one call: about 85 µs for two small experts. It asks other learners, such as teams within teams, through callbacks into Python, which takes about 115 µs for the same team. Give a team learners of the first kind where the time counts. |
 | After `ExpertTeam.select_action()` refused `available_actions` that name an unknown action or one twice, the router waited for a reward | A team that takes its turns in one call refuses them before anyone has chosen: call `select_action()` again with the right ones. |
 
+### Without `MixtureLearner`, `CompetingMixture` and `DenseTeam`
+
+These classes of `elisa_learn.networks` did what `ExpertNetwork` and `SpecialisingExperts`
+do, over networks of another class. They are gone. From the same weights and settings, the
+others learn the same to the last digit.
+
+| Before | Now |
+| --- | --- |
+| `MixtureLearner(DenseNetwork(...), DensePopulation(...))`, or a list of `DenseNetwork`s | `ExpertNetwork(experts, router)`. Make each network as a `MultilayerGLE`, for example with `MultilayerGLE.from_widths(1, widths, seed=n)`. Seeds draw other weights there. |
+| `optimizer="adam"` of the networks, and `threads` of the mixture | They are options of the `ExpertNetwork`. `keep`, `price`, `costs`, `entropy` and `seed` are the same. |
+| `mixture.router`, `mixture.experts` and `experts.part(n, layer, "weights")` | `experts.router()` and `experts.network(n)` give copies, whose layers have `weights` and the other parts. Put a changed one back with `replace_router(router)` or `replace(n, network)`. |
+| `mixture.keep` and `len(mixture.experts)` | Remember what you gave as `keep`. `len(experts)` is how many experts there are. |
+| `mixture.rows(inputs, explore=...)` of as many rows as the router's batch | The same, of any number of rows. |
+| `mixture.learn(eta, signals, rewards=..., weight_decay=..., momentum=..., nesterov=..., second_decay=..., epsilon=...)` | `experts.learn(eta, signals, rewards=...)`. Give the other settings once, as options of the `ExpertNetwork`: `betas=(momentum, second_decay)` for Adam. Change them between lessons with `experts.learn_by(...)`. Momentum is 0 unless you give it, where networks made for momentum had 0.9. |
+| `mixture.fit(inputs, targets, objective, eta=...)` | The same, with `batch=` for what was the router's batch. |
+| `mixture.usage`, `chosen`, `sleep(n)` and `wake(n)` | The same. |
+| `mixture.save(path)`, with the networks saved beside it | `experts.save(path)` keeps all in one file. |
+| `mixture.load(path)`, over networks loaded from their own files | `ExpertNetwork.load(path, networks=[router_path, *expert_paths], optimizer=...)` reads the same files and goes on from there. |
+| `CompetingMixture(mixture, candidates=..., least=...)` | `SpecialisingExperts(experts, candidates=..., least=...)`, with the same other settings. The `keep` of the experts is how many answer a row when nobody competes, and `least` is no fewer. |
+| `growing.learn(eta, inputs, targets, ...)` and `growing.fit(inputs, targets, eta=..., ...)` | The same on `SpecialisingExperts`, with `batch=` for `fit`, and with the settings of the descent as options of the experts. |
+| `growing.mixture`, another one after each change of the experts | `growing.experts`, always the `ExpertNetwork` that you gave. |
+| `DenseTeam(networks)`, its `networks`, `part(n, layer, name)`, `team[n]` and `len(team)` | `ExpertNetwork` takes experts of any depth and width. `experts.network(n)` and `len(experts)` say what is in it. |
+
 ## Plasticity
 
 | Before | Now |
@@ -153,7 +176,7 @@ over one that you have overridden, it says so with a `TypeError`.
 | An `ExpertNetwork` made of networks that had trained by Adam forgot how many steps the experts had taken, and corrected their averages as if they were new | They go on from their own counts, as the router did already. |
 | Two networks on the CPU made of the same layers, as `MultilayerGLE(network.layers)`, shared what the layers hold but each counted its own steps, and Adam's | They are one network with one count. Adam and the noise of Phaseless Alignment Learning go on from it whichever of them trains. For counts of its own, use `network.copy()`. |
 | `MultilayerGLE` on the CPU took layers of a subclass of `DenseGLE`, though training in the library ran none of the subclass's methods | It raises `TypeError`. Give a `DenseGLE` its activation, time constants and other parts, or subclass `MultilayerGLE`, whose `run` and `train` you can override. |
-| `CompetingMixture` and `SpecialisingExperts` drew their first copy of an expert from `seed + 1` and each later one from the next number, so runs with neighbouring seeds drew some copies alike | A copy is drawn from the seed and the number of the lesson, mixed so that small seeds share none, as in Elisa and C. The same seed gives other copies than before, also where a pickle goes on. |
+| `SpecialisingExperts` drew its first copy of an expert from `seed + 1` and each later one from the next number, so runs with neighbouring seeds drew some copies alike | A copy is drawn from the seed and the number of the lesson, mixed so that small seeds share none, as in Elisa and C. The same seed gives other copies than before, also where a pickle goes on. |
 | An expert or router that ran or trained by itself, outside its mixture's calls, went on in the mixture's memory | It goes on in memory of its own, and the mixture takes what it learned in at its next call. The weights of its layers, asked for anew, are always current. A view of them taken before shows the new values only after that call. |
 | The environment variable `ELISA_GPU_PROFILE=1` had every `train()` and `run()` on a GPU time its phases, and took fits away from the library | It has no effect. Pass `timed=True` to `run()`, `train()` or `fit()`, which the library then takes as well, and read `device_metrics["phase_seconds"]`. For a fit these are the times of all passes together. The CPU refuses the setting. In Elisa it is `Pace.Timed` for a chunk and `timed` in a `FitPlan`, in C `timed` in an `ElisaLearnDeviceChunk` and `elisa_learn_device_network_fit_timed`. |
 | `device_metrics["seconds"]` was that of the last chunk or fit | It is that of the last call that kept the device, blocks and predictions included, and populations have `phase_seconds` too. |
