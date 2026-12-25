@@ -80,7 +80,7 @@ that it has taken itself. In C, `elisa_learn_networks_run` takes the numbers of 
 more networks that the library owns.
 
 `DenseNetworks::advance_coupled` steps a network of two layers as Python's
-`TwoLayerGLE` does, under inputs and error signals that stay; see
+`TwoLayerGLE` does, under inputs and error signals that stay, and so does `elisa_learn_network_advance_coupled` in C; see
 [`coupled.elisa`](../tests/networks/coupled.elisa).
 
 `elisa_learn_network_fit` takes many passes over the same frames in one call,

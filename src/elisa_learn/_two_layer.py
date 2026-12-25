@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, SupportsIndex
+from ctypes import byref
+from typing import TYPE_CHECKING, Any, SupportsIndex
 
-from ._layers import DenseGLE, _cpu_backend, _record
 from ._arguments import _matrix, _step_parameters
+from ._layers import DenseGLE
+from ._library_calls import lend, quick, whole
+from ._network import MultilayerGLE
+from ._owned import at_home
+from .networks._dense_network import Rule
 
 if TYPE_CHECKING:
     from ._types import Matrix
@@ -16,13 +21,24 @@ class TwoLayerGLE:
 
     def __init__(self, batch: SupportsIndex, inputs: SupportsIndex, hidden: SupportsIndex, outputs: SupportsIndex,
                  hidden_weights: Matrix, output_weights: Matrix) -> None:
-        self.hidden: DenseGLE = DenseGLE(batch, inputs, hidden, hidden_weights)
-        self.output: DenseGLE = DenseGLE(batch, hidden, outputs, output_weights)
+        self.network: MultilayerGLE = MultilayerGLE([DenseGLE(batch, inputs, hidden, hidden_weights),
+                                                     DenseGLE(batch, hidden, outputs, output_weights)])
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Those written before had two layers and no network.
+        self.network = state["network"] if "network" in state else MultilayerGLE([state["hidden"], state["output"]])
+
+    @property
+    def hidden(self) -> DenseGLE:
+        return self.network._layers[0]
+
+    @property
+    def output(self) -> DenseGLE:
+        return self.network._layers[1]
 
     def reset_state(self) -> None:
         """Reset both trajectories and preserve both sets of parameters."""
-        self.hidden.reset_state()
-        self.output.reset_state()
+        self.network.reset_state()
 
     def advance(self, inputs: Matrix, signals: Matrix, *, steps: SupportsIndex = 1, dt: float, tau_m: float,
                 tau_r: float, eta: float) -> None:
@@ -31,13 +47,6 @@ class TwoLayerGLE:
         hidden, output = self.hidden, self.output
         batch = _matrix(inputs, hidden.batch, hidden.inputs, "inputs")
         incoming = _matrix(signals, output.batch, output.outputs, "signals")
-        first = hidden._state_buffers()
-        second = output._state_buffers()
-        if not set(map(id, first)).isdisjoint(map(id, second)):
-            raise ValueError("hidden and output state buffers must be independent")
-        if hidden.batch != output.batch or hidden.outputs != output.inputs:
-            raise ValueError("hidden and output dimensions must agree at the connection")
-        if not _cpu_backend().advance_pair(_record(hidden, first), _record(output, second),
-                                 batch, incoming, hidden.batch, hidden.inputs,
-                                 hidden.outputs, output.outputs, steps, dt, tau_m, tau_r, eta):
-            raise ValueError("state buffers must match the layer dimensions")
+        rule = Rule(dt=dt, tau_m=tau_m, tau_r=tau_r, eta=eta, second_decay=0.999, epsilon=1e-8, threads=1)
+        if quick("network_advance_coupled")(*at_home(self.network).lent(), byref(rule), *lend(batch), *lend(incoming), whole(steps)):
+            raise ValueError("the layers may have nothing but weights and biases that learn, and dt at most tau_m and tau_r")

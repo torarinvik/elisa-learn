@@ -41,6 +41,34 @@ static void released(Network *network) {
     free(network->cells);
 }
 
+/* Two plain layers learn under inputs and signals that stay, in one call as in two. */
+static void coupled(void) {
+    const uint64_t widths[3] = {INPUTS, 3, 1}, plain[2] = {0, 0};
+    const float inputs[2 * INPUTS] = {1, 2, -1, 1}, signals[2] = {0.5f, -0.25f};
+    ElisaLearnNetworkRule rule = {.dt = 0.25, .tau_m = 2, .tau_r = 1, .eta = 0.125, .second_decay = 0.999, .epsilon = 1e-8};
+    uint64_t counts[2][64];
+    float cells[2][256] = {{0}};
+    const size_t length = (size_t)elisa_learn_network_counts(2);
+    REQUIRE(length <= 64);
+    size_t size = 0;
+    for (int each = 0; each < 2; each++) {
+        REQUIRE(elisa_learn_network_describe(counts[each], length, 2, widths, 3, plain, 2, plain, 2, 0) == 0);
+        size = (size_t)elisa_learn_network_cells(counts[each], length);
+        REQUIRE(size <= 256 && elisa_learn_network_begin(counts[each], length, cells[each], size, 5) == 0);
+    }
+    float before[256];
+    memcpy(before, cells[0], sizeof before);
+    REQUIRE(elisa_learn_network_advance_coupled(counts[0], length, cells[0], size, &rule, inputs, 2 * INPUTS, signals, 2, 4) == 0);
+    for (int turn = 0; turn < 2; turn++)
+        REQUIRE(elisa_learn_network_advance_coupled(counts[1], length, cells[1], size, &rule, inputs, 2 * INPUTS, signals, 2, 2) == 0);
+    REQUIRE(memcmp(cells[0], cells[1], size * sizeof(float)) == 0 && memcmp(cells[0], before, size * sizeof(float)) != 0);
+    REQUIRE(counts[0][2] == 4 && counts[1][2] == 4);
+    REQUIRE(elisa_learn_network_advance_coupled(counts[1], length, cells[1], size, &rule, inputs, INPUTS, signals, 2, 1) != 0);
+    rule.momentum = 0.9;
+    REQUIRE(elisa_learn_network_advance_coupled(counts[1], length, cells[1], size, &rule, inputs, 2 * INPUTS, signals, 2, 1) != 0);
+    REQUIRE(memcmp(cells[0], cells[1], size * sizeof(float)) == 0);
+}
+
 /* Published functions take these, so they keep the sizes that programs were built with. */
 _Static_assert(sizeof(ElisaLearnNetworkRule) == 13 * sizeof(double) + 4 * sizeof(uint32_t), "the rule has another size");
 _Static_assert(sizeof(ElisaLearnFitPlan) == 6 * sizeof(uint64_t) + 4 * sizeof(uint32_t), "the plan has another size");
@@ -54,6 +82,7 @@ int main(int count, char **values) {
     double first, loss, again;
     uint64_t layers, cells;
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
+    coupled();
     for (size_t step = 0; step < STEPS; step++) {
         memcpy(inputs + step * BATCH * INPUTS, rows, sizeof rows);
         memcpy(targets + step * BATCH, answers, sizeof answers);

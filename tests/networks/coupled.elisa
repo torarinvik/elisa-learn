@@ -1,6 +1,7 @@
 """Two layers that learn together under inputs and error signals that stay, against the same steps worked out by hand."""
 include "../../src/dense.elisa"
 include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/coupled_layers.elisa"
 
 error Failure:
     Case(number: i32)

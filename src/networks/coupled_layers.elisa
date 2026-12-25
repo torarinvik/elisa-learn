@@ -1,0 +1,17 @@
+"""
+Two layers that learn together under inputs and error signals that stay as they are.
+"""
+include "./network.elisa"
+
+extend DenseNetworks:
+    public:
+        # Let a network of two plain layers learn for STEPS steps while INPUTS and the error SIGNALS of its last layer stay as they
+        # are. The hidden layer hears of a step's errors in the next step, where `train` lets it hear of them in the same one.
+        def advance_coupled(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], signals: view[f32], steps: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, rule)
+            raise NetworkError.Shape if NetworkLayout::layers(network.counts) != 2 or (try networks(network)) != 1
+            raise NetworkError.Setting if not (plain(network.counts, 0) and plain(network.counts, 1)) or rule.adam or rule.momentum != 0.0 or rule.weight_decay != 0.0
+            _ =
+                layers: darray[DenseLayer::LayerBuffers] = [buffers(network, place) for place in NetworkLayout::places(network.counts)]
+                raise NetworkError.Shape if not DenseLayer::advance_pair(layers[0], layers[1], inputs, signals, network.counts[0].usize(), NetworkLayout::width(network.counts, 0).usize(), NetworkLayout::width(network.counts, 1).usize(), NetworkLayout::width(network.counts, 2).usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32())
+            network.counts[2] <- network.counts[2] + steps.u64()

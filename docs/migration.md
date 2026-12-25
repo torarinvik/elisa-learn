@@ -158,6 +158,7 @@ over one that you have overridden, it says so with a `TypeError`.
 | A `SignalTrainer` with `credit="traces"` ran a network whose layers have time constants of their own, and refused only to learn from it | `forward()` refuses it already. |
 | Assigning an attribute that a `SignalTrainer` does not have was ignored | `AttributeError`, unless the class is your own. |
 | `RowTrainer.rows_native()` and `fit_native()` handed a native loop the layers' buffers as dictionaries | Removed. Write the loop with `SignalTrainers` in Elisa and give it `*network.memory()`; see [signals](signals.md). A rate that you pass on stays a 64-bit number there. `fit_native()` rounded `eta` to 32 bits first, so what is learned can differ in the last digits. |
+| `TwoLayerGLE` had two layers of its own, and passed over an activation or time constants that one was given | Its layers are those of its `network`, and `advance()` refuses such layers. |
 | After `PredictiveEncoder.learn()`, `encoder.encoder.rates()` and the models' `signals` showed the lesson | The library teaches all the networks in one call. Call `encode()` for the codes, which are then those after the lesson. |
 | `PredictiveEncoder.learn()` and `GoalPolicy.practise()` called `rows()`, `backward()` and `step()` of trainers of your own | Refused. Do your own work before or after the lesson. |
 | An objective that raised inside `PredictiveEncoder.learn()` left gradients behind, which the next lesson added to its own | No weight has moved, and nothing is left behind. |

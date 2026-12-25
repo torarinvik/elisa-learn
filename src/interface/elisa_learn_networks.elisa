@@ -128,6 +128,7 @@ include "./flag.elisa"
 include "./owned_networks.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
+include "../networks/coupled_layers.elisa"
 include "../networks/network_table.elisa"
 include "./observed_fits.elisa"
 include "./fit_histories.elisa"
@@ -199,6 +200,11 @@ module NetworkInterface:
 
         def train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             catch DenseNetworks::train(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), inputs, targets, losses):
+                _: Success
+                error reason: refused(reason)
+
+        def advance_coupled(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], signals: view[f32], steps: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::advance_coupled(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), inputs, signals, steps.usize()):
                 _: Success
                 error reason: refused(reason)
 
@@ -289,6 +295,7 @@ export fn elisa_learn_network_cells(counts: view[u64]) -> u64 = NetworkInterface
 export fn elisa_learn_network_place(counts: view[u64], layer: u64, number: u64, found_at: mutable view[u64]) -> i32 = NetworkInterface::place
 export fn elisa_learn_network_begin(counts: mutable view[u64], cells: mutable view[f32], seed: u64) -> i32 = NetworkInterface::begin
 export fn elisa_learn_network_rest(counts: mutable view[u64], cells: mutable view[f32]) -> i32 = NetworkInterface::rest
+export fn elisa_learn_network_advance_coupled(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], signals: view[f32], steps: u64) -> i32 = NetworkInterface::advance_coupled
 export fn elisa_learn_network_train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 = NetworkInterface::train
 export fn elisa_learn_network_fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], cancelled: u32&?) -> i32 = NetworkInterface::fit
 export fn elisa_learn_network_evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 = NetworkInterface::evaluate

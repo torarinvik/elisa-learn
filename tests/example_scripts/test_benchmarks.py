@@ -20,11 +20,11 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(len(digests), 1)
         self.assertEqual(printed.getvalue().count("rows/s"), len(teams.FORMS))
 
-    def test_two_layers_are_timed_through_the_public_and_the_native_call(self) -> None:
+    def test_two_layers_are_timed_with_and_without_their_conversion(self) -> None:
         printed = StringIO()
         with redirect_stdout(printed):
             two_layer.measure(2, 2, 3, 1, 1, 1e-5)
-        self.assertIn("paired binding call", printed.getvalue())
+        self.assertIn("call without a step", printed.getvalue())
 
     def test_batches_of_every_bandit_agree(self) -> None:
         for kind in (UCB, ThompsonSampling, LinearBandit):

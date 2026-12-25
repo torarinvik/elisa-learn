@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import copy
+import pickle
+from array import array
 from math import isclose
 from typing import Any
 import unittest
 
-from elisa_learn import TwoLayerGLE
+from elisa_learn import DenseGLE, TwoLayerGLE
 
 
 def zeros(rows: int, columns: int) -> list[list[float]]:
@@ -45,6 +48,10 @@ def reference_step(layer: dict[str, list[list[float]]], inputs: list[list[float]
         bias[row] += eta * sum(error_column) / len(inputs)
         for col, features in enumerate(zip(*inputs)):
             weights[row][col] += eta * sum(x * e for x, e in zip(features, error_column)) / len(inputs)
+
+
+def state(layer: DenseGLE) -> list[bytes]:
+    return [bytes(memoryview(buffer)) for buffer in layer._state_buffers()]
 
 
 class CoupledDynamics(unittest.TestCase):
@@ -86,7 +93,7 @@ class CoupledDynamics(unittest.TestCase):
         for _ in range(8):
             singles.advance([[1., 2.]], [[.5]], **options)
         for layer in ("hidden", "output"):
-            self.assertEqual(vars(getattr(chunk, layer)), vars(getattr(singles, layer)))
+            self.assertEqual(state(getattr(chunk, layer)), state(getattr(singles, layer)))
 
     def test_flat_arrays_aliasing_both_layers_are_snapshotted(self) -> None:
         aliased = TwoLayerGLE(1, 1, 1, 1, [1.], [2.])
@@ -97,15 +104,27 @@ class CoupledDynamics(unittest.TestCase):
         options: dict[str, Any] = dict(steps=4, dt=.25, tau_m=2, tau_r=1, eta=.125)
         aliased.advance(aliased.output.feedback, aliased.hidden.rates, **options)
         detached.advance([.75], [-.25], **options)
-        self.assertEqual(vars(aliased.hidden), vars(detached.hidden))
-        self.assertEqual(vars(aliased.output), vars(detached.output))
+        self.assertEqual(state(aliased.hidden), state(detached.hidden))
+        self.assertEqual(state(aliased.output), state(detached.output))
 
-    def test_invalid_output_state_rejected_before_hidden_update(self) -> None:
+    def test_layers_with_more_than_weights_are_refused_before_a_step(self) -> None:
         network = TwoLayerGLE(1, 1, 1, 1, [1.], [2.])
-        network.output.weights.pop()
-        with self.assertRaisesRegex(ValueError, "dimensions"):
+        network.output.tau_m = array("f", [2.])
+        with self.assertRaisesRegex(ValueError, "nothing but weights"):
             network.advance([[1.]], [[.5]], steps=2, dt=.25, tau_m=2, tau_r=1, eta=.125)
         self.assertEqual(network.hidden.soma.tolist(), [0.])
+
+    def test_a_pickle_goes_on_as_it_would_have(self) -> None:
+        network = TwoLayerGLE(1, 1, 1, 1, [1.], [2.])
+        options: dict[str, Any] = dict(steps=3, dt=.25, tau_m=2, tau_r=1, eta=.125)
+        network.advance([1.], [.5], **options)
+        earlier = TwoLayerGLE.__new__(TwoLayerGLE)
+        earlier.__setstate__({"hidden": copy.deepcopy(network.hidden), "output": copy.deepcopy(network.output)})
+        for other in (pickle.loads(pickle.dumps(network)), earlier):
+            other.advance([1.], [.5], **options)
+            twin = copy.deepcopy(network)
+            twin.advance([1.], [.5], **options)
+            self.assertEqual((other.hidden.weights, other.output.rates), (twin.hidden.weights, twin.output.rates))
 
     def test_numpy_matrix_interop(self) -> None:
         try:
