@@ -305,6 +305,17 @@ static void goes_as_alone(const char *path, uint64_t device) {
     const size_t kept = (size_t)elisa_learn_blocks_values(counts, WHOLE, NETWORKS, &blocks);
     REQUIRE(values != NULL && kept > 0);
     REQUIRE(elisa_learn_blocks_begin(counts, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, &blocks) == 0);
+    /* A device has one learning-rate scale for each layer, whichever network it is of. */
+    uint64_t place[2];
+    REQUIRE(elisa_learn_network_place(counts, LENGTH, 1, 9, place, 2) == 0 && place[1] == 1);
+    if (device != 0) {
+        cells[size + place[0]] = 0.5f;
+        REQUIRE(elisa_learn_blocks_train(counts, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, &adam, &blocks, slow, 1, all_inputs,
+                                         NETWORKS * STEPS * BATCH * INPUTS, all_targets, NETWORKS * STEPS * BATCH, losses, NETWORKS, seconds, 4,
+                                         device, message, sizeof message, NULL) == 11);
+        REQUIRE(strstr((const char *)message, "learning-rate scale") != NULL && counts[2] == steps[0][0]);
+        cells[size + place[0]] = 1;
+    }
     for (int pass = 0; pass < 2; pass++) {
         const int32_t status = elisa_learn_blocks_train(counts, WHOLE, cells, 2 * size, progress, PROGRESS, values, kept, &adam, &blocks,
                                                         slow + pass, 1, all_inputs, NETWORKS * STEPS * BATCH * INPUTS, all_targets,

@@ -51,11 +51,31 @@ module DeviceLayouts:
                         if first != Layout::ABSENT:
                             ranges <- ranges.extend([(index * stride).u32() + first, (layer.inputs + 1) * layer.outputs])
 
+        # Whether every network learns at the learning scales of the first. Kernels take one for each layer, whichever network it is
+        # of. Whatever else may differ between networks lies among the cells of each, or is told for each.
+        def scales_shared(network: DenseNetwork) -> bool can[Abort.Panic]:
+            size =
+                catch DenseNetworks::networks_together(network):
+                    count: network.cells.len / count
+                    error _: return false
+            for layer in 0..<NetworkLayout::layers(network.counts) |shared: mutable bool = true, first: mutable usize = 0| -> shared:
+                place = NetworkLayout::placed(NetworkLayout::shape(network.counts, layer), first)
+                shared <- shared and repeats(network.cells, place.starts[NetworkPart::LearningScale], size)
+                first <- place.starts[NetworkPart::Count]
+
+        # What to say of networks that do not.
+        def scales_refusal() -> sview:
+            "networks on a device learn at one learning-rate scale for each layer: train those with others one by one or on the processor"
+
         # How a layer descends in a call whose first step is Adam's step number FIRST_STEP, counted from zero.
         def descent_of(rule: NetworkRule, velocity: u32, second_moment: u32, eta_scale: f32, first_step: u64) -> Layout::DescentLayout can[Abort.Panic]:
             Layout::DescentLayout{velocity: velocity, second_moment: second_moment, momentum: rule.momentum.f32(), nesterov: 1 if rule.nesterov else 0, eta_scale: eta_scale, adam: Layout::AdamLayout{stepping: 1, first_step: (first_step if first_step < 2147483648 else 2147483648).u32(), second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32()} if rule.adam else Layout::AdamLayout{stepping: 0, first_step: 0, second_decay: 0.0, epsilon: 0.0}}
 
     private:
+        # Whether every network, of SIZE cells each, has at PLACE what the first has there.
+        def repeats(cells: view[f32], place: usize, size: usize) -> bool can[Abort.Panic]:
+            not any network in 1..<cells.len / size where cells[network * size + place] != cells[place]
+
         def neurons(counts: view[u64], layer: usize) -> usize can[Abort.Panic]:
             counts[0].usize() * NetworkLayout::width(counts, layer + 1).usize()
 

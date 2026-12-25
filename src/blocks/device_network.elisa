@@ -79,6 +79,12 @@ module DeviceNetworks:
         def silence(count: usize) -> darray[f32] can[Memory.Allocate]:
             [0.0 for _ in 0..<count]
 
+        # Refuse networks that do not learn alike, layer by layer: a device would teach them all as it teaches the first.
+        def alike(network: DenseNetwork, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic]:
+            if not DeviceLayouts::scales_shared(network):
+                GpuLibrary::say(message, DeviceLayouts::scales_refusal())
+                raise BlockError.Setting
+
         def trainer_for(device: GpuDevice&, network: DenseNetwork, count: usize, message: mutable view[u8]) -> uintptr error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             catch GpuLibrary::plain_trainer(device, (network.cells if DeviceLayouts::room(network.counts) == 0 else state_of(network, count)[:]), message):
                 made: made
@@ -140,6 +146,7 @@ module DeviceNetworks:
         # Write the network's cells to the trainer.
         def given(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             network = network_of(held)
+            try alike(network, message)
             if DeviceLayouts::room(network.counts) == 0:
                 try copied(held, "elisa_gpu_write", network.cells, 0, message)
             else:
@@ -345,6 +352,7 @@ module DeviceNetworks:
             if any layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & NetworkExtra::Plasticity != 0:
                 GpuLibrary::say(message, "plasticity runs on the processor; a layer's learning scale slows or freezes it on a device")
                 raise BlockError.Setting
+            try alike(network, message)
             try trainer_for((device.cast[GpuDevice&] can Unsafe.PointerCast), network, try count_of(network), message)
 
         # Nothing learned in blocks yet, by COUNT networks.
@@ -375,6 +383,7 @@ module DeviceNetworks:
         def suits(held: mutable DeviceNetwork&, network: DenseNetwork, rule: NetworkRule, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             if rule.dt > held.longest and learns_times(network):
                 try current(held, message)
+            try alike(network, message)
             catch DenseNetworks::checked(network, rule):
                 _: pass
                 error _: raise BlockError.Setting

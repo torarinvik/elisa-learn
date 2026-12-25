@@ -166,7 +166,9 @@ learning as it would alone. For networks behind numbers, `elisa_learn_networks_j
 makes such a population and says which network does not fit, and
 `elisa_learn_network_part` takes a copy of one out. A population's files hold those counts too:
 `elisa_learn_network_saved_sizes` says how many counts and cells `load` needs for any
-file. A population's copy on a GPU goes on in the same way.
+file. A population's copy on a GPU goes on in the same way. There the networks share each
+layer's learning-rate scale, and those with scales of their own are refused with status 11.
+On the processor each learns at its own.
 
 ## Learning in blocks and on a GPU
 
