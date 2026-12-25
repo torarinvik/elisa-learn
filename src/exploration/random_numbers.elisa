@@ -64,6 +64,11 @@ module KeptRandom:
             low = (word(state) >> 6).f64()
             (high * 67108864.0 + low) * (1.0 / 9007199254740992.0)
 
+        # COUNT bits, as `getrandbits` draws them.
+        def bits(state: KeptState, count: u32) -> u32 can[Abort.Panic]:
+            requires count > 0 and count <= 32
+            word(state) >> (32 - count)
+
         # A whole number below COUNT, as `choice` draws it.
         def below(state: KeptState, count: u32) -> u32 can[Abort.Panic]:
             requires count > 0

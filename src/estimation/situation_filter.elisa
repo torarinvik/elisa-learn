@@ -18,10 +18,10 @@ extend Situations:
             requires belief.cells.len > 0
             belief.cells[1:belief.cells.len]
 
-        # Start from these probabilities, where the first table says what can be seen.
-        def begin(belief: SituationBelief, prior: view[f64]) -> void error[SituationError]:
-            raise SituationError.Shape if belief.cells.len != length(prior.len) or not sums_to_one(prior)
-            belief.cells[0] <- 0.0
+        # Start from these probabilities. The table at TABLE says what can be seen before anything is done.
+        def begin(belief: SituationBelief, prior: view[f64], table: usize = 0) -> void error[SituationError]:
+            raise SituationError.Shape if belief.cells.len != length(prior.len) or not sums_to_one(prior) or table >= MostTables
+            belief.cells[0] <- table.f64()
             belief.cells[1:1 + prior.len] <- prior
 
         # Let the situation change by the matrix at MATRIX for so many steps. From then on the table at TABLE says what can be seen.
@@ -39,6 +39,17 @@ extend Situations:
                 Beliefs::weigh(shares(belief), likelihoods[:])
             raise SituationError.Impossible if found != found
             found
+
+        # `smooth`, from what is believed before the first step. The last step then says what can be seen.
+        def retrace(belief: SituationBelief, model: Model, steps: Steps, rows: mutable view[f64]) -> void error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            raise SituationError.Shape if not usable(belief) or steps.sights.len == 0
+            try smooth(shares(belief), model, steps, rows)
+            belief.cells[0] <- steps.sights[steps.sights.len - 1].f64()
+
+        # The table that says what can be seen now.
+        def table(belief: SituationBelief) -> usize:
+            requires belief.cells.len > 0
+            belief.cells[0].usize()
 
         # Whether the cells hold the number of a table and shares, whose sum may have drifted from one over many steps.
         def usable(belief: SituationBelief) -> bool:

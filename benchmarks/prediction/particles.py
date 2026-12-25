@@ -8,7 +8,6 @@ from random import Random
 from statistics import median
 from time import perf_counter_ns, process_time_ns
 
-from elisa_learn import _cpu
 from elisa_learn.estimation import ParticleFilter, ParticleWalk
 
 
@@ -57,6 +56,5 @@ def measure(renew: float, count: int = 1024, steps: int = 512, repeats: int = 5)
 
 
 if __name__ == "__main__":
-    print(_cpu.__file__)
     for threshold in (0.5, 1.0):
         measure(threshold)

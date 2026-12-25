@@ -69,6 +69,19 @@ def lend(values: array[Any] | memoryview[Any]) -> tuple[Any, Any]:
     return byref(_first(values)), count(length)
 
 
+def lend_as(letter: str, values: Any, name: str) -> tuple[Any, Any]:  # noqa: ANN401 - whatever has the buffer of an array
+    """`lend`, for numbers of this kind that a caller holds. Anything else is refused by `name`."""
+    if type(values) is array and values.typecode == letter:
+        return lend(values)
+    try:
+        view = memoryview(values)
+    except TypeError:
+        raise TypeError(f"{name} must be an array of the type {letter!r}") from None
+    if view.format != letter or not view.c_contiguous:
+        raise TypeError(f"{name} must be contiguous and of the type {letter!r}")
+    return lend(view.cast("B").cast(letter)) if view.nbytes else _NOTHING
+
+
 def _flat(values: object) -> memoryview[Any] | None:
     """The numbers of a buffer in one row after another, or None where `values` is no such buffer."""
     try:

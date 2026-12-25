@@ -1,0 +1,286 @@
+"""
+Clouds of guesses that the library keeps, and the trust in estimators of the caller's own,
+as part of `elisa_learn_estimation.elisa`. A program holds a number for each cloud and each
+trust, which `open` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_guess_cloud_open` takes `count` guesses of a state, one after another, and draws
+them anew from the likelier ones once only the share `renew` of them still counts. `predict`
+moves every guess on by `ElisaLearnGuessModel`, and `correct` weighs them by how likely each
+makes what was seen, and writes the log likelihood of that. `walk` does both for a number
+that walks at random, as `elisa_learn_particle_walk` does. `size` writes how many guesses
+there are and how many numbers each has, `read` the guesses and their weights, and `belief`
+the mean and the variance of all together.
+
+While a guess moves, its function draws from the cloud's own numbers:
+`elisa_learn_cloud_fraction` answers one from 0 up to 1, `elisa_learn_cloud_normal` one from
+the standard normal distribution, and `elisa_learn_cloud_bits` 1 to 32 bits, or 0 for any
+other `count`.
+
+`save` keeps the settings and the random numbers too, so that a loaded cloud draws what the
+saved one would have drawn. `resume` has a cloud go on from a file, also from one of
+`elisa_learn_particle_save` with as many guesses, whose settings are then those of before.
+
+`elisa_learn_estimator_trust_open` takes a share for each estimator. `lend` writes where the
+library keeps the shares and how many there are, which stays so until it is closed. The
+functions `elisa_learn_trust_*` take them there, or anywhere else.
+
+`elisa_learn_trust_predict` lets the trust go over to other estimators with the chance
+`switching`, and has `ElisaLearnCandidates` move every estimator on.
+`elisa_learn_trust_correct` has each take in what was seen, and trusts those more that
+expected it.
+
+A function of the caller's that answers anything but 0 gives the call up, which is status 5,
+and none is called after it. No guess, weight or trust is then changed, but that
+`elisa_learn_trust_predict` may have let the trust go over. Status 41 says that a setting is
+outside its range, 43 that nothing allows what was observed or that a guess moved to where no
+number is, and 56 that a call on the cloud has not come back.
+"""
+include "./owned_learners.elisa"
+include "./lent_views.elisa"
+include "../estimation/filters/owned_beliefs.elisa"
+
+struct ElisaLearnGuessModel layout(c):
+    # Handed to both functions as it is.
+    context: mutable void&?
+    # Move the numbers of a guess on. The last argument is where the cloud's random numbers are, for as long as the call lasts.
+    moved: fn(mutable void&?, mutable f64&, mutable f64&) -> i32
+    # Write the log likelihood of what was seen if the state is this guess.
+    expected: fn(mutable void&?, f64&, mutable f64&) -> i32
+
+struct ElisaLearnCandidates layout(c):
+    # Handed to both functions as it is.
+    context: mutable void&?
+    # Let the estimator in this place move its belief on.
+    moved: fn(mutable void&?, u64) -> i32
+    # Let it take in what was seen, and write its log likelihood.
+    expected: fn(mutable void&?, u64, mutable f64&) -> i32
+
+module GuessedBeliefInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const GivenUp: i32 = 5
+        const Setting: i32 = 41
+        const Impossible: i32 = 43
+        const Running: i32 = 56
+        const Unknown: f64 = 0.0 / 0.0
+
+        # Asks the caller until it gives the call up, which ENDED then says. An unknown number has the cloud refuse the call.
+        handler static Guessing(model: ElisaLearnGuessModel&, ended: mutable view[bool]) for GuessModel:
+            def moved(guess: mutable view[f64], random: KeptRandom::KeptState) -> void:
+                ended[0] <- ended[0] or model.moved(model.context, &guess[0], &random.words[0]) != 0
+                if ended[0]:
+                    guess[0] <- Unknown
+
+            def expected(guess: view[f64]) -> f64:
+                found: mutable f64 = Unknown
+                _ = |found, ended|
+                    ended[0] <- ended[0] or model.expected(model.context, &guess[0], &found) != 0
+                Unknown if ended[0] else found
+
+        handler static Trusting(candidates: ElisaLearnCandidates&, ended: mutable view[bool]) for Candidates:
+            def moved(place: usize) -> void:
+                ended[0] <- ended[0] or candidates.moved(candidates.context, place.u64()) != 0
+
+            def expected(place: usize) -> f64:
+                found: mutable f64 = Unknown
+                _ = |found, ended|
+                    ended[0] <- ended[0] or candidates.expected(candidates.context, place.u64(), &found) != 0
+                Unknown if ended[0] else found
+
+        def guessing(reason: GuessError) -> i32:
+            match reason:
+                GuessError.Shape: Shape
+                GuessError.Setting: Setting
+                GuessError.Impossible: Impossible
+
+        def trusting(reason: TrustError) -> i32:
+            match reason:
+                TrustError.Setting: Setting
+                TrustError.Impossible: Impossible
+
+        def owned_cloud(cloud: u64) -> mutable Owned[GuessCloud]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[GuessCloud]](cloud)
+
+        def guesses_of(cloud: u64) -> GuessCloud can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedValues::lent[GuessCloud](owned_cloud(cloud))
+
+        def keep_cloud(opened: Owned[GuessCloud], handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[Owned[GuessCloud]](move opened, handle)
+
+        def keep_trust(opened: Owned[EstimatorTrust], handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[Owned[EstimatorTrust]](move opened, handle)
+
+        def owned_trust(trust: u64) -> mutable Owned[EstimatorTrust]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[EstimatorTrust]](trust)
+
+        def drawn(random: mutable f64&) -> KeptRandom::KeptState can[Abort.Panic, Unsafe.PointerCast]:
+            KeptRandom::lent(LentViews::at[f64](random, KeptRandom::Cells.u64()))
+
+    public:
+        def open_cloud(guesses: view[f64], count: u64, renew: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedBeliefs::cloud(guesses, count.usize(), renew, seed):
+                opened: return keep_cloud(move opened, handle)
+                error reason: guessing(reason)
+
+        def copy_cloud(cloud: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if cloud == 0 or handle.len != 1
+            keep_cloud(OwnedValues::copied[GuessCloud](owned_cloud(cloud)), handle)
+
+        def predict(cloud: u64, model: ElisaLearnGuessModel&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if cloud == 0
+            return Running if Handles::running(cloud)
+            Handles::entered(cloud, "elisa_learn_guess_cloud_predict")
+            defer block:
+                _ = Handles::left(cloud)
+            ended: mutable bool[1] = [false]
+            can GuessModel with Guessing(model, ended[:]):
+                catch GuessClouds::predict(guesses_of(cloud)):
+                    _: GivenUp if ended[0] else Success
+                    error reason: GivenUp if ended[0] else guessing(reason)
+
+        def correct(cloud: u64, model: ElisaLearnGuessModel&, score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if cloud == 0 or score.len != 1
+            return Running if Handles::running(cloud)
+            Handles::entered(cloud, "elisa_learn_guess_cloud_correct")
+            defer block:
+                _ = Handles::left(cloud)
+            ended: mutable bool[1] = [false]
+            can GuessModel with Guessing(model, ended[:]):
+                catch GuessClouds::correct(guesses_of(cloud)):
+                    found:
+                        score[0] <- found
+                        Success
+                    error reason:
+                        GivenUp if ended[0] else guessing(reason)
+
+        def walk(cloud: u64, increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if cloud == 0
+            return Running if Handles::running(cloud)
+            catch GuessClouds::walk(guesses_of(cloud), increments, readings, draws, variance, scores):
+                _: Success
+                error reason: guessing(reason)
+
+        def size(cloud: u64, numbers: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if cloud == 0 or numbers.len != 2
+            numbers[0] <- GuessClouds::count(guesses_of(cloud)).u64()
+            numbers[1] <- GuessClouds::width(guesses_of(cloud)).u64()
+            Success
+
+        def read(cloud: u64, guesses: mutable view[f64], weights: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if cloud == 0 or guesses.len != GuessClouds::guesses(guesses_of(cloud)).len or weights.len != GuessClouds::count(guesses_of(cloud))
+            guesses[:] <- GuessClouds::guesses(guesses_of(cloud))
+            weights[:] <- GuessClouds::weights(guesses_of(cloud))
+            Success
+
+        def belief(cloud: u64, mean: mutable view[f64], variance: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if cloud == 0
+            catch GuessClouds::belief(guesses_of(cloud), mean, variance):
+                _: Success
+                error reason: guessing(reason)
+
+        def save_cloud(cloud: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if cloud == 0
+            catch OwnedValues::save[GuessCloud](owned_cloud(cloud), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_cloud(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[GuessCloud](path):
+                loaded: return keep_cloud(move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def resume(cloud: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if cloud == 0
+            return Running if Handles::running(cloud)
+            catch OwnedBeliefs::resume_cloud(owned_cloud(cloud), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_cloud(cloud: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[GuessCloud]](cloud)
+
+        def fraction(random: mutable f64&) -> f64 can[Abort.Panic, Unsafe.PointerCast]:
+            KeptRandom::fraction(drawn(random))
+
+        def normal(random: mutable f64&) -> f64 can[Abort.Panic, Unsafe.PointerCast]:
+            KeptRandom::normal(drawn(random))
+
+        def bits(random: mutable f64&, count: u32) -> u32 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if count == 0 or count > 32
+            KeptRandom::bits(drawn(random), count)
+
+        def open_trust(shares: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedBeliefs::trusting(shares):
+                opened: return keep_trust(move opened, handle)
+                error reason: trusting(reason)
+
+        def copy_trust(trust: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if trust == 0 or handle.len != 1
+            keep_trust(OwnedValues::copied[EstimatorTrust](owned_trust(trust)), handle)
+
+        def lend_trust(trust: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if trust == 0 or found_at.len != 2
+            found_at[0] <- OwnedLearners::place(owned_trust(trust).doubles[:])
+            found_at[1] <- owned_trust(trust).doubles.count.u64()
+            Success
+
+        def save_trust(trust: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if trust == 0
+            catch OwnedValues::save[EstimatorTrust](owned_trust(trust), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_trust(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[EstimatorTrust](path):
+                loaded: return keep_trust(move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_trust(trust: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[EstimatorTrust]](trust)
+
+        def predict_all(trust: mutable view[f64], switching: f64, candidates: ElisaLearnCandidates&) -> i32 can[Abort.Panic]:
+            ended: mutable bool[1] = [false]
+            can Candidates with Trusting(candidates, ended[:]):
+                catch Trust::predict(trust, switching):
+                    _: GivenUp if ended[0] else Success
+                    error reason: GivenUp if ended[0] else trusting(reason)
+
+        def correct_all(trust: mutable view[f64], candidates: ElisaLearnCandidates&, score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if score.len != 1
+            ended: mutable bool[1] = [false]
+            can Candidates with Trusting(candidates, ended[:]):
+                catch Trust::correct(trust):
+                    found:
+                        score[0] <- found
+                        Success
+                    error reason:
+                        GivenUp if ended[0] else trusting(reason)
+
+export fn elisa_learn_guess_cloud_open(guesses: view[f64], count: u64, renew: f64, seed: u64, handle: mutable view[u64]) -> i32 = GuessedBeliefInterface::open_cloud
+export fn elisa_learn_guess_cloud_copy(cloud: u64, handle: mutable view[u64]) -> i32 = GuessedBeliefInterface::copy_cloud
+export fn elisa_learn_guess_cloud_predict(cloud: u64, model: ElisaLearnGuessModel&) -> i32 = GuessedBeliefInterface::predict
+export fn elisa_learn_guess_cloud_correct(cloud: u64, model: ElisaLearnGuessModel&, score: mutable view[f64]) -> i32 = GuessedBeliefInterface::correct
+export fn elisa_learn_guess_cloud_walk(cloud: u64, increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, scores: mutable view[f64]) -> i32 = GuessedBeliefInterface::walk
+export fn elisa_learn_guess_cloud_size(cloud: u64, numbers: mutable view[u64]) -> i32 = GuessedBeliefInterface::size
+export fn elisa_learn_guess_cloud_read(cloud: u64, guesses: mutable view[f64], weights: mutable view[f64]) -> i32 = GuessedBeliefInterface::read
+export fn elisa_learn_guess_cloud_belief(cloud: u64, mean: mutable view[f64], variance: mutable view[f64]) -> i32 = GuessedBeliefInterface::belief
+export fn elisa_learn_guess_cloud_save(cloud: u64, path: cstr) -> i32 = GuessedBeliefInterface::save_cloud
+export fn elisa_learn_guess_cloud_load(path: cstr, handle: mutable view[u64]) -> i32 = GuessedBeliefInterface::load_cloud
+export fn elisa_learn_guess_cloud_resume(cloud: u64, path: cstr) -> i32 = GuessedBeliefInterface::resume
+export fn elisa_learn_guess_cloud_close(cloud: u64) -> i32 = GuessedBeliefInterface::close_cloud
+export fn elisa_learn_cloud_fraction(random: mutable f64&) -> f64 = GuessedBeliefInterface::fraction
+export fn elisa_learn_cloud_normal(random: mutable f64&) -> f64 = GuessedBeliefInterface::normal
+export fn elisa_learn_cloud_bits(random: mutable f64&, count: u32) -> u32 = GuessedBeliefInterface::bits
+export fn elisa_learn_estimator_trust_open(shares: view[f64], handle: mutable view[u64]) -> i32 = GuessedBeliefInterface::open_trust
+export fn elisa_learn_estimator_trust_copy(trust: u64, handle: mutable view[u64]) -> i32 = GuessedBeliefInterface::copy_trust
+export fn elisa_learn_estimator_trust_lend(trust: u64, found_at: mutable view[u64]) -> i32 = GuessedBeliefInterface::lend_trust
+export fn elisa_learn_estimator_trust_save(trust: u64, path: cstr) -> i32 = GuessedBeliefInterface::save_trust
+export fn elisa_learn_estimator_trust_load(path: cstr, handle: mutable view[u64]) -> i32 = GuessedBeliefInterface::load_trust
+export fn elisa_learn_estimator_trust_close(trust: u64) -> i32 = GuessedBeliefInterface::close_trust
+export fn elisa_learn_trust_predict(trust: mutable view[f64], switching: f64, candidates: ElisaLearnCandidates&) -> i32 = GuessedBeliefInterface::predict_all
+export fn elisa_learn_trust_correct(trust: mutable view[f64], candidates: ElisaLearnCandidates&, score: mutable view[f64]) -> i32 = GuessedBeliefInterface::correct_all

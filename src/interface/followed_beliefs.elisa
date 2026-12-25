@@ -1,0 +1,243 @@
+"""
+Following a state or a situation that the library keeps, as part of
+`elisa_learn_estimation.elisa`. A program holds a number for each, which `open` writes and
+`close` gives back. One thread at a time uses it.
+
+`elisa_learn_followed_state_*` follow a state that moves and is seen in nearly straight
+lines. `open` takes what is believed at first, and `restart` goes back to it. `predict`,
+`follow`, `correct`, `filter` and `smooth` do what those of `tracking.elisa` do for a track,
+which here makes room for further steps by itself. `size` writes how many numbers the state
+has and how many steps there have been since the start, and `belief` the mean and the
+covariance now.
+
+`elisa_learn_followed_situation_*` follow which of a few situations one is in, by a model
+that is lent to each call: `transitions` holds one matrix after another and `chances` one
+table for each number of `outcomes`, as `elisa_learn_situations_smooth` takes them. `open`
+and `restart` take a share for each situation, and which table says what can be seen before
+anything is done. `advance` changes the situation by the matrix `matrix` for so many steps,
+from when on `table` says what can be seen. `observe` takes in an outcome of that table and
+`weigh` how likely each situation made what was seen; both write its log likelihood.
+`smooth` goes over steps from what is believed before the first of them, and leaves what is
+believed at the last. `belief` writes the shares and the table, `count` answers how many
+situations there are and `undecided` how far from settled it is, in nats.
+
+`copy` opens another that goes its own way. `save` keeps one in a file, and `load` opens the
+one that a file holds; files of `elisa_learn_track_save` and `elisa_learn_situations_save`
+are the same.
+
+A call that is refused changes nothing. Status 43 says that nothing allows what was
+observed, or that a covariance is not one.
+"""
+include "./owned_learners.elisa"
+include "../estimation/filters/owned_beliefs.elisa"
+
+module FollowedBeliefInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Full: i32 = 23
+        const Impossible: i32 = 43
+
+        def tracking(reason: TrackError) -> i32:
+            match reason:
+                TrackError.Shape: Shape
+                TrackError.Full: Full
+                TrackError.Impossible: Impossible
+
+        def deciding(reason: SituationError) -> i32:
+            match reason:
+                SituationError.Shape: Shape
+                SituationError.Impossible: Impossible
+
+        def owned_state(state: u64) -> mutable Owned[StateTrack]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[StateTrack]](state)
+
+        def track(state: u64) -> StateTrack can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedValues::lent[StateTrack](owned_state(state))
+
+        def shares_of(situation: u64) -> SituationBelief can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedValues::lent[SituationBelief](Handles::at[Owned[SituationBelief]](situation))
+
+        def keep_state(opened: Owned[StateTrack], handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[Owned[StateTrack]](move opened, handle)
+
+        def keep_situation(opened: Owned[SituationBelief], handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[Owned[SituationBelief]](move opened, handle)
+
+    public:
+        def open_state(mean: mutable view[f64], covariance: mutable view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedBeliefs::track(Kalman::Gaussian{mean: mean, covariance: covariance}):
+                opened: return keep_state(move opened, handle)
+                error reason: tracking(reason)
+
+        def copy_state(state: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if state == 0 or handle.len != 1
+            keep_state(OwnedValues::copied[StateTrack](owned_state(state)), handle)
+
+        def restart_state(state: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if state == 0
+            catch StateTracks::restart(track(state)):
+                _: Success
+                error reason: tracking(reason)
+
+        def predict(state: u64, transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], action: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if state == 0
+            catch OwnedBeliefs::predict(owned_state(state), TrackMove{transition: transition, noise: noise, elapsed: elapsed}, control, action):
+                _: Success
+                error reason: tracking(reason)
+
+        def follow(state: u64, mean: view[f64], transition: view[f64], noise: view[f64], elapsed: f64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if state == 0
+            catch OwnedBeliefs::follow(owned_state(state), mean, TrackMove{transition: transition, noise: noise, elapsed: elapsed}):
+                _: Success
+                error reason: tracking(reason)
+
+        def correct(state: u64, seen: view[f64], noise: view[f64], readings: view[f64], expected: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if state == 0 or score.len != 1
+            catch StateTracks::correct(track(state), seen, noise, readings, expected):
+                found:
+                    score[0] <- found
+                    Success
+                error reason:
+                    tracking(reason)
+
+        def filter(state: u64, transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return Shape if state == 0
+            catch OwnedBeliefs::filter(owned_state(state), TrackMove{transition: transition, noise: noise, elapsed: elapsed}, control, seen, reading_noise, actions, readings, scores):
+                _: Success
+                error reason: tracking(reason)
+
+        def smooth(state: u64, means: mutable view[f64], covariances: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if state == 0
+            catch StateTracks::smooth(track(state), means, covariances):
+                _: Success
+                error reason: tracking(reason)
+
+        def size_state(state: u64, numbers: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if state == 0 or numbers.len != 2
+            numbers[0] <- StateTracks::belief(track(state)).mean.len.u64()
+            numbers[1] <- StateTracks::taken(track(state)).u64()
+            Success
+
+        def believe_state(state: u64, mean: mutable view[f64], covariance: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if state == 0
+            return Shape if mean.len != StateTracks::belief(track(state)).mean.len or covariance.len != mean.len * mean.len
+            _ = |mean, covariance|
+                now = StateTracks::belief(track(state))
+                mean[:] <- now.mean
+                covariance[:] <- now.covariance
+            Success
+
+        def save_state(state: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if state == 0
+            catch OwnedValues::save[StateTrack](owned_state(state), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_state(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[StateTrack](path):
+                loaded: return keep_state(move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_state(state: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[StateTrack]](state)
+
+        def open_situation(prior: view[f64], table: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedBeliefs::situation(prior, table.usize()):
+                opened: return keep_situation(move opened, handle)
+                error reason: deciding(reason)
+
+        def copy_situation(situation: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if situation == 0 or handle.len != 1
+            keep_situation(OwnedValues::copied[SituationBelief](Handles::at[Owned[SituationBelief]](situation)), handle)
+
+        def restart_situation(situation: u64, prior: view[f64], table: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if situation == 0
+            catch Situations::begin(shares_of(situation), prior, table.usize()):
+                _: Success
+                error reason: deciding(reason)
+
+        def advance(situation: u64, transitions: view[f64], chances: view[f64], outcomes: view[u64], matrix: u64, table: u64, steps: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if situation == 0
+            catch Situations::advance(shares_of(situation), Situations::Model{transitions: transitions, chances: chances, outcomes: outcomes}, matrix.usize(), table.usize(), steps.usize()):
+                _: Success
+                error reason: deciding(reason)
+
+        def observe(situation: u64, transitions: view[f64], chances: view[f64], outcomes: view[u64], outcome: u64, score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if situation == 0 or score.len != 1
+            catch Situations::observe(shares_of(situation), Situations::Model{transitions: transitions, chances: chances, outcomes: outcomes}, outcome.usize()):
+                found:
+                    score[0] <- found
+                    Success
+                error reason:
+                    deciding(reason)
+
+        def weigh(situation: u64, likelihoods: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if situation == 0 or score.len != 1 or likelihoods.len.u64() != count(situation)
+            score[0] <- Beliefs::weigh(Situations::shares(shares_of(situation)), likelihoods)
+            Success if score[0] == score[0] else Impossible
+
+        def retrace(situation: u64, transitions: view[f64], chances: view[f64], outcomes: view[u64], moves: view[u32], sights: view[u32], seen: view[u32], rows: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if situation == 0
+            catch Situations::retrace(shares_of(situation), Situations::Model{transitions: transitions, chances: chances, outcomes: outcomes}, Situations::Steps{moves: moves, sights: sights, seen: seen}, rows):
+                _: Success
+                error reason: deciding(reason)
+
+        def count(situation: u64) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if situation == 0
+            Situations::shares(shares_of(situation)).len.u64()
+
+        def undecided(situation: u64) -> f64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0.0 / 0.0 if situation == 0
+            Beliefs::entropy(Situations::shares(shares_of(situation)))
+
+        def believe_situation(situation: u64, shares: mutable view[f64], table: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if situation == 0 or shares.len.u64() != count(situation) or table.len != 1
+            shares[:] <- Situations::shares(shares_of(situation))
+            table[0] <- Situations::table(shares_of(situation)).u64()
+            Success
+
+        def save_situation(situation: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if situation == 0
+            catch OwnedValues::save[SituationBelief](Handles::at[Owned[SituationBelief]](situation), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_situation(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[SituationBelief](path):
+                loaded: return keep_situation(move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_situation(situation: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[SituationBelief]](situation)
+
+export fn elisa_learn_followed_state_open(mean: mutable view[f64], covariance: mutable view[f64], handle: mutable view[u64]) -> i32 = FollowedBeliefInterface::open_state
+export fn elisa_learn_followed_state_copy(state: u64, handle: mutable view[u64]) -> i32 = FollowedBeliefInterface::copy_state
+export fn elisa_learn_followed_state_restart(state: u64) -> i32 = FollowedBeliefInterface::restart_state
+export fn elisa_learn_followed_state_predict(state: u64, transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], action: view[f64]) -> i32 = FollowedBeliefInterface::predict
+export fn elisa_learn_followed_state_follow(state: u64, mean: view[f64], transition: view[f64], noise: view[f64], elapsed: f64) -> i32 = FollowedBeliefInterface::follow
+export fn elisa_learn_followed_state_correct(state: u64, seen: view[f64], noise: view[f64], readings: view[f64], expected: view[f64], score: mutable view[f64]) -> i32 = FollowedBeliefInterface::correct
+export fn elisa_learn_followed_state_filter(state: u64, transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> i32 = FollowedBeliefInterface::filter
+export fn elisa_learn_followed_state_smooth(state: u64, means: mutable view[f64], covariances: mutable view[f64]) -> i32 = FollowedBeliefInterface::smooth
+export fn elisa_learn_followed_state_size(state: u64, numbers: mutable view[u64]) -> i32 = FollowedBeliefInterface::size_state
+export fn elisa_learn_followed_state_belief(state: u64, mean: mutable view[f64], covariance: mutable view[f64]) -> i32 = FollowedBeliefInterface::believe_state
+export fn elisa_learn_followed_state_save(state: u64, path: cstr) -> i32 = FollowedBeliefInterface::save_state
+export fn elisa_learn_followed_state_load(path: cstr, handle: mutable view[u64]) -> i32 = FollowedBeliefInterface::load_state
+export fn elisa_learn_followed_state_close(state: u64) -> i32 = FollowedBeliefInterface::close_state
+export fn elisa_learn_followed_situation_open(prior: view[f64], table: u64, handle: mutable view[u64]) -> i32 = FollowedBeliefInterface::open_situation
+export fn elisa_learn_followed_situation_copy(situation: u64, handle: mutable view[u64]) -> i32 = FollowedBeliefInterface::copy_situation
+export fn elisa_learn_followed_situation_restart(situation: u64, prior: view[f64], table: u64) -> i32 = FollowedBeliefInterface::restart_situation
+export fn elisa_learn_followed_situation_advance(situation: u64, transitions: view[f64], chances: view[f64], outcomes: view[u64], matrix: u64, table: u64, steps: u64) -> i32 = FollowedBeliefInterface::advance
+export fn elisa_learn_followed_situation_observe(situation: u64, transitions: view[f64], chances: view[f64], outcomes: view[u64], outcome: u64, score: mutable view[f64]) -> i32 = FollowedBeliefInterface::observe
+export fn elisa_learn_followed_situation_weigh(situation: u64, likelihoods: view[f64], score: mutable view[f64]) -> i32 = FollowedBeliefInterface::weigh
+export fn elisa_learn_followed_situation_smooth(situation: u64, transitions: view[f64], chances: view[f64], outcomes: view[u64], moves: view[u32], sights: view[u32], seen: view[u32], rows: mutable view[f64]) -> i32 = FollowedBeliefInterface::retrace
+export fn elisa_learn_followed_situation_count(situation: u64) -> u64 = FollowedBeliefInterface::count
+export fn elisa_learn_followed_situation_undecided(situation: u64) -> f64 = FollowedBeliefInterface::undecided
+export fn elisa_learn_followed_situation_belief(situation: u64, shares: mutable view[f64], table: mutable view[u64]) -> i32 = FollowedBeliefInterface::believe_situation
+export fn elisa_learn_followed_situation_save(situation: u64, path: cstr) -> i32 = FollowedBeliefInterface::save_situation
+export fn elisa_learn_followed_situation_load(path: cstr, handle: mutable view[u64]) -> i32 = FollowedBeliefInterface::load_situation
+export fn elisa_learn_followed_situation_close(situation: u64) -> i32 = FollowedBeliefInterface::close_situation

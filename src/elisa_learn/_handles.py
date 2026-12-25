@@ -20,16 +20,21 @@ if TYPE_CHECKING:
 _STORAGE, _NO_MEMORY = 6, 52
 # A function of the caller's asks for a change to the learner that the call around it works with.
 RUNNING: Final = 56
+# The kinds whose `copy` opens another learner that goes its own way.
+_COPIED: Final = frozenset(("followed_state", "followed_situation", "guess_cloud", "estimator_trust"))
 _KINDS: Final = {"Q": c_uint64, "I": c_uint32, "B": c_ubyte, "f": c_float, "d": c_double}
 
 
-def done(status: int, learner: int = 0) -> None:
-    """Raise what a status of the library says, if it is not success. A `learner` that is busy also says with what."""
+def done(status: int, learner: int = 0, refusal: str | None = None) -> None:
+    """Raise what a status of the library says, if it is not success. A `learner` that is busy also says with what.
+
+    `refusal` says in the caller's words why values were refused.
+    """
     if status == RUNNING and learner:
         raise still_running(learner) or RuntimeError("a call is still running on this learner")
     if status:
         kind = {_STORAGE: OSError, _NO_MEMORY: MemoryError}.get(status, ValueError)
-        raise kind(explained(status))
+        raise kind(refusal if refusal and kind is ValueError else explained(status))
 
 
 def still_running(learner: int) -> RuntimeError | None:
@@ -75,6 +80,10 @@ class Handle:
         self._kind = kind
         self._close: Callable[..., int] = quick(f"{kind}_close")
 
+    def does(self, name: str, *settings: Any, refusal: str | None = None) -> None:  # noqa: ANN401 - what ctypes passes as it is
+        """Have the library's function of this name for the kind work on the learner."""
+        done(quick(f"{self._kind}_{name}")(self.number, *settings), self.key, refusal)
+
     def lent(self, formats: str) -> list[memoryview[Any]]:
         """Live views of the arrays that the library's `lend` tells of, one of each of these formats. They keep the learner."""
         places = self.places(len(formats))
@@ -101,6 +110,13 @@ class Handle:
         # Without a number, `open` has refused.
         if hasattr(self, "_close"):
             self._close(self.number)
+
+    def __deepcopy__(self, _: dict[int, Any]) -> Self:
+        if self._kind not in _COPIED:
+            self.__reduce__()
+        number = array("Q", (0,))
+        self.does("copy", *lend(number))
+        return self.adopted(self._kind, number[0])
 
     def __reduce__(self) -> NoReturn:
         raise TypeError("a learner of the library can be neither copied nor pickled: save it and load it again")

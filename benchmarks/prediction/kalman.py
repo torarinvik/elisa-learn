@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import CDLL, c_uint64
 from statistics import median
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
-from typing import Any
 import tracemalloc
-from unittest.mock import patch
 
-from elisa_learn import _cpu
+from benchmarks._library_budget import build, timed
 from elisa_learn.estimation import KalmanFilter
 
 
-def measure_filtering(model: KalmanFilter, steps: int, repeats: int) -> None:
+def spent(clocks: CDLL) -> tuple[int, int]:
+    """How long the library has worked on this thread's calls, and how many there were."""
+    clocks.learn_elapsed.restype = clocks.learn_calls.restype = c_uint64
+    return clocks.learn_elapsed(), clocks.learn_calls()
+
+
+def measure_filtering(clocks: CDLL, model: KalmanFilter, steps: int, repeats: int) -> None:
     observations = array("d", (float(i % 9) if i % 4 else float("nan") for i in range(steps)))
     scores = array("d", [0.0]) * steps
 
@@ -32,25 +38,17 @@ def measure_filtering(model: KalmanFilter, steps: int, repeats: int) -> None:
     packed()
     if (scores, model.belief()) != expected:
         raise ValueError("batch filtering differs from single steps")
-    kernel = _cpu.track_filter
-    calls = []
-
-    def timed(*args: Any) -> int:
-        before = process_time_ns()
-        result = kernel(*args)
-        calls.append(process_time_ns() - before)
-        return result
-
+    native, calls = spent(clocks)
     total = 0
-    with patch.object(_cpu, "track_filter", timed):
-        for _ in range(repeats):
-            before = process_time_ns()
-            model.reset()
-            packed()
-            total += process_time_ns() - before
-    if len(calls) != repeats:
-        raise RuntimeError("expected one native call per sequence")
-    print(f"  Packed filtering CPU outside extension including reset {100 * (1 - sum(calls) / total):.3f}% (instrumented)")
+    for _ in range(repeats):
+        before = process_time_ns()
+        model.reset()
+        packed()
+        total += process_time_ns() - before
+    elapsed, after = spent(clocks)
+    if after - calls != 2 * repeats:
+        raise RuntimeError("expected one native call per reset and sequence")
+    print(f"  Packed filtering CPU outside the library including reset {100 * (1 - (elapsed - native) / total):.3f}%")
     for operation in (individual, packed):
         model.reset()
         operation()
@@ -74,11 +72,11 @@ def measure_filtering(model: KalmanFilter, steps: int, repeats: int) -> None:
     model.reset()
 
 
-def measure(width: int, steps: int = 2048, repeats: int = 12) -> None:
+def measure(clocks: CDLL, width: int, steps: int = 2048, repeats: int = 12) -> None:
     transition = [[0.9 if i == j else 0.01 for i in range(width)] for j in range(width)]
     model = KalmanFilter(transition, [[1.0] + [0.0] * (width - 1)], mean=[0.5] * width,
                          covariance=[2.0] * width, noise=[0.01] * width, observation_noise=[0.25])
-    measure_filtering(model, steps, repeats)
+    measure_filtering(clocks, model, steps, repeats)
     # A single state exercises argument conversion, validation, and endpoint
     # writes without a reverse step. Time blocks to amortize clock overhead.
     initial = array("d", [0.0]) * width
@@ -103,36 +101,16 @@ def measure(width: int, steps: int = 2048, repeats: int = 12) -> None:
             list(squares) != [x for state in reference for row in state.covariance for x in row]):
         raise ValueError("packed smoothing differs from belief objects")
 
-    kernel = _cpu.track_smooth
-    calls = []
-
-    def timed(*args: Any) -> int:
-        start = process_time_ns()
-        result = kernel(*args)
-        calls.append(process_time_ns() - start)
-        return result
-
     for operation, arguments in ((model.smooth, ()), (model.smooth_into, (means, squares))):
-        calls.clear()
         cpu, wall = [], []
-        with patch.object(_cpu, "track_smooth", timed):
-            for _ in range(repeats):
-                start = perf_counter_ns()
-                before = process_time_ns()
-                operation(*arguments)
-                cpu.append(process_time_ns() - before)
-                wall.append(perf_counter_ns() - start)
-        if len(calls) != repeats:
-            raise RuntimeError("expected one native call per history")
-        outside = 100 * (1 - sum(calls) / sum(cpu))
-        cpu.clear()
-        wall.clear()
+        native = spent(clocks)[0]
         for _ in range(repeats):
             start = perf_counter_ns()
             before = process_time_ns()
             operation(*arguments)
             cpu.append(process_time_ns() - before)
             wall.append(perf_counter_ns() - start)
+        outside = 100 * (1 - (spent(clocks)[0] - native) / sum(cpu))
         tracemalloc.start()
         try:
             operation(*arguments)
@@ -141,14 +119,16 @@ def measure(width: int, steps: int = 2048, repeats: int = 12) -> None:
             tracemalloc.stop()
         print(f"{width} dimensions, {operation.__name__}: CPU {median(cpu) / 1000:.1f} us, "
               f"wall {median(wall) / 1000:.1f} us, {(steps + 1) * 1e9 / median(wall):.0f} states/s, "
-              f"peak Python allocation {peak} bytes, CPU outside extension "
-              f"{outside:.3f}% (instrumented)")
+              f"peak Python allocation {peak} bytes, CPU outside the library "
+              f"{outside:.3f}%")
         if arguments:
             print(f"  One-state control {median(controls) / 1000:.3f} us, "
                   f"{100 * median(controls) / median(cpu):.3f}% of packed history CPU")
 
 
 if __name__ == "__main__":
-    print(_cpu.__file__)
-    for size in (2, 8):
-        measure(size)
+    with TemporaryDirectory() as folder:
+        library = build(folder)
+        with timed(library):
+            for size in (2, 8):
+                measure(library, size)

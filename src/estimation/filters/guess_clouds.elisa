@@ -102,6 +102,24 @@ module GuessClouds:
             raise GuessError.Impossible if not finite(score)
             score
 
+        # Follow a number that walks at random, of which each guess has one: move every guess by its number of INCREMENTS, a row of
+        # them for each of READINGS, and weigh them by a reading with normal noise of this VARIANCE. One that is no number is passed
+        # over. DRAWS has a number from 0 up to 1 for each reading, by which the guesses are drawn anew. A refused call changes nothing.
+        def walk(cloud: GuessCloud, increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, scores: mutable view[f64]) -> void error[GuessError] can[Abort.Panic, Memory.Allocate]:
+            try checked(cloud)
+            raise GuessError.Shape if width(cloud) != 1 or draws.len != scores.len or readings.len != scores.len or increments.len % count(cloud) != 0 or increments.len / count(cloud) != scores.len
+            raise GuessError.Setting if not (variance > 0.0 and finite(variance)) or any step in 0..<draws.len where readings[step] == readings[step] and not (draws[step] >= 0.0 and draws[step] < 1.0)
+            states: mutable darray[f64] = guesses(cloud).clone()
+            shares: mutable darray[f64] = weights(cloud).clone()
+            _ = |states, shares|
+                evidence: mutable darray[f64] = [0.0 for _ in shares]
+                snapshot: mutable darray[f64] = [0.0 for _ in shares]
+                chosen: mutable darray[u32] = [0 for _ in shares]
+                raise GuessError.Impossible if not Beliefs::particle_walk(states[:], shares[:], increments, readings, draws, variance, cloud.cells[GuessCell::Renew], scores, evidence[:], chosen[:], snapshot[:])
+            raise GuessError.Impossible if any state in states where not finite(state)
+            guesses(cloud)[:] <- states[:]
+            weights(cloud)[:] <- shares[:]
+
         # The mean of the state and how far it may be from that, a number each for every number of a guess.
         def belief(cloud: GuessCloud, mean: mutable view[f64], variance: mutable view[f64]) -> void error[GuessError] can[Abort.Panic]:
             try checked(cloud)

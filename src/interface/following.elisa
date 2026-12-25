@@ -41,6 +41,8 @@ guesses, and says how many of them there are.
 Trust. Several estimators of one thing are trusted by how well each expected what
 came: `elisa_learn_trust_combine` takes one row of log likelihoods for each
 estimator. `switching` is the chance at each step that another becomes the right one.
+`elisa_learn_trust_combine_blocks` does so for steps that come in blocks: `block` steps of the
+first estimator, as many of the second, and so on, and then the next block.
 `elisa_learn_trust_save` writes the trust, and `load` fills as many cells as `saved` answers.
 
 `elisa_learn_belief_pool` averages rows of means by weights, and writes the variance
@@ -207,11 +209,14 @@ module FollowingInterface:
             Success
 
         def combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            combine_blocks(trust, switching, likelihoods, scores.len.u64(), scores)
+
+        def combine_blocks(trust: mutable view[f64], switching: f64, likelihoods: view[f64], block: u64, scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if not (switching >= 0.0 and switching < 1.0)
-            return Shape if trust.len == 0 or scores.len == 0 or likelihoods.len % trust.len != 0 or likelihoods.len / trust.len != scores.len
+            return Shape if trust.len == 0 or scores.len == 0 or likelihoods.len % trust.len != 0 or likelihoods.len / trust.len != scores.len or block == 0 or scores.len.u64() % block != 0
             work: mutable darray[f64] = numbers(trust.len)
             posterior: mutable darray[f64] = numbers(trust.len)
-            return Impossible if not Beliefs::posterior_sequence(trust, switching, likelihoods, work[:], scores, scores.len, posterior[:])
+            return Impossible if not Beliefs::posterior_sequence(trust, switching, likelihoods, work[:], scores, block.usize(), posterior[:])
             keep(trust, posterior[:])
             Success
 
@@ -314,6 +319,7 @@ export fn elisa_learn_kalman_smooth(belief: mutable view[f64], transition: view[
 export fn elisa_learn_particle_walk(guesses: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64]) -> i32 = FollowingInterface::walk
 export fn elisa_learn_particle_weigh(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32], outcome: mutable view[f64]) -> i32 = FollowingInterface::weigh_guesses
 export fn elisa_learn_trust_combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 = FollowingInterface::combine
+export fn elisa_learn_trust_combine_blocks(trust: mutable view[f64], switching: f64, likelihoods: view[f64], block: u64, scores: mutable view[f64]) -> i32 = FollowingInterface::combine_blocks
 export fn elisa_learn_belief_pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 = FollowingInterface::pool
 export fn elisa_learn_trust_save(trust: mutable view[f64], path: cstr) -> i32 = FollowingInterface::save_trust
 export fn elisa_learn_trust_saved(path: cstr, count: mutable view[u64]) -> i32 = FollowingInterface::saved_trust

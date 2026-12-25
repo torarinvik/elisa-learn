@@ -198,7 +198,11 @@ class OwnMethodsTest(unittest.TestCase):
         for name in ("reset", "predict", "correct", "weigh"):
             own = with_own(CategoricalFilter, name)(*tables)
             own.predict()
-            own.correct(1)
+            if name == "weigh":
+                with self.assertRaisesRegex(TypeError, "weigh.*chances"):
+                    own.correct(1)
+            else:
+                own.correct(1)
             with self.assertRaisesRegex(TypeError, name):
                 own.smooth([0, 1])
             with self.assertRaisesRegex(TypeError, name):

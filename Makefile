@@ -550,6 +550,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/rollout_consumer \
 	build/exploration_consumer \
 	build/estimation_consumer \
+	build/estimator_consumer \
 	build/mixture_consumer \
 	build/mixture_tree_consumer \
 	build/expert_consumer \
@@ -601,6 +602,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/rollout_consumer build/library_test/acting build/library_test/rollout $(BUILT_GPU)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
+	./build/estimator_consumer
 	./build/mixture_consumer build/library_test/mixture
 	./build/mixture_tree_consumer build/library_test/mixture_tree
 	./build/expert_consumer

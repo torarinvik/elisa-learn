@@ -19,13 +19,12 @@ include "./interface/corrections.elisa"
 include "./interface/successors.elisa"
 include "./prediction/goal_routes.elisa"
 include "./prediction/goal_search.elisa"
-include "./interface/tracking.elisa"
-include "./interface/following.elisa"
 include "./estimation/bandits.elisa"
 include "./exploration/bandit_calls.elisa"
 include "./exploration/exploration_rate.elisa"
 include "./exploration/intrinsic_rewards.elisa"
 include "./estimation/beliefs.elisa"
+include "./estimation/pooling.elisa"
 include "./objectives/pairs.elisa"
 include "./objectives/quantiles.elisa"
 include "./objectives/streaming.elisa"
@@ -254,15 +253,6 @@ export pymodule _cpu:
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
     fn pool_beliefs = Pooling::pool
-    fn track_cells = TrackInterface::cells
-    fn track_begin = TrackInterface::begin
-    fn track_restart = TrackInterface::restart
-    fn track_predict = TrackInterface::predict
-    fn track_follow = TrackInterface::follow
-    fn track_correct = TrackInterface::correct
-    fn track_filter = TrackInterface::filter
-    fn track_smooth = TrackInterface::smooth
-    fn track_move = TrackInterface::move
     fn least_squares = LeastSquares::solve
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
@@ -277,18 +267,8 @@ export pymodule _cpu:
     fn correction_predict_one = CorrectionInterface::predict_one
     fn correction_update = CorrectionInterface::update
     fn correction_update_wide = CorrectionInterface::update_wide
-    fn advance_belief = Beliefs::advance
-    fn advance_belief_steps = Beliefs::advance_steps
-    fn smooth_situations = FollowingInterface::smooth_steps
-    fn weigh_belief = Beliefs::weigh
-    fn belief_entropy = Beliefs::entropy
     fn expected_information = Beliefs::information
     fn foreseen_information = Beliefs::foresight
-    fn weigh_guesses = FollowingInterface::weigh_guesses
-    fn particle_walk = Beliefs::particle_walk
-    fn switch_trust = Beliefs::switch_trust
-    fn combine_evidence = Beliefs::combine_evidence
-    fn combine_sequence = Beliefs::posterior_sequence
     fn scale_values = Amounts::scale
     fn fill_values = Matrices::fill
     fn put_columns = Amounts::put_columns

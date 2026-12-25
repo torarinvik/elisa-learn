@@ -41,6 +41,17 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | --- | --- |
 | `NoiseEstimate.mean`, `.variance`, `.count` and `ChangeDetector.usual` went on changing with later values, and could be written | They are copies, which refuse to be written. Read them again after `observe`. |
 | `Calibration.scale`, `.coverage`, `.count` and `.rate` could be assigned | They can only be read. Make a new `Calibration`, or `load` a saved one. |
+| A `CategoricalFilter`, `KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` or `ParticleWalk` could be pickled | Refused with a `TypeError`. Write it with `save(path)`, and `restore(path)` in one with the same model. `copy.deepcopy` works as before. |
+| After `CategoricalFilter.reset()` what could be seen still followed from the last action | It is what could be seen at first. Call `predict(action, dt=0)` for the table of an action. |
+| `CategoricalFilter` said that rows of `chances` differ in length when it smoothed | It says so when it is made. |
+| `CategoricalFilter.correct` raised `KeyError` after an action without a table | It raises `IndexError`, as for any observation that cannot be. |
+| `CategoricalFilter.correct` called a subclass's own `weigh` | Refused with a `TypeError`. Say in `chances` what each situation makes likely, or override `correct` too. |
+| `ParticleFilter` took guesses of different sizes, and `move` could change the size or return other than numbers | Every guess has as many finite numbers. Keep anything else beside the filter. |
+| `move` could keep `random` to draw from it later, seed it or take its state | It draws only while `move` runs. Give the filter a `seed`; `save(path)` writes the random numbers too. |
+| `ParticleFilter.restore` and `ParticleWalk.restore` kept the filter's own `renew` and random numbers | They go on with those of the file. A file from before has neither, and changes neither. |
+| A `ParticleWalk.filter_into` that failed left the steps before applied | It changes nothing. Give it those steps by themselves to have them applied. |
+| An estimator took any attribute, such as a `switch` that is none of its own, and passed over it | Refused with an `AttributeError`. Say settings when you make it; a class of your own may have attributes of its own. |
+| `MixtureEstimator` took a `prior` with weights below zero, or none above | Refused with a `ValueError`. |
 
 ## Experts
 

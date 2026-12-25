@@ -197,6 +197,10 @@ draw in [0, 1) for systematic resampling. A NaN reading advances the
 particles without correction and ignores that draw. Use separate double
 arrays for inputs and scores.
 
+`ParticleFilter` calls `move` and `likelihood` once for each guess, which takes about half a
+microsecond a call before they do anything. With many thousands of guesses, handle the effect
+`GuessModel` in Elisa, as [below](#beliefs-with-memory-of-their-own-in-elisa).
+
 ```python
 from array import array
 from elisa_learn.estimation import ParticleWalk
@@ -227,8 +231,9 @@ See `tests/estimation/particles.elisa` for a two-dimensional model.
 `CategoricalFilter`, `KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` and
 `ParticleWalk` write what they believe to a file with `save(path)`. A filter made with the same model
 takes it up with `restore(path)`; a Kalman filter then also has every earlier step
-for `smooth()`. The matrices and functions of the model are not in the file, nor is
-what a `ParticleFilter` draws next. A `MixtureEstimator` writes with `save_trust(path)`
+for `smooth()`. The matrices and functions of the model are not in the file. That of a
+`ParticleFilter` or a `ParticleWalk` also holds `renew` and the random numbers, so a restored
+one draws what the saved one would have drawn. A `MixtureEstimator` writes with `save_trust(path)`
 how far it trusts each estimator, and reads it with `restore_trust(path)`; save its
 estimators by themselves, each to a file of its own. In Elisa and in C a file is the same:
 `BeliefCheckpoints` in
@@ -259,8 +264,11 @@ again = try OwnedValues::load[StateTrack]("track")
 in Python. `GuessClouds::predict` and `correct` perform the effect `GuessModel` for each guess: its
 handler moves the guess on, with draws from the cloud's own generator, and answers the log
 likelihood of what was seen. The file of such a cloud holds its settings and its generator too,
-so a loaded cloud draws what the saved one would have drawn. Python and `BeliefCheckpoints::load_cloud`
-do not read it. [`owned_beliefs.elisa`](../tests/estimation/owned_beliefs.elisa) is a complete program.
+so a loaded cloud draws what the saved one would have drawn. `BeliefCheckpoints::load_cloud`
+does not read it, but `OwnedBeliefs::resume_cloud` goes on from the files of both.
+`GuessClouds::walk` follows a number that walks at random in one call, `Situations::retrace` looks
+back over steps from what is believed now, and `OwnedValues::copied` makes another of any such value
+that goes its own way. [`owned_beliefs.elisa`](../tests/estimation/owned_beliefs.elisa) is a complete program.
 
 ## Find out how far to trust a number
 

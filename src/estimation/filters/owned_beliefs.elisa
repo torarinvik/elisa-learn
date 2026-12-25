@@ -84,11 +84,12 @@ module OwnedBeliefs:
             move owned
 
         # One of as many situations as PRIOR has shares, which add up to one.
-        def situation(prior: view[f64]) -> Owned[SituationBelief] error[SituationError] can[Abort.Panic, Memory.Allocate]:
+        # The table at TABLE says what can be seen before anything is done.
+        def situation(prior: view[f64], table: usize = 0) -> Owned[SituationBelief] error[SituationError] can[Abort.Panic, Memory.Allocate]:
             raise SituationError.Shape if prior.len == 0
             owned: mutable Owned[SituationBelief] = OwnedValues::empty[SituationBelief](ArraySizes{doubles: Situations::length(prior.len)})
             _ = |owned|
-                try Situations::begin(OwnedValues::lent[SituationBelief](&owned), prior)
+                try Situations::begin(OwnedValues::lent[SituationBelief](&owned), prior, table)
             move owned
 
         # The same trust in so many estimators.
@@ -98,6 +99,13 @@ module OwnedBeliefs:
             owned.doubles[:] <- [1.0 / estimators.f64() for _ in 0..<estimators]
             move owned
 
+        # Trust in as many estimators as there are SHARES, which say how it is divided at first.
+        def trusting(shares: view[f64]) -> Owned[EstimatorTrust] error[TrustError] can[Abort.Panic, Memory.Allocate]:
+            raise TrustError.Setting if not Beliefs::weighs(shares)
+            owned: mutable Owned[EstimatorTrust] = OwnedValues::empty[EstimatorTrust](ArraySizes{doubles: shares.len})
+            owned.doubles[:] <- shares
+            move owned
+
         # NUMBER guesses, one after another in GUESSES.
         def cloud(guesses: view[f64], number: usize, renew: f64, seed: u64) -> Owned[GuessCloud] error[GuessError] can[Abort.Panic, Memory.Allocate]:
             raise GuessError.Shape if number == 0 or guesses.len == 0 or guesses.len % number != 0
@@ -105,6 +113,16 @@ module OwnedBeliefs:
             _ = |owned|
                 try GuessClouds::begin(OwnedValues::lent[GuessCloud](&owned), guesses, number, renew, seed)
             move owned
+
+        # Go on from the cloud saved at PATH, which takes the place of this one. A file of `BeliefCheckpoints::save_cloud`, which holds
+        # guesses and weights alone, has to have as many as this cloud, whose settings and random numbers stay.
+        def resume_cloud(owned: mutable Owned[GuessCloud]&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return try resume_guesses(OwnedValues::lent[GuessCloud](owned), path) if holds_guesses(path)
+            saved: mutable Owned[GuessCloud] = try OwnedValues::load[GuessCloud](path)
+            _ =
+                replaced: Owned[GuessCloud] = move owned[0]
+                destroy replaced
+            owned[0] <- move saved
 
         # Make sure that a track has room for so many MORE steps. It gets twice the room where it has too little.
         def make_room(owned: mutable Owned[StateTrack]&, more: u64) -> void error[TrackError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
@@ -132,6 +150,19 @@ module OwnedBeliefs:
 
     private:
         const FirstRoom: u64 = 16
+
+        # Whether the file holds guesses and weights without settings.
+        def holds_guesses(path: cstr) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::cloud_cells(path):
+                _: true
+                error _: false
+
+        def resume_guesses(cloud: GuessCloud, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            cells: mutable darray[f64] = [0.0 for _ in 0..<try BeliefCheckpoints::cloud_cells(path)]
+            saved = try BeliefCheckpoints::load_cloud(cells[:], path)
+            raise CheckpointError.Format if saved.weights.len != GuessClouds::count(cloud) or saved.states.len != GuessClouds::guesses(cloud).len
+            GuessClouds::weights(cloud)[:] <- saved.weights
+            GuessClouds::guesses(cloud)[:] <- saved.states
 
         # The room that a track needs for so many more steps, or 0 where it has enough.
         def room_with(track: StateTrack, more: u64) -> u64 can[Abort.Panic]:

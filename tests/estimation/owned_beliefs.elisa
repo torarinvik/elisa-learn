@@ -144,6 +144,30 @@ module OwnedBeliefTests:
             score = try situated(OwnedValues::lent[SituationBelief](&first), 7, 7)
             try require((try situated(OwnedValues::lent[SituationBelief](&second), 7, 7)) == score and same(first.doubles[:], second.doubles[:]), 10)
 
+        # Before anything is done, what can be seen is what the second table says. Looking back ends where following does.
+        def looked_back() -> void error[Failure, SituationError] can[Abort.Panic, Memory.Allocate]:
+            prior: f64[2] = [0.25, 0.75]
+            transitions: f64[8] = [0.9, 0.1, 0.2, 0.8, 0.0, 1.0, 1.0, 0.0]
+            chances: f64[8] = [0.75, 0.25, 0.3, 0.7, 0.5, 0.5, 0.125, 0.875]
+            outcomes: u64[2] = [2, 2]
+            model = Situations::Model{transitions: transitions[:], chances: chances[:], outcomes: outcomes[:]}
+            first: mutable Owned[SituationBelief] = try OwnedBeliefs::situation(prior[:], 1)
+            _ = |first|
+                second: mutable Owned[SituationBelief] = OwnedValues::copied[SituationBelief](&first)
+                _ = |first|
+                    followed = OwnedValues::lent[SituationBelief](&first)
+                    _ = try Situations::observe(followed, model, 0)
+                    try Situations::advance(followed, model, 1, 0, 1)
+                    _ = try Situations::observe(followed, model, 1)
+                _ = |second|
+                    rows: mutable f64[4] = []
+                    moves: u32[2] = [0, 1]
+                    sights: u32[2] = [1, 0]
+                    seen: u32[2] = [1, 2]
+                    try Situations::retrace(OwnedValues::lent[SituationBelief](&second), model, Situations::Steps{moves: moves[:], sights: sights[:], seen: seen[:]}, rows[:])
+                    try require(near(rows[2], second.doubles[1]) and near(rows[2] + rows[3], 1.0), 12)
+                try require(near(first.doubles[1], second.doubles[1]) and first.doubles[0] == second.doubles[0] and first.doubles[0] == 0.0, 11)
+
         def wandered(cloud: GuessCloud, first: usize, steps: usize) -> f64 error[GuessError] can[Abort.Panic, Memory.Allocate]:
             for step in first..<first + steps |score: f64 = 0.0| -> score:
                 can GuessModel with Wandering(step.f64() / 4.0):
@@ -183,6 +207,53 @@ module OwnedBeliefTests:
                 try require(mean[0] > 6.75 and mean[0] < 7.75 and mean[1] > 0.0 and mean[1] < 0.5 and variance[0] > 0.0 and variance[0] < 0.5, 21)
             try require(unmoved(OwnedValues::lent[GuessCloud](&first)), 22)
 
+        # A walk that is refused halfway changes nothing. One guess for each place then stays where its numbers put it.
+        def walked() -> void error[Failure, GuessError] can[Abort.Panic, Memory.Allocate]:
+            guesses: f64[3] = [0.0, 1.0, 2.0]
+            increments: f64[6] = [1.0, 1.0, 1.0, 0.5, 0.5, 0.5]
+            readings: mutable f64[2] = [0.0 / 0.0, 2.5]
+            draws: mutable f64[2] = [7.0, 1.0]
+            scores: mutable f64[2] = []
+            first: mutable Owned[GuessCloud] = try OwnedBeliefs::cloud(guesses[:], 3, 0.0, 1)
+            _ = |first, draws, scores|
+                cloud = OwnedValues::lent[GuessCloud](&first)
+                _ = |scores|
+                    refused =
+                        catch GuessClouds::walk(cloud, increments[:], readings[:], draws[:], 0.25, scores[:]):
+                            _: false
+                            error reason: reason == GuessError.Setting
+                    try require(refused and same(GuessClouds::guesses(cloud), guesses[:]), 23)
+                draws[1] <- 0.5
+                try GuessClouds::walk(cloud, increments[:], readings[:], draws[:], 0.25, scores[:])
+                try require(GuessClouds::guesses(cloud)[2] == 3.5 and scores[0] == 0.0 and GuessClouds::weights(cloud)[1] > 0.75, 24)
+
+        # Guesses and weights alone, as `BeliefCheckpoints::save_cloud` keeps them, take the place of as many. The random numbers go on.
+        def taken_up() -> void error[Failure, GuessError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            guesses: mutable f64[2] = [4.0, 5.0]
+            weights: mutable f64[2] = [0.25, 0.75]
+            try BeliefCheckpoints::save_cloud(Beliefs::Particles{states: guesses[:], weights: weights[:]}, Path)
+            start: f64[3] = [0.0, 1.0, 2.0]
+            first: mutable Owned[GuessCloud] = try OwnedBeliefs::cloud(start[0:2], 2, 0.5, 5)
+            _ = |first|
+                before: darray[f64] = first.doubles.clone()
+                try OwnedBeliefs::resume_cloud(&first, Path)
+                _ = |first|
+                    cloud = OwnedValues::lent[GuessCloud](&first)
+                    try require(same(GuessClouds::guesses(cloud), guesses[:]) and same(GuessClouds::weights(cloud), weights[:]), 25)
+                # Two guesses of one number each, with their weights, are the last four.
+                try require(same(first.doubles[0:before.count - 4], before[0:before.count - 4]), 26)
+            other: mutable Owned[GuessCloud] = try OwnedBeliefs::cloud(start[:], 3, 0.5, 5)
+            _ = |other|
+                _ = |other|
+                    refused =
+                        catch OwnedBeliefs::resume_cloud(&other, Path):
+                            _: false
+                            error reason: reason == CheckpointError.Format
+                    try require(refused and other.doubles.count == GuessClouds::length(3, 1), 27)
+                try OwnedValues::save[GuessCloud](&first, Path)
+                try OwnedBeliefs::resume_cloud(&other, Path)
+                try require(same(other.doubles[:], first.doubles[:]), 28)
+
         def weighed(trust: EstimatorTrust, own: view[f64], reading: f64) -> f64 error[TrustError] can[Abort.Panic, Memory.Allocate]:
             can Candidates with Fixed(own, reading):
                 try Trust::predict(trust.shares, 0.125)
@@ -200,7 +271,9 @@ module OwnedBeliefTests:
                 try require(mean[0] == 2.0 and variance[0] == 2.0, 30)
             _ = try weighed(OwnedValues::lent[EstimatorTrust](&first), own[:], 2.5)
             try OwnedValues::save[EstimatorTrust](&first, Path)
-            second: mutable Owned[EstimatorTrust] = try OwnedValues::load[EstimatorTrust](Path)
+            second: mutable Owned[EstimatorTrust] = try OwnedBeliefs::trusting(first.doubles[:])
+            try require(same(first.doubles[:], second.doubles[:]), 32)
+            second <- try OwnedValues::load[EstimatorTrust](Path)
             score = try weighed(OwnedValues::lent[EstimatorTrust](&first), own[:], 3.0)
             try require((try weighed(OwnedValues::lent[EstimatorTrust](&second), own[:], 3.0)) == score and same(first.doubles[:], second.doubles[:]) and first.doubles[1] > 0.7, 31)
 
@@ -224,7 +297,10 @@ module OwnedBeliefTests:
             try tracks()
             try told_where()
             try situations()
+            try looked_back()
             try clouds()
+            try walked()
+            try taken_up()
             try estimators()
             try refused()
 

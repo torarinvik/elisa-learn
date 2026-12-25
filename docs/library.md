@@ -338,12 +338,32 @@ elisa_learn_track_predict(track, length, transition, 4, noise, 4, elapsed, NULL,
 elisa_learn_track_correct(track, length, observation, 2, doubt, 1, &reading, 1, NULL, 0, &score, 1);
 ```
 
+The library can also keep the belief itself. It then makes room for further steps, and a program
+holds a number for it:
+
+```c
+uint64_t state;
+elisa_learn_followed_state_open(mean, 2, covariance, 4, &state, 1);
+elisa_learn_followed_state_predict(state, transition, 4, noise, 4, elapsed, NULL, 0, NULL, 0);
+elisa_learn_followed_state_correct(state, observation, 2, doubt, 1, &reading, 1, NULL, 0, &score, 1);
+elisa_learn_followed_state_save(state, "track");
+elisa_learn_followed_state_close(state);
+```
+
+`elisa_learn_followed_situation_*` do so for situations, `elisa_learn_guess_cloud_*` for
+weighted guesses, which functions of the program's own move and weigh, and
+`elisa_learn_estimator_trust_*` for the trust in estimators of its own. Python's estimators are
+these.
+
 A call that is refused leaves the belief as it was. The contracts are
 [`following.elisa`](../src/interface/following.elisa),
-[`tracking.elisa`](../src/interface/tracking.elisa) and
-[`watching.elisa`](../src/interface/watching.elisa), and
-[`estimation_consumer.c`](../tests/interface/estimation_consumer.c) is a complete
-program.
+[`tracking.elisa`](../src/interface/tracking.elisa),
+[`followed_beliefs.elisa`](../src/interface/followed_beliefs.elisa),
+[`guessed_beliefs.elisa`](../src/interface/guessed_beliefs.elisa) and
+[`watching.elisa`](../src/interface/watching.elisa).
+[`estimation_consumer.c`](../tests/interface/estimation_consumer.c) and
+[`estimator_consumer.c`](../tests/interface/estimator_consumer.c) are complete
+programs.
 
 ## Experts from C
 

@@ -51,6 +51,15 @@ module OwnedValues:
         def lent[Value: LiesInArrays](owned: mutable Owned[Value]&) -> Value can[Abort.Panic]:
             Value.over(arrays[Value](owned))
 
+        # Another value like this one, which goes its own way from now on.
+        def copied[Value: LiesInArrays](owned: mutable Owned[Value]&) -> Owned[Value] can[Abort.Panic, Memory.Allocate]:
+            other: mutable Owned[Value] = empty[Value](ArraySizes{counts: owned.counts.count, singles: owned.singles.count, doubles: owned.doubles.count})
+            _ = |other|
+                other.counts[:] <- owned.counts[:]
+                other.singles[:] <- owned.singles[:]
+                other.doubles[:] <- owned.doubles[:]
+            move other
+
         def save[Value: LiesInArrays](owned: mutable Owned[Value]&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             value: Value = lent[Value](owned)
             try value.keep(path)

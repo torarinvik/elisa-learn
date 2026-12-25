@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from copy import deepcopy
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -12,6 +13,9 @@ import unittest
 from elisa_learn import SuccessorPredictor
 from elisa_learn.estimation import (Calibration, CategoricalFilter, ChangeDetector, KalmanFilter, MixtureEstimator, NoiseEstimate,
                                     ParticleFilter, ParticleWalk, UncertaintyReport, disagreement)
+from elisa_learn._handles import done
+from elisa_learn._library_calls import lend, quick
+from elisa_learn.estimation._saved import named
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 if TYPE_CHECKING:
@@ -180,11 +184,34 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual((again.correct(2.0), again.guesses), (followed.correct(2.0), followed.guesses))
         with self.assertRaisesRegex(ValueError, "4 guesses"):
             cloud(3).restore(self.path)
+        # A file from before a cloud kept its settings has the guesses and the weights alone.
+        states, weights = zip(*followed.guesses)
+        flat = array("d", (value for state in states for value in state))
+        done(quick("particle_save")(*lend(flat), *lend(array("d", weights)), named(self.path)))
+        old = cloud()
+        old.restore(self.path)
+        self.assertEqual(old.guesses, followed.guesses)
+        with self.assertRaises(ValueError):
+            cloud(3).restore(self.path)
         walk, other = ParticleWalk([0.0, 1.0], variance=1.0), ParticleWalk([5.0, 6.0], variance=1.0)
         walk.filter_into(array("d", [0.5, 0.25]), array("d", [1.0]), array("d", [0.5]), array("d", [0.0]))
         walk.save(self.path)
         other.restore(self.path)
         self.assertEqual(other.guesses, walk.guesses)
+
+    def test_guesses_go_on_with_the_same_random_numbers(self) -> None:
+        followed, again = (ParticleFilter([[0.0]] * 20, lambda guess, action, dt, random: [guess[0] + random.gauss(0, 1)],
+                                          lambda reading, guess: -(reading - guess[0])**2, seed=seed) for seed in (1, 2))
+        for reading in (0.5, 1.0, 1.5):
+            followed.predict()
+            followed.correct(reading)
+        followed.save(self.path)
+        again.restore(self.path)
+        copy = deepcopy(followed)
+        for one in (followed, again, copy):
+            one.predict()
+            one.correct(2.0)
+        self.assertEqual((again.guesses, copy.guesses), (followed.guesses, followed.guesses))
 
     def test_other_files_are_refused(self) -> None:
         with self.assertRaises(OSError):

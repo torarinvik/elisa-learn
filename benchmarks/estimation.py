@@ -87,18 +87,21 @@ def bandit(kind: type[LinearBandit] | type[ThompsonSampling] | type[UCB], steps:
 
 
 # Each control is one public batched call at the sizes of benchmarks/prediction.
-# Specify its name, the native entry it must cross into exactly once,
+# Specify its name, the native entry it must cross into exactly once (of the library for
+# an estimator, which first starts over, and of the extension for a bandit),
 # and a builder of the call and of the state that call leaves behind.
-CONTROLS = (
-    *((f"Kalman filtering, width {width} x 2,048 steps", "track_filter", partial(kalman, width))
+ESTIMATORS = (
+    *((f"Kalman filtering, width {width} x 2,048 steps", "followed_state_filter", partial(kalman, width))
       for width in (2, 8)),
-    *((f"particle walk, 1,024 particles x 512 steps, renew {renew}", "particle_walk", partial(particles, renew))
+    *((f"particle walk, 1,024 particles x 512 steps, renew {renew}", "guess_cloud_walk", partial(particles, renew))
       for renew in (0.5, 1.0)),
-    *((f"categorical prediction, {states} states x 16,384 transitions", "advance_belief_steps",
+    *((f"categorical prediction, {states} states x 16,384 transitions", "followed_situation_advance",
        partial(categorical, states)) for states in (2, 16)),
-    *((f"categorical smoothing, {states} states x 16,384 steps", "smooth_situations",
+    *((f"categorical smoothing, {states} states x 16,384 steps", "followed_situation_smooth",
        partial(categorical_smoothing, states)) for states in (2, 16)),
-    ("mixture trust, 4 members x 8,192 steps", "combine_sequence", mixture),
+    ("mixture trust, 4 members x 8,192 steps", "trust_combine_blocks", mixture),
+)
+BANDITS = (
     ("UCB, 16,384 steps", "bandit_play", partial(bandit, UCB)),
     ("Thompson sampling, 16,384 steps", "bandit_play", partial(bandit, ThompsonSampling)),
     ("linear bandit, 4,096 steps", "bandit_play", partial(bandit, LinearBandit, steps=4096, arms=8)),
@@ -106,6 +109,9 @@ CONTROLS = (
 
 
 WARM_RUNS = 32
+# The other calls of a control, which starts the estimator over before each run.
+STARTS = {"followed_state_filter": {"followed_state_restart": 1, "followed_state_filter": 1},
+          "followed_situation_smooth": {"followed_situation_restart": 1, "followed_situation_smooth": 1}}
 
 
 def first_state(build: Callable[[], tuple[Callable[[], object], Callable[[], Any]]]) -> Sequence[Any]:
@@ -121,25 +127,32 @@ def main() -> None:
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error("--repeats must include a warm-up and at least one measured sample")
-    from benchmarks import _cpu_budget
+    from benchmarks import _cpu_budget, _library_budget
 
     # The installed backend supplies the reference state of every control.
-    expected = {name: first_state(build) for name, _, build in CONTROLS}
-    entries = tuple(dict.fromkeys(entry for _, entry, _ in CONTROLS))
+    expected = {name: first_state(build) for name, _, build in ESTIMATORS + BANDITS}
+
+    def check(budget: _cpu_budget.Budget, controls: tuple[tuple[str, str, Callable[..., Any]], ...]) -> None:
+        for name, entry, build in controls:
+            run, state = build()
+            run()
+            if state() != expected[name]:
+                raise RuntimeError(f"{name}: the instrumented backend differs from the installed one")
+            # A sustained caller runs on specialized bytecode and warm caches.
+            for _ in range(WARM_RUNS):
+                run()
+            budget.check(name, entry, run, args.repeats, expected_calls=STARTS.get(entry, 1))
+
+    entries = tuple(dict.fromkeys(entry for _, entry, _ in BANDITS))
     with TemporaryDirectory() as directory:
+        clocks = _library_budget.build(directory)
+        with _library_budget.timed(clocks):
+            check(_cpu_budget.Budget(clocks), ESTIMATORS)
         source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", entries)
         budget = _cpu_budget.Budget(clock)
         with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
-            for name, entry, build in CONTROLS:
-                run, state = build()
-                run()
-                if state() != expected[name]:
-                    raise RuntimeError(f"{name}: the instrumented backend differs from the installed one")
-                # A sustained caller runs on specialized bytecode and warm caches.
-                for _ in range(WARM_RUNS):
-                    run()
-                budget.check(name, entry, run, args.repeats)
+            check(budget, BANDITS)
 
 
 if __name__ == "__main__":

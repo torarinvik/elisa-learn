@@ -1,36 +1,39 @@
-"""Compare elapsed categorical prediction with repeated single-step native calls."""
+"""Compare elapsed categorical prediction with one call for each step."""
 
 from __future__ import annotations
 
 import argparse
 from array import array
+from ctypes import CDLL, c_uint64
+from functools import partial
 from statistics import median
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
-from typing import Any
+from typing import TYPE_CHECKING
 import tracemalloc
-from unittest.mock import patch
 
-from elisa_learn import _cpu
+from benchmarks._library_budget import build, timed
 from elisa_learn.estimation import CategoricalFilter
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
-def measure(states: int, steps: int, repeats: int) -> None:
+
+def measure(clocks: CDLL, states: int, steps: int, repeats: int) -> None:
     transition = [[0.75 if row == column else 0.25 / (states - 1) for column in range(states)]
                   for row in range(states)]
     prior = array("d", [1.0] + [0.0] * (states - 1))
-    matrix = array("d", (value for row in transition for value in row))
-    model = CategoricalFilter(transition, [[1.0]] * states, prior=prior)
-    expected = prior[:]
+    model, single = (CategoricalFilter(transition, [[1.0]] * states, prior=prior) for _ in range(2))
 
     def individual() -> None:
         for _ in range(steps):
-            _cpu.advance_belief(expected, matrix)
+            single.predict()
 
     def elapsed() -> None:
         model.predict(dt=steps)
 
     def reset() -> None:
-        expected[:] = prior
+        single.reset()
         model.reset()
 
     cpu, wall = [[], []], [[], []]
@@ -42,8 +45,8 @@ def measure(states: int, steps: int, repeats: int) -> None:
         run()
         cpu[mode].append(process_time_ns() - before)
         wall[mode].append(perf_counter_ns() - start)
-        if iteration % 2 and model.belief().probabilities != tuple(expected):
-            raise ValueError("elapsed prediction differs from the single-step kernel")
+        if iteration % 2 and model.belief() != single.belief():
+            raise ValueError("elapsed prediction differs from single steps")
 
     print(f"{states} states, {steps} transitions")
     for mode, run in enumerate((individual, elapsed)):
@@ -58,27 +61,24 @@ def measure(states: int, steps: int, repeats: int) -> None:
         print(f"  {run.__name__:10} CPU {median(cpu[mode]) / 1000:.1f} us, wall {latency / 1000:.1f} us, "
               f"{steps * 1e9 / latency:.0f} transitions/s, peak Python allocation {peak} bytes")
 
-    calls = []
-    kernel = _cpu.advance_belief_steps
-
-    def timed(*args: Any) -> bool:
-        start = process_time_ns()
-        result = kernel(*args)
-        calls.append(process_time_ns() - start)
-        return result
-
     reset()
-    with patch.object(_cpu, "advance_belief_steps", timed):
-        start = process_time_ns()
-        for _ in range(repeats):
-            elapsed()
-        duration = process_time_ns() - start
-    if len(calls) != repeats:
-        raise RuntimeError("expected one native call per prediction")
-    print(f"  CPU outside extension {100 * (duration - sum(calls)) / duration:.3f}%, one call per prediction")
+    print(f"  CPU outside the library {outside(clocks, elapsed, repeats, 1):.3f}%, one call per prediction")
 
 
-def measure_smoothing(states: int, steps: int, repeats: int) -> None:
+def outside(clocks: CDLL, run: Callable[[], object], repeats: int, calls: int) -> float:
+    """The share of the CPU time that is not the library's, where each run calls it so often."""
+    clocks.learn_elapsed.restype = clocks.learn_calls.restype = c_uint64
+    native, before = clocks.learn_elapsed(), clocks.learn_calls()
+    start = process_time_ns()
+    for _ in range(repeats):
+        run()
+    duration = process_time_ns() - start
+    if clocks.learn_calls() - before != calls * repeats:
+        raise RuntimeError(f"expected {calls} native calls per run")
+    return 100 * (1 - (clocks.learn_elapsed() - native) / duration)
+
+
+def measure_smoothing(clocks: CDLL, states: int, steps: int, repeats: int) -> None:
     transition = [[0.75 if i == j else 0.25 / (states - 1) for j in range(states)] for i in range(states)]
     model = CategoricalFilter(transition, [[0.2, 0.8] if i % 2 else [0.8, 0.2] for i in range(states)])
     observations = ([None, 0, 1, 0] * ((steps + 3) // 4))[:steps]
@@ -89,29 +89,18 @@ def measure_smoothing(states: int, steps: int, repeats: int) -> None:
     if any(value != rows[i * states + j] for i, row in enumerate(expected) for j, value in enumerate(row)):
         raise ValueError("packed smoothing differs from ordinary smoothing")
 
-    kernel = _cpu.smooth_situations
-    calls = []
-
-    def timed(*args: Any) -> int:
-        start = process_time_ns()
-        result = kernel(*args)
-        calls.append(process_time_ns() - start)
-        return result
-
     for operation, arguments in ((model.smooth, (observations,)), (model.smooth_into, (codes, rows))):
-        calls.clear()
-        with patch.object(_cpu, "smooth_situations", timed):
-            start = perf_counter_ns()
-            before = process_time_ns()
-            for _ in range(repeats):
-                operation(*arguments)
-            duration = process_time_ns() - before
-            elapsed = perf_counter_ns() - start
-        if len(calls) != repeats:
-            raise RuntimeError("expected one native call per sequence")
+        start = perf_counter_ns()
+        before = process_time_ns()
+        for _ in range(repeats):
+            operation(*arguments)
+        duration = process_time_ns() - before
+        elapsed = perf_counter_ns() - start
+        # Starting over is a call of its own.
+        share = outside(clocks, partial(operation, *arguments), repeats, 2)
         print(f"  {operation.__name__} CPU {duration / repeats / 1000:.1f} us, "
               f"{steps * repeats * 1e9 / elapsed:.0f} rows/s, "
-              f"CPU outside extension {100 * (duration - sum(calls)) / duration:.3f}%")
+              f"CPU outside the library {share:.3f}%")
 
 
 def main() -> None:
@@ -121,10 +110,12 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.steps, args.repeats) < 1:
         parser.error("steps and repeats must be positive")
-    print(f"CPU extension: {_cpu.__file__}")
-    for states in (2, 16):
-        measure(states, args.steps, args.repeats)
-        measure_smoothing(states, args.steps, args.repeats)
+    with TemporaryDirectory() as folder:
+        library = build(folder)
+        with timed(library):
+            for states in (2, 16):
+                measure(library, states, args.steps, args.repeats)
+                measure_smoothing(library, states, args.steps, args.repeats)
 
 
 if __name__ == "__main__":
