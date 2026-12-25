@@ -154,6 +154,12 @@ class ActionEncoding(unittest.TestCase):
 
 
 class SuccessorInference(unittest.TestCase):
+    def test_seeds_that_the_library_has_no_room_for_are_refused(self) -> None:
+        SuccessorPredictor(1, 1, (2,), 1, 1, seed=2**64 - 1, **TIMING)
+        for seed in (-1, 2**64):
+            with self.subTest(seed=seed), self.assertRaisesRegex(ValueError, "seed"):
+                SuccessorPredictor(1, 1, (2,), 1, 1, seed=seed, **TIMING)
+
     def test_actor_and_prediction_share_one_forward(self) -> None:
         predictor = model("cpu")
         learner = ActorCritic(predictor.network, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1)

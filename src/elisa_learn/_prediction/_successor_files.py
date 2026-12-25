@@ -8,12 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 from .._handles import Handle, done
 from .._library_calls import fields, lend, quick, sizing
-from .._library_files import rows_and_hidden
-from .._library_files import take_over as take_network
+from .._library_files import network_like, rows_and_hidden
 from .._owned import ADAM_STEPS, at_home
-from ._learning_rules import LearningRule, LearningRules, SuccessorRule
+from ._learning_rules import LearningRule, LearningRules, SuccessorRule, rule_of
 
 if TYPE_CHECKING:
+    from .._network import MultilayerGLE
     from .._types import FilePath, Optimizer
     from ._successor import SuccessorPredictor
 
@@ -28,6 +28,17 @@ class _Design(Structure):
     _fields_ = fields(c_uint64, "batch", "inputs", "actions", "features", "seed")
 
 
+def _descriptors(predictor: SuccessorPredictor) -> array[float]:
+    return array("f", (value for row in predictor.action_descriptors or () for value in row))
+
+
+def drawn_network(predictor: SuccessorPredictor, batch: int, inputs: int, hidden: tuple[int, ...], seed: int) -> MultilayerGLE:
+    """The network of a predictor that has learned nothing, whose weights the library draws from `seed`."""
+    design = _Design(batch, inputs, predictor._actions, predictor._feature_width, seed)
+    model = Handle(_KIND, byref(design), byref(rule_of(predictor._timing)), *lend(array("Q", hidden)), *lend(_descriptors(predictor)))
+    return network_like(*model.lent("Qf"))
+
+
 def save(predictor: SuccessorPredictor, path: FilePath, optimizer: Optimizer | None) -> None:
     """Keep a predictor in a file, with the optimizer that it goes on learning by."""
     network = predictor._network if predictor._network.device == "cpu" else predictor._network.copy(device="cpu")
@@ -37,8 +48,7 @@ def save(predictor: SuccessorPredictor, path: FilePath, optimizer: Optimizer | N
     design = _Design(actions=predictor._actions, features=predictor._feature_width)
     rule = SuccessorRule(**timing, adam=learning.optimizer == "adam", momentum=learning.momentum, second_decay=learning.second_decay,
                  epsilon=learning.epsilon)
-    described = array("f", (value for row in predictor.action_descriptors or () for value in row))
-    Handle(_KIND, byref(design), byref(rule), *lend(described), *lend(home.counts), *lend(home._cells), how="over").save(path)
+    Handle(_KIND, byref(design), byref(rule), *lend(_descriptors(predictor)), *lend(home.counts), *lend(home._cells), how="over").save(path)
 
 
 def loaded(path: FilePath) -> tuple[Handle, dict[str, Any], LearningRule]:
@@ -62,5 +72,5 @@ def loaded(path: FilePath) -> tuple[Handle, dict[str, Any], LearningRule]:
 def take_over(predictor: SuccessorPredictor, model: Handle, learning: LearningRule) -> None:
     """Give a predictor made like a model what the model has learned and how, and where its histories are."""
     counts, cells = model.lent("Qf")
-    take_network(predictor._network, counts, cells, "SuccessorPredictor")
+    predictor._network = network_like(counts, cells)
     predictor._rules = LearningRules.of_file(learning, counts[ADAM_STEPS])

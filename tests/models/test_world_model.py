@@ -433,6 +433,8 @@ class VariantTests(unittest.TestCase):
         self.assertEqual(model.belief().variance, (float("inf"),) * 2)
         for wrong, reason in ((lambda: model.predict(1), "outside"), (lambda: model.correct([0.0]), "row"),
                               (lambda: WorldModel(1, actions=1, seed=-1), "seed"),
+                              (lambda: WorldModel(1, actions=1, hidden=(-1,)), "dimensions"),
+                              (lambda: WorldModel(1, actions=1, weight_decay=-1.0), "settings"),
                               (lambda: model.follow([[0.0, 0.0]] * 2, [0]), "2 rows"),
                               (lambda: WorldModel(1, action_width=2).predict([0.0]), "2 numbers")):
             with self.assertRaisesRegex(ValueError, reason):

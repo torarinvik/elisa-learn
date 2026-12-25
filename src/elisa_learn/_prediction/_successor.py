@@ -9,19 +9,19 @@ from struct import iter_unpack
 from typing import TYPE_CHECKING, Literal, SupportsIndex
 
 from .._arguments import _matrix, _step_parameters
-from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
-from .._network import MultilayerGLE
+from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
 from ._device_replay import keep_replay, replay_batches, train_replay
 from ._device_training import Followed, Schedule, train_on_device
 from ._indexed_training import _executed_actions, train_indexed
 from ._learning_rules import LearningRules
-from ._successor_files import loaded, save, take_over
+from ._successor_files import drawn_network, loaded, save, take_over
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
     from typing_extensions import Self
 
+    from .._network import MultilayerGLE
     from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, FilePath, Floats, Matrix,
                           MatrixPrecision, NetworkFrames, Optimizer)
     from ._device_replay import ReplayBatches, SuccessorReplay
@@ -51,18 +51,11 @@ class SuccessorPredictor:
         if not hidden or min(batch, observation_width, actions, feature_width, *hidden) < 1:
             raise ValueError("predictor dimensions must be positive and include at least one hidden layer")
         _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
-        widths = (observation_width, *hidden)
-        layers = [DenseGLE.initialized(batch, inputs, outputs, activation="tanh", seed=seed + layer)
-                  for layer, (inputs, outputs) in enumerate(zip(widths, widths[1:]))]
+        if not 0 <= seed < 2**64:
+            raise ValueError("seed must be from 0 to 2**64 - 1")
         coefficients = None if action_descriptors is None else _action_coefficients(action_descriptors)
         if coefficients is not None and len(coefficients) != actions:
             raise ValueError("action_descriptors must have one row per action")
-        groups = actions if coefficients is None else len(coefficients[0])
-        output_width = groups * feature_width
-        immediate = (dt,) * output_width
-        layers.append(DenseGLE.initialized(batch, widths[-1], output_width, seed=seed + len(layers),
-                                           tau_m=immediate, tau_r=immediate, activation="linear"))
-        self._network = MultilayerGLE(layers, device=device)
         self._timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         self._rules = LearningRules()
         self._actions = actions
@@ -70,6 +63,9 @@ class SuccessorPredictor:
         self._coefficients = coefficients
         self._catalog = array("f", (value for row in coefficients or () for value in row))
         self._wide_catalog = array("d", self._catalog)
+        self._network = drawn_network(self, batch, observation_width, hidden, seed)
+        if device != "cpu":
+            self._network = self._network.copy(device=device)
         # The readout's weights and biases, once a forecast has asked for them.
         self._head: tuple[Floats, Floats] | None = None
 

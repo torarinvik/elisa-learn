@@ -24,7 +24,6 @@
 14 98 src/elisa_learn/_layers.py
 2 6 src/elisa_learn/_library_binding.py
 1 2 src/elisa_learn/_library_calls.py
-1 11 src/elisa_learn/_library_files.py
 2 8 src/elisa_learn/_listener.py
 10 24 src/elisa_learn/_metrics.py
 13 102 src/elisa_learn/_network.py
@@ -39,9 +38,9 @@
 5 28 src/elisa_learn/_prediction/_context_recognition.py
 1 25 src/elisa_learn/_prediction/_indexed_training.py
 11 74 src/elisa_learn/_prediction/_outcome_successor.py
-14 54 src/elisa_learn/_prediction/_successor.py
+13 52 src/elisa_learn/_prediction/_successor.py
 7 40 src/elisa_learn/_prediction/_successor_adaptation.py
-3 22 src/elisa_learn/_prediction/_successor_files.py
+3 15 src/elisa_learn/_prediction/_successor_files.py
 5 29 src/elisa_learn/_quickstart/delayed_reward.py
 4 12 src/elisa_learn/_quickstart/playground.py
 2 5 src/elisa_learn/_reward/_actor_arguments.py

@@ -590,6 +590,9 @@ elisa_learn_world_predict(counts, count, cells, size, memory, kept, &rule, &choi
 elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, variances, 1);
 ```
 
+The functions `elisa_learn_owned_world_*` keep such a model for you, its network included: `_open` or
+`_load` answers a number for it, and `_lend` tells where the three arrays are that the calls above take.
+
 In Elisa, `OwnedWorlds::made` of
 [`owned_worlds.elisa`](../src/prediction/owned_worlds.elisa) makes a model that holds its own
 memory, its network's too, and `OwnedValues` lends, saves and loads it. One file holds all of
