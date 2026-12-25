@@ -7,12 +7,9 @@ from typing import TYPE_CHECKING, Any
 from .._library_binding import explained
 from .._layers import _latest_change
 from .._owned import at_home
-from ._dense_network import DenseNetwork, NetworkError
-from ._native_fit import _extras
+from ._dense_network import NetworkError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from .._network import MultilayerGLE
     from .._owned import OwnedNetwork
 
@@ -26,27 +23,6 @@ def finished(status: int) -> None:
         if status in (_UNANSWERED, _WAITING):
             raise RuntimeError(explained(status))
         raise NetworkError(status, explained(status))
-
-
-def moments_of(networks: Sequence[MultilayerGLE], wanted: int) -> int:
-    """How many moments the library keeps for these networks: those descent needs, and those that a layer already has."""
-    for network in networks:
-        for layer in network._layers:
-            wanted = max(wanted, 2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0)
-    return wanted
-
-
-def described(network: MultilayerGLE, batch: int, moments: int, outputs: int | None = None) -> DenseNetwork:
-    """A network at rest of the same shape, or with other outputs, in the library's layout."""
-    network._validated_state()
-    widths, activations, extras = [network._layers[0].inputs], [], []
-    for layer in network._layers:
-        widths.append(layer.outputs)
-        activations.append(layer.activation)
-        extras.append(_extras(layer))
-    if outputs is not None:
-        widths[-1] = outputs
-    return DenseNetwork._described(1, batch, widths, activations, extras, moments)
 
 
 class Resident:

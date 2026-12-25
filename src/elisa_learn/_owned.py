@@ -166,15 +166,12 @@ class _Room:
 class OwnedNetwork:
     """The library's network that holds these layers, whose buffers are live views of it from then on."""
 
-    __slots__ = ("counts", "_cells", "_held", "_layers", "_room", "_scaled", "_shape", "_shown", "_whole", "clock",
-                 "__weakref__")
+    __slots__ = ("counts", "_cells", "_held", "_layers", "_room", "_scaled", "_shape", "_shown", "_whole", "__weakref__")
 
     counts: memoryview[int]
-    # Where a mixture that the network belongs to counts its Adam steps.
-    clock: memoryview[Any] | None
 
     def __init__(self, layers: Sequence[DenseGLE], steps: tuple[int, int] = (0, 0), moments: int = 0) -> None:
-        self._layers, self.clock = tuple(layers), None
+        self._layers = tuple(layers)
         self._take(steps, moments)
 
     def renew(self, moments: int) -> None:
@@ -214,7 +211,7 @@ class OwnedNetwork:
     def duplicate(self, layers: tuple[DenseGLE, ...]) -> OwnedNetwork:
         """Memory of its own for these copies of the layers, which goes on where this network is."""
         other = OwnedNetwork.__new__(OwnedNetwork)
-        other._layers, other._shape, other.clock = layers, self._shape, None
+        other._layers, other._shape = layers, self._shape
         layout = _layout(*self._shape, self.counts[MOMENTS])
         self.scaled()
         other._own(self.counts, self._cells, layout)
