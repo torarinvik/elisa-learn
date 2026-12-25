@@ -6,6 +6,8 @@ It borrows its cells, 5 for each kind: those of the calibration, and the varianc
 """
 include "../calibration.elisa"
 
+extern log1p(value: f64) -> f64
+
 # How things stand now, how they change, what the sensors tell, which situation this is, and what comes next.
 enum UncertaintyKind:
     State
@@ -85,6 +87,16 @@ module UncertaintyReports:
             known = try checked(report, kind)
             raise UncertaintyError.Unexpected if known[Expected] != known[Expected]
             UncertaintyFigure{variance: Calibrations::calibrated(known[0:Expected], known[Expected]), scale: known[CalibrationCell::Scale], coverage: known[CalibrationCell::Coverage]}
+
+        """
+        How much seeing normally distributed numbers is expected to tell of what lies behind them, in
+        nats. VARIANCE is how unsure each number is for want of knowing better, such as how far several
+        models disagree on it, and NOISE how much it varies anyway.
+        """
+        def told(variance: view[f64], noise: view[f64]) -> f64 error[UncertaintyError] can[Abort.Panic]:
+            raise UncertaintyError.Shape if variance.len != noise.len
+            raise UncertaintyError.Setting if any place, own in variance.enumerate() where not (own >= 0.0 and own - own == 0.0 and noise[place] > 0.0)
+            0.5 * (sum + log1p(own / noise[place]) for place, own in variance.enumerate() with sum: f64 = 0.0)
 
         # How far to trust a kind: one over its variance plus FLOOR.
         def precision(report: UncertaintyReport, kind: UncertaintyKind, floor: f64) -> f64 error[UncertaintyError] can[Abort.Panic]:

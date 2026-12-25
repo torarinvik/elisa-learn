@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from array import array
-from math import log
 from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
+from .._library_calls import lend, quick
+from ..estimation._saved import settled
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -61,4 +62,7 @@ def gaussian_information(variance: Iterable[float], noise: Iterable[float]) -> f
     variance is how unsure each number is for want of knowing better, such as
     how far several models disagree on it, and noise how much it varies anyway.
     """
-    return 0.5 * sum(log(1.0 + own / spread) for own, spread in zip(variance, noise))
+    information = array("d", (0.0,))
+    settled(quick("normal_information")(*lend(array("d", variance)), *lend(array("d", noise)), *lend(information)),
+            "every number needs a variance from 0 up and noise above 0")
+    return information[0]

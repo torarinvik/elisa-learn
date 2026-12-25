@@ -10,7 +10,7 @@
 /* Where a track counts its steps, and where its belief begins. */
 enum { TAKEN = 2, BELIEF = 3 };
 #define SAVED "build/estimate.checkpoint"
-enum { STEPS = 200, SHAPE = 1, STORAGE = 6, FORMAT = 7, FULL = 23, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
+enum { STEPS = 200, SHAPE = 1, STORAGE = 6, FORMAT = 7, FULL = 23, UNEXPECTED = 30, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -274,6 +274,19 @@ static void watching(void) {
     REQUIRE(elisa_learn_calibration_observe(calibration, 4, 0, 1) == SETTING);
     REQUIRE(elisa_learn_calibration_save(calibration, 4, SAVED) == 0 && elisa_learn_calibration_load(saved, 4, SAVED) == 0);
     REQUIRE(memcmp(saved, calibration, sizeof calibration) == 0 && remove(SAVED) == 0);
+
+    double report[25], other[25], figure[3], trusted, told, spread[] = {1, 0}, around[] = {1, 0.5};
+    REQUIRE(elisa_learn_uncertainty_begin(report, 25, 2) == SETTING && elisa_learn_uncertainty_begin(report, 25, 0.02) == 0);
+    REQUIRE(elisa_learn_uncertainty_figure(report, 25, 2, figure, 3) == UNEXPECTED && elisa_learn_uncertainty_learn(report, 25, 2, 1) == UNEXPECTED);
+    REQUIRE(elisa_learn_uncertainty_expect(report, 25, 2, 0.5) == 0 && elisa_learn_uncertainty_expect(report, 25, 5, 0.5) == SETTING);
+    for (int step = 0; step < 50; step++) REQUIRE(elisa_learn_uncertainty_learn(report, 25, 2, 2) == 0);
+    REQUIRE(elisa_learn_uncertainty_figure(report, 25, 2, figure, 3) == 0 && figure[0] > 1 && NEAR(figure[0], 0.5 * figure[1]));
+    REQUIRE(elisa_learn_uncertainty_precision(report, 25, 2, 1, &trusted, 1) == 0 && NEAR(trusted, 1 / (figure[0] + 1)));
+    REQUIRE(elisa_learn_uncertainty_save(report, 25, SAVED) == 0 && elisa_learn_uncertainty_load(other, 25, SAVED) == 0);
+    REQUIRE(elisa_learn_uncertainty_precision(other, 25, 2, 1, &told, 1) == 0 && told == trusted && remove(SAVED) == 0);
+    REQUIRE(elisa_learn_normal_information(spread, 2, around, 2, &told, 1) == 0 && NEAR(told, 0.5 * log(2)));
+    REQUIRE(elisa_learn_normal_information(spread, 2, around, 1, &told, 1) == SHAPE);
+    REQUIRE(elisa_learn_normal_information(around, 2, spread, 2, &told, 1) == SETTING);
 
     double design[] = {1, 0, 1, 1, 1, 2}, targets[] = {1, 3, 5}, solution[2];
     REQUIRE(elisa_learn_least_squares(design, 6, targets, 3, 2, 1e-12, solution, 2, &row, 1) == 0);

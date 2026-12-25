@@ -51,7 +51,10 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `ParticleFilter.restore` and `ParticleWalk.restore` kept the filter's own `renew` and random numbers | They go on with those of the file. A file from before has neither, and changes neither. |
 | A `ParticleWalk.filter_into` that failed left the steps before applied | It changes nothing. Give it those steps by themselves to have them applied. |
 | An estimator took any attribute, such as a `switch` that is none of its own, and passed over it | Refused with an `AttributeError`. Say settings when you make it; a class of your own may have attributes of its own. |
+| A `ParticleFilter` with `move` and `likelihood` of your own took about a tenth of a microsecond for each call of them | It takes about six times as long, as the library calls them. For many thousands of guesses handle the effect `GuessModel` in Elisa, or use `ParticleWalk` where it fits. |
 | `MixtureEstimator` took a `prior` with weights below zero, or none above | Refused with a `ValueError`. |
+| `UncertaintyReport.set` took a variance below zero, and `precision` a `floor` of zero or less | Refused with a `ValueError`. |
+| `gaussian_information` passed over what one of its two lists had more than the other, and raised `ZeroDivisionError` without noise | Both raise a `ValueError`, and so does a variance below zero. Give as many of each, with some noise in every number. |
 
 ## Experts
 

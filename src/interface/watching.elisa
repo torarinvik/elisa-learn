@@ -18,9 +18,22 @@ A calibration is 4 doubles, which `elisa_learn_calibration_begin` fills in: the
 scale to multiply a predicted variance by, the share of errors within twice the
 calibrated standard deviation, how many errors there were, and the rate.
 
-`save` writes any of the three with its settings to a file. `load` fills the cells,
+A report of uncertainty is 25 doubles, which `elisa_learn_uncertainty_begin` fills in: a
+calibration and the variance last expected for each `kind`, of which 0 is how things
+stand now, 1 how they change, 2 what the sensors tell, 3 which situation this is, and 4
+what comes next. `expect` says what variance the errors of a kind will have, and `learn`
+takes in the error that followed. `figure` writes that variance as experience corrects it,
+the scale that it was multiplied by and the share of errors within twice the standard
+deviation. `precision` writes one over the variance plus `floor`, which is above 0. The
+last three give status 30 before anything was expected of the kind.
+
+`elisa_learn_normal_information` writes how many nats seeing normally distributed numbers
+is expected to tell of what lies behind them: `variance` is how unsure each is for want of
+knowing better, and `noise`, above 0, how much it varies anyway.
+
+`save` writes any of the four with its settings to a file. `load` fills the cells,
 and the rate or the rule, from one; a file that does not fit changes nothing.
-`saved` answers how many cells a file holds; a calibration's are always 4.
+`saved` answers how many cells a file holds; a calibration's are always 4, and a report's 25.
 
 `elisa_learn_least_squares` finds the solution of least norm of design @ solution
 ≈ targets, all row by row. Singular values at or below `cutoff` times the largest
@@ -33,6 +46,7 @@ found since the numbers are infinite or not numbers.
 include "../estimation/watching.elisa"
 include "../estimation/estimate_checkpoints.elisa"
 include "../estimation/calibration.elisa"
+include "../estimation/uncertainty/uncertainty_reports.elisa"
 include "../estimation/least_squares.elisa"
 
 # When a drift counts as a lasting change. All but the first two are in standard deviations.
@@ -51,6 +65,7 @@ module WatchingInterface:
         const Shape: i32 = 1
         const Unsettled: i32 = 42
         const Setting: i32 = 41
+        const Unexpected: i32 = 30
 
         const Storage: i32 = 6
         const Format: i32 = 7
@@ -62,6 +77,21 @@ module WatchingInterface:
             match reason:
                 WatchingError.Shape: Shape
                 WatchingError.Setting: Setting
+
+        def reported(reason: UncertaintyError) -> i32:
+            match reason:
+                UncertaintyError.Shape: Shape
+                UncertaintyError.Setting: Setting
+                UncertaintyError.Unexpected: Unexpected
+
+        def kind_of(number: u32) -> UncertaintyKind?:
+            match number:
+                0: UncertaintyKind.State
+                1: UncertaintyKind.Model
+                2: UncertaintyKind.Sensor
+                3: UncertaintyKind.Context
+                4: UncertaintyKind.Forecast
+                _: null
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -151,6 +181,62 @@ module WatchingInterface:
             return Shape if cells.len != Calibrations::Cells
             Success if Calibrations::observe(cells, variance, miss) else Setting
 
+        def begin_report(cells: mutable view[f64], rate: f64) -> i32 can[Abort.Panic]:
+            catch UncertaintyReports::begin(UncertaintyReport{cells: cells}, rate):
+                _: Success
+                error reason: reported(reason)
+
+        def expect(cells: mutable view[f64], kind: u32, variance: f64) -> i32 can[Abort.Panic]:
+            known: UncertaintyKind = get kind_of(kind) else return Setting
+            catch UncertaintyReports::expect(UncertaintyReport{cells: cells}, known, variance):
+                _: Success
+                error reason: reported(reason)
+
+        def learn(cells: mutable view[f64], kind: u32, miss: f64) -> i32 can[Abort.Panic]:
+            known: UncertaintyKind = get kind_of(kind) else return Setting
+            catch UncertaintyReports::learn(UncertaintyReport{cells: cells}, known, miss):
+                _: Success
+                error reason: reported(reason)
+
+        def figure(cells: mutable view[f64], kind: u32, numbers: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if numbers.len != 3
+            known: UncertaintyKind = get kind_of(kind) else return Setting
+            catch UncertaintyReports::figure(UncertaintyReport{cells: cells}, known):
+                found:
+                    numbers[:] <- [found.variance, found.scale, found.coverage]
+                    Success
+                error reason:
+                    reported(reason)
+
+        def trust_in(cells: mutable view[f64], kind: u32, floor: f64, precision: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if precision.len != 1
+            known: UncertaintyKind = get kind_of(kind) else return Setting
+            catch UncertaintyReports::precision(UncertaintyReport{cells: cells}, known, floor):
+                found:
+                    precision[0] <- found
+                    Success
+                error reason:
+                    reported(reason)
+
+        def save_report(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::save_report(UncertaintyReport{cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_report(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch EstimateCheckpoints::load_report(UncertaintyReport{cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def told(variance: view[f64], noise: view[f64], information: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if information.len != 1
+            catch UncertaintyReports::told(variance, noise):
+                found:
+                    information[0] <- found
+                    Success
+                error reason:
+                    reported(reason)
+
         def least_squares(design: view[f64], targets: view[f64], columns: u64, cutoff: f64, solution: mutable view[f64], rank: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if not cutoff >= 0.0
             return Shape if columns == 0 or design.len == 0 or design.len.u64() % columns != 0 or rank.len != 1
@@ -186,3 +272,11 @@ export fn elisa_learn_changes_saved(path: cstr, count: mutable view[u64]) -> i32
 export fn elisa_learn_changes_load(cells: mutable view[f64], rule: mutable ElisaLearnChangeRule&, path: cstr) -> i32 = WatchingInterface::load_changes
 export fn elisa_learn_calibration_save(cells: view[f64], path: cstr) -> i32 = WatchingInterface::save_calibration
 export fn elisa_learn_calibration_load(cells: mutable view[f64], path: cstr) -> i32 = WatchingInterface::load_calibration
+export fn elisa_learn_uncertainty_begin(cells: mutable view[f64], rate: f64) -> i32 = WatchingInterface::begin_report
+export fn elisa_learn_uncertainty_expect(cells: mutable view[f64], kind: u32, variance: f64) -> i32 = WatchingInterface::expect
+export fn elisa_learn_uncertainty_learn(cells: mutable view[f64], kind: u32, miss: f64) -> i32 = WatchingInterface::learn
+export fn elisa_learn_uncertainty_figure(cells: mutable view[f64], kind: u32, numbers: mutable view[f64]) -> i32 = WatchingInterface::figure
+export fn elisa_learn_uncertainty_precision(cells: mutable view[f64], kind: u32, floor: f64, precision: mutable view[f64]) -> i32 = WatchingInterface::trust_in
+export fn elisa_learn_uncertainty_save(cells: mutable view[f64], path: cstr) -> i32 = WatchingInterface::save_report
+export fn elisa_learn_uncertainty_load(cells: mutable view[f64], path: cstr) -> i32 = WatchingInterface::load_report
+export fn elisa_learn_normal_information(variance: view[f64], noise: view[f64], information: mutable view[f64]) -> i32 = WatchingInterface::told

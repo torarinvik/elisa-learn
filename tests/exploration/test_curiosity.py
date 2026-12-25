@@ -234,6 +234,10 @@ class InformationTests(unittest.TestCase):
     def test_noise_hides_what_numbers_tell(self) -> None:
         self.assertAlmostEqual(gaussian_information([1.0], [1.0]), 0.5 * log(2))
         self.assertGreater(gaussian_information([1.0], [0.1]), gaussian_information([1.0], [10.0]))
+        self.assertEqual(gaussian_information([1e-20], [1.0]), 5e-21)
+        for variance, noise in (([1.0], [1.0, 1.0]), ([1.0], [0.0]), ([-0.5], [1.0]), ([float("nan")], [1.0])):
+            with self.assertRaisesRegex(ValueError, "above 0"):
+                gaussian_information(variance, noise)
         with self.assertRaisesRegex(ValueError, "every outcome"):
             expected_information([0.5, 0.5], [[[1.0]]])
 

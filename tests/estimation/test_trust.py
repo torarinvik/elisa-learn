@@ -99,6 +99,21 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual((again.scale, again.coverage, again.count, again.rate),
                          (calibration.scale, calibration.coverage, 2, 0.05))
 
+    def test_a_report_of_uncertainty(self) -> None:
+        report = UncertaintyReport(rate=0.05)
+        report.set("sensor", 0.5)
+        report.learned("sensor", 2.0)
+        report.set("context", 0.0)
+        report.save(self.path)
+        again = UncertaintyReport.load(self.path)
+        self.assertEqual(again.report(), report.report())
+        for one in (report, again):
+            one.set("sensor", 2.0)
+            one.learned("sensor", 1.0)
+        self.assertEqual((again.report(), again["state"]), (report.report(), None))
+        with self.assertRaises(ValueError):
+            Calibration.load(self.path)
+
     def test_a_track(self) -> None:
         def model(size: int = 2) -> KalmanFilter:
             return KalmanFilter([[1.0, 1.0], [0.0, 1.0]] if size == 2 else [[1.0]], [[1.0, 0.0][:size]], mean=[0.0] * size,
@@ -344,6 +359,11 @@ class UncertaintyTests(unittest.TestCase):
             report.set("mood", 1.0)
         with self.assertRaisesRegex(ValueError, "set the state"):
             report.learned("state", 1.0)
+        for refused in (lambda: report.set("sensor", -1.0), lambda: report.precision("sensor", floor=0.0),
+                        lambda: report.learned("sensor", float("nan")), lambda: UncertaintyReport(rate=0.0)):
+            with self.assertRaises(ValueError):
+                refused()
+        self.assertGreater(report["sensor"], 1.0)
 
     def test_models_disagree_where_they_have_not_learned(self) -> None:
         mean, variance = disagreement([[1.0, 5.0], [1.0, 1.0], [1.0, 3.0]])

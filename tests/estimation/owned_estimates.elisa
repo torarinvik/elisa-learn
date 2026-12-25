@@ -68,6 +68,11 @@ module OwnedEstimateTests:
             try saved_whole[VarianceCalibration](&first, 21)
             try require(Calibrations::calibrated(OwnedValues::lent[VarianceCalibration](&first).cells, 2.0) > 2.0, 22)
 
+        def untold(variance: view[f64], noise: view[f64]) -> bool can[Abort.Panic]:
+            catch UncertaintyReports::told(variance, noise):
+                _: false
+                error _: true
+
         def unexpected(report: UncertaintyReport, kind: UncertaintyKind) -> bool can[Abort.Panic]:
             catch UncertaintyReports::figure(report, kind):
                 _: false
@@ -87,6 +92,12 @@ module OwnedEstimateTests:
                 model = try UncertaintyReports::figure(report, UncertaintyKind.Model)
                 try require(model.variance == 0.25 and model.scale == 1.0 and model.coverage == 1.0, 31)
             try require((try UncertaintyReports::precision(report, UncertaintyKind.Model, 0.25)) == 2.0, 32)
+            _ =
+                unsure: f64[2] = [1.0, 0.0]
+                noise: f64[2] = [1.0, 0.5]
+                # Half the logarithm of two.
+                told = try UncertaintyReports::told(unsure[:], noise[:])
+                try require(told > 0.346573 and told < 0.346574 and untold(noise[:], unsure[:]) and untold(noise[:], unsure[0:1]), 34)
             try require(unexpected(report, UncertaintyKind.State) and unexpected(report, UncertaintyKind.Context) and unexpected(report, UncertaintyKind.Forecast), 33)
 
         def reports() -> void error[Failure, UncertaintyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from array import array
 from ctypes import c_double
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .._callers import Closed
 from .._credit._buffers import flat
-from .._library_calls import lend, quick
+from .._library_calls import choice, lend, quick, real
 from ._saved import named, settled
 
 if TYPE_CHECKING:
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .._types import FilePath, Numbers
 
 KINDS = ("state", "model", "sensor", "context", "forecast")
+_REPORT_CELLS, _UNEXPECTED = 25, 30
 
 
 class Calibration(Closed):
@@ -73,7 +74,7 @@ class Calibration(Closed):
         return variance * self.scale
 
 
-class UncertaintyReport:
+class UncertaintyReport(Closed):
     """One figure for each kind of uncertainty, each calibrated on its own.
 
     The kinds are the state of things now, the model of how they change, the
@@ -84,40 +85,60 @@ class UncertaintyReport:
     """
 
     def __init__(self, *, rate: float = 0.02) -> None:
-        self._calibrations = {kind: Calibration(rate=rate) for kind in KINDS}
-        self._latest: dict[str, float | None] = dict.fromkeys(KINDS)
+        self._cells = array("d", bytes(8 * _REPORT_CELLS))
+        settled(quick("uncertainty_begin")(*lend(self._cells), real(rate)), "rate must be in (0, 1]")
 
     def set(self, kind: str, variance: float) -> None:
-        self._calibration(kind)
-        self._latest[kind] = float(variance)
+        settled(quick("uncertainty_expect")(*lend(self._cells), _place(kind), real(variance)), "a variance is a number from 0 up")
 
     def learned(self, kind: str, error: float) -> None:
         """Take in the error that followed the kind's latest variance."""
-        calibration = self._calibration(kind)
-        latest = self._latest[kind]
-        if latest is None:
-            raise ValueError(f"set the {kind} uncertainty before its error")
-        calibration.observe(latest, error)
+        status = quick("uncertainty_learn")(*lend(self._cells), _place(kind), real(error))
+        settled(status, f"set the {kind} uncertainty before its error" if status == _UNEXPECTED else
+                "a predicted variance is positive, and an error a number")
+
+    def _figure(self, kind: str) -> array[float] | None:
+        """The kind's calibrated uncertainty, its scale and its coverage, or None where none was set."""
+        numbers = array("d", bytes(24))
+        status = quick("uncertainty_figure")(*lend(self._cells), _place(kind), *lend(numbers))
+        if status == _UNEXPECTED:
+            return None
+        settled(status)
+        return numbers
 
     def __getitem__(self, kind: str) -> float | None:
         """The kind's calibrated uncertainty, or None where none was set."""
-        calibration, latest = self._calibration(kind), self._latest[kind]
-        return None if latest is None else calibration.calibrated(latest)
+        figure = self._figure(kind)
+        return None if figure is None else figure[0]
 
     def precision(self, kind: str, *, floor: float = 1e-6) -> float | None:
-        value = self[kind]
-        return None if value is None else 1.0 / (value + floor)
+        found = array("d", (0.0,))
+        status = quick("uncertainty_precision")(*lend(self._cells), _place(kind), real(floor), *lend(found))
+        if status == _UNEXPECTED:
+            return None
+        settled(status, "floor must be positive")
+        return found[0]
 
     def report(self) -> dict[str, dict[str, float | None]]:
         """Every kind that was set, with its calibrated value, scale and coverage."""
-        return {kind: dict(value=self[kind], scale=calibration.scale, coverage=calibration.coverage)
-                for kind, calibration in self._calibrations.items() if self._latest[kind] is not None}
+        return {kind: dict(zip(("value", "scale", "coverage"), figure)) for kind in KINDS if (figure := self._figure(kind))}
 
-    def _calibration(self, kind: str) -> Calibration:
-        try:
-            return self._calibrations[kind]
-        except KeyError:
-            raise ValueError(f"uncertainty is one of {', '.join(KINDS)}") from None
+    def save(self, path: FilePath) -> None:
+        """Write a checkpoint to `path`, replacing the file only once it is complete."""
+        settled(quick("uncertainty_save")(*lend(self._cells), named(path)))
+
+    @classmethod
+    def load(cls, path: FilePath) -> Self:
+        """The report that `save` wrote, or a program in Elisa or C."""
+        report = cls()
+        settled(quick("uncertainty_load")(*lend(report._cells), named(path)))
+        return report
+
+
+def _place(kind: str) -> Any:  # noqa: ANN401 - what ctypes passes as it is
+    if kind not in KINDS:
+        raise ValueError(f"uncertainty is one of {', '.join(KINDS)}")
+    return choice(KINDS.index(kind))
 
 
 def disagreement(predictions: Iterable[Numbers]) -> tuple[array[float], array[float]]:

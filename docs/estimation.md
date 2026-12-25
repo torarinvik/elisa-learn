@@ -305,9 +305,9 @@ for step in range(400):
   there is something left to learn. Where they agree and are all wrong,
   it was chance.
 
-`NoiseEstimate`, `ChangeDetector` and `Calibration` have `save(path)` and
-`load(path)`, and go on from a file as if they had never stopped. In Elisa they and the
-report are values that hold their own memory:
+`NoiseEstimate`, `ChangeDetector`, `Calibration` and `UncertaintyReport` have `save(path)` and
+`load(path)`, and go on from a file as if they had never stopped. In Elisa they are values
+that hold their own memory:
 
 ```elisa
 include "src/estimation/uncertainty/owned_estimates.elisa"
@@ -320,8 +320,8 @@ again = try OwnedValues::load[NoiseEstimate]("noise.checkpoint")
 ```
 
 `OwnedEstimates::detector`, `calibration` and `report` make the other three, for the
-functions of `ChangeDetectors`, `Calibrations` and `UncertaintyReports`. Python cannot read a
-report's file yet; it reads and writes the other three.
+functions of `ChangeDetectors`, `Calibrations` and `UncertaintyReports`, whose `told` says what
+seeing normally distributed numbers is expected to tell. Python reads and writes the same files.
 [`owned_estimates.elisa`](../tests/estimation/owned_estimates.elisa) is a complete program.
 A program can also lend cells of its own, as
 [`watching.elisa`](../tests/estimation/watching.elisa) does.

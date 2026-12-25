@@ -57,7 +57,7 @@
 21 71 src/elisa_learn/estimation/_estimators.py
 1 15 src/elisa_learn/estimation/_least_squares.py
 3 18 src/elisa_learn/estimation/_particles.py
-5 15 src/elisa_learn/estimation/_uncertainty.py
+4 12 src/elisa_learn/estimation/_uncertainty.py
 1 13 src/elisa_learn/experts/_growth.py
 13 71 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
@@ -66,7 +66,7 @@
 2 8 src/elisa_learn/exploration/_bandits.py
 4 16 src/elisa_learn/exploration/_curiosity.py
 1 4 src/elisa_learn/exploration/_horizons.py
-7 16 src/elisa_learn/exploration/_information.py
+6 14 src/elisa_learn/exploration/_information.py
 1 16 src/elisa_learn/exploration/_progress.py
 11 28 src/elisa_learn/hierarchy/_predictive_coding.py
 7 33 src/elisa_learn/models/_buffers.py
