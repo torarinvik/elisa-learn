@@ -146,6 +146,8 @@ test-native-experts:
 	./build/test_owned_actor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_own_environment tests/reinforcement/own_environment.elisa
 	./build/test_own_environment
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_own_rollouts tests/reinforcement/own_rollouts.elisa
+	./build/test_own_rollouts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_critics tests/reinforcement/critics.elisa
 	./build/test_critics
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_quantile_learner tests/reinforcement/quantile_learner.elisa

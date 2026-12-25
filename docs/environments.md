@@ -107,10 +107,8 @@ answers from an `EnvironmentRecording`, whose arrays are views, and a position t
 you keep, so that the next call goes on where the last one ended. To end a call for another reason than the
 environment's, answer `Cancellation`, which is asked before every turn.
 
-The compiler does not yet build a program that includes
-`src/reward/rollout_learner.elisa` and answers `EnvironmentTurns` itself, whichever
-learner it practises. Until it does, use policies and actors without that file, and
-give rollouts an `ElisaLearnEnvironment`, as in C.
+A learner that acts in whole rollouts does it with `OwnedRollouts::practise_by`, as
+[`own_rollouts.elisa`](../tests/reinforcement/own_rollouts.elisa) shows.
 
 ## From C
 

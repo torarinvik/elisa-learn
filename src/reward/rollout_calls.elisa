@@ -57,17 +57,6 @@ module RolloutCalls:
                 _: Success
                 error reason: refused(reason)
 
-        # Record what a network that ran elsewhere answered.
-        def note(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rates: view[f32], rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            catch RolloutLearners::note(learner(counts, choices, cells), rates, RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
-                _: Success
-                error reason: refused(reason)
-
-        def finish(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32]) -> i32 can[Abort.Panic]:
-            catch RolloutLearners::finish(learner(counts, choices, cells)):
-                _: Success
-                error reason: refused(reason)
-
         def learn(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, pace: DenseLayer::Pace, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch RolloutLearners::learn(TaughtNetwork{layers: layers, models: models, taken: taken}, learner(counts, choices, cells), timing, RolloutLearners::RolloutDescent{pace: pace, decays: decays}, passes, report):
                 _: Success

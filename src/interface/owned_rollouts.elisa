@@ -1,0 +1,166 @@
+"""
+Rollout learners that the library owns. `rollouts.elisa` includes it and has the rules for
+all of it. A program holds a number for each, which `open`, `open_elsewhere`, `over`, `copy`
+or `load` writes and `close` gives back. One thread at a time uses a number.
+
+`open` makes a learner for the network with these counts, and `open_elsewhere` one for a
+network that runs elsewhere, as on a GPU. `seed` takes the place of the one among the aims.
+`over` makes one that goes on where a learner in arrays of the program's own is. It and
+`load` take the counts of the network, or none where that runs elsewhere, and answer 1 where
+the learner is one of another network's.
+
+`start`, `step`, `learn` and `practise` do what the functions for arrays do, and find room
+for a rollout of any length. `learn` and `practise` take the decays of `learn_by_traces`, or
+none to learn exactly. `note` does what `start`, with no rewards, and `step` do for a network
+that ran elsewhere and answered with `rates`, the last layer's for every environment.
+
+`lend` writes where the counts, the choices and the cells lie and how long each is, for the
+functions that take a record in arrays. They stay there until a rollout needs more room or
+`learn`, `practise` or `room` changes how much there is. `room` makes room for so many frames,
+one more than the steps, and `finish` forgets the rollout. `steps` writes how many it has.
+
+While `practise` runs, its environment may read the learner, copy and save it. What would
+change it answers 56 then.
+"""
+include "./owned_learners.elisa"
+include "../reward/owned_rollout.elisa"
+
+extend RolloutInterface:
+    private:
+        const Running: i32 = 56
+
+        def at(rollout: u64) -> mutable OwnedRollout& can[Unsafe.PointerCast]:
+            Handles::at[OwnedRollout](rollout)
+
+        def kept(made: OwnedRollout, handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            OwnedLearners::keep[OwnedRollout](move made, handle)
+
+        # Why a learner cannot be changed now, or success.
+        def changing(rollout: u64) -> i32 can[Unsafe.PointerCast]:
+            return Shape if rollout == 0
+            Running if Handles::running(rollout) else Success
+
+        def plan_of(aims: ElisaLearnRolloutAims&, seed: u64) -> RolloutLearners::RolloutPlan:
+            RolloutLearners::RolloutPlan{aims: Rollouts::Aims{gamma: aims.discount, reach: aims.reach, entropy: aims.entropy, guess: aims.guess, limit: aims.limit, even: aims.even != 0, continuing: aims.continuing != 0}, seed: seed}
+
+        def network_of(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
+            DenseNetwork{counts: counts, cells: cells}
+
+    public:
+        def open(network_counts: view[u64], aims: ElisaLearnRolloutAims&, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedRollouts::made(network_counts, plan_of(aims, seed)):
+                made: kept(move made, handle)
+                error reason: RolloutCalls::refused(reason)
+
+        def open_elsewhere(environments: u64, inputs: u64, outputs: u64, aims: ElisaLearnRolloutAims&, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedRollouts::made_elsewhere(environments, inputs, outputs, plan_of(aims, seed)):
+                made: kept(move made, handle)
+                error reason: RolloutCalls::refused(reason)
+
+        def over(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedRollouts::over(network_counts, learner(counts, choices, cells)):
+                made: kept(move made, handle)
+                error reason: RolloutCalls::refused(reason)
+
+        def copy(rollout: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if rollout == 0 or handle.len != 1
+            kept(OwnedRollouts::copied(at(rollout)), handle)
+
+        def lend(rollout: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if rollout == 0 or found_at.len != 6
+            _ = |found_at|
+                own = OwnedRollouts::lent(at(rollout))
+                found_at[:] <- [OwnedLearners::place(own.counts), own.counts.len.u64(), OwnedLearners::place(own.choices), own.choices.len.u64(), OwnedLearners::place(own.cells), own.cells.len.u64()]
+            Success
+
+        def steps(rollout: u64, taken: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if rollout == 0 or taken.len != 1
+            taken[0] <- OwnedRollouts::steps(at(rollout))
+            Success
+
+        def room(rollout: u64, frames: u64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            catch OwnedRollouts::make_room(at(rollout), frames):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
+        def finish(rollout: u64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            catch RolloutLearners::finish(OwnedRollouts::lent(at(rollout))):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
+        def start_owned(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            catch OwnedRollouts::start(at(rollout), network_of(network_counts, network_cells), rule_of(rule), observations, actions):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
+        def step_owned(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            catch OwnedRollouts::step(at(rollout), network_of(network_counts, network_cells), rule_of(rule), RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
+        def note(rollout: u64, rates: view[f32], rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            catch OwnedRollouts::note(at(rollout), rates, RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
+        def learn_owned(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            return Setting if not fading(decays)
+            catch OwnedRollouts::learn(at(rollout), network_of(network_counts, network_cells), rule_of(rule), decays, passes, report):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
+        def practise_owned(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+            return changing(rollout) if changing(rollout) != Success
+            return Setting if not fading(decays)
+            Handles::entered(rollout, "elisa_learn_owned_rollout_practise")
+            defer block:
+                _ = Handles::left(rollout)
+            can Cancellation with Flagged(cancelled):
+                catch OwnedRollouts::practise(at(rollout), network_of(network_counts, network_cells), rule_of(rule), decays, environment, steps, passes, reports, completed):
+                    whole: Success if whole else Cancelled
+                    error reason: RolloutCalls::refused(reason)
+
+        def save_owned(rollout: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if rollout == 0
+            catch OwnedRollouts::save(at(rollout), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_owned(path: cstr, network_counts: view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedRollouts::load(path, network_counts):
+                loaded: kept(move loaded, handle)
+                error reason:
+                    match reason:
+                        CheckpointError.Storage: Storage
+                        CheckpointError.Format: Format
+                        _: Shape
+
+        def close(rollout: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[OwnedRollout](rollout)
+
+export fn elisa_learn_owned_rollout_open(network_counts: view[u64], aims: ElisaLearnRolloutAims&, seed: u64, handle: mutable view[u64]) -> i32 = RolloutInterface::open
+export fn elisa_learn_owned_rollout_open_elsewhere(environments: u64, inputs: u64, outputs: u64, aims: ElisaLearnRolloutAims&, seed: u64, handle: mutable view[u64]) -> i32 = RolloutInterface::open_elsewhere
+export fn elisa_learn_owned_rollout_over(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], handle: mutable view[u64]) -> i32 = RolloutInterface::over
+export fn elisa_learn_owned_rollout_copy(rollout: u64, handle: mutable view[u64]) -> i32 = RolloutInterface::copy
+export fn elisa_learn_owned_rollout_lend(rollout: u64, found_at: mutable view[u64]) -> i32 = RolloutInterface::lend
+export fn elisa_learn_owned_rollout_steps(rollout: u64, taken: mutable view[u64]) -> i32 = RolloutInterface::steps
+export fn elisa_learn_owned_rollout_room(rollout: u64, frames: u64) -> i32 = RolloutInterface::room
+export fn elisa_learn_owned_rollout_finish(rollout: u64) -> i32 = RolloutInterface::finish
+export fn elisa_learn_owned_rollout_start(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::start_owned
+export fn elisa_learn_owned_rollout_step(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::step_owned
+export fn elisa_learn_owned_rollout_note(rollout: u64, rates: view[f32], rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::note
+export fn elisa_learn_owned_rollout_learn(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 = RolloutInterface::learn_owned
+export fn elisa_learn_owned_rollout_practise(rollout: u64, network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnRolloutRule&, decays: view[f32], environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 = RolloutInterface::practise_owned
+export fn elisa_learn_owned_rollout_save(rollout: u64, path: cstr) -> i32 = RolloutInterface::save_owned
+export fn elisa_learn_owned_rollout_load(path: cstr, network_counts: view[u64], handle: mutable view[u64]) -> i32 = RolloutInterface::load_owned
+export fn elisa_learn_owned_rollout_close(rollout: u64) -> i32 = RolloutInterface::close

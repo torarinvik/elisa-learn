@@ -48,7 +48,7 @@
 11 64 src/elisa_learn/_reward/_actor_critic.py
 7 34 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
-4 39 src/elisa_learn/_reward/_policy.py
+1 21 src/elisa_learn/_reward/_policy.py
 1 8 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
 10 37 src/elisa_learn/_workflow.py
@@ -78,7 +78,7 @@
 9 26 src/elisa_learn/networks/_dense_network.py
 2 33 src/elisa_learn/networks/_learner_fit.py
 8 84 src/elisa_learn/networks/_native_fit.py
-1 12 src/elisa_learn/networks/_rollout_learner.py
+1 10 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py
 6 26 src/elisa_learn/plasticity/_adapters.py
 2 10 src/elisa_learn/plasticity/_capacity.py

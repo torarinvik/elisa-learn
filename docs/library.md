@@ -466,7 +466,13 @@ are not. `_practise_device` acts and learns with the network on a GPU that
 `elisa_learn_device_open` opened, and `elisa_learn_device_network_rollout_practise`
 and `_learn` with a copy that is there already.
 
-[`rollouts.elisa`](../src/interface/rollouts.elisa) is the contract, and
+The functions `elisa_learn_owned_rollout_*` keep the record for you, by a number that
+`_open` answers, and find room for rollouts of any length. In Elisa, `OwnedRollouts` of
+[`owned_rollout.elisa`](../src/reward/owned_rollout.elisa) does the same, as
+[`own_rollouts.elisa`](../tests/reinforcement/own_rollouts.elisa) shows.
+
+[`rollouts.elisa`](../src/interface/rollouts.elisa) and
+[`owned_rollouts.elisa`](../src/interface/owned_rollouts.elisa) are the contract, and
 [`rollout_consumer.c`](../tests/interface/rollout_consumer.c) a complete
 program. In Python, `RolloutLearner` does it for a `DenseNetwork`:
 
