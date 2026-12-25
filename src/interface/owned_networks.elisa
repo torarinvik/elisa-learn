@@ -258,8 +258,9 @@ module OwnedNetworkInterface:
             catch current(members):
                 networks:
                     apart[:] <- [0 for _ in apart]
-                    found = get DenseNetworks::mismatch(networks[:]) else return joined(networks[:], handle)
-                    difference: u64[3] = told_apart(found)
+                    difference: u64[3] =
+                        found = get DenseNetworks::mismatch(networks[:]) else return joined(networks[:], handle)
+                        told_apart(found)
                     apart[:] <- difference[:]
                     Shape
                 error reason:

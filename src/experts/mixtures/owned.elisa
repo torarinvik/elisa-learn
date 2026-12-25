@@ -139,11 +139,11 @@ extend ExpertMixtures:
             scored = NetworkLayout::width(router, NetworkLayout::layers(router)).usize()
             MixtureLengths{router_counts: router.len, router_cells: DenseNetworks::whole_size(router), expert_counts: experts.len, expert_cells: all_cells(experts, scored), state: lengths.state, choices: lengths.choices, cells: lengths.cells}
 
-        # The lengths of a mixture's arrays with room for so many rows, and no less than it has.
-        def roomier(mixture: ExpertMixture, rows: u64) -> MixtureLengths error[MixtureError] can[Abort.Panic]:
+        # The lengths of a mixture's arrays with room for so many rows and experts for each, and no less than it has.
+        def roomier(mixture: ExpertMixture, rows: u64, kept: u64 = 1) -> MixtureLengths error[MixtureError] can[Abort.Panic]:
             own =
                 shape = try member(mixture)
-                try lengths_for(mixture.router.counts, mixture.experts.counts, max(rows, shape.rows.u64()), shape.kept.u64())
+                try lengths_for(mixture.router.counts, mixture.experts.counts, max(rows, shape.rows.u64()), max(kept, shape.kept.u64()))
             MixtureLengths{..own, choices: max(own.choices, mixture.choices.len), cells: max(own.cells, mixture.cells.len)}
 
         # Where the arrays of the next mixture start, if those of one with OWN lengths start at FIRST.
@@ -187,14 +187,27 @@ extend ExpertMixtures:
                 cells: owned.cells[first.cells:first.cells + own.cells]
             }
 
-        # Go on in the zeros of TARGET, which has room for the same networks and as many rows, also with the gradients that wait.
+        # Go on in the zeros of TARGET, which has room for the same networks and as many rows, also with the gradients that wait. Only
+        # SOURCE can still learn from its latest answer.
         def go_on_in(source: ExpertMixture, target: ExpertMixture) -> void error[MixtureError] can[Abort.Panic]:
             target.router.counts[:] <- source.router.counts
             target.router.cells[:] <- source.router.cells
             target.experts.counts[:] <- source.experts.counts
             target.experts.cells[:] <- source.experts.cells
+            answered = source.state[MixtureCell::Answered]
             try widen(source, target)
             target.state[:] <- source.state
+            source.state[MixtureCell::Answered] <- answered
+
+        # Mixtures that go on where these are, in memory with these lengths.
+        def moved_into(sources: view[ExpertMixture], lengths: view[MixtureLengths]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            requires sources.len == lengths.len
+            owned: mutable OwnedMixture = holding(lengths)
+            _ = |owned|
+                list = whole(&owned)
+                for place, source in sources.enumerate():
+                    try go_on_in(source, list[place])
+            move owned
 
         # Memory for a mixture of these networks and mixtures. Their counts are there, and all else is zero.
         def assembled(plan: MixturePlan&, router: DenseNetwork, experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
@@ -289,29 +302,29 @@ extend ExpertMixtures:
             move owned
 
         # A mixture that goes on where this one is, also with the gradients that wait for a step, but has room for answers to so many
-        # rows. The latest answer cannot be learned from in either.
+        # rows. Only this one can still learn from its latest answer.
         def with_rows(owned: mutable OwnedMixture&, rows: u64) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            sources = whole(owned)
-            roomy: mutable OwnedMixture =
+            roomy: mutable OwnedMixture = |owned|
+                sources = whole(owned)
                 raise MixtureError.Shape if rows < (try member(sources[0])).rows.u64()
                 lengths: mutable darray[MixtureLengths] = []
                 for source in sources |lengths|:
                     lengths <- lengths.push(try roomier(source, rows))
-                holding(lengths[:])
-            _ = |roomy|
-                list = whole(&roomy)
-                for place, source in sources.enumerate():
-                    try go_on_in(source, list[place])
-                _ = try answer_by(list[0], rows)
+                try moved_into(sources[:], lengths[:])
+            _ = try answer_by(views(&roomy), rows)
             move roomy
 
-        # Make room for answers to so many rows where there is less. Views from before are over then.
-        def make_room(owned: mutable OwnedMixture&, rows: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
-            _ =
-                shape = try member(views(owned))
-                needed = try sizes(views(owned).router.counts, views(owned).experts.counts, rows, shape.kept.u64())
-                return if needed.choices <= owned.lengths[0].choices and needed.cells <= owned.lengths[0].cells
-            exchanged(owned, try with_rows(owned, rows))
+        # Make room for answers to so many rows where there is less, and in the mixture that has the place INSIDE in the list for
+        # answers by KEPT experts each. Views from before are over then.
+        def make_room(owned: mutable OwnedMixture&, rows: u64, kept: u64 = 1, inside: usize = 0) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            _ = |owned|
+                sources = whole(owned)
+                raise MixtureError.Shape if inside >= sources.count
+                lengths: mutable darray[MixtureLengths] = []
+                for number, source in sources.enumerate() |lengths|:
+                    lengths <- lengths.push(try roomier(source, rows, kept if number == inside else 1))
+                return if not any number, own in lengths.enumerate() where own.choices > owned.lengths[number].choices or own.cells > owned.lengths[number].cells
+                exchanged(owned, try moved_into(sources[:], lengths[:]))
 
         # Whether a mixture is whole and no gradient waits for a step, so that its networks and its state are all there is to it.
         def settled_down(mixture: ExpertMixture) -> bool can[Abort.Panic]:

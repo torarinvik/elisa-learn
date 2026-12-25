@@ -551,6 +551,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/exploration_consumer \
 	build/estimation_consumer \
 	build/mixture_consumer \
+	build/mixture_tree_consumer \
 	build/expert_consumer \
 	build/turn_consumer \
 	build/prediction_consumer \
@@ -601,6 +602,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
 	./build/mixture_consumer build/library_test/mixture
+	./build/mixture_tree_consumer build/library_test/mixture_tree
 	./build/expert_consumer
 	./build/turn_consumer
 	./build/prediction_consumer build/library_test/prediction

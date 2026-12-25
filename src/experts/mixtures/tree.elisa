@@ -179,12 +179,17 @@ extend ExpertMixtures:
         # The part of a list which an EXPERT of the first mixture is: that mixture and all that are in it. It answers and learns
         # by itself as any list does. An expert that is a network is refused.
         def within(mixtures: view[ExpertMixture], expert: usize) -> view[ExpertMixture] error[MixtureError] can[Abort.Panic]:
+            found = try span_within(mixtures, 0, expert)
+            mixtures[found.first:found.first + found.count]
+
+        # Where in the list that part begins for the mixture at NUMBER, and how many mixtures it has.
+        def span_within(mixtures: view[ExpertMixture], number: usize, expert: usize) -> (first: usize, count: usize) error[MixtureError] can[Abort.Panic]:
             first =
-                own = try member_at(mixtures, 0)
+                own = try member_at(mixtures, number)
                 raise MixtureError.Shape if expert >= own.shape.experts
-                try place_of(own, 0, expert)
+                try place_of(own, number, expert)
             raise MixtureError.Shape if first == 0
-            mixtures[first:try end_of(mixtures, first)]
+            (first: first, count: (try end_of(mixtures, first)) - first)
 
         # Answer however many rows INPUTS has, as far as the arrays have room for them. With `exploring` the routers draw the
         # experts, as learning from rewards needs.
