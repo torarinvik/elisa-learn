@@ -396,9 +396,10 @@ def _frozen_rates(model: MultilayerGLE, inputs: NetworkFrames, record_layer: Sup
 
 
 def _templates(layers: Iterable[DenseGLE]) -> tuple[DenseGLE, ...]:
-    """What the host keeps of layers whose state a GPU holds: their shapes and what never changes."""
+    """What Python keeps of layers whose state somebody else holds: their shapes and what never changes."""
     return tuple(SimpleNamespace(batch=layer.batch, inputs=layer.inputs, outputs=layer.outputs, activation=layer.activation,
-                                 tau_m=layer.tau_m, tau_r=layer.tau_r, eta_scale=layer.eta_scale)
+                                 tau_m=None if layer.tau_m is None else layer.tau_m[:],
+                                 tau_r=None if layer.tau_r is None else layer.tau_r[:], eta_scale=layer.eta_scale)
                  for layer in layers)  # type: ignore[misc]  # they stand in for the layers
 
 

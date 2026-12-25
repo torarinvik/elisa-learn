@@ -21,7 +21,7 @@
 4 70 src/elisa_learn/_gpu_training/_sequences.py
 3 23 src/elisa_learn/_gpu_training/_signatures.py
 1 6 src/elisa_learn/_gpu_training/_trainer.py
-1 4 src/elisa_learn/_handles.py
+1 3 src/elisa_learn/_handles.py
 4 43 src/elisa_learn/_held_out_score.py
 1 16 src/elisa_learn/_initialization.py
 14 98 src/elisa_learn/_layers.py
@@ -32,11 +32,13 @@
 10 24 src/elisa_learn/_metrics.py
 14 107 src/elisa_learn/_network.py
 21 53 src/elisa_learn/_owned.py
+11 31 src/elisa_learn/_owned_population.py
 5 53 src/elisa_learn/_planning/__init__.py
 12 77 src/elisa_learn/_planning/_contingent.py
 2 12 src/elisa_learn/_planning/_paths.py
-44 183 src/elisa_learn/_population.py
+33 126 src/elisa_learn/_population.py
 2 8 src/elisa_learn/_population_fit.py
+7 40 src/elisa_learn/_population_frames.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py
 1 25 src/elisa_learn/_prediction/_indexed_training.py
 11 74 src/elisa_learn/_prediction/_outcome_successor.py
@@ -81,7 +83,7 @@
 6 15 src/elisa_learn/networks/_dense_team.py
 2 33 src/elisa_learn/networks/_learner_fit.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
-33 159 src/elisa_learn/networks/_native_fit.py
+21 122 src/elisa_learn/networks/_native_fit.py
 3 15 src/elisa_learn/networks/_resident.py
 1 12 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py

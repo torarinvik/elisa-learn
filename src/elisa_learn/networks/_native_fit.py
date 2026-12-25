@@ -5,8 +5,6 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from array import array
-from itertools import chain
-from operator import attrgetter
 from queue import SimpleQueue
 from typing import TYPE_CHECKING, Any, Final
 
@@ -25,7 +23,7 @@ from .._descent import (
     _wanted_moments,
 )
 from .._layers import DenseGLE, _latest_change
-from .._owned import at_home, gather, scatter
+from .._owned import MOMENTS, at_home
 from .._library_binding import Cancellation
 from .._schedules import foreseeable
 from ._dense_network import (
@@ -48,6 +46,8 @@ if TYPE_CHECKING:
     from typing_extensions import Buffer, Unpack
 
     from .._network import MultilayerGLE
+    from .._owned_population import OwnedPopulation
+    from .._population import GLEPopulation
     from .._types import Checkpoint, FitPlan, FitRule, Timing, Trained
     from ._between_passes import BetweenPasses
     from ._dense_network import Fitted
@@ -142,19 +142,14 @@ class LibraryFit(ABC):
 
 
 class NativeFit(LibraryFit):
-    """The fit of networks on the CPU, which `members` gives, in the memory that the library keeps them in."""
+    """The fit of a network on the CPU, in the memory that the library keeps it in."""
 
     # The layers that have some of their moments only for as long as the fit lasts, each with how many of them are its own.
     lent_moments: Sequence[tuple[DenseGLE, int]] = ()
 
-    def __init__(self, owner: Trained, members: Callable[[], Sequence[MultilayerGLE]], moments: int, rates: list[float],
-                 rule: FitRule, *, population: bool) -> None:
-        self._members, self._population = members, population
-        self._homes = [at_home(member, moments) for member in members()]
-        for home in self._homes:
-            home.scaled()
-        first = self._homes[0]
-        super().__init__(owner, first.together(len(self._homes)) if population else first.arrays(), rates, rule)
+    def __init__(self, network: MultilayerGLE, moments: int, rates: list[float], rule: FitRule) -> None:
+        self._network, self._home = network, at_home(network, moments)
+        super().__init__(network, self._home.arrays(), rates, rule)
         self._structure = self.structure()
         # The change after which the layers were last looked at.
         self._seen = _latest_change[0]
@@ -163,22 +158,18 @@ class NativeFit(LibraryFit):
         return self._seen == _latest_change[0] or self._structure == self.structure()
 
     def structure(self) -> list[tuple[Any, ...]]:
-        """What the library's layout depends on in every network."""
-        kept = self._native._counts[4]
+        """What the library's layout depends on in the network."""
+        kept = self._native._counts[MOMENTS]
         return [(type(layer), layer.batch, layer.inputs, layer.outputs, layer.activation, *_extras(layer),
                  kept < 2 and len(layer.second_moment) > 0, kept < 1 and len(layer.velocity) > 0)
-                for member in self._members() for layer in member._layers]
+                for layer in self._network._layers]
 
     def lend(self) -> None:
-        members, homes = self._members(), self._homes
         if self._seen != _latest_change[0]:
-            for place, member in enumerate(members):
-                # Code of the caller's may have given the network other memory, as a checkpoint that it loads does.
-                homes[place] = homes[place].handed_to(at_home(member))
-                homes[place].scaled()
+            # Code of the caller's may have given the network other memory, as a checkpoint that it loads does.
+            self._home = self._home.handed_to(at_home(self._network))
+            self._home.scaled()
             self._seen = _latest_change[0]
-        if self._population:
-            gather(homes, self._native)
         self._current = False
 
     def close(self) -> None:
@@ -188,12 +179,44 @@ class NativeFit(LibraryFit):
     def give_back(self) -> None:
         if self._current:
             return
-        if self._population:
-            scatter(self._native, self._homes)
-        for home in self._homes:
-            home.show_scales()
-        for one in (*self._members(), self._owner):
-            one._block_learner.continues = False
+        self._home.show_scales()
+        self._network._block_learner.continues = False
+        self._current = True
+
+
+class PopulationFit(LibraryFit):
+    """The fit of a population on the CPU, in the memory that the library keeps it in."""
+
+    def __init__(self, owner: GLEPopulation, rates: list[float], rule: FitRule) -> None:
+        self._population = owner
+        self._own = self._held()
+        super().__init__(owner, self._own.arrays, rates, rule)
+        self._structure = self._described()
+
+    def _held(self) -> OwnedPopulation:
+        """The memory that the population has now. A checkpoint that a program loads gives it another."""
+        held = self._population._owned
+        assert held is not None  # a population on the CPU has one
+        return held
+
+    def _described(self) -> tuple[Any, ...]:
+        held = self._held()
+        return held._shape, held.counts[MOMENTS]
+
+    def kept_structure(self) -> bool:
+        return self._structure == self._described()
+
+    def lend(self) -> None:
+        held = self._held()
+        if held is not self._own:
+            # The fit goes on in its own memory, from where the checkpoint is.
+            self._own.take_over(held.arrays)
+        self._current = False
+
+    def give_back(self) -> None:
+        if not self._current and self._held() is not self._own:
+            self._held().take_over(self._own.arrays)
+        self._population._block_learner.continues = False
         self._current = True
 
 
@@ -343,34 +366,22 @@ def unkept(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Ca
         reason = f"it would take more than {_ADAM_STEP_LIMIT} Adam steps"
     else:
         _ruled(owner, layers, epochs, schedule, timing, settings, 1)
-        reason = ("the networks have layers of different kinds" if owner._gpu is None else "the backend was built without passes")
+        reason = ("its layers are not as the library needs them" if owner._gpu is None else "the backend was built without passes")
     return ValueError(f"resume needs a fit that the library takes, and it does not take this one: {reason}")
 
 
-def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], epochs: int,
-               schedule: Callable[[int], float] | None, seed: int, steps: int, threads: int,
-               timing: Timing, settings: Mapping[str, Any], *,
-               population: bool = False, kept: bool = False) -> NativeFit | None:
-    """How the library would take these passes of networks on the CPU, or None where Python has to, as `settled` says.
+def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], float] | None, seed: int, steps: int,
+               threads: int, timing: Timing, settings: Mapping[str, Any], *, kept: bool = False) -> NativeFit | None:
+    """How the library would take these passes of a network on the CPU, or None where Python has to, as `settled` says.
 
     A fit that is `kept` lends all layers the moments that one of them has.
     """
-    members = current()
-    first = members[0]._layers
-    layers = tuple(chain.from_iterable(map(attrgetter("_layers"), members)))
-    if population and "vectorized" in settings:
-        # Only `MultilayerGLE.train` has the setting.
-        return None
-    if any(member._gpu is not None for member in members):
-        return None
-    activations, extras = [layer.activation for layer in first], [_extras(layer) for layer in first]
-    if any((layer.activation, _extras(layer)) != (activations[position], extras[position])
-           for member in members[1:] for position, layer in enumerate(member._layers)):
+    layers = network._layers
+    if network._gpu is not None:
         return None
     try:
-        for member in members:
-            member._validated_state()
-        found = settled(owner, layers, epochs, schedule, seed, steps, timing, settings, threads)
+        network._validated_state()
+        found = settled(network, layers, epochs, schedule, seed, steps, timing, settings, threads)
         if found is None:
             return None
         rates, rule, moments = found
@@ -379,12 +390,25 @@ def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], e
         if lends and not kept:
             # Plain descent writes its steps to the velocities a layer has from before.
             return None
-        fit = NativeFit(owner, current, max(len(moments), *own), rates, rule, population=population)
+        fit = NativeFit(network, max(len(moments), *own), rates, rule)
         if lends:
             fit.lent_moments = tuple(zip(layers, own))
         return fit
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def population_fit(owner: GLEPopulation, epochs: int, schedule: Callable[[int], float] | None, seed: int, steps: int,
+                   threads: int, timing: Timing, settings: Mapping[str, Any]) -> PopulationFit | None:
+    """How the library would take these passes of a population on the CPU, or None where Python has to, as `settled` says."""
+    # Only `MultilayerGLE.train` can take its sums in another order.
+    found = None if "vectorized" in settings else settled(owner, owner._layers, epochs, schedule, seed, steps, timing,
+                                                          settings, threads)
+    if found is None:
+        return None
+    rates, rule, moments = found
+    owner._start_moments(moments)
+    return PopulationFit(owner, rates, rule)
 
 
 def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetwork:

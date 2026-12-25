@@ -140,17 +140,71 @@ class PopulationTests(unittest.TestCase):
                     self.assertEqual(list(onward[1]), list(onward[0]))
                     self.assertEqual(resumed.state_dicts(), whole.state_dicts())
 
-    @unittest.skipUnless(DEVICE == "cpu", "a population on a GPU copies its networks")
-    def test_networks_that_share_a_layer_are_not_trained_together(self) -> None:
+    def test_networks_that_share_layers_are_refused(self) -> None:
         first = network(0)
-        population = GLEPopulation([first, first])
-        lessons = chunks(1, WIDTHS[0])[:2], chunks(2, WIDTHS[-1])[:2]
         before = first.state_dict()
         with self.assertRaisesRegex(ValueError, "share layers"):
-            population.train(*lessons, **OPTIONS)
-        with self.assertRaisesRegex(ValueError, "share layers"):
-            population.fit(*lessons, epochs=2, **OPTIONS)
+            GLEPopulation([first, first], device=DEVICE)
         self.assertEqual(first.state_dict(), before)
+
+    def test_networks_that_learned_in_different_ways_go_on_as_they_would_alone(self) -> None:
+        """A network that has no moments starts them where the others have some, and each counts its own Adam steps."""
+        ways: tuple[dict[str, Any], ...] = ({}, {"momentum": .9}, {"momentum": .8, "nesterov": True}, {"optimizer": "adam"})
+        options = dict(OPTIONS, eta=.01)
+        lessons = chunks(1, WIDTHS[0])[:len(ways)], chunks(2, WIDTHS[-1])[:len(ways)]
+
+        def learned() -> list[MultilayerGLE]:
+            members = [network(seed) for seed in range(len(ways))]
+            for place, (member, how) in enumerate(zip(members, ways)):
+                for _ in range(place + 1):
+                    member.train(lessons[0][place], lessons[1][place], **options, **how)
+            return members
+
+        for how in ways:
+            with self.subTest(how=how):
+                population, alone = GLEPopulation(learned(), device=DEVICE), [there(member) for member in learned()]
+                for _ in range(10):
+                    together = population.train(*lessons, **options, **how)
+                    apart = tuple(one.train(*lesson, **options, **how) for one, *lesson in zip(alone, *lessons))
+                    self.assertEqual(together, apart)
+                found, wanted = population.state_dicts(), [one.state_dict() for one in alone]
+                self.assertEqual([(state["steps"], state.get("adam_steps", 0)) for state in found],
+                                 [(state["steps"], state.get("adam_steps", 0)) for state in wanted])
+                for mine, theirs in zip(found, wanted):
+                    for layer, other in zip(mine["layers"], theirs["layers"]):
+                        self.assertEqual({name: layer[name] for name in ("weights", "bias", "rates", "errors")},
+                                         {name: other[name] for name in ("weights", "bias", "rates", "errors")})
+
+    @unittest.skipIf(DEVICE == "cpu", "blocks need a GPU")
+    def test_a_curvature_steps_networks_that_learned_in_different_ways_as_alone(self) -> None:
+        lessons = chunks(1, WIDTHS[0])[:2], chunks(2, WIDTHS[-1])[:2]
+
+        def learned() -> list[MultilayerGLE]:
+            members = [network(seed) for seed in range(2)]
+            members[1].train(lessons[0][1], lessons[1][1], **OPTIONS, optimizer="adam")
+            return members
+
+        for optimizer in ("gauss_newton", "empirical_fisher"):
+            with self.subTest(optimizer):
+                population, alone = GLEPopulation(learned(), device=DEVICE), [there(member) for member in learned()]
+                options = dict(OPTIONS, optimizer=optimizer, eta=.05, block=3)
+                for _ in range(10):
+                    together = population.train_blocks(*lessons, **options)
+                    apart = tuple(one.train_blocks(*lesson, **options) for one, *lesson in zip(alone, *lessons))
+                    self.assertEqual(together, apart)
+                self.assertEqual([[layer["weights"] for layer in state["layers"]] for state in population.state_dicts()],
+                                 [[layer["weights"] for layer in one.state_dict()["layers"]] for one in alone])
+                self.assertEqual([state.get("adam_steps", 0) for state in population.state_dicts()],
+                                 [one.state_dict().get("adam_steps", 0) for one in alone])
+
+    def test_networks_of_different_kinds_are_refused_by_name(self) -> None:
+        def member(**options: Any) -> MultilayerGLE:
+            return MultilayerGLE([DenseGLE.initialized(2, 3, 4, seed=1), DenseGLE.initialized(2, 4, 2, seed=2, **options)])
+
+        kinds: tuple[dict[str, Any], ...] = ({"activation": "tanh"}, {"tau_m": [.5, .6]}, {"backward_initialization": "glorot"})
+        for options in kinds:
+            with self.subTest(options), self.assertRaisesRegex(ValueError, "layer 1.*network 0.*one by one"):
+                GLEPopulation([member(), member(**options)], device=DEVICE)
 
     def test_a_large_population_reports_each_networks_own_loss(self) -> None:
         """A backend may bring the losses from its device several networks at a time."""
@@ -405,9 +459,7 @@ class PopulationTests(unittest.TestCase):
 
     def test_set_eta_scale_freezes_a_layer_in_every_network(self) -> None:
         inputs, targets = chunks(11, WIDTHS[0]), chunks(12, WIDTHS[-1])
-        originals = [network(seed) for seed in range(NETWORKS)]
-        untouched = [member.state_dict() for member in originals]
-        population = GLEPopulation(originals, device=DEVICE)
+        population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         alone = [network(seed) for seed in range(NETWORKS)]
         first_layer = -(len(WIDTHS) - 1)
         for scale in (0., 1.):
@@ -423,8 +475,6 @@ class PopulationTests(unittest.TestCase):
                 frozen = new["layers"][0]["weights"] == old["layers"][0]["weights"]
                 self.assertEqual(frozen, scale == 0., scale)
                 self.assertEqual(new["layers"][0].get("eta_scale", 1.), scale)
-        if DEVICE != "cpu":
-            self.assertEqual([member.state_dict() for member in originals], untouched)
 
     def test_chunks_kept_on_the_device_train_as_their_buffers_do(self) -> None:
         inputs, targets = chunks(5, WIDTHS[0]), chunks(6, WIDTHS[-1])

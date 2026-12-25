@@ -91,7 +91,7 @@ class PlasticityTests(unittest.TestCase):
                            for seed, width in ((1, 4), (2, 2)))
 
         def train(model: MultilayerGLE) -> None:
-            population = GLEPopulation([model, model.copy()])
+            population = GLEPopulation([model.copy(), model.copy()])
             population.train(inputs, targets, eta=0.1, **SLOW)
             trained = population.network(0)
             model.load_state_dict(trained.state_dict())

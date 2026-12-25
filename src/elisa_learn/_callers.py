@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, NoReturn, TypeVar
 
 if TYPE_CHECKING:
@@ -73,6 +74,29 @@ def sharing(value: Kept) -> Kept:
     other = type(value).__new__(type(value))
     other.__dict__.update(value.__dict__)
     return other
+
+
+@lru_cache(maxsize=None)
+def _taken_kind(kind: type) -> type:
+    """A kind of object that is still a `kind`, and of which every use says where what it had is now."""
+    def refuse(holder: object, name: str, *_: object) -> Any:  # noqa: ANN401 - it answers nothing
+        if name == "__class__":
+            return kind
+        raise RuntimeError(object.__getattribute__(holder, "__dict__")["where"])
+
+    def show(holder: object) -> str:
+        return f"<{kind.__name__}: {object.__getattribute__(holder, '__dict__')['where']}>"
+
+    return type(kind.__name__, (kind,), {"__slots__": (), "__module__": kind.__module__, "__getattribute__": refuse,
+                                         "__setattr__": refuse, "__delattr__": refuse, "__repr__": show})
+
+
+def take_from(value: object, where: str) -> None:
+    """Leave a value empty whose numbers somebody else has taken over. Every later use of it says `where` they are."""
+    kind = _taken_kind(type(value))
+    value.__dict__.clear()
+    value.__dict__["where"] = where
+    object.__setattr__(value, "__class__", kind)
 
 
 class Gone:

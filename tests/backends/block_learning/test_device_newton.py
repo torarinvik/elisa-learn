@@ -435,8 +435,8 @@ class DeviceNewton(unittest.TestCase):
 
     def check_population_steps_as_alone(self, widths: tuple[int, ...], options: dict[str, Any]) -> None:
         members = [MultilayerGLE.from_widths(BATCH, widths, seed=seed) for seed in range(NETWORKS)]
-        population = GLEPopulation(members, device=BLOCK_DEVICE)
         alone = [MultilayerGLE.from_state_dict(member.state_dict(), device=BLOCK_DEVICE) for member in members]
+        population = GLEPopulation(members, device=BLOCK_DEVICE)
         for _ in range(3):
             together = population.train_blocks([inputs_of(n, widths) for n in range(NETWORKS)],
                                                [targets_of(n, widths) for n in range(NETWORKS)], block=STEPS,

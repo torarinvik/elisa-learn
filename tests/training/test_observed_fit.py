@@ -27,7 +27,7 @@ from elisa_learn import (
     warmup,
 )
 from elisa_learn.networks import _native_fit
-from elisa_learn.networks._native_fit import NativeFit
+from elisa_learn.networks._native_fit import LibraryFit
 
 if TYPE_CHECKING:
     from elisa_learn import FitHistory
@@ -79,8 +79,9 @@ class ObservedFitTest(unittest.TestCase):
     def fit(self, model: Model, leading: tuple[int, ...], *, native: bool = True, **settings: Any) -> FitHistory[Any]:
         """Fit in the library, or in Python, and check which of them took the passes."""
         inputs, targets, _ = self.lessons(leading)
-        forced = contextlib.nullcontext() if native else mock.patch.object(_native_fit, "native_fit", return_value=None)
-        with forced, mock.patch.object(NativeFit, "run", autospec=True, side_effect=NativeFit.run) as run:
+        forced = contextlib.nullcontext() if native else mock.patch.multiple(
+            _native_fit, native_fit=mock.Mock(return_value=None), population_fit=mock.Mock(return_value=None))
+        with forced, mock.patch.object(LibraryFit, "run", autospec=True, side_effect=LibraryFit.run) as run:
             history = model.fit(inputs, targets, **{**TIMING, "epochs": 9, "eta": 0.05, **settings})
             self.assertEqual(run.call_count, native)
         return history
@@ -297,7 +298,13 @@ class ObservedFitTest(unittest.TestCase):
             def callback(epoch: int, loss: Losses) -> None:
                 heard.append((epoch, loss))
                 if epoch == 5:
-                    layer = (model._members[0] if leading else model).layers[0]
+                    if leading:
+                        # Moments that a population did not have.
+                        model.load_state_dicts([{**state, "layers": [
+                            {**layer, "velocity": [0.5] * (len(layer["weights"]) + len(layer["bias"]))} for layer in state["layers"]]}
+                                                for state in model.state_dicts()])
+                        return
+                    layer = model.layers[0]
                     layer.plasticity = array("f", [0.5]) * (len(layer.weights) + len(layer.bias))
 
             return {"callback": callback, "validation": self.lessons(leading)[2], "restore_best": True, "patience": 3}
