@@ -11,11 +11,12 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, SupportsIndex, Union, cast
 
-from ._arguments import _check_time_constants, _eta_scale, _plasticity, _step_parameters, _thread_count
+from ._arguments import _check_time_constants, _eta_scale, _plasticity, _step_parameters, _thread_count, _time_constants
 from ._held_out_score import HeldOutScore
 from ._history import FitHistory, _fit_history, _min_delta, _progress
-from ._layers import _cpu_backend, _model_options
-from ._owned import at_home
+from ._layers import _cpu_backend
+from ._library_calls import lend, whole
+from ._owned import ADAM_STEPS, STEPS, OwnedNetwork, at_home, made
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -73,6 +74,20 @@ def _chunk(packed: Floats, first: int, last: int, batch: int, width: int, repeat
         if not _cpu_backend().repeat_frames(packed, first, last, repeat, frame, output):
             raise ValueError("repeated chunk lies outside the source sequence")
     return memoryview(expanded.getvalue()).cast("f", (last - first, batch, width))
+
+
+def _for_layers(given: Iterable[Iterable[float] | None] | None, layers: tuple[DenseGLE, ...], name: str) -> list[array[float] | None]:
+    """Each layer's own time constants of one kind: those given, or else those that it has."""
+    if given is None:
+        given = [getattr(layer, name) for layer in layers]
+    try:
+        entries = list(given)
+    except TypeError as error:
+        raise TypeError(f"{name} expects one entry per layer") from error
+    if len(entries) != len(layers):
+        raise ValueError(f"{name} expects one entry per layer, {len(layers)}, received {len(entries)}")
+    return [None if constants is None else _time_constants(constants, layer.outputs, name)
+            for constants, layer in zip(entries, layers)]
 
 
 def _repeat(repeat: SupportsIndex) -> int:
@@ -172,16 +187,17 @@ class NetworkWorkflow:
         Each row of a batch runs on its own, so a network trained on large
         batches can predict one sample at a time, and the other way round.
         """
-        from . import DenseGLE, _borrowed
-        from ._descent import _restore_moments
-        checkpoint = self._checkpoint(_borrowed)
-        layers = [DenseGLE(batch, state["inputs"], state["outputs"], state["weights"], bias=state["bias"],
-                           **_model_options(state)) for state in checkpoint["layers"]]
-        for position, (layer, state) in enumerate(zip(layers, checkpoint["layers"])):
-            _restore_moments(layer, state, position)
-        network = type(self)(layers, device=self.device if device is None else device)
-        network._steps = checkpoint.get("steps", 0)
-        network._adam_steps = checkpoint.get("adam_steps", 0)
+        batch = index(batch)
+        if batch < 1:
+            raise ValueError("layer dimensions must be positive")
+        return self._other("with_batch", whole(batch), device=device)
+
+    def _other(self, change: str, *settings: Any, device: Device | None) -> Self:  # noqa: ANN401 - what ctypes passes as it is
+        """The network that the library makes from this one, on `device` or this one's."""
+        source = at_home(cast("MultilayerGLE", self if self.device == "cpu" else self.copy(device="cpu")))
+        own = OwnedNetwork.adopted(made(change, whole(source.told()), *settings))
+        network = type(self)(own._layers, device=self.device if device is None else device)
+        network._steps, network._adam_steps = own.counts[STEPS], own.counts[ADAM_STEPS]
         return network
 
     def with_time_constants(self, *, tau_m: Iterable[Iterable[float] | None] | None = None,
@@ -194,20 +210,15 @@ class NetworkWorkflow:
         own. A network trained at one time step, with constants tied to
         that step, can so run at another.
         """
-        from . import _borrowed
-        checkpoint = self._checkpoint(_borrowed)
-        layer_count = len(checkpoint["layers"])
-        for name, given in (("tau_m", tau_m), ("tau_r", tau_r)):
-            if given is not None:
-                try:
-                    entries = list(given)
-                except TypeError as error:
-                    raise TypeError(f"{name} expects one entry per layer") from error
-                if len(entries) != layer_count:
-                    raise ValueError(f"{name} expects one entry per layer, {layer_count}, received {len(entries)}")
-                for entry, constants in zip(checkpoint["layers"], entries):
-                    entry[name] = constants
-        return type(self).from_state_dict(checkpoint, device=self.device if device is None else device)
+        lengths, times = array("Q"), array("f")
+        layers = self.layers
+        for layer, *own in zip(layers, _for_layers(tau_m, layers, "tau_m"), _for_layers(tau_r, layers, "tau_r")):
+            if layer.learns_time_constants and None in own:
+                raise ValueError("a layer that learns its time constants needs its own tau_m and tau_r")
+            for constants in own:
+                lengths.append(0 if constants is None else len(constants))
+                times.extend(constants or ())
+        return self._other("with_times", *lend(lengths), *lend(times), device=device)
 
     def save(self, path: FilePath) -> None:
         """Write a checkpoint to `path` as JSON, replacing the file only once it is complete."""

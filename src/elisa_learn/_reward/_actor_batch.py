@@ -28,7 +28,8 @@ from .._layers import _sequence_buffer
 from .._library_calls import choice, lend, quick
 from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
-from ..networks._native_fit import _extras, dense_network_of
+from .._owned import _extras
+from ..networks._native_fit import dense_network_of
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
 from ._environment import turns_taken
 from .._live import as_view, live

@@ -1,0 +1,71 @@
+"""
+Networks that the library makes from one that it owns, as part of
+`elisa_learn_networks.elisa`. Each function leaves the network behind HANDLE as it is, and
+FOUND receives a number for a new one, which `elisa_learn_network_disown` gives back.
+Status 1 says that something does not fit the network, and 11 that a layer cannot change so.
+
+`with_batch` makes one that has learned the same but takes `batch` rows at a time, at rest.
+
+`with_times` makes one that goes on from here with other time constants. `lengths` says for
+each layer how many membrane time constants it has of its own and then how many prospective
+ones: one for each neuron, or 0 where every call says what they are. `times` has them all in
+that order. A layer that learns its time constants keeps both kinds.
+
+`resized` makes one that goes on from here, but whose `layer` has only the `neurons` listed
+and then `added` new ones, as `elisa_learn_network_resize` says.
+"""
+include "./owned_networks.elisa"
+include "../networks/owned_resizing.elisa"
+
+extend OwnedNetworkInterface:
+    private:
+        # The time constants of each layer, from how many of either kind each has.
+        def times_of(lengths: view[u64], times: view[f32]) -> darray[LayerTimes] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if lengths.len % 2 != 0 or (any length in lengths where length > times.len.u64())
+            raise NetworkError.Shape if (sum + length.usize() for length in lengths with sum: usize = 0) != times.len
+            for layer in 0..<lengths.len / 2 |first: usize = 0, found: mutable darray[LayerTimes] = []| -> found:
+                membrane, prospective = (lengths[2 * layer].usize(), lengths[2 * layer + 1].usize())
+                found <- found.push(LayerTimes{membrane: times[first:first + membrane], prospective: times[first + membrane:first + membrane + prospective]})
+                first <- first + membrane + prospective
+
+        def retimed(network: DenseNetwork, lengths: view[u64], times: view[f32]) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            own = try times_of(lengths, times)
+            try DenseNetworks::with_times(network, own[:])
+
+    public:
+        def with_batch(handle: u64, batch: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or found.len != 1
+            one: u64[1] = [handle]
+            catch current(one[:]):
+                networks:
+                    catch DenseNetworks::with_batch(networks[0], batch):
+                        other: kept(move other, found)
+                        error reason: refused(reason)
+                error reason:
+                    withheld(reason)
+
+        def with_times(handle: u64, lengths: view[u64], times: view[f32], found: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or found.len != 1
+            one: u64[1] = [handle]
+            catch current(one[:]):
+                networks:
+                    catch retimed(networks[0], lengths, times):
+                        other: kept(move other, found)
+                        error reason: refused(reason)
+                error reason:
+                    withheld(reason)
+
+        def resized(handle: u64, layer: u64, neurons: view[u32], added: u64, seed: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or found.len != 1 or added > 0xffffff
+            untold: mutable u8[1] = []
+            catch DeviceNetworks::up_to_date(handle, untold[0:0]):
+                owned:
+                    catch DenseNetworks::resized(owned, layer.usize(), neurons, added.usize(), seed):
+                        other: kept(move other, found)
+                        error reason: refused(reason)
+                error reason:
+                    withheld(reason)
+
+export fn elisa_learn_network_with_batch(handle: u64, batch: u64, found: mutable view[u64]) -> i32 = OwnedNetworkInterface::with_batch
+export fn elisa_learn_network_with_times(handle: u64, lengths: view[u64], times: view[f32], found: mutable view[u64]) -> i32 = OwnedNetworkInterface::with_times
+export fn elisa_learn_network_resized(handle: u64, layer: u64, neurons: view[u32], added: u64, seed: u64, found: mutable view[u64]) -> i32 = OwnedNetworkInterface::resized

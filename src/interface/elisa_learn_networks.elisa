@@ -126,6 +126,7 @@ more `rates` than before.
 """
 include "./flag.elisa"
 include "./owned_networks.elisa"
+include "./changed_networks.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
 include "../networks/coupled_layers.elisa"

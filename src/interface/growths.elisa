@@ -12,10 +12,11 @@ new neurons.
 Call `judge` after every lesson with the rates of the layer's neurons, one row after
 another, and the errors that the lesson made. `kept` has room for all the layer's neurons
 and receives those that stay, and `change` how many those are and how many new ones there
-should be. The layer stays as it is where all are kept and none are new. Otherwise
-describe a network whose layer is as wide as both together, with cells of zero, and give
-it to `carry` with the neurons that stay: it is filled with what the network has learned,
-and is watched from then on. Whatever followed the old network's weights begins anew.
+should be. The layer stays as it is where all are kept and none are new. Otherwise give
+`change` both: it makes the network that has what this one has learned, which is watched
+from then on, and `changed` receives a number for it, as `elisa_learn_network_own` writes.
+`carry` does the same for a network of the caller's, whose layer is as wide as both together
+and whose cells are zero. Whatever followed the old network's weights begins anew.
 
 `worth` writes how much the layer above would miss each neuron. `follows` answers 1
 where this is a network with the layer that is watched, and 0 elsewhere. `save` keeps what
@@ -26,12 +27,14 @@ learns its time constants and so keeps its neurons.
 """
 include "./owned_learners.elisa"
 include "../plasticity/capacity_checkpoint.elisa"
+include "../networks/network_handles.elisa"
 
 module GrowthInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
         const Setting: i32 = 40
+        const Memory: i32 = 52
 
         def at(growth: u64) -> mutable LayerCapacity& can[Unsafe.PointerCast]:
             Handles::at[LayerCapacity](growth)
@@ -45,6 +48,14 @@ module GrowthInterface:
         # A number of neurons or lessons, which no layer has more of than this.
         def index(number: u64) -> usize:
             (number if number < 0xffffffff else 0xffffffff).usize()
+
+        def owned(changed: OwnedNetwork, number: mutable view[u64]) -> i32 can[Unsafe.PointerCast]:
+            catch NetworkHandles::held(move changed):
+                handle:
+                    number[0] <- handle
+                    Success
+                error _:
+                    Memory
 
     public:
         def open(counts: mutable view[u64], cells: mutable view[f32], layer: u64, good: f64, least: u64, most: u64, grow: u64, idle: f64, gain: f64, settle: u64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -80,6 +91,12 @@ module GrowthInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def change(growth: u64, counts: mutable view[u64], cells: mutable view[f32], kept: view[u32], added: u64, changed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if growth == 0 or changed.len != 1 or added > 0xffffff
+            catch LayerCapacities::replaced(at(growth), network(counts, cells), NeuronPlan{kept: kept.clone(), added: added.usize()}):
+                other: owned(move other, changed)
+                error reason: refused(reason)
+
         def worth(growth: u64, counts: mutable view[u64], cells: mutable view[f32], worth: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if growth == 0
             catch LayerCapacities::worth(at(growth), network(counts, cells)):
@@ -110,6 +127,7 @@ export fn elisa_learn_growth_follows(growth: u64, counts: mutable view[u64], cel
 export fn elisa_learn_growth_layer(growth: u64) -> u64 = GrowthInterface::layer
 export fn elisa_learn_growth_judge(growth: u64, counts: mutable view[u64], cells: mutable view[f32], rates: view[f32], errors: view[f32], change: mutable view[u64], kept: mutable view[u32]) -> i32 = GrowthInterface::judge
 export fn elisa_learn_growth_carry(growth: u64, counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], kept: view[u32]) -> i32 = GrowthInterface::carry
+export fn elisa_learn_growth_change(growth: u64, counts: mutable view[u64], cells: mutable view[f32], kept: view[u32], added: u64, changed: mutable view[u64]) -> i32 = GrowthInterface::change
 export fn elisa_learn_growth_worth(growth: u64, counts: mutable view[u64], cells: mutable view[f32], worth: mutable view[f32]) -> i32 = GrowthInterface::worth
 export fn elisa_learn_growth_save(growth: u64, path: cstr) -> i32 = GrowthInterface::save
 export fn elisa_learn_growth_load(path: cstr, handle: mutable view[u64]) -> i32 = GrowthInterface::load

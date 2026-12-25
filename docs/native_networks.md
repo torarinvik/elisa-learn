@@ -140,7 +140,9 @@ activation or other parts and leaves it all that it has in both forms
 from what the others have learned, and leaves those as they are. The parts of a
 chain must have taken the same steps. For networks that the library owns, C has
 `elisa_learn_networks_chain`, `elisa_learn_network_layer` and
-`elisa_learn_network_reshape`.
+`elisa_learn_network_reshape`. `elisa_learn_network_with_batch`, `elisa_learn_network_with_times` and
+`elisa_learn_network_resized` make one that takes other batches, has other time constants or has
+other neurons in a layer ([`changed_networks.elisa`](../src/interface/changed_networks.elisa)).
 
 `elisa_learn_network_resize` copies a network into one in which a layer has more
 neurons, or only some of them. The `elisa_learn_capacity_` functions tell from the

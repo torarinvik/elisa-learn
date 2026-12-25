@@ -210,6 +210,16 @@ class DenseGLE(Uncopied, InitializedLayer):
     def _slot_values(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in DenseGLE.__slots__ if hasattr(self, name)}
 
+    @classmethod
+    def _shown(cls, batch: int, inputs: int, outputs: int, activation: Activation, eta_scale: float) -> Self:
+        """A layer whose buffers are yet to be shown to it by the network of the library's that has them."""
+        layer = cls.__new__(cls)
+        layer.__dict__.update(
+            batch=batch, inputs=inputs, outputs=outputs, activation=activation, eta_scale=eta_scale, tau_m=None, tau_r=None,
+            backward_weights=None, aligned_weights=None, error_slope=None, time_state=None, time_moments=None,
+            velocity=array("f"), second_moment=array("f"), plasticity=array("f"))
+        return layer
+
     def _sharing(self) -> Self:
         """A layer that shares this one's buffers until it gets a network's own."""
         layer = type(self).__new__(type(self))

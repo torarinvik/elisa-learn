@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, Union
 from .._library_binding import address, explained, functions, lent
 from .._listener import LISTENER, Listener
 from .._prediction._learning_rules import SuccessorRule, rule_of
-from ..networks._native_fit import network_to_read
+from .._owned import at_home
 
 # A plan branch without a decision, and more steps or forecasts than any search takes.
 _NOTHING, _MOST = 2 ** 64 - 1, 2 ** 62
@@ -317,7 +317,7 @@ def _hypothesis(predictor: SuccessorPredictor, held: list[object]) -> _Hypothesi
     """A predictor as the library takes it. `held` keeps its numbers where they are until the call is over."""
     if any(layer.backward_weights is not None for layer in predictor.network._layers):
         raise ValueError("planning expects a forward-only successor predictor")
-    network = network_to_read(predictor.network)
+    network = at_home(predictor.network).arrays()
     held.append(network)
     return _Hypothesis(*address(network._counts, held), *address(network._cells, held), *address(predictor._wide_catalog, held),
                        None, 0, None, 0, rule_of(predictor._timing), predictor._feature_width)

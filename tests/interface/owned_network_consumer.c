@@ -142,6 +142,43 @@ static void made_of_layers(void) {
     for (size_t place = 0; place < sizeof all / sizeof *all; place++) REQUIRE(elisa_learn_network_disown(all[place]) == 0);
 }
 
+/* Other batches, time constants and neurons make new networks, and leave the one they come from as it is. */
+static void changed(void) {
+    enum { WIDER = 5 };
+    ElisaLearnNetworkRule rule = {.dt = 1, .tau_m = 1, .tau_r = 1, .eta = 0.05};
+    const uint64_t source = owned(1, 7), same = owned(1, 7);
+    const uint64_t slow[2 * LAYERS] = {HIDDEN, HIDDEN, 0, 0}, none[2 * LAYERS] = {0}, wrong[2 * LAYERS] = {HIDDEN, HIDDEN - 1, 0, 0};
+    const float times[2 * HIDDEN] = {1, 1, 1, 1, 1, 1, 1, 1};
+    const uint32_t every[HIDDEN] = {0, 1, 2, 3}, absent[1] = {HIDDEN};
+    uint64_t found[5] = {0}, refused = 0;
+    learned(lent(source), &rule, 3), learned(lent(same), &rule, 3);
+
+    REQUIRE(elisa_learn_network_with_batch(source, WIDER, &found[0], 1) == 0 && elisa_learn_network_with_batch(found[0], BATCH, &found[1], 1) == 0);
+    REQUIRE(lent(found[0]).counts[0] == WIDER && lent(found[0]).size > lent(source).size && steps_of(found[0]) == 3);
+    /* The weights are the first cells. What is not learned rests. */
+    REQUIRE(memcmp(lent(found[1]).cells, lent(source).cells, INPUTS * HIDDEN * sizeof(float)) == 0);
+    const Lent whole = lent(same);
+    REQUIRE(elisa_learn_network_rest(whole.counts, whole.length, whole.cells, whole.size) == 0);
+    as_before(found[1], same);
+
+    REQUIRE(elisa_learn_network_with_times(source, slow, 2 * LAYERS, times, 2 * HIDDEN, &found[2], 1) == 0);
+    REQUIRE(lent(found[2]).size == lent(source).size + 2 * HIDDEN);
+    REQUIRE(elisa_learn_network_with_times(found[2], none, 2 * LAYERS, NULL, 0, &found[3], 1) == 0);
+    as_before(found[3], source);
+    REQUIRE(elisa_learn_network_resized(source, 0, every, HIDDEN, 2, 9, &found[4], 1) == 0 && lent(found[4]).counts[6] == HIDDEN + 2);
+    REQUIRE(learned(lent(found[2]), &rule, 1) == learned(lent(found[3]), &rule, 1));
+
+    REQUIRE(elisa_learn_network_with_batch(0, 1, &refused, 1) == 1 && elisa_learn_network_with_batch(source, 0, &refused, 1) == 1);
+    REQUIRE(elisa_learn_network_with_batch(source, UINT64_MAX, &refused, 1) == 1);
+    REQUIRE(elisa_learn_network_with_times(source, wrong, 2 * LAYERS, times, 2 * HIDDEN - 1, &refused, 1) == 1);
+    REQUIRE(elisa_learn_network_with_times(source, slow, 2 * LAYERS, times, HIDDEN, &refused, 1) == 1);
+    REQUIRE(elisa_learn_network_with_times(source, slow, LAYERS, times, 2 * HIDDEN, &refused, 1) == 1);
+    REQUIRE(elisa_learn_network_resized(source, 0, absent, 1, 0, 9, &refused, 1) == 1 && elisa_learn_network_resized(source, 0, NULL, 0, 0, 9, &refused, 1) == 1);
+    REQUIRE(elisa_learn_network_resized(source, LAYERS, every, 1, 0, 9, &refused, 1) == 1 && refused == 0);
+    for (size_t place = 0; place < sizeof found / sizeof *found; place++) REQUIRE(elisa_learn_network_disown(found[place]) == 0);
+    REQUIRE(elisa_learn_network_disown(source) == 0 && elisa_learn_network_disown(same) == 0);
+}
+
 /* Networks of which only one has learned by Adam join a population, and one that is taken out goes on where it was. */
 static void joined(void) {
     ElisaLearnNetworkRule plain = {.dt = 1, .tau_m = 1, .tau_r = 1, .eta = 0.05, .threads = 1}, adam = plain;
@@ -166,6 +203,7 @@ static void joined(void) {
 int main(void) {
     run_by_number();
     made_of_layers();
+    changed();
     joined();
 
     const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};

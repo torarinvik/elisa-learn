@@ -166,8 +166,19 @@ static Network room(uint64_t width) {
     return made;
 }
 
+/* The network that the library makes for a changed layer, as arrays of this program. */
+static void made_by_library(uint64_t growth, Network *network, const uint32_t *kept, const uint64_t *change, Network *changed) {
+    uint64_t number = 0, found[4];
+    REQUIRE(elisa_learn_growth_change(growth, network->counts, DEEP, network->cells, network->size - 1, kept, change[0], change[1], &number, 1) == SHAPE);
+    REQUIRE(elisa_learn_growth_change(growth, WHOLE(*network), kept, change[0], change[1], &number, 1) == 0);
+    REQUIRE(elisa_learn_network_lend(number, found, 4) == 0 && found[1] == DEEP && found[3] == changed->size);
+    memcpy(changed->counts, (const void *)(uintptr_t)found[0], sizeof changed->counts);
+    memcpy(changed->cells, (const void *)(uintptr_t)found[2], changed->size * sizeof *changed->cells);
+    REQUIRE(elisa_learn_network_disown(number) == 0);
+}
+
 /* A lesson that goes on failing, after which the layer may get other neurons. Answers how many it has then. */
-static uint64_t failed(uint64_t growth, Network *network, uint64_t width, uint32_t *state) {
+static uint64_t failed(uint64_t growth, Network *network, uint64_t width, uint32_t *state, int by_number) {
     const float error = 1;
     float rates[BATCH * WIDEST];
     uint64_t change[2];
@@ -178,9 +189,13 @@ static uint64_t failed(uint64_t growth, Network *network, uint64_t width, uint32
     REQUIRE(elisa_learn_growth_judge(growth, WHOLE(*network), rates, BATCH * width, &error, 1, change, 2, kept, width) == 0);
     if (change[0] == width && change[1] == 0) return width;
     Network changed = room(change[0] + change[1]);
-    /* Cells of another size than the counts say are refused. */
-    REQUIRE(elisa_learn_growth_carry(growth, WHOLE(*network), changed.counts, DEEP, changed.cells, changed.size - 1, kept, change[0]) == SHAPE);
-    REQUIRE(elisa_learn_growth_carry(growth, WHOLE(*network), WHOLE(changed), kept, change[0]) == 0);
+    if (by_number) {
+        made_by_library(growth, network, kept, change, &changed);
+    } else {
+        /* Cells of another size than the counts say are refused. */
+        REQUIRE(elisa_learn_growth_carry(growth, WHOLE(*network), changed.counts, DEEP, changed.cells, changed.size - 1, kept, change[0]) == SHAPE);
+        REQUIRE(elisa_learn_growth_carry(growth, WHOLE(*network), WHOLE(changed), kept, change[0]) == 0);
+    }
     REQUIRE(elisa_learn_growth_follows(growth, WHOLE(*network)) == 0 && elisa_learn_growth_follows(growth, WHOLE(changed)) == 1);
     free(network->cells);
     *network = changed;
@@ -198,7 +213,7 @@ static void grown(const char *path) {
     REQUIRE(elisa_learn_growth_open(WHOLE(network), 0, 0, 3, 2, 2, 0, 0.1, 5, 3, &growth, 1) == OWN_SETTING && growth == 0);
     REQUIRE(elisa_learn_growth_open(WHOLE(network), 0, 0, 1, 256, 2, 0, 0.1, 5, 3, &growth, 1) == 0);
     REQUIRE(elisa_learn_growth_layer(growth) == 0);
-    for (int lesson = 0; lesson < 5000 && width == 4; ++lesson) width = failed(growth, &network, width, &state);
+    for (int lesson = 0; lesson < 5000 && width == 4; ++lesson) width = failed(growth, &network, width, &state, 1);
     REQUIRE(width == 6);
 
     REQUIRE(elisa_learn_growth_save(growth, path) == 0 && elisa_learn_growth_load(path, &loaded, 1) == 0);
@@ -206,8 +221,8 @@ static void grown(const char *path) {
     memcpy(other.cells, network.cells, network.size * sizeof *network.cells);
     same = state;
     for (int lesson = 0; lesson < 5000 && width == 6; ++lesson) {
-        width = failed(growth, &network, width, &state);
-        REQUIRE(failed(loaded, &other, elisa_learn_growth_follows(loaded, WHOLE(other)) ? other.counts[6] : 0, &same) == width);
+        width = failed(growth, &network, width, &state, 0);
+        REQUIRE(failed(loaded, &other, elisa_learn_growth_follows(loaded, WHOLE(other)) ? other.counts[6] : 0, &same, 1) == width);
     }
     REQUIRE(width == 4 && network.size == other.size && memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
     REQUIRE(elisa_learn_growth_worth(growth, WHOLE(network), worth, 4) == 0 && elisa_learn_growth_worth(growth, WHOLE(network), worth, 5) == SHAPE);

@@ -10,7 +10,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Literal, SupportsIndex, Union
 
 from .._prediction._successor import _action_coefficients
-from ..networks._native_fit import network_to_read
+from .._owned import at_home
 from ._contingent import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner, ObservationBranch,
                           ObservationOutcome)
 from ._paths import Judge, PlannedSuccessor, best_path
@@ -123,7 +123,7 @@ class SuccessorPlanner:
                       score=score, terminal=terminal, state_key=self._state_key, look=self._observation)
         catalog = self._predictor._wide_catalog if self._catalog is None else self._catalog
         # The search reads the live row and never moves it.
-        return best_path(network_to_read(model), self._predictor._timing, judge, array("d", [0.0]),
+        return best_path(at_home(model).arrays(), self._predictor._timing, judge, array("d", [0.0]),
                          features=features, actions=self._actions, catalog=catalog or _EMPTY[1],
                          correction=_EMPTY if adapter is None else adapter._apart(),
                          width=self._width, horizon=steps, budget=budget, queueing=queueing,

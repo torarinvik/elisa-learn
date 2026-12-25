@@ -28,7 +28,7 @@
 2 8 src/elisa_learn/_listener.py
 10 24 src/elisa_learn/_metrics.py
 13 102 src/elisa_learn/_network.py
-21 53 src/elisa_learn/_owned.py
+24 62 src/elisa_learn/_owned.py
 14 42 src/elisa_learn/_owned_population.py
 5 53 src/elisa_learn/_planning/__init__.py
 12 77 src/elisa_learn/_planning/_contingent.py
@@ -52,7 +52,7 @@
 4 39 src/elisa_learn/_reward/_policy.py
 1 8 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
-10 43 src/elisa_learn/_workflow.py
+10 37 src/elisa_learn/_workflow.py
 1 6 src/elisa_learn/estimation/_changes.py
 21 71 src/elisa_learn/estimation/_estimators.py
 1 15 src/elisa_learn/estimation/_least_squares.py
@@ -78,11 +78,11 @@
 4 32 src/elisa_learn/networks/_between_passes.py
 9 26 src/elisa_learn/networks/_dense_network.py
 2 33 src/elisa_learn/networks/_learner_fit.py
-20 113 src/elisa_learn/networks/_native_fit.py
+8 84 src/elisa_learn/networks/_native_fit.py
 1 12 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py
 6 26 src/elisa_learn/plasticity/_adapters.py
-3 19 src/elisa_learn/plasticity/_capacity.py
+2 10 src/elisa_learn/plasticity/_capacity.py
 4 23 src/elisa_learn/plasticity/_controls.py
 1 2 src/elisa_learn/plasticity/_feature_gates.py
 2 10 src/elisa_learn/plasticity/_importance.py

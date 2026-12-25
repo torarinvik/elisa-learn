@@ -14,7 +14,7 @@ from ._library_binding import explained
 from ._library_calls import _NOTHING, count, lend, quick, whole
 from ._arguments import _ZERO
 from ._descent import _MOMENTS
-from .networks._dense_network import PARTS, Chunk, DenseNetwork, Rule
+from .networks._dense_network import EXTRAS, PARTS, Chunk, DenseNetwork, Rule
 from ._layers import DenseGLE, _latest_change
 from ._live import as_view, live
 
@@ -87,6 +87,13 @@ def _numbers(networks: Sequence[OwnedNetwork]) -> tuple[Any, Any]:
 def _done(status: int) -> None:
     if status:
         raise MemoryError(explained(status)) if status == _NO_MEMORY else RuntimeError(explained(status))
+
+
+def made(name: str, *settings: Any) -> int:  # noqa: ANN401 - what ctypes passes as it is
+    """The number of a network that the library's function of this name makes."""
+    number = array("Q", (0,))
+    done(quick(f"network_{name}")(*settings, *lend(number)))
+    return number[0]
 
 
 def _extras(layer: DenseGLE) -> tuple[str, ...]:
@@ -173,6 +180,22 @@ class OwnedNetwork:
     def __init__(self, layers: Sequence[DenseGLE], steps: tuple[int, int] = (0, 0), moments: int = 0) -> None:
         self._layers = tuple(layers)
         self._take(steps, moments)
+
+    @classmethod
+    def adopted(cls, number: int) -> OwnedNetwork:
+        """The network that a function of the library has just made, with new layers that show it."""
+        owned = cls.__new__(cls)
+        owned._room = _Room(number)
+        counts, cells = owned._memory()
+        native = DenseNetwork.lying_in(counts, cells)
+        widths, extras = native.widths, counts[6 + 2 * counts[1]:]
+        owned._shape = (native.batch, widths, native.activations,
+                        tuple(tuple(name for name, bit in EXTRAS.items() if has & bit) for has in extras))
+        layout = _layout(*owned._shape, counts[MOMENTS])
+        owned._layers = tuple(DenseGLE._shown(counts[0], inputs, outputs, activation, cells[scale]) for inputs, outputs, activation, scale
+                              in zip(widths, widths[1:], owned._shape[2], layout.scales))
+        owned._show(layout)
+        return owned
 
     def renew(self, moments: int) -> None:
         """Take the layers in as they are now, for everybody who has the network. The memory moves only for another layout."""
@@ -300,11 +323,15 @@ class OwnedNetwork:
         self._room = _Room(number)
         self._show(_layout(*self._shape, moments))
 
-    def _show(self, layout: Layout) -> None:
-        """Lend the network's memory to its layers."""
+    def _memory(self) -> tuple[memoryview[int], memoryview[float]]:
+        """Where the library has the network's counts and cells."""
         found = array("Q", bytes(32))
         _done(_calls()[1](whole(self._room.number), *lend(found)))
-        self.counts, self._cells = self._room.view(found[0], found[1], c_uint64, "Q"), self._room.view(found[2], found[3], c_float, "f")
+        return self._room.view(found[0], found[1], c_uint64, "Q"), self._room.view(found[2], found[3], c_float, "f")
+
+    def _show(self, layout: Layout) -> None:
+        """Lend the network's memory to its layers."""
+        self.counts, self._cells = self._memory()
         # A view beyond the memory would be a fault that no test of numbers shows.
         if self.counts[:STEPS].tobytes() + self.counts[MOMENTS:].tobytes() != (
                 layout.counts[:8 * STEPS] + layout.counts[8 * MOMENTS:]) or len(self._cells) != layout.cells:
