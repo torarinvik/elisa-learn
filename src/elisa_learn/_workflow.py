@@ -497,7 +497,7 @@ class NetworkWorkflow:
             from .networks._native_fit import native_fit
             threads = _fitting_threads(settings, _thread_count)
             network = cast("MultilayerGLE", self)  # which alone has these methods
-            native = threads and native_fit(network, lambda: [network], epochs, schedule, plan["seed"], steps, threads,
+            native = threads and native_fit(network, epochs, schedule, plan["seed"], steps, threads,
                                             timing, settings, kept=between.resume is not None)
         if not native:
             return None

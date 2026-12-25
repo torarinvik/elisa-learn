@@ -8,11 +8,14 @@ import gc
 import json
 from pathlib import Path
 import pickle
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import unittest
 from weakref import ref
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 BEFORE = Path(__file__).with_name("before_ownership")
 TIMING = {"dt": 0.1, "tau_m": 1.0, "tau_r": 1.0}
@@ -208,12 +211,45 @@ class OwnershipTests(unittest.TestCase):
         members[1].set_eta_scale(0, 0.5)
         alone[1].set_eta_scale(0, 0.5)
         seen: list[int] = []
-        GLEPopulation(members).fit([frames[0]] * 3, [frames[1]] * 3, callback=lambda epoch, _: seen.append(epoch), **settings)
+        population = GLEPopulation(members)
+        population.fit([frames[0]] * 3, [frames[1]] * 3, callback=lambda epoch, _: seen.append(epoch), **settings)
         self.assertEqual(seen, [0, 1, 2])
-        for member, one, view in zip(members, alone, views):
+        for place, (one, view) in enumerate(zip(alone, views)):
+            # Views taken before the population took the network over stay as they were.
+            self.assertEqual(list(view), list(one.layers[0].weights))
             one.fit(*frames, **settings)
-            self.assertEqual(member.state_dict(), one.state_dict())
-            self.assertNotEqual(list(member.layers[0].weights), list(view))
+            self.assertEqual(population.network(place).state_dict(), one.state_dict())
+
+    def test_a_network_that_a_population_has_says_so_and_a_refused_one_stays(self) -> None:
+        members = [MultilayerGLE.from_widths(2, (3, 4, 2), seed=seed) for seed in (1, 2)]
+        layer, before = members[1].layers[0], members[1].state_dict()
+        with self.assertRaisesRegex(ValueError, "network 1 has widths"):
+            GLEPopulation([members[1], MultilayerGLE.from_widths(2, (3, 5, 2), seed=1)])
+        self.assertEqual(members[1].state_dict(), before)
+        population = GLEPopulation(members)
+        uses: tuple[Callable[[], object], ...] = (
+            lambda: members[1].state_dict(), lambda: members[1].layers, lambda: members[1].copy(), lambda: setattr(members[1], "_steps", 3),
+            lambda: deepcopy(members[1]), lambda: pickle.dumps(members[1]), lambda: layer.weights,
+            lambda: setattr(layer, "weights", array("f", [0.0]) * 12), lambda: GLEPopulation([members[1]]),
+            lambda: MultilayerGLE([layer]))
+        for use in uses:
+            with self.assertRaisesRegex(RuntimeError, r"network 1 of GLEPopulation\(networks=2.*network\(1\)"):
+                use()
+        self.assertIsInstance(members[1], MultilayerGLE)
+        self.assertIn("network 1 of", repr(members[1]))
+        self.assertEqual(population.network(1).state_dict(), before)
+
+    def test_copies_and_pickles_of_a_population_go_on_apart(self) -> None:
+        frames = [[values(6, 1)] * 3] * 2, [[values(4, 2)] * 3] * 2
+        settings: dict[str, Any] = {"eta": 0.1, "optimizer": "adam", **TIMING}
+        population = GLEPopulation(MultilayerGLE.from_widths(2, (3, 4, 2), seed=seed, activation="tanh") for seed in (1, 2))
+        population.train(*frames, **settings)
+        others = [population.copy(), deepcopy(population), pickle.loads(pickle.dumps(population))]
+        before, losses = population.state_dicts(), population.train(*frames, **settings)
+        for other in others:
+            self.assertEqual(other.state_dicts(), before)
+            self.assertEqual(other.train(*frames, **settings), losses)
+            self.assertEqual(other.state_dicts(), population.state_dicts())
 
     def test_a_part_and_moments_gained_together_lie_apart(self) -> None:
         for names in (("velocity",), ("velocity", "second_moment")):

@@ -11,7 +11,7 @@ from unittest import mock
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 from elisa_learn.networks import _native_fit
-from elisa_learn.networks._native_fit import NativeFit
+from elisa_learn.networks._native_fit import PopulationFit
 
 if TYPE_CHECKING:
     from elisa_learn._types import Dynamics
@@ -47,13 +47,13 @@ class NativePopulationFitTest(unittest.TestCase):
 
     def fits(self, model: GLEPopulation, *arguments: Any, **settings: Any) -> tuple[Any, int]:
         """The history of a fit, and how many native calls it took."""
-        with mock.patch.object(NativeFit, "run", autospec=True, side_effect=NativeFit.run) as run:
+        with mock.patch.object(PopulationFit, "run", autospec=True, side_effect=PopulationFit.run) as run:
             history = model.fit(*arguments, **{**TIMING, "epochs": 12, "eta": 0.05, **settings})
         return history, run.call_count
 
     def python_fits(self, model: GLEPopulation, *arguments: Any, **settings: Any) -> tuple[Any, int]:
         """The same with every pass taken in Python."""
-        with mock.patch.object(_native_fit, "native_fit", return_value=None):
+        with mock.patch.object(_native_fit, "population_fit", return_value=None):
             return self.fits(model, *arguments, **settings)
 
     def test_both_loops_agree(self) -> None:
@@ -96,14 +96,11 @@ class NativePopulationFitTest(unittest.TestCase):
         self.assertEqual(whole.state_dicts(), separate.state_dicts())
 
     def test_python_takes_what_the_library_lacks(self) -> None:
-        mixed = GLEPopulation([MultilayerGLE.from_widths(BATCH, WIDTHS, seed=place, output_activation=kind)
-                               for place, kind in enumerate(("linear", "tanh", "linear", "tanh", "linear"))])
         own = population()
         own.train = own.train
-        for model in (mixed, own):
-            history, calls = self.fits(model, self.inputs, self.targets)
-            self.assertEqual(calls, 0)
-            self.assertTrue(history)
+        history, calls = self.fits(own, self.inputs, self.targets)
+        self.assertEqual(calls, 0)
+        self.assertTrue(history)
         wrong: dict[str, Any]
         for wrong, error in (({"threads": 0}, ValueError), ({"eta_tau": 0.1}, TypeError), ({"momentum": 2.0}, ValueError),
                              ({"vectorized": True}, TypeError)):

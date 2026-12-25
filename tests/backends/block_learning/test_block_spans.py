@@ -271,8 +271,8 @@ class BlockSpans(unittest.TestCase):
     def test_each_network_of_a_population_spans_as_it_would_alone(self) -> None:
         with mock.patch.object(_blocks, "_PASSES", _blocks._SPAN_PASSES):
             members = [MultilayerGLE.from_widths(BATCH, WIDTHS, seed=seed) for seed in range(NETWORKS)]
-            population = GLEPopulation(members, device=BLOCK_DEVICE)
             alone = [MultilayerGLE.from_state_dict(member.state_dict(), device=BLOCK_DEVICE) for member in members]
+            population = GLEPopulation(members, device=BLOCK_DEVICE)
             for _ in range(3):
                 together = population.train_blocks([inputs_of(n) for n in range(NETWORKS)],
                                                    [targets_of(n) for n in range(NETWORKS)], block=STEPS, eta=.05,

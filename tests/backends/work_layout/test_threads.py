@@ -302,10 +302,9 @@ class ThreadTests(unittest.TestCase):
         targets = packed(4, (networks, steps, batch, widths[-1]))
 
         def trained(threads: int) -> tuple[list[tuple[float, ...]], list[list[list[float]]]]:
-            members = [network(seed, batch, widths) for seed in range(networks)]
-            population = GLEPopulation(members, device="cpu")
+            population = GLEPopulation((network(seed, batch, widths) for seed in range(networks)), device="cpu")
             losses = [population.train(inputs, targets, threads=threads, **OPTIONS) for _ in range(2)]
-            return losses, [state(member) for member in members]
+            return losses, [state(population.network(place)) for place in range(networks)]
 
         alone = trained(1)
         apart = [network(seed, batch, widths) for seed in range(networks)]
@@ -334,10 +333,9 @@ class ThreadTests(unittest.TestCase):
                                  for position, (inputs, outputs) in enumerate(zip(widths, widths[1:])))
 
         def trained(threads: int) -> tuple[list[tuple[float, ...]], list[Checkpoint]]:
-            members = [learner(seed) for seed in range(networks)]
-            population = GLEPopulation(members, device="cpu")
+            population = GLEPopulation((learner(seed) for seed in range(networks)), device="cpu")
             losses = [population.train(inputs, targets, threads=threads, **learning) for _ in range(2)]
-            return losses, [member.state_dict() for member in members]
+            return losses, population.state_dicts()
 
         apart = [learner(seed) for seed in range(networks)]
         for _ in range(2):

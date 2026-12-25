@@ -163,6 +163,11 @@ over one that you have overridden, it says so with a `TypeError`.
 | `PredictiveEncoder.learn()` and `GoalPolicy.practise()` called `rows()`, `backward()` and `step()` of trainers of your own | Refused. Do your own work before or after the lesson. |
 | An objective that raised inside `PredictiveEncoder.learn()` left gradients behind, which the next lesson added to its own | No weight has moved, and nothing is left behind. |
 | `GoalPolicy.practise()` took a vector with a missing number for one with a zero there | Such an action teaches nothing, as in a `PredictiveEncoder`. |
+| `GLEPopulation(networks)` trained your own networks in place on the CPU, and copies of them on a GPU | It takes them over, on every device. Using one afterwards raises `RuntimeError`, which names the population. `population.network(n)` gives a copy of one as it is now; pass `network.copy()` to keep one as it was. A view that you took of such a network's weights before stays readable and no longer follows. |
+| `GLEPopulation` on the CPU took networks whose layers had different activations or parts, such as time constants of their own | It refuses them, and says which layer of which network differs. Train them one by one, or in Elisa with `DenseNetworks::run_together`. Learning-rate scales may still differ there. |
+| `GLEPopulation([network, network])` on the CPU could be made, but not trained | It is refused when it is made. |
+| In a population on the CPU only the networks that had learned by momentum or Adam had `velocity` and `second_moment`, in `state_dicts()` and in files | All have them once one has, at zero where nothing was learned, as on a GPU. Each learns on as it would alone, but for momentum right after plain descent, which starts from the last plain step. |
+| `GLEPopulation.predict()` without frames raised a `TypeError` on the CPU | It raises `ValueError`, as on a GPU. |
 
 ## Several processes
 

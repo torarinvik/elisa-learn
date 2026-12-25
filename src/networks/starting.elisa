@@ -1,0 +1,39 @@
+"""How the weights of a new network are drawn."""
+include "./network.elisa"
+include "../samples/drawing.elisa"
+
+# What a layer's weights start from. A scale makes them larger or smaller than the rule would.
+enum WeightStart:
+    # Evenly within sqrt(6 / (inputs + outputs)), which keeps the rates of a tanh or logistic layer where they still change.
+    Glorot(scale: f64)
+    # Normally, with a deviation of sqrt(2 / inputs), for rectifiers. Weights that carry errors back come from the outputs.
+    He(scale: f64)
+    # Evenly within a limit.
+    Uniform(limit: f64)
+
+extend DenseNetworks:
+    private:
+        def positive(value: f64) -> bool:
+            finite(value) and value > 0.0
+
+        # Draw weights that lead from so many neurons to so many others.
+        def drawn_by(cells: mutable view[f32], start: WeightStart, from: u64, onto: u64, seed: u64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            match start:
+                WeightStart.Glorot(scale):
+                    raise NetworkError.Setting if not positive(scale)
+                    drawn(cells, scale * sqrt(6.0 / (from + onto).f64()), seed)
+                WeightStart.He(scale):
+                    raise NetworkError.Setting if not positive(scale)
+                    _ = Drawing::normals(Drawing::seeded(seed)[:], scale * sqrt(2.0 / from.f64()), cells)
+                WeightStart.Uniform(limit):
+                    raise NetworkError.Setting if not positive(limit)
+                    drawn(cells, limit, seed)
+
+        # Draw a layer's weights anew, and those that carry its errors back where it has any, from the seed that `begin` gives the layer.
+        def start_layer(network: DenseNetwork, layer: usize, weights: WeightStart, feedback: WeightStart, seed: u64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            place = NetworkLayout::places(network.counts)[layer]
+            _ =
+                seeds: mutable MT19937 = mt19937_seeded(seed)
+                try drawn_by(part(network, place, NetworkPart::Weights), weights, NetworkLayout::width(network.counts, layer), NetworkLayout::width(network.counts, layer + 1), drawn_seed(&seeds))
+                try drawn_by(part(network, place, NetworkPart::BackwardWeights), feedback, NetworkLayout::width(network.counts, layer + 1), NetworkLayout::width(network.counts, layer), drawn_seed(&seeds))
+            copied(part(network, place, NetworkPart::BackwardWeights), part(network, place, NetworkPart::AlignedWeights))

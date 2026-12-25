@@ -142,9 +142,31 @@ static void made_of_layers(void) {
     for (size_t place = 0; place < sizeof all / sizeof *all; place++) REQUIRE(elisa_learn_network_disown(all[place]) == 0);
 }
 
+/* Networks of which only one has learned by Adam join a population, and one that is taken out goes on where it was. */
+static void joined(void) {
+    ElisaLearnNetworkRule plain = {.dt = 1, .tau_m = 1, .tau_r = 1, .eta = 0.05, .threads = 1}, adam = plain;
+    adam.adam = 1, adam.momentum = 0.9, adam.second_decay = 0.999, adam.epsilon = 1e-8;
+    uint64_t both[2] = {owned(1, 3), owned(1, 4)}, mixed[2] = {both[0], owned(0, 5)}, nobody[2] = {both[0], 0};
+    uint64_t population = 0, one = 0, former = 0, apart[3] = {9, 9, 9};
+    REQUIRE(elisa_learn_network_remember(both[1], 2, &former, 1) == 0);
+    learned(lent(both[0]), &plain, 3), learned(lent(both[1]), &adam, 5);
+    REQUIRE(elisa_learn_networks_join(mixed, 2, apart, 3, &population, 1) == 1 && population == 0);
+    REQUIRE(apart[0] == 4 && apart[1] == 1 && apart[2] == 0);
+    REQUIRE(elisa_learn_networks_join(nobody, 2, apart, 3, &population, 1) == 1 && elisa_learn_networks_join(both, 0, apart, 3, &population, 1) == 1);
+    REQUIRE(elisa_learn_networks_join(both, 2, apart, 3, &population, 1) == 0 && population != 0 && apart[0] == 0);
+    REQUIRE(elisa_learn_network_part(population, 2, &one, 1) == 1 && one == 0);
+    REQUIRE(elisa_learn_network_part(population, 1, &one, 1) == 0 && steps_of(one) == 5);
+    as_before(one, both[1]);
+    REQUIRE(learned(lent(one), &adam, 5) == learned(lent(both[1]), &adam, 5));
+    as_before(one, both[1]);
+    const uint64_t all[] = {both[0], both[1], mixed[1], former, population, one};
+    for (size_t index = 0; index < sizeof all / sizeof *all; index++) REQUIRE(elisa_learn_network_disown(all[index]) == 0);
+}
+
 int main(void) {
     run_by_number();
     made_of_layers();
+    joined();
 
     const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
     uint64_t counts[32], handle, former, nothing;

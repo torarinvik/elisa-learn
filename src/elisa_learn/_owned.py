@@ -14,7 +14,7 @@ from ._library_binding import explained
 from ._library_calls import _NOTHING, count, lend, quick, whole
 from ._arguments import _ZERO
 from ._descent import _MOMENTS
-from .networks._dense_network import PARTS, Chunk, DenseNetwork, DensePopulation, Rule
+from .networks._dense_network import PARTS, Chunk, DenseNetwork, Rule
 from ._layers import DenseGLE, _latest_change
 from ._live import as_view, live
 
@@ -78,24 +78,6 @@ def at_home(network: MultilayerGLE, moments: int = 0) -> OwnedNetwork:
     elif owned.counts[MOMENTS] < moments:
         network._start_moments(_MOMENTS[:moments])
     return owned
-
-
-def train_together(networks: Sequence[OwnedNetwork], rule: Rule, frames: Floats, targets: Floats) -> array[float] | None:
-    """Train each network on its own share of the frames, and answer the losses, or None where the library refused."""
-    losses = array("d", bytes(8 * len(networks)))
-    refused = _run()(*_numbers(networks), byref(rule), _chunk(True, 0, False), *lend(frames), *lend(targets), *lend(losses),
-                     *_NOTHING)
-    return None if refused else losses
-
-
-def gather(networks: Sequence[OwnedNetwork], population: DensePopulation) -> None:
-    """Copy the networks into the members of a population."""
-    _done(quick("networks_gather")(*_numbers(networks), *lend(population._counts), *lend(population._cells)))
-
-
-def scatter(population: DensePopulation, networks: Sequence[OwnedNetwork]) -> None:
-    """Give each network what its member of a population has."""
-    _done(quick("networks_scatter")(*lend(population._counts), *lend(population._cells), *_numbers(networks)))
 
 
 def _numbers(networks: Sequence[OwnedNetwork]) -> tuple[Any, Any]:
@@ -281,11 +263,6 @@ class OwnedNetwork:
         for layer, scale in zip(self._layers, _layout(*self._shape, self.counts[MOMENTS]).scales):
             if layer.eta_scale != self._cells[scale]:
                 layer.eta_scale = self._cells[scale]
-
-    def together(self, count: int) -> DensePopulation:
-        """Room for so many networks of this shape, one after another, and for the steps that each has taken."""
-        batch, widths, activations, extras = self._shape
-        return DensePopulation._described(count, batch, widths, activations, extras, self.counts[MOMENTS]).counting_each()
 
     def _own(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float], layout: Layout) -> None:
         """Let the library copy these arrays into memory of its own."""

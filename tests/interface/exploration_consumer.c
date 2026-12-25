@@ -395,6 +395,19 @@ static void tuners(const char *path) {
     REQUIRE(elisa_learn_tuner_results(kept, counts, 3, means, 3) == 0 && counts[1] > STEPS / 2 && means[1] == 1 && means[0] == 0);
     REQUIRE(counts[0] + counts[1] + counts[2] == STEPS + 2);
     REQUIRE(elisa_learn_tuner_close(tuner) == 0 && elisa_learn_tuner_close(kept) == 0);
+
+    /* A bandit that knows the best option already chooses for a tuner, which has a copy of it. */
+    double cells[1024], own[1024];
+    const uint64_t size = elisa_learn_bandit_cells(3, 0);
+    REQUIRE(size <= 1024 && elisa_learn_bandit_begin(cells, size, 3, 0, &rule, 5) == 0);
+    for (uint32_t turn = 0; turn < 300; turn++) REQUIRE(elisa_learn_bandit_learn(cells, size, turn % 3, turn % 3 == 2, 0, NULL, 0) == 0);
+    memcpy(own, cells, size * sizeof *own);
+    REQUIRE(elisa_learn_tuner_over(names, 8, ends, 2, cells, size, &tuner, 1) == SETTING);
+    REQUIRE(elisa_learn_tuner_over(names, 13, ends, 3, cells, size, &tuner, 1) == 0);
+    REQUIRE(elisa_learn_tuner_best(tuner, &option, 1) == 0 && option == 2);
+    REQUIRE(elisa_learn_tuner_decide(tuner, NULL, 0, NULL, 0, &first) == 0 && first.option == 2);
+    REQUIRE(elisa_learn_tuner_report(tuner, first.ticket, 1, 0) == 0 && memcmp(own, cells, size * sizeof *own) == 0);
+    REQUIRE(elisa_learn_tuner_close(tuner) == 0);
 }
 
 int main(int count, char **values) {

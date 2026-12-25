@@ -12,15 +12,18 @@ losses = population.train(inputs, targets, **settings)
 
 ## Building one
 
-- `GLEPopulation(networks, device=...)` takes CPU `MultilayerGLE` models
-  with the same batch size and layer widths. On a GPU they must also share
-  each layer's activation and which of its options are set.
+- `GLEPopulation(networks, device=...)` takes over CPU `MultilayerGLE` models
+  with the same batch size, layer widths and activations, whose layers have
+  the same options set. On a GPU they must also share each layer's
+  learning-rate scale. The networks then live in the population: using one of
+  them by itself raises an error that says so. To keep a network as it is, give
+  the population `network.copy()`.
 - `GLEPopulation.from_widths(count, batch, widths, seed=0)` builds `count`
   networks as `MultilayerGLE.from_widths` does, each from its own seeds,
   for an ensemble or a sweep over starting weights.
 - `copy()` makes an independent population, and `network(position)` takes
-  one network out as a `MultilayerGLE`, for example the best one of a
-  sweep.
+  a copy of one network out as a `MultilayerGLE`, for example the best one
+  of a sweep.
 
 ## Training
 
@@ -33,8 +36,9 @@ uploaded to a GPU without copying.
   `momentum=` or `optimizer="adam"` each network keeps moments of its own.
   Each also goes by its own count of steps, here, in `fit()` and in
   `train_blocks()`, so networks that have trained apart go on as they would
-  alone. On the CPU networks that share a layer are refused: give the
-  population copies.
+  alone. If only some of them kept moments, the others start theirs at zero.
+  Plain descent then writes its steps to these, and momentum after it starts
+  from the last one.
 - `to_device(inputs, targets)` packs a chunk once and keeps it on the
   population's device as two `DeviceChunk`s, which `train()` takes in
   place of buffers. A chunk trained on again and again then crosses to a

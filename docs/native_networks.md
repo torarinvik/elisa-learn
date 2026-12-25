@@ -63,6 +63,14 @@ itself, and is freed with the block that holds it.
 others: a population of new networks or of copies, one network of it by itself, the
 same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
+Networks join a population whatever they have learned by: missing moments start at zero, and each
+network keeps its own count of steps. `mismatch` says which network cannot join, and why.
+Each then learns as it would alone, but for one case: plain descent writes its steps to velocities
+that are kept, so momentum after it starts from the last plain step also where a network had none.
+A layer's plan says what its weights start from: `WeightStart.Glorot`, `He` or `Uniform`, which
+draw the same numbers from a seed as Python's `initialization`.
+[`threads.elisa`](../src/networks/threads.elisa) says how many threads to give networks: ask
+`Threads::machine()` once, and `Threads::for_networks` for each size of a chunk.
 `DenseNetworks::run` takes a network or a population through a chunk of steps, on
 `DenseNetworks::Lesson.Targets`, whose errors it works out, or on `DenseNetworks::Lesson.Signals`, the last layer's
 errors as the program has them. `DenseNetworks::Recording.Layer` also keeps the rates of one layer at
@@ -149,7 +157,9 @@ answers one loss for each. The first network's frames come first, then the
 second's. The networks share their counts of steps. Where each has trained
 apart, `DenseNetworks::gathered` in Elisa and `elisa_learn_networks_gather` in C keep
 two more counts for each network after the shared ones, and it goes on
-learning as it would alone. Its files hold those counts too:
+learning as it would alone. For networks behind numbers, `elisa_learn_networks_join`
+makes such a population and says which network does not fit, and
+`elisa_learn_network_part` takes a copy of one out. A population's files hold those counts too:
 `elisa_learn_network_saved_sizes` says how many counts and cells `load` needs for any
 file. A population's copy on a GPU goes on in the same way.
 

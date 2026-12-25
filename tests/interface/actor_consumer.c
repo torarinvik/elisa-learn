@@ -462,6 +462,29 @@ static void team(void) {
     free(cells);
 }
 
+/* What a critic's error counts for the policy can change between an action and its reward. */
+static void reweighed(void) {
+    enum { SHARES = 4 };
+    Agent agent = begun();
+    const float seen[INPUTS] = {1, 0, 0};
+    const double none[CRITICS] = {0}, second[CRITICS] = {0, 2}, missing[CRITICS] = {1, NAN}, rewards[CRITICS] = {0, 1};
+    double learned[2];
+    uint64_t place[2];
+    uint32_t action;
+    REQUIRE(elisa_learn_actor_place(agent.counts, agent.length, SHARES, place, 2) == 0 && place[1] == CRITICS);
+    REQUIRE(elisa_learn_actor_reweigh(ACTOR(agent), second, CRITICS) == 0);
+    REQUIRE(elisa_learn_actor_reweigh(ACTOR(agent), none, CRITICS - 1) == SHAPE);
+    REQUIRE(elisa_learn_actor_reweigh(ACTOR(agent), missing, CRITICS) == SETTING);
+    REQUIRE(memcmp(agent.values + place[0], second, sizeof second) == 0);
+    for (int turn = 0; turn < 2; turn++) {
+        REQUIRE(choose(&agent, 0, seen, menu, ACTIONS, &action) == 0);
+        REQUIRE(elisa_learn_actor_reweigh(ACTOR(agent), turn ? second : none, CRITICS) == 0);
+        REQUIRE(elisa_learn_actor_reward(NETWORKS(agent), ACTOR(agent), 0, rewards, CRITICS, 1, ENDED, NULL, 0, 0, learned + turn, 1) == 0);
+    }
+    REQUIRE(learned[0] == 0 && learned[1] > 0);
+    released(&agent);
+}
+
 int main(int count, char **arguments) {
     team();
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
@@ -517,6 +540,7 @@ int main(int count, char **arguments) {
     released(&agent);
     released(&again);
     shown();
+    reweighed();
     practised();
     undisturbed();
     numbered();
