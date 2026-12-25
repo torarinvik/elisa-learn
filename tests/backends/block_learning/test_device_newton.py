@@ -7,7 +7,8 @@ from math import sin
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from backends.block_device import (BLOCK_DEVICE, BLOCKS_BUILT, DEVICE_FLOOR, NOT_BUILT, PROCESSOR_FLOOR, covers, curvature_place)
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, DEVICE_FLOOR, NOT_BUILT, PROCESSOR_FLOOR, curvature_place
+from backends.bare_trainer import BareTrainer, covers
 from backends import block_device
 from elisa_learn import GLEPopulation, MultilayerGLE
 
@@ -106,13 +107,16 @@ def diagonal_blocks(rows: int, block: int) -> list[tuple[int, int]]:
 
 
 def trained(on_device: bool, block: int, widths: tuple[int, ...] = WIDTHS, calls: int = 3,
-            **options: object) -> tuple[list[float], list[float], Curvature | None]:
+            watched: Callable[[BareTrainer], Callable[[BlockPause], None]] | None = None, **options: object) -> tuple[list[float], list[float], Curvature | None]:
     """A network's losses, parameters and curvature after `calls` calls on the same sequence, its Gauss-Newton
     products taken on the device or by the host, which a damping floor one part in a million lower leaves them to. Fails
     unless each took them, so that no comparison here can pass on two runs of the host's products, as it would on a
-    backend that kept no curvature, and unless the device inverted its factors itself."""
+    backend that kept no curvature, and unless the device inverted its factors itself. What `watched` makes of the network's
+    trainer sees every pause."""
     model, losses = MultilayerGLE.from_widths(BATCH, widths, seed=0, device=BLOCK_DEVICE), []
     options = {**NEWTON, "damping_floor": DEVICE_FLOOR if on_device else PROCESSOR_FLOOR, **options}
+    if watched is not None:
+        options["before_step"] = watched(BareTrainer(model._gpu))
     for _ in range(calls):
         model.reset_state()
         losses.append(model.train_blocks(inputs_of(), targets_of(), block=block, **options, **INTEGRATION))
@@ -190,17 +194,19 @@ class DeviceNewton(unittest.TestCase):
         written: list[int]
         options, written = dict(damping=1.0, matrix_precision="half", calls=1), []
 
-        def narrowed_anew(pause: BlockPause) -> None:
-            # The device has no matrices before the first step.
-            if pause.block == 0 or pause.kind != "gradient":
-                return
-            with pause._access as gpu:
+        def narrowed_anew(trainer: BareTrainer) -> Callable[[BlockPause], None]:
+            def written_back(pause: BlockPause) -> None:
+                # The device has no matrices before the first step.
+                if pause.block == 0 or pause.kind != "gradient":
+                    return
                 value = numpy.empty(1, dtype=numpy.float32)
-                gpu.read_curvature(value, 0)
-                gpu.write_curvature(value, 0)
+                trainer.read_curvature(value, 0)
+                trainer.write_curvature(value, 0)
                 written.append(pause.block)
 
-        losses, weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, before_step=narrowed_anew, **options)
+            return written_back
+
+        losses, weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, watched=narrowed_anew, **options)
         self.assertEqual(written, [1, 2, 3])
         expected_losses, expected_weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, **options)
         self.assert_close(losses, expected_losses, 6, "losses")
@@ -323,10 +329,10 @@ class DeviceNewton(unittest.TestCase):
         shapes = list(zip(widths[1:], widths[:-1]))
         matrices = [factor_of(size) for outputs, inputs in shapes for size in (outputs, inputs + 1)]
         factors = numpy.concatenate([matrix.ravel() for matrix in matrices]).astype(numpy.float32)
-        model._gpu.write_curvature(factors, 0)
-        self.assertTrue(model._gpu.invert_curvature(0, 0.0, 1.0, block))
+        BareTrainer(model._gpu).write_curvature(factors, 0)
+        self.assertTrue(BareTrainer(model._gpu).invert_curvature(0, 0.0, 1.0, block))
         inverses, first = numpy.empty_like(factors), 0
-        model._gpu.read_curvature(inverses, len(factors))
+        BareTrainer(model._gpu).read_curvature(inverses, len(factors))
         for place, matrix in enumerate(matrices):
             size = len(matrix)
             damped = matrix / numpy.trace(matrix) if place % 2 == 0 else matrix
@@ -365,10 +371,10 @@ class DeviceNewton(unittest.TestCase):
         diagonals = [numpy.append(numpy.ones(size - 1), least) if size >= SOLVED_FROM else numpy.full(size, 1 / 256)
                      for outputs, inputs in shapes for size in (outputs, inputs + 1)]
         factors = numpy.concatenate([numpy.diag(diagonal).ravel() for diagonal in diagonals]).astype(numpy.float32)
-        model._gpu.write_curvature(factors, 0)
-        self.assertTrue(model._gpu.invert_curvature(0, 0.0, 1.0, block))
+        BareTrainer(model._gpu).write_curvature(factors, 0)
+        self.assertTrue(BareTrainer(model._gpu).invert_curvature(0, 0.0, 1.0, block))
         inverses, first = numpy.empty_like(factors), 0
-        model._gpu.read_curvature(inverses, len(factors))
+        BareTrainer(model._gpu).read_curvature(inverses, len(factors))
         for place, diagonal in enumerate(diagonals):
             size = len(diagonal)
             damped = diagonal / diagonal.sum() if place % 2 == 0 else diagonal
@@ -390,12 +396,12 @@ class DeviceNewton(unittest.TestCase):
         model.train_blocks(inputs_of(), targets_of(), block=STEPS, **NEWTON, **INTEGRATION)
         gradient, start = numpy.asarray(model._gpu.gradient()), 0
         model.train(inputs_of(), targets_of(), eta=.01, **INTEGRATION)
-        model._gpu.newton(HOLD)
+        BareTrainer(model._gpu).newton(HOLD)
         shapes = list(zip(WIDTHS[1:], WIDTHS[:-1]))
         first = 2 * sum(outputs * outputs + (inputs + 1) * (inputs + 1) for outputs, inputs in shapes)
         for outputs, inputs in shapes:
             held = numpy.empty((outputs, inputs + 1), dtype=numpy.float32)
-            model._gpu.read_curvature(held.reshape(-1), first)
+            BareTrainer(model._gpu).read_curvature(held.reshape(-1), first)
             bias = start + outputs * inputs
             self.assertTrue(numpy.array_equal(held[:, :-1].ravel(), gradient[start:bias]), msg=f"{outputs} neurons")
             self.assertTrue(numpy.array_equal(held[:, -1], gradient[bias:bias + outputs]), msg=f"{outputs} neurons")

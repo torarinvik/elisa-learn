@@ -468,14 +468,19 @@ module GpuBlocks:
             set_descent(work, BlockRules::blocks_before(work.rule, stretch.first).u64())
             take(work, stretch, credit_phases(work.rule) | BlockPhases::STEP, eta, losses)
 
-        # Give every layer the learning scale that its network has now, for work whose learner has the cells of its networks here.
-        def set_scales(work: GpuWork) -> void can[Abort.Panic]:
+        # Give every layer the learning scale that its networks have now, for work whose learner has their cells here. Answers
+        # whether they share it, without which nothing changes.
+        def set_scales(work: GpuWork) -> bool can[Abort.Panic]:
             requires work.learner.network.cells.len > 0
+            if not DeviceLayouts::scales_shared(work.learner.network):
+                GpuLibrary::say(work.message, DeviceLayouts::scales_refusal())
+                return false
             for index in 0..<work.layout.len |first: usize = 0|:
                 place = NetworkLayout::placed(NetworkLayout::shape(counts(work), index), first)
                 layer = work.layout[index]
                 work.layout[index] <- Layout::LayerLayout{..layer, descent: Layout::DescentLayout{..layer.descent, eta_scale: work.learner.network.cells[place.starts[NetworkPart::LearningScale]]}}
                 first <- place.starts[NetworkPart::Count]
+            true
 
         def step(work: GpuWork, block: Stretch, eta: f64) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             set_descent(work, BlockRules::blocks_before(work.rule, block.first).u64()) if descends(work.rule)

@@ -420,11 +420,6 @@ class PlanSettings(TypedDict):
     rates: int
 
 
-class StepBounds(TypedDict):
-    damping_floor: float
-    step_bound: float | None
-
-
 class Trained(Protocol):
     """What block learning needs of a network or of a population."""
     _gpu: GPUTraining | None

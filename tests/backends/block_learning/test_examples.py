@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, damp, held_afterwards
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, held_afterwards
+from backends.bare_trainer import damp
 from elisa_learn import DeviceExamples, MultilayerGLE
 from elisa_learn._gpu_training import _examples
 
@@ -168,7 +169,7 @@ class KeptExamples(unittest.TestCase):
         gathers them from its own copy, and a device copy would only take memory."""
         model = network()
         kept = model.keep_examples(examples_of(30, WIDTHS[0], .7), examples_of(30, WIDTHS[-1], -.4))
-        self.assertEqual(kept._kept is not None, model._gpu.trains_sequences)
+        self.assertIsNotNone(kept._kept)
 
     def test_a_number_past_the_kept_examples_is_refused(self) -> None:
         model = network()

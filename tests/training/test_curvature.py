@@ -12,7 +12,7 @@ try:
 except ImportError:
     numpy = None
 
-from elisa_learn._gpu_training._curvature import Curvature, factor_values
+from elisa_learn._gpu_training._curvature import Curvature
 from elisa_learn._library_calls import lend, quick
 from elisa_learn.networks._dense_network import described_counts
 
@@ -50,7 +50,7 @@ class Divided:
 
     def __init__(self, shapes: list[tuple[int, int]], damping: float, decay: float, step_bound: float = 0.0, block: int = 0) -> None:
         self.counts, self.block, self.decay, self.step_bound = described(shapes), block, decay, step_bound
-        self.kept = Curvature(shapes, array("d", bytes(8 * factor_values(shapes))), damping, 0)
+        self.kept = Curvature(shapes, array("d", bytes(8 * quick("curvature_values")(*lend(self.counts)))), damping, 0)
 
     def probe(self, gradient: NDArray[Any]) -> int:
         """Take in one gradient, and answer the library's status."""

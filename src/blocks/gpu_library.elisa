@@ -48,12 +48,14 @@ module GpuLibrary:
             library: sview
             training: sview
             blocks: sview
+            # What to say where the library is not there or does not load.
+            needs: sview
 
         # Open a device of a backend, from the folder the backend's library was built in. MESSAGE receives why not.
         def open(chosen: DeviceChoice, folder: cstr, message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
             files = files_of(chosen.backend)
             made: GpuDevice =
-                library = try library_at(folder, files.library, message)
+                library = try library_at(folder, files, message)
                 try present(&library, chosen, message)
                 training = try kernels_at(folder, files.training, message)
                 blocks = try kernels_at(folder, files.blocks, message)
@@ -62,7 +64,7 @@ module GpuLibrary:
 
         # How many devices a backend sees. MESSAGE receives why it cannot tell.
         def count(backend: Backend, folder: cstr, message: mutable view[u8]) -> u32 error[GpuError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
-            library = try library_at(folder, files_of(backend).library, message)
+            library = try library_at(folder, files_of(backend), message)
             try counted(&library, message)
 
         # A backend that its caller has opened with `dlopen`, for work on trainers that are there already.
@@ -172,9 +174,9 @@ module GpuLibrary:
 
         def files_of(backend: Backend) -> Files:
             match backend:
-                Backend.Metal: Files{library: "/_metal.dylib", training: "/_metal_sources/training_kernels.metal", blocks: "/_metal_sources/block_kernels.metal"}
-                Backend.Cuda: Files{library: "/_cuda.so", training: "/_cuda_kernels.ptx", blocks: "/_cuda_block_kernels.ptx"}
-                Backend.Rocm: Files{library: "/_rocm.so", training: "/_rocm_kernels.hsaco", blocks: "/_rocm_block_kernels.hsaco"}
+                Backend.Metal: Files{library: "/_metal.dylib", training: "/_metal_sources/training_kernels.metal", blocks: "/_metal_sources/block_kernels.metal", needs: "Metal needs macOS, a GPU that has it, and the library that make metal builds"}
+                Backend.Cuda: Files{library: "/_cuda.so", training: "/_cuda_kernels.ptx", blocks: "/_cuda_block_kernels.ptx", needs: "CUDA needs Linux, an NVIDIA GPU with its driver, and the library that make cuda builds"}
+                Backend.Rocm: Files{library: "/_rocm.so", training: "/_rocm_kernels.hsaco", blocks: "/_rocm_block_kernels.hsaco", needs: "ROCm needs Linux, an AMD GPU with HIP, hipBLAS and rocSOLVER, and the library that make rocm builds"}
 
         def counted(library: SharedLibraryHandle&, message: mutable view[u8]) -> u32 error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             found: mutable u32[1] = [0]
@@ -199,12 +201,12 @@ module GpuLibrary:
             letters: u8& = folder.cast[u8&] can Unsafe.PointerCast
             [(letters[index] if index < length else name[index - length] if index < length + name.len else 0) for index in 0..<length + name.len + 1]
 
-        def library_at(folder: cstr, name: sview, message: mutable view[u8]) -> SharedLibraryHandle error[GpuError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, SharedLibrary.Load]:
-            path: darray[u8] = path_of(folder, name)
+        def library_at(folder: cstr, files: Files, message: mutable view[u8]) -> SharedLibraryHandle error[GpuError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, SharedLibrary.Load]:
+            path: darray[u8] = path_of(folder, files.library)
             catch SharedLibraries::open((&path[0]).cast[cstr]):
                 library: library
                 error _:
-                    say(message, "the backend's library is not in the folder or does not load; build it with make metal, make cuda or make rocm")
+                    say(message, files.needs)
                     raise GpuError.Unavailable
 
         # A copy of a kernel file, ended by a zero, that lives until the device closes.

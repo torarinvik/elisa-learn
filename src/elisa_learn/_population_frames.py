@@ -38,7 +38,7 @@ class PackedFrames:
         batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
         frames, wanted, steps = self._even(inputs, targets)
         kept = ((self._gpu.keep_frames(frames), self._gpu.keep_frames(wanted))
-                if self._gpu is not None and self._gpu.keeps_frames() else (_owned(frames), _owned(wanted)))
+                if self._gpu is not None else (_owned(frames), _owned(wanted)))
         return (DeviceChunk(kept[0], self._device, (self._count, steps, batch, width)),
                 DeviceChunk(kept[1], self._device, (self._count, steps, batch, outputs)))
 

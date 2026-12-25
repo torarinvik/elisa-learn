@@ -11,7 +11,8 @@ import unittest
 from unittest import mock
 
 from backends import block_device
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, covers, curvature_place, damp
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, curvature_place
+from backends.bare_trainer import BareTrainer, covers, damp
 from elisa_learn import GLEPopulation, MultilayerGLE
 
 if TYPE_CHECKING:
@@ -123,11 +124,11 @@ class DeviceCover(unittest.TestCase):
         model = trained(widths)
         matrices = factors_for(widths)
         factors = numpy.concatenate([matrix.ravel() for matrix in matrices]).astype(numpy.float32)
-        model._gpu.write_curvature(factors, 0)
-        self.assertTrue(model._gpu.invert_curvature(0, TINY_DAMPING, 1.0, 0))
+        BareTrainer(model._gpu).write_curvature(factors, 0)
+        self.assertTrue(BareTrainer(model._gpu).invert_curvature(0, TINY_DAMPING, 1.0, 0))
         self.assertEqual(covers(model._gpu), [FIRST_COVER * GROWTH])
         inverses, first = numpy.empty_like(factors), 0
-        model._gpu.read_curvature(inverses, len(factors))
+        BareTrainer(model._gpu).read_curvature(inverses, len(factors))
         written = [matrix.astype(numpy.float32).astype(numpy.float64) for matrix in matrices]
         for expected in expected_inverses(written, FIRST_COVER * GROWTH):
             size = len(expected)
@@ -148,8 +149,8 @@ class DeviceCover(unittest.TestCase):
         identities = identities.astype(numpy.float32)
         found = []
         for factors in (near_rank_one, identities, identities, identities):
-            model._gpu.write_curvature(factors, 0)
-            self.assertTrue(model._gpu.invert_curvature(0, TINY_DAMPING, 1.0, 0))
+            BareTrainer(model._gpu).write_curvature(factors, 0)
+            self.assertTrue(BareTrainer(model._gpu).invert_curvature(0, TINY_DAMPING, 1.0, 0))
             found.extend(covers(model._gpu))
         self.assertEqual(found, [FIRST_COVER * GROWTH, FIRST_COVER * GROWTH, FIRST_COVER, 0.0])
 
@@ -157,7 +158,7 @@ class DeviceCover(unittest.TestCase):
         """A damping below zero leaves no damped factor positive definite, whatever the cover: the device refuses
         them with the last cover it tried."""
         model = trained(SEQUENCE_WIDTHS)
-        self.assertFalse(model._gpu.invert_curvature(0, -1.0, 1.0, 0))
+        self.assertFalse(BareTrainer(model._gpu).invert_curvature(0, -1.0, 1.0, 0))
         self.assertEqual(covers(model._gpu), [LAST_COVER])
 
     def test_a_call_over_sequences_takes_anew_only_the_networks_still_refused(self) -> None:

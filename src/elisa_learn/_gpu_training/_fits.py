@@ -67,7 +67,6 @@ class DeviceFit(LibraryFit):
     def taken(self, observation: Observation | None, arguments: dict[str, Any]) -> Fitted[Any]:
         gpu = self._gpu
         with gpu._lock, nullcontext() if observation is None else observation.outside(gpu._lock):
-            gpu._check_state()
             place = Elsewhere(gpu._copy_number, self._timed)
             try:
                 return self._native.fit(**arguments, observation=observation, elsewhere=place)
@@ -80,12 +79,7 @@ class DeviceFit(LibraryFit):
 def device_fit(owner: MultilayerGLE | GLEPopulation, epochs: int, schedule: Callable[[int], float] | None, seed: int,
                steps: int, timing: Timing, settings: Mapping[str, Any], *,
                population: bool = False) -> DeviceFit | None:
-    """How the library would take these passes of networks on a GPU, or None where Python has to, as `settled` says: also
-    where the backend was built without passes."""
-    gpu = owner._gpu
-    assert gpu is not None  # a fit asks here only for networks on a device
-    if not hasattr(gpu._library, "elisa_gpu_train_pass"):
-        return None
+    """How the library would take these passes of networks on a GPU, or None where Python has to, as `settled` says."""
     own = dict(settings)
     timed = bool(own.pop("timed", False))
     # A device takes its products in its own way whatever these say.

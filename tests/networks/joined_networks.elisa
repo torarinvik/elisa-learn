@@ -82,6 +82,31 @@ def learned_alone(owned: mutable OwnedNetwork&, descent: Descent) -> void error[
     try DenseNetworks::remember(owned, DenseNetworks::moments(descent))
     try taught(DenseNetworks::views(owned), descent, STEPS)
 
+# The network with a first layer that learns at SCALE.
+def scaled(owned: OwnedNetwork, scale: f32) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    network: mutable OwnedNetwork = move owned
+    _ = |network|
+        place: mutable view[f32] = try DenseNetworks::values(DenseNetworks::views(&network), 0, 0, NetworkPart::LearningScale)
+        place[0] <- scale
+    move network
+
+# Networks whose first layers learn at scales of their own, one of them not at all, learn so side by side too.
+def keeps_scales(layers: view[LayerPlan]) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: mutable OwnedNetwork = try scaled(try member(0, layers), 0.0)
+    second: mutable OwnedNetwork = try scaled(try member(1, layers), 0.5)
+    joined: mutable OwnedNetwork =
+        try DenseNetworks::gathered([DenseNetworks::views(&first), DenseNetworks::views(&second)][:])
+    whole = DenseNetworks::views(&joined)
+    _ =
+        before: darray[f32] = (try DenseNetworks::values(whole, 0, 0, NetworkPart::Weights)).clone()
+        try taught(whole, Descent.Plain, STEPS)
+        try require(same(before[:], try DenseNetworks::values(whole, 0, 0, NetworkPart::Weights)), 210)
+    _ = |first, second|
+        try learned_alone(&first, Descent.Plain)
+        try learned_alone(&second, Descent.Plain)
+    try require(try goes_as(whole, 0, DenseNetworks::views(&first)), 211)
+    try require(try goes_as(whole, 1, DenseNetworks::views(&second)), 212)
+
 # What sets a network of these layers, inputs and rows apart from one of BASE with two inputs and three rows.
 def beside(base: view[LayerPlan], rows: u64, inputs: u64, layers: view[LayerPlan]) -> Mismatch? error[NetworkError] can[Abort.Panic, Memory.Allocate]:
     first: mutable OwnedNetwork = try DenseNetworks::made(3, 2, base, Descent.Plain, 0)
@@ -125,6 +150,7 @@ def run() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate,
         for next in 0..<WAYS:
             try learn_on(layers[:], way(number), way(next), 40 * number.i32() + 10 * next.i32() + 10)
     try told_apart(layers[:])
+    try keeps_scales(layers[:])
     try require(refused(layers[:]), 200)
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

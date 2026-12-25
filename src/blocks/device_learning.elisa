@@ -30,15 +30,15 @@ struct Crossing:
     # Whether it comes from the device rather than going there.
     brings: bool
 
-# Whoever watches a block may change how fast a layer learns, which the step that waits then heeds.
+# Whoever watches a block may change how fast a layer learns, which the step that waits then heeds. The training ends where that
+# leaves networks that no longer learn alike.
 handler static Heeding(work: GpuWork) for BlockPauses:
     def watched() -> BlockWatch can[BlockPauses]:
         BlockPauses.watched()
 
     def paused(pause: BlockPause, losses: mutable view[f64]) -> bool can[BlockPauses]:
         onward = BlockPauses.paused(pause, losses)
-        GpuBlocks::set_scales(work)
-        onward
+        GpuBlocks::set_scales(work) and onward
 
 extend DeviceNetworks:
     private:
@@ -285,6 +285,7 @@ extend DeviceNetworks:
                 error reason:
                     if reason == BlockError.Device:
                         held.report <- DeviceReport{..held.report, failed: true}
+                    raise BlockError.Setting if reason == BlockError.Cancelled and not DeviceLayouts::scales_shared(network_of(held))
                     raise reason
 
     public:

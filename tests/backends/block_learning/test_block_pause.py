@@ -50,7 +50,7 @@ class HostBufferTests(unittest.TestCase):
         for kind in ("gradient", "probe", "replay"):
             for exit_path in ("return", "raise", "invalid"):
                 with self.subTest(kind=kind, exit_path=exit_path):
-                    gpu = Mock(networks=1, parameter_count=1, neuron_count=1)
+                    gpu = Mock(networks=1, block_sizes=(1, 3, 2))
                     saved = []
 
                     def keep(pause: BlockPause) -> None:
@@ -79,7 +79,7 @@ class HostBufferTests(unittest.TestCase):
         from unittest.mock import Mock
         from elisa_learn._gpu_training._pause import paused
 
-        gpu = Mock(networks=1, parameter_count=1)
+        gpu = Mock(networks=1, block_sizes=(1, 3, 2))
         started, finish = Event(), Event()
 
         def delayed() -> Iterator[float]:

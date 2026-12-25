@@ -10,18 +10,20 @@ neuron that later blocks fit.
 from __future__ import annotations
 
 from array import array
+from ctypes import byref, c_double, create_string_buffer
 from operator import index
-from typing import TYPE_CHECKING, SupportsIndex, TypeVar
+from typing import TYPE_CHECKING, SupportsIndex
 
-from .._arguments import _finite_fp32, _step_parameters, _weight_keep
+from .._arguments import _step_parameters, _weight_keep
 from .._callers import Closed, Gone
 from .._descent import _descent, _wanted_moments
 from .._layers import _sequence_buffer
+from .._library_binding import library as opened
+from .._library_calls import whole
 from ..networks import _block_learner as library
 from ..networks._dense_network import Rule
 from ._block_calls import Lessons, taught
 from ._curvature import INSTEAD, Curvature
-from ._trainer import BlockPlan
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -30,65 +32,50 @@ if TYPE_CHECKING:
 
     from .._population import GLEPopulation
     from .._types import (BeforeStep, BlockOptimizer, BlockSettings, Boundary, Floats, Losses,
-                          MatrixPrecision, NetworkFrames, PlanSettings, PopulationFrames, StepBounds, TapePrecision, Trained,
+                          MatrixPrecision, NetworkFrames, PlanSettings, PopulationFrames, TapePrecision, Trained,
                           Widths)
     from ._gpu import GPUTraining
-    from ._trainer import Trainer
 
-    Holder = TypeVar("Holder", bound=Trainer)
-
-# The phases a block may run, as the backend numbers them.
-_TAPE, _REVERSE, _CALIBRATE, _WHITEN, _GRADIENT, _STEP = 1, 2, 4, 8, 16, 32
-_MASKED_TARGETS = 2
 _BOUNDARIES = {"zero": 0, "calibrated": 1}
 # How a span's matrix products take their terms, as the backend numbers the choices.
 _MATRIX_PRECISIONS = {"single": 0, "half": 1, "plain_half": 2}
 # How a span's tape keeps its rates, as the backend's `ScanGroups::Rates` numbers the choices.
 _TAPE_PRECISIONS = {"single": 0, "half": 1}
-# The fewest steps of a block that the GPU hosts run as a span, as the backend's `FastestSpan::STEPS` sets it.
-_SHORTEST_SPAN = 64
 # The optimizers that divide each layer's gradient by a Kronecker-factored curvature: probes, the block's reverse rerun on
 # random output errors, estimate the Gauss-Newton matrix; the outer products of the training gradient itself make the
 # empirical Fisher.
 _CURVATURES = ("gauss_newton", "empirical_fisher")
 _COUNTER_RANGE = 2**32
-# A recorded layer past every network's last: the block kernels record nothing.
-_NOTHING_RECORDED = 2**32 - 1
 
 
 def _settings(block: int, boundary: Boundary, forgetting: float, whiten: float, whiten_cut: float | None,
               whiten_band: float, dt: float, matrix_precision: MatrixPrecision, samples: tuple[int, int] = (0, 0),
               rates: int = _TAPE_PRECISIONS["single"]) -> PlanSettings:
-    """What every block of a call shares, checked: its length, boundary, whitening and matrix precision, where its
-    samples start in the whole batch the probes number, with that batch's size, zero for the call's own, and how a
-    span's tape keeps its rates, as `_tape_precision` numbers it."""
-    if type(block) is not int or block < 1:
-        raise ValueError("block expects a positive number of steps")
+    """What every block of a call shares, by the numbers that the library has for the choices. `samples` says where the
+    call's samples start in the whole batch the probes number, with that batch's size, zero for the call's own, and `rates`
+    how a span's tape keeps its rates, as `_half_rates` numbers it. The library checks the numbers: see `_checked`."""
     if boundary not in _BOUNDARIES:
         raise ValueError(f"unknown boundary {boundary!r}; choose zero or calibrated")
     if matrix_precision not in _MATRIX_PRECISIONS:
         raise ValueError(f"unknown matrix_precision {matrix_precision!r}; choose single, half or plain_half")
-    numbers = {"forgetting": forgetting, "whiten": whiten, "whiten_band": whiten_band,
-               "whiten_cut": dt if whiten_cut is None else whiten_cut}
-    numbers = {name: _finite_fp32(value, name) for name, value in numbers.items()}
-    if not 0 <= numbers["forgetting"] <= 1:
-        raise ValueError("forgetting must lie between zero and one")
-    if min(numbers["whiten"], numbers["whiten_band"]) < 0 or numbers["whiten_cut"] <= 0:
-        raise ValueError("whiten and whiten_band must not be negative, and whiten_cut must be positive")
-    return {"length": block, "boundary": _BOUNDARIES[boundary], "forgetting": numbers["forgetting"],
-            "strength": numbers["whiten"], "cut": numbers["whiten_cut"], "band": numbers["whiten_band"],
+    return {"length": _counted(block, "block"), "boundary": _BOUNDARIES[boundary], "forgetting": forgetting, "strength": whiten,
+            "cut": dt if whiten_cut is None else _bounding(whiten_cut, "whiten_cut"), "band": whiten_band,
             "products": _MATRIX_PRECISIONS[matrix_precision], "first_sample": samples[0], "whole_batch": samples[1],
             "rates": rates}
 
 
-def _tape_precision(tape_precision: TapePrecision, matrix_precision: MatrixPrecision, block: int,
-                    gpu: Trainer) -> int:
-    """`_half_rates` for a caller that takes blocks with a trainer of its own, which the library refuses nothing."""
-    rates = _half_rates(tape_precision)
-    if rates and not (gpu.keeps_half_rates and matrix_precision in ("half", "plain_half") and block >= _SHORTEST_SPAN):
-        raise ValueError(f'tape_precision="half" needs a CUDA or ROCm device, matrix_precision="half" or "plain_half", and '
-                         f"blocks of at least {_SHORTEST_SPAN} steps, which run as spans")
-    return rates
+def _counted(value: int, name: str) -> int:
+    """A whole number as the library's 32-bit counts can take it. ctypes would cut one that has more digits."""
+    if type(value) is not int or not 0 <= value < _COUNTER_RANGE:
+        raise ValueError(f"{name} expects a whole number from 0 up, below 2^32")
+    return value
+
+
+def _bounding(value: float, name: str) -> float:
+    """A bound that is given as a number. In the library zero stands for none, for which Python has None."""
+    if value == 0:
+        raise ValueError(f"{name} must be above zero, or None")
+    return value
 
 
 def _half_rates(tape_precision: TapePrecision) -> int:
@@ -98,53 +85,13 @@ def _half_rates(tape_precision: TapePrecision) -> int:
     return _TAPE_PRECISIONS[tape_precision]
 
 
-def _samples(first_sample: int, whole_batch: int | None, batch: int) -> tuple[int, int]:
-    """Where a call's `batch` samples start in the whole batch its probes number, and that batch's size, checked;
-    zero for the size where the call's batch is the whole one."""
-    if whole_batch is None:
-        if first_sample != 0:
-            raise ValueError("first_sample places the batch in a whole batch, so it needs whole_batch")
-        return 0, 0
-    if type(first_sample) is not int or type(whole_batch) is not int:
+def _samples(first_sample: int, whole_batch: int | None) -> tuple[int, int]:
+    """Where a call's samples start in the whole batch its probes number, and that batch's size, zero for the call's own."""
+    if type(first_sample) is not int or (whole_batch is not None and type(whole_batch) is not int):
         raise TypeError("first_sample and whole_batch expect whole numbers")
-    if not 0 <= first_sample <= whole_batch - batch:
-        raise ValueError(f"a batch of {batch} samples from first_sample={first_sample} on must lie inside "
-                         f"whole_batch={whole_batch}")
-    if whole_batch >= _COUNTER_RANGE // batch:
-        raise ValueError("whole_batch is too large for the probes' 32-bit noise counters")
-    return first_sample, whole_batch
-
-
-def _curvature_block(curvature_block: int) -> int:
-    """The rows of each diagonal block of a Kronecker factor kept block-diagonal, checked; zero keeps factors
-    whole."""
-    if isinstance(curvature_block, bool) or not isinstance(curvature_block, int) or not 0 <= curvature_block < 2**31:
-        raise ValueError("curvature_block must be a whole number of rows from 0 up, zero for whole factors")
-    return curvature_block
-
-
-def _bounds(damping_floor: float, step_bound: float | None) -> StepBounds:
-    """The Gauss-Newton step's damping floor and step bound, checked."""
-    floor = _finite_fp32(damping_floor, "damping_floor")
-    if floor < 0:
-        raise ValueError("damping_floor must not be negative")
-    if step_bound is not None and _finite_fp32(step_bound, "step_bound") <= 0:
-        raise ValueError("step_bound must be positive, or None for no bound")
-    return {"damping_floor": floor, "step_bound": step_bound}
-
-
-def _inversion_interval(invert_every: int) -> int:
-    """How many probes apart the Gauss-Newton factors are inverted, checked."""
-    if type(invert_every) is not int or not 1 <= invert_every < 2**32:
-        raise ValueError("invert_every expects a positive number of probes")
-    return invert_every
-
-
-def _probe_interval(probe_every: int) -> int:
-    """How many blocks apart the Gauss-Newton probes lie, checked."""
-    if type(probe_every) is not int or not 1 <= probe_every < _COUNTER_RANGE:
-        raise ValueError("probe_every expects a positive number of blocks, below 2^32")
-    return probe_every
+    if whole_batch == 0:
+        raise ValueError("whole_batch must be above zero, or None for the call's own samples")
+    return _counted(first_sample, "first_sample"), 0 if whole_batch is None else _counted(whole_batch, "whole_batch")
 
 
 # How block passes run, as the backend numbers the choices: as it finds fastest, a layer at a time, as spans where
@@ -156,22 +103,6 @@ _PASSES = _FASTEST_PASSES
 # it to check both.
 _FASTEST_INPUT_HALVES, _KEPT_INPUT_HALVES, _SHARED_INPUT_HALVES = 0, 1, 2
 _INPUT_HALVES = _FASTEST_INPUT_HALVES
-
-
-def _plan(settings: PlanSettings, phases: int, continues: bool, probing: int = 0, seed: int = 0, *,
-          supervised: int = 1) -> BlockPlan:
-    """A plan for training blocks: the targets are the signals, nothing is recorded, and the hidden layers'
-    error neurons hear from above where the calibrated boundary reads them."""
-    return BlockPlan(phases=phases, continues=int(continues), probing=probing, seed=seed % _COUNTER_RANGE,
-                     feeds_back=int(settings["boundary"] == _BOUNDARIES["calibrated"]), supervised=supervised,
-                     record_layer=_NOTHING_RECORDED, passes=_PASSES, input_halves=_INPUT_HALVES, **settings)
-
-
-def _credit_phases(settings: PlanSettings) -> int:
-    """The phases that leave a block's gradient: tape, reverse, fit the gains, whiten, sum."""
-    calibrate = _CALIBRATE if settings["boundary"] else 0
-    whiten = _WHITEN if settings["strength"] or settings["band"] else 0
-    return _TAPE | _REVERSE | calibrate | whiten | _GRADIENT
 
 
 class BlockLearner(Closed):
@@ -241,8 +172,8 @@ def run_blocks(model: Trained, inputs: NetworkFrames, *, block: int, dt: float, 
                record_layer: SupportsIndex, matrix_precision: MatrixPrecision) -> memoryview[float]:
     """What `MultilayerGLE.run_blocks` does, for the model it is called on."""
     gpu, first = model._gpu, model._layers[0]
-    if gpu is None or not gpu.learns_blocks:
-        raise RuntimeError("block passes run on a GPU backend that has the block kernels")
+    if gpu is None:
+        raise RuntimeError("block passes run on a GPU")
     recorded = _recorded_layer(len(model._layers), record_layer)
     frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs", borrow=True)
     steps = len(frames) // (first.batch * first.inputs)
@@ -268,7 +199,7 @@ def train_population_blocks(population: GLEPopulation, inputs: PopulationFrames,
                             **options: Unpack[BlockSettings]) -> tuple[float, ...]:
     """What `GLEPopulation.train_blocks` does: every network in the same launches. Returns one loss per network."""
     if population._gpu is None:
-        raise RuntimeError("block learning runs on a GPU backend that has the block kernels")
+        raise RuntimeError("block learning runs on a GPU")
     batch, width, outputs = population._shape[0][0], population._shape[0][1], population._shape[-1][2]
     frames, wanted = population._packed(inputs, width, "inputs"), population._packed(targets, outputs, "targets")
     steps = len(frames) // (population._count * batch * width)
@@ -287,18 +218,18 @@ def _train(owner: Trained, frames: Floats, wanted: Floats, batch: int, steps: in
            curvature_block: int, invert_every: int, first_sample: int, whole_batch: int | None,
            before_step: BeforeStep | None) -> Losses:
     """Trains a network, or every network of a population, on frames and targets packed network by network."""
-    gpu = _check_learns_blocks(owner._gpu)
+    gpu = _on_device(owner._gpu)
     _, dt, tau_m, tau_r, eta = _step_parameters(1, dt, tau_m, tau_r, eta)
     _weight_keep(eta, weight_decay)
     if before_step is not None and not callable(before_step):
         raise TypeError("before_step expects a function that takes a BlockPause")
     settings = _settings(block, boundary, forgetting, whiten, whiten_cut, whiten_band, dt, matrix_precision,
-                         _samples(first_sample, whole_batch, batch),
-                         _half_rates(tape_precision))
+                         _samples(first_sample, whole_batch), _half_rates(tape_precision))
     plan = _block_plan(settings, optimizer, damping, curvature_decay, trust, probe_seed, probe_every, damping_floor, step_bound,
                        curvature_block, invert_every)
+    details = _checked(plan, settings, dt, batch)
     rule = _rule((dt, tau_m, tau_r, eta), weight_decay, owner, optimizer, momentum, nesterov, betas, epsilon)
-    losses = taught(gpu, rule, plan, _details(settings), Lessons(frames, wanted, steps, array("d", (eta,))), before_step)
+    losses = taught(gpu, rule, plan, details, Lessons(frames, wanted, steps, array("d", (eta,))), before_step)
     return tuple(losses) if gpu.networks > 1 else losses[0]
 
 
@@ -316,16 +247,16 @@ def _rule(integration: Sequence[float], weight_decay: float, owner: Trained, opt
 def _block_plan(settings: PlanSettings, optimizer: BlockOptimizer, damping: float, curvature_decay: float, trust: bool,
                 probe_seed: SupportsIndex, probe_every: int, damping_floor: float, step_bound: float | None, curvature_block: int,
                 invert_every: int, sequence: int = 0) -> library.BlockPlan:
-    """How the library takes blocks with these settings, which are checked."""
+    """How the library takes blocks with these settings."""
     plan = library.BlockPlan(settings["length"], sequence, settings["forgetting"], settings["strength"], settings["cut"],
                              settings["band"], calibrated=settings["boundary"])
     if optimizer in _CURVATURES:
-        bounds = _bounds(damping_floor, step_bound)
-        plan.damping, plan.damping_floor = damping, bounds["damping_floor"]
-        plan.curvature_decay, plan.step_bound = curvature_decay, bounds["step_bound"] or 0.0
+        plan.damping, plan.damping_floor, plan.curvature_decay = damping, damping_floor, curvature_decay
+        plan.step_bound = 0.0 if step_bound is None else _bounding(step_bound, "step_bound")
         plan.curvature, plan.trust = library._CURVATURES[optimizer], bool(trust)
-        plan.probe_every, plan.invert_every = _probe_interval(probe_every), _inversion_interval(invert_every)
-        plan.curvature_block, plan.probe_seed = _curvature_block(curvature_block), index(probe_seed) % _COUNTER_RANGE
+        plan.probe_every, plan.invert_every = _counted(probe_every, "probe_every"), _counted(invert_every, "invert_every")
+        plan.curvature_block = _counted(curvature_block, "curvature_block")
+        plan.probe_seed = index(probe_seed) % _COUNTER_RANGE
     return plan
 
 
@@ -338,12 +269,16 @@ def _details(settings: PlanSettings) -> library.BlockDetails:
     return library.BlockDetails(library.SampleRange(settings["first_sample"], settings["whole_batch"]), _passes(settings))
 
 
-def _check_learns_blocks(gpu: Holder | None) -> Holder:
-    """Return `gpu`, or raise unless it is GPU state whose backend has the block kernels and whose layers take credit
-    through their forward weights."""
-    if gpu is None or not gpu.learns_blocks:
-        raise RuntimeError("block learning runs on a GPU backend that has the block kernels")
-    if gpu.has_backward_weights:
-        raise ValueError("block learning carries credit through the forward weights; the layers must have no "
-                         "backward weights")
+def _checked(plan: library.BlockPlan, settings: PlanSettings, dt: float, batch: int) -> library.BlockDetails:
+    """What the plan has no room for, once the library has found nothing wrong with either for networks of `batch` samples."""
+    details, message = _details(settings), create_string_buffer(256)
+    if opened()["elisa_learn_blocks_check"](byref(plan), byref(details), c_double(dt), whole(batch), message, whole(len(message))):
+        raise ValueError(message.value.decode())
+    return details
+
+
+def _on_device(gpu: GPUTraining | None) -> GPUTraining:
+    """The networks' copy on a GPU, or an error where they are on the CPU."""
+    if gpu is None:
+        raise RuntimeError("block learning runs on a GPU")
     return gpu

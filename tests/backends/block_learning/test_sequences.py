@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, damp, held_afterwards
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, held_afterwards
+from backends.bare_trainer import damp
 from elisa_learn import GLEPopulation, MultilayerGLE
 from elisa_learn._gpu_training import _sequences
 from elisa_learn.networks import _block_learner
