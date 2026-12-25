@@ -37,7 +37,9 @@ module TunerCheckpoints:
                     WordFiles::with_words(WordFiles::with_words(named, tuner.tickets[:]), options[:])
                 WordFiles::with_counted(WordFiles::with_counted(waiting, tuner.contexts[:]), tuner.cells[:])
             # A bandit knows how many numbers a context has.
-            words if SettingsTuners::has_bandit(tuner) else words.push(tuner.features.u64())
+            if not SettingsTuners::has_bandit(tuner):
+                words.push(tuner.features.u64())
+            words
 
     public:
         def save(tuner: SettingsTuner&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

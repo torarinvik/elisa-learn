@@ -109,13 +109,19 @@ module FitCourse:
 
         # The number that WORDS spell with CHANGE added to it, or taken from it where it gets LESS. It never gets less than zero.
         def moved(words: view[u32], change: u64, less: bool) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
-            for word in words |found: darray[u32] = [], rest: u64 = change| -> found.push(rest.u32()) if rest != 0 else found:
+            for word in words |found: darray[u32] = [], rest: u64 = change| -> spelled(found, rest):
                 sum =
                     part = rest & 0xffffffff
                     word.u64() + (0x100000000 - part if less else part)
                 found <- found.push((sum & 0xffffffff).u32())
                 # What the next word carries, or lends to this one.
                 rest <- (rest >> 32) + (1 - (sum >> 32) if less else sum >> 32)
+
+        # WORDS with one more for what the last of them CARRIED, if anything.
+        def spelled(words: mutable darray[u32], carried: u64) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            if carried != 0:
+                words.push(carried.u32())
+            words
 
         # The size of the seed that pass PASS_NUMBER draws its order from, as words like those of `seed_words`.
         def seed_of(plan: NetworkFitting::FitPlan, pass_number: u64) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
