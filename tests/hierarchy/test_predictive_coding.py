@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from array import array
 from math import log, pi, tanh
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import Any
 import unittest
 
@@ -16,14 +18,22 @@ def noise(count: int, seed: int = 1) -> array[float]:
     return array("f", (generator.gauss(0, 1) for _ in range(count)))
 
 
-def energy(hierarchy: PredictiveHierarchy) -> float:
-    """The total surprise, worked out from the activities alone."""
-    total, rows = 0.0, hierarchy.activity(0).shape[0]
-    top = hierarchy.activity(-1).tolist()
+def activities(hierarchy: PredictiveHierarchy) -> list[Any]:
+    return [hierarchy.activity(level).tolist() for level in range(len(hierarchy.widths))]
+
+
+def surprise(hierarchy: PredictiveHierarchy) -> float:
+    return sum(map(sum, hierarchy.surprise.tolist()))
+
+
+def energy(hierarchy: PredictiveHierarchy, seen: list[Any]) -> float:
+    """The total surprise, worked out from every level's activities alone."""
+    total, rows, levels = 0.0, len(seen[0]), hierarchy.state_dict()["levels"]
+    top = seen[-1]
     for row in range(rows):
         total += sum(0.5 * (value * value + log(2 * pi)) for value in top[row])
-        for position, level in enumerate(hierarchy._levels):
-            below, above = hierarchy.activity(position).tolist()[row], hierarchy.activity(position + 1).tolist()[row]
+        for position, level in enumerate(levels):
+            below, above = seen[position][row], seen[position + 1][row]
             for unit, value in enumerate(below):
                 if value == value:
                     weights = level["weights"][unit * len(above):(unit + 1) * len(above)]
@@ -36,9 +46,11 @@ def energy(hierarchy: PredictiveHierarchy) -> float:
 class SeeingTests(unittest.TestCase):
     def hierarchy(self, rounds: int = 200, seed: int = 1) -> PredictiveHierarchy:
         hierarchy = PredictiveHierarchy([6, 4, 2], rounds=rounds, seed=seed)
-        for level in hierarchy._levels:
+        state = hierarchy.state_dict()
+        for level in state["levels"]:
             level["variance"][:] = array("f", (0.2 + abs(value) for value in noise(len(level["variance"]), 7)))
             level["bias"][:] = noise(len(level["bias"]), 8)
+        hierarchy.load_state_dict(state)
         return hierarchy
 
     def test_surprise_is_what_it_says(self) -> None:
@@ -46,7 +58,7 @@ class SeeingTests(unittest.TestCase):
         values = noise(30)
         values[4] = values[17] = float("nan")
         hierarchy.see(values)
-        self.assertAlmostEqual(sum(hierarchy._surprise), energy(hierarchy), places=3)
+        self.assertAlmostEqual(surprise(hierarchy), energy(hierarchy, activities(hierarchy)), places=3)
         self.assertEqual(hierarchy.surprise.shape, (5, 3))
         self.assertEqual(hierarchy.misses(0).tolist()[0][4], 0.0)
 
@@ -56,28 +68,29 @@ class SeeingTests(unittest.TestCase):
             for rounds in (1, 3, 10, 50, 500):
                 hierarchy = self.hierarchy(rounds, seed)
                 hierarchy.see(noise(30, seed))
-                found.append(sum(hierarchy._surprise))
+                found.append(surprise(hierarchy))
             for before, after in zip(found, found[1:]):
                 self.assertLess(after, before + 1e-3)
             last = hierarchy
             # At the minimum, no activity can be moved to lower the surprise.
-            least = energy(last)
+            seen = activities(last)
+            least = energy(last, seen)
             for position in (1, 2):
-                values = last._top if position == 2 else last._levels[position]["values"]
-                for place in range(0, len(values), 3):
-                    kept = values[place]
+                for place in range(0, 5 * last.widths[position], 3):
+                    row, unit = divmod(place, last.widths[position])
+                    kept = seen[position][row][unit]
                     for step in (-0.05, 0.05):
-                        values[place] = kept + step
-                        self.assertGreater(energy(last), least - 1e-4)
-                    values[place] = kept
+                        seen[position][row][unit] = kept + step
+                        self.assertGreater(energy(last, seen), least - 1e-4)
+                    seen[position][row][unit] = kept
 
     def test_going_on_from_what_was_seen_is_quicker(self) -> None:
         hierarchy, values = self.hierarchy(rounds=2), noise(30)
         hierarchy.see(values)
-        first = sum(hierarchy._surprise)
+        first = surprise(hierarchy)
         for _ in range(20):
             hierarchy.see(values, fresh=False)
-        self.assertLess(sum(hierarchy._surprise), first)
+        self.assertLess(surprise(hierarchy), first)
 
     def test_one_level_may_have_a_name(self) -> None:
         hierarchy = PredictiveHierarchy({"pixels": 6, "objects": 3})
@@ -99,6 +112,46 @@ class SeeingTests(unittest.TestCase):
             hierarchy.see(noise(6))
         with self.assertRaisesRegex(ValueError, "another size"):
             hierarchy.load_state_dict(PredictiveHierarchy([4, 3]).state_dict())
+        before = hierarchy.state_dict()
+        for name, value in (("variance", 0.0), ("bias", float("inf"))):
+            state = hierarchy.state_dict()
+            state["levels"][0][name][1] = value  # type: ignore[literal-required]
+            with self.assertRaisesRegex(ValueError, "finite"):
+                hierarchy.load_state_dict(state)
+        self.assertEqual(hierarchy.state_dict(), before)
+        for read in (hierarchy.misses, hierarchy.precision):
+            with self.assertRaisesRegex(ValueError, "topmost"):
+                read(-1)
+        for options in (dict(rounds=0), dict(variance=0.0), dict(floor=0.0), dict(seed=1 << 64)):
+            with self.assertRaises(ValueError):
+                PredictiveHierarchy([4, 2], **options)
+        for look in (lambda: hierarchy.surprise, lambda: hierarchy.activity(0), lambda: hierarchy.misses(0)):
+            with self.assertRaisesRegex(RuntimeError, "see"):
+                look()
+
+    def test_what_was_seen_stays_as_it_was(self) -> None:
+        hierarchy = self.hierarchy(rounds=5)
+        top, seen = hierarchy.see(noise(12)), hierarchy.activity(0)
+        before = top.tolist(), seen.tolist()
+        hierarchy.see(noise(18, 2))
+        self.assertEqual((top.tolist(), seen.tolist()), before)
+        self.assertEqual(hierarchy.activity(1).shape, (3, 4))
+
+    def test_a_hierarchy_goes_on_from_a_file(self) -> None:
+        hierarchy = PredictiveHierarchy({"pixels": 6, "objects": 3}, rounds=5)
+        hierarchy.see(noise(12))
+        hierarchy.learn()
+        with TemporaryDirectory() as folder:
+            hierarchy.save(Path(folder) / "hierarchy")
+            again = PredictiveHierarchy.load(Path(folder) / "hierarchy", names=("pixels", "objects"), rounds=5)
+            with self.assertRaisesRegex(ValueError, "2 levels"):
+                PredictiveHierarchy.load(Path(folder) / "hierarchy", names=("pixels",))
+        for one in (hierarchy, again):
+            one.learn()
+            one.see(noise(12), fresh=False)
+            one.learn()
+        self.assertEqual((again.widths, again.state_dict()), (hierarchy.widths, hierarchy.state_dict()))
+        self.assertEqual(again.activity("objects").tolist(), hierarchy.activity("objects").tolist())
 
 
 class LearningTests(unittest.TestCase):

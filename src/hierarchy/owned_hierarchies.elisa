@@ -3,9 +3,9 @@ include "../handles/owned_values.elisa"
 include "./hierarchy_checkpoint.elisa"
 
 error HierarchyError:
-    # A hierarchy needs a row and two levels or more, each with a unit, and has to fit into memory.
+    # A hierarchy needs two levels or more, each with a unit, and has to fit into memory. What it sees are whole rows.
     Shape
-    # The variance has to be positive.
+    # A variance, a prior or a floor has to be positive, and a search has at least one round.
     Setting
 
 impl LiesInArrays for Hierarchy:
@@ -24,7 +24,7 @@ impl LiesInArrays for Hierarchy:
 
 module OwnedHierarchies:
     public:
-        # One that has learned nothing. WIDTHS are its levels' from the lowest up, and it sees so many ROWS at once.
+        # One that has learned nothing. WIDTHS are its levels' from the lowest up, and it sees so many ROWS at once. With none, `see` makes the room for them.
         def made(widths: view[u64], rows: u64, variance: f64, seed: u64) -> Owned[Hierarchy] error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
             counts: mutable darray[u64] = [widths.len.u64(), rows]
             counts <- counts.extend(widths)
@@ -34,3 +34,26 @@ module OwnedHierarchies:
                 owned.counts[:] <- counts[:]
                 raise HierarchyError.Setting if not Hierarchies::begin(OwnedValues::lent[Hierarchy](&owned), variance, seed)
             move owned
+
+        # One that has learned the same and sees so many ROWS at once, of which it has seen none yet.
+        def for_rows(owned: mutable Owned[Hierarchy]&, rows: u64) -> Owned[Hierarchy] error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            own = OwnedValues::lent[Hierarchy](owned)
+            other: mutable Owned[Hierarchy] = try made(own.counts[HierarchyCount::Fixed:own.counts.len], rows, 1.0, 0)
+            raise HierarchyError.Shape if not Hierarchies::take_over(OwnedValues::lent[Hierarchy](&other), Hierarchies::learned_cells(own))
+            move other
+
+        # Find what explains any number of rows, as `Hierarchies::see` does. Another number of them than before is always looked at anew.
+        def see(owned: mutable Owned[Hierarchy]&, prior: f64, rounds: usize, observations: view[f32], fresh: bool) -> void error[HierarchyError] can[Abort.Panic, Memory.Allocate]:
+            rows =
+                width = owned.counts[HierarchyCount::Fixed].usize()
+                raise HierarchyError.Shape if observations.len == 0 or observations.len % width != 0
+                observations.len / width
+            if rows == Hierarchies::rows(owned.counts[:]):
+                raise HierarchyError.Setting if not Hierarchies::see(OwnedValues::lent[Hierarchy](owned), prior, rounds, observations, fresh)
+            else:
+                other: mutable Owned[Hierarchy] = try for_rows(owned, rows.u64())
+                raise HierarchyError.Setting if not Hierarchies::see(OwnedValues::lent[Hierarchy](&other), prior, rounds, observations, true)
+                _ = |owned|
+                    outgrown: Owned[Hierarchy] = move owned[0]
+                    destroy outgrown
+                owned[0] <- move other

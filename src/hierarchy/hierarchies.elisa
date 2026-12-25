@@ -90,10 +90,10 @@ module Hierarchies:
         def rows(counts: view[u64]) -> usize can[Abort.Panic]:
             counts[HierarchyCount::Rows].usize()
 
-        # Whether COUNTS are those of a hierarchy.
+        # Whether COUNTS are those of a hierarchy. It has no rows before it has seen any.
         def described(counts: view[u64]) -> bool can[Abort.Panic]:
             return false if counts.len < HierarchyCount::Fixed + 2 or counts[HierarchyCount::Levels] != (counts.len - HierarchyCount::Fixed).u64()
-            return false if any count in counts where count == 0 or count > LargestWidth
+            return false if counts[HierarchyCount::Rows] > LargestWidth or any count in counts[HierarchyCount::Fixed:counts.len] where count == 0 or count > LargestWidth
             total = for level in 0..<levels(counts) |total: f64 = 0.0| -> total:
                 above = counts[HierarchyCount::Fixed + level + 1].f64() if level + 1 < levels(counts) else 0.0
                 total <- total + counts[HierarchyCount::Fixed + level].f64() * (above + 2.0 + 2.0 * counts[HierarchyCount::Rows].f64()) + counts[HierarchyCount::Rows].f64()
@@ -148,17 +148,37 @@ module Hierarchies:
                     spreads[place] <- variance.f32()
             true
 
+        # All that the hierarchy has learned: each level's weights, bias and variances, from the lowest up.
+        def learned_cells(hierarchy: Hierarchy) -> mutable view[f32] can[Abort.Panic]:
+            hierarchy.cells[0:place(hierarchy.counts, 0, HierarchyPart::Values)]
+
+        # Take over what a hierarchy with levels like these has learned. Numbers that are not finite, or variances that are not positive, change nothing.
+        def take_over(hierarchy: Hierarchy, learned_there: view[f32]) -> bool can[Abort.Panic]:
+            return false if not fits(hierarchy) or learned_there.len != learned_cells(hierarchy).len
+            return false if any value in learned_there where value - value != 0.0
+            for level in 0..<levels(hierarchy.counts) - 1:
+                first = place(hierarchy.counts, level, HierarchyPart::Variance)
+                return false if any value in learned_there[first:first + width(hierarchy.counts, level)] where not (value > 0.0)
+            learned_cells(hierarchy)[:] <- learned_there
+            true
+
+        # How precisely each unit of a level is predicted, as one over the variance of its misses. Nothing predicts the topmost.
+        def precisions(hierarchy: Hierarchy, level: usize, found_there: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if not fits(hierarchy) or level + 1 >= levels(hierarchy.counts) or found_there.len != width(hierarchy.counts, level)
+            found_there[:] <- [1.0 / value.f64() for value in part(hierarchy, level, HierarchyPart::Variance)]
+            true
+
         # Find what explains rows of OBSERVATIONS in so many ROUNDS, from scratch if FRESH, and else from where the last search ended.
         def see(hierarchy: Hierarchy, prior: f64, rounds: usize, observations: view[f32], fresh: bool) -> bool can[Abort.Panic, Memory.Allocate]:
-            return false if not fits(hierarchy) or not positive(prior) or rounds == 0 or observations.len != length(hierarchy.counts, 0, HierarchyPart::Values)
+            return false if not fits(hierarchy) or not positive(prior) or rounds == 0 or observations.len == 0 or observations.len != length(hierarchy.counts, 0, HierarchyPart::Values)
             cleared(hierarchy.cells[place(hierarchy.counts, 0, HierarchyPart::Values):hierarchy.cells.len]) if fresh
             for place, value in observations.enumerate() |values: mutable view[f32] = part(hierarchy, 0, HierarchyPart::Values)|:
                 values[place] <- value
             PredictiveCoding::see(levels_of(hierarchy, levels(hierarchy.counts) - 1), search_of(hierarchy, prior, rounds), part(hierarchy, levels(hierarchy.counts) - 1, HierarchyPart::Surprise))
 
-        # Predict better what was seen last. The weights go a share ETA of the way, and the variances a share SPREAD_RATE, down to FLOOR.
+        # Predict better what was seen last, which has to be something. The weights go a share ETA of the way, and the variances a share SPREAD_RATE, down to FLOOR.
         def learn(hierarchy: Hierarchy, prior: f64, eta: f64, spread_rate: f64, floor: f64) -> bool can[Abort.Panic, Memory.Allocate]:
-            return false if not fits(hierarchy) or not positive(prior) or not positive(floor) or not share(eta) or not share(spread_rate)
+            return false if not fits(hierarchy) or rows(hierarchy.counts) == 0 or not positive(prior) or not positive(floor) or not share(eta) or not share(spread_rate)
             PredictiveCoding::learn(levels_of(hierarchy, levels(hierarchy.counts) - 1), search_of(hierarchy, prior, 1), PredictiveCoding::Teaching{eta: eta.f32(), spread_rate: spread_rate.f32(), floor: floor.f32()})
 
         # What the lowest level is predicted to be from activities of another.
@@ -168,6 +188,6 @@ module Hierarchies:
 
         # The rows seen last, with what was not seen as the rest of them suggests.
         def completed(hierarchy: Hierarchy, rows: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
-            return false if not fits(hierarchy) or rows.len != length(hierarchy.counts, 0, HierarchyPart::Values)
+            return false if not fits(hierarchy) or rows.len == 0 or rows.len != length(hierarchy.counts, 0, HierarchyPart::Values)
             expected: mutable darray[f32] = [0.0.f32() for _ in 0..<rows.len]
             predict_from(hierarchy, 1, part(hierarchy, 1, HierarchyPart::Values), expected[:]) and complete(part(hierarchy, 0, HierarchyPart::Values), expected[:], rows)
