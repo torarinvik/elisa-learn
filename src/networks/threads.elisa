@@ -1,0 +1,65 @@
+"""How many threads networks share where the program does not say."""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:elisacore_runtime_concurrency.elisa"
+
+struct Machine:
+    # How many processors the program may run on.
+    processors: usize
+    # How many bytes the largest cache of a processor has, or 0 where the system does not say.
+    shared_cache: usize
+
+module Threads:
+    const Most: usize = 16
+    # So many may share small networks.
+    const MostForSmall: usize = 32
+
+    public:
+        # The machine that the program runs on. Ask once and keep the answer.
+        def machine() -> Machine:
+            Machine{processors: allowed(), shared_cache: largest_cache()}
+
+        # How many threads one network takes.
+        def for_network(machine: Machine) -> usize:
+            ensure result >= 1 and result <= Most
+            clamp(machine.processors, Most)
+
+        # How many threads share NETWORKS networks whose frames and targets are NUMBERS values.
+        # More networks than one network has threads, with a chunk that fits in half the shared cache, take one thread for
+        # each processor: they share nothing, and a core's second thread hides the first one's waits. A larger chunk does
+        # not, as two threads of a core would then drive each other's data out of the cache.
+        def for_networks(machine: Machine, networks: usize, numbers: usize) -> usize:
+            ensure result >= 1 and result <= MostForSmall
+            usual = for_network(machine)
+            small = numbers > 0 and numbers <= machine.shared_cache / 8
+            clamp(machine.processors, MostForSmall if networks > MostForSmall else networks) if small and networks > usual else usual
+
+    private:
+        def clamp(count: usize, most: usize) -> usize:
+            return 1 if count == 0 or most == 0
+            count if count < most else most
+
+        static if ELISA_TARGET_OS_LINUX:
+            extern sched_getaffinity(process: i32, size: usize, mask: mutable u64&) -> i32
+
+            const MaskWords: usize = 128
+            const LargestCache: i32 = 194
+
+            # The processors that the system lets the program have, which may be fewer than there are.
+            def allowed() -> usize:
+                mask: mutable u64[MaskWords] = []
+                return perf_cores().usize() if sched_getaffinity(0, MaskWords * 8, &mask[0]) != 0
+                (count + bits_of(word) for word in mask with count: usize = 0)
+
+            def bits_of(word: u64) -> usize:
+                (count + (word >> place & 1).usize() for place in 0.u64()..<64 with count: usize = 0)
+
+            def largest_cache() -> usize:
+                size = sysconf(LargestCache)
+                size.usize() if size > 0 else 0
+
+        static else:
+            def allowed() -> usize:
+                perf_cores().usize()
+
+            def largest_cache() -> usize:
+                0

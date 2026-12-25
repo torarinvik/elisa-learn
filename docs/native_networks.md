@@ -65,8 +65,12 @@ same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
 Networks join a population whatever they have learned by: missing moments start at zero, and each
 network keeps its own count of steps. `mismatch` says which network cannot join, and why.
+Each then learns as it would alone, but for one case: plain descent writes its steps to velocities
+that are kept, so momentum after it starts from the last plain step also where a network had none.
 A layer's plan says what its weights start from: `WeightStart.Glorot`, `He` or `Uniform`, which
 draw the same numbers from a seed as Python's `initialization`.
+[`threads.elisa`](../src/networks/threads.elisa) says how many threads to give networks: ask
+`Threads::machine()` once, and `Threads::for_networks` for each size of a chunk.
 `DenseNetworks::run` takes a network or a population through a chunk of steps, on
 `DenseNetworks::Lesson.Targets`, whose errors it works out, or on `DenseNetworks::Lesson.Signals`, the last layer's
 errors as the program has them. `DenseNetworks::Recording.Layer` also keeps the rates of one layer at

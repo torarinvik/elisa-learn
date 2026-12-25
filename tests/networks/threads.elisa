@@ -1,0 +1,30 @@
+"""The threads that networks share by default, on machines of several kinds."""
+include "../../src/networks/threads.elisa"
+
+const MEGABYTE: usize = 1048576
+
+struct Case:
+    processors: usize
+    shared_cache: usize
+    networks: usize
+    # Bytes of frames and targets.
+    chunk: usize
+    threads: usize
+
+const CASES: Case[9] = [
+    Case{processors: 40, shared_cache: 10 * MEGABYTE, networks: 64, chunk: MEGABYTE, threads: 32},
+    Case{processors: 40, shared_cache: 10 * MEGABYTE, networks: 64, chunk: 6 * MEGABYTE, threads: 16},
+    Case{processors: 40, shared_cache: 0, networks: 64, chunk: MEGABYTE, threads: 16},
+    Case{processors: 8, shared_cache: 10 * MEGABYTE, networks: 64, chunk: MEGABYTE, threads: 8},
+    Case{processors: 20, shared_cache: 10 * MEGABYTE, networks: 64, chunk: 5 * MEGABYTE, threads: 20},
+    Case{processors: 40, shared_cache: 10 * MEGABYTE, networks: 20, chunk: MEGABYTE, threads: 20},
+    Case{processors: 40, shared_cache: 10 * MEGABYTE, networks: 16, chunk: MEGABYTE, threads: 16},
+    Case{processors: 40, shared_cache: 10 * MEGABYTE, networks: 4, chunk: MEGABYTE, threads: 16},
+    Case{processors: 0, shared_cache: 0, networks: 4, chunk: 0, threads: 1}]
+
+def main() -> i32 can[Global.Read, Abort.Panic]:
+    for number, case in CASES.enumerate():
+        machine = Machine{processors: case.processors, shared_cache: case.shared_cache}
+        return number.i32() + 1 if Threads::for_networks(machine, case.networks, case.chunk / 4) != case.threads
+    here = Threads::machine()
+    0 if here.processors >= 1 and Threads::for_network(here) >= 1 else 100
