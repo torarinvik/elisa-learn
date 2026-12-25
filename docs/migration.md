@@ -159,6 +159,12 @@ over one that you have overridden, it says so with a `TypeError`.
 | `HorizonChooser(bandit=...)` asked a bandit with a `choose()` or `learn()` of its own | Refused, as it copies what the bandit knows. Use a `Tuner`, which asks your bandit, and `set_critic_mix()`. |
 | `HorizonChooser.tuner` and `LearnedPlasticity.tuner` | Gone, and they cannot be set. Use a `Tuner` for a bandit of your own. |
 | `Controls.trial()` copied a `Protection` of a class of your own | It still does, with your attributes, and what the library keeps of it is apart from the original. |
+| `Controls.changes` was a list that you could change | It is a tuple of what the library recorded. Copy it into a list of your own to change it. |
+| `Controls.adopt` left the learning rates of layers that it took over out of `changes` | They are in it, like every other control that differed. |
+| `Controls.set(protection=...)` rounded the strength to FP32 | It is kept as given, so a step may differ in its last digits. Give a strength that FP32 holds exactly, such as 0.5, for the same steps as before. |
+| `Controls` took a `learning_rate` below zero, or one too large for FP32 | Refused with a `ValueError`, as `set` does. |
+| `Controls` of a network on a GPU could be made, though they could not take a step | Refused with a `ValueError`. Make them for the network on the CPU, or set the learning rate that you give to `learn()` yourself. |
+| Any attribute could be put on `Controls` | Only `trainer`, `protection` and `latest_change` can be set. A class of your own may have more. |
 | `BeliefPlanner.plan()` went by an overridden `scores()` | Refused. Give the planner a `score(imagined)`. |
 | `GoalController` asked `propose()` and `predict()` of the encoder | It asks `propose()` and `predict()` where you override them, or `rows()` of the encoder's models, and else runs their networks itself. It never asked `infer()`: an encoder that overrides only that is refused. |
 | `QuantileCritic.learn()` went through methods put on `critic.trainer`, and `ActorCritic.critic_values()` through an overridden `decision_features()` | Refused. |

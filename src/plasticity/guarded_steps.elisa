@@ -76,6 +76,16 @@ module GuardedLearning:
         def copied(guard: GuardedSteps&) -> GuardedSteps error[SignalError] can[Abort.Panic, Memory.Allocate]:
             try restored(GuardedNumbers{importance: guard.importance[:], anchors: guard.anchors[0:guard.anchors.count if guard.holds else 0], start: guard.start[:], path: guard.path[:]}, guard.strength, guard.limit)
 
+        # Let each of two guards be what the other was, but for the limits, which stay.
+        def exchange(first: mutable GuardedSteps&, second: mutable GuardedSteps&) -> void:
+            limits = (first: first.limit, second: second.limit)
+            _ = |first, second|
+                held: GuardedSteps = move first[0]
+                first[0] <- move second[0]
+                second[0] <- move held
+            first.limit <- limits.first
+            second.limit <- limits.second
+
         # Draw important weights back this hard from now on.
         def strengthen(guard: mutable GuardedSteps&, strength: f64) -> void error[SignalError]:
             raise SignalError.Setting if not strong(strength)

@@ -83,7 +83,7 @@
 10 34 src/elisa_learn/objectives/_collection.py
 6 26 src/elisa_learn/plasticity/_adapters.py
 3 19 src/elisa_learn/plasticity/_capacity.py
-7 23 src/elisa_learn/plasticity/_controls.py
+4 23 src/elisa_learn/plasticity/_controls.py
 1 2 src/elisa_learn/plasticity/_feature_gates.py
 2 10 src/elisa_learn/plasticity/_importance.py
 3 25 src/elisa_learn/plasticity/_neurons.py

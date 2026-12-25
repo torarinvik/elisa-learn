@@ -485,7 +485,60 @@ class ControlTests(unittest.TestCase):
         controls.adopt(trial)
         self.assertEqual(trainer.network.layers[0].weights, trial.trainer.network.layers[0].weights)
         self.assertEqual(controls.settings()["learning_rate"].value, 0.05)
+        self.assertEqual(controls.changes[-1], ("learning_rate", 0.01, 0.05))
         self.learn(controls)
+
+    def test_nothing_is_set_where_one_of_several_cannot_be(self) -> None:
+        trainer = RowTrainer(network(3, 2))
+        controls = Controls(trainer, learning_rate=0.1)
+        for name, value in (("layer_9", 1.0), ("layer_01", 1.0), ("layer_", 1.0), ("protection", 1.0), ("trace_decay", 0.5)):
+            with self.assertRaisesRegex(ValueError, "unknown control"):
+                controls.set(**{"learning_rate": 0.5, name: value})
+        with self.assertRaisesRegex(ValueError, "layer_0 must be from 0.0"):
+            controls.set(learning_rate=0.5, layer_0=float("nan"))
+        self.assertEqual((controls.settings()["learning_rate"].value, controls.changes), (0.1, ()))
+        with self.assertRaisesRegex(ValueError, "learning_rate"):
+            Controls(trainer, learning_rate=-0.1)
+
+    def test_a_trial_of_a_network_that_has_grown_is_not_taken_over(self) -> None:
+        controls = Controls(RowTrainer(network(3, 2)), learning_rate=0.1)
+        other = Controls(RowTrainer(network(4, 2)), learning_rate=0.5)
+        with self.assertRaisesRegex(ValueError, "other layers"):
+            controls.adopt(other)
+        self.assertEqual(controls.changes, ())
+
+    def test_a_trial_has_its_own_rates_and_decays(self) -> None:
+        trainer = SignalTrainer(network(3, 2), **INSTANT, credit="traces", trace_decay=0.5)
+        controls = Controls(trainer, learning_rate=0.1)
+        trial = controls.trial()
+        trial.set(trace_decay=0.25, layer_0=0.5)
+        self.assertEqual((list(trial.trainer.trace_decays), list(trainer.trace_decays)), ([0.25], [0.5]))
+        self.assertEqual((trial.trainer.network.layers[0].eta_scale, trainer.network.layers[0].eta_scale), (0.5, 1.0))
+        controls.adopt(trial)
+        self.assertEqual((list(trainer.trace_decays), trainer.network.layers[0].eta_scale), ([0.25], 0.5))
+        self.assertEqual(controls.changes, (("trace_decay", 0.5, 0.25), ("layer_0", 1.0, 0.5)))
+
+    def test_controls_go_on_from_a_file(self) -> None:
+        trainer = RowTrainer(network(3, 2))
+        controls = Controls(trainer, learning_rate=0.1, protection=Protection(trainer, strength=2.0))
+        assert controls.protection is not None
+        self.learn(controls)
+        controls.protection.consolidate([1.0] * len(controls.protection.importance))
+        controls.set(update_limit=0.01, protection=3.0)
+        with TemporaryDirectory() as folder:
+            controls.save(Path(folder) / "controls")
+            apart = RowTrainer(trainer.network.copy())
+            again = Controls.load(Path(folder) / "controls", apart)
+            with self.assertRaises(ValueError):
+                Controls.load(Path(folder) / "controls", RowTrainer(network(4, 4)))
+        self.assertEqual((again.settings(), again.changes), (controls.settings(), controls.changes))
+        for one in (controls, again):
+            for _ in range(3):
+                self.learn(one)
+        self.assertEqual(list(apart.network.layers[0].weights), list(trainer.network.layers[0].weights))
+        # The protection stays its owner's: what it is told later, the controls heed.
+        controls.protection.strength = 5.0
+        self.assertEqual((controls.settings()["protection"].value, again.settings()["protection"].value), (5.0, 3.0))
 
 
 if __name__ == "__main__":
