@@ -548,6 +548,13 @@ static void owned(const char *path) {
     REQUIRE(elisa_learn_owned_world_rule(loaded, &found, &vectors, 1) == 0 && vectors == 0);
     REQUIRE(found.eta == rule.eta && found.adam == 1 && found.momentum == rule.momentum && found.epsilon == rule.epsilon);
 
+    uint64_t record = 0, places[4];
+    REQUIRE(elisa_learn_world_record_over(apart.memory, apart.remembered, &rule, &record, 1) == 0 && elisa_learn_world_record_lend(record, places, 4) == 0);
+    REQUIRE(places[1] == apart.remembered && memcmp((void *)(uintptr_t)places[0], apart.memory, apart.remembered * sizeof *apart.memory) == 0);
+    found = *(ElisaLearnWorldRule *)(uintptr_t)places[2];
+    REQUIRE(places[3] == 1 && found.eta == rule.eta && found.adam == 1 && found.second_decay == rule.second_decay && found.epsilon == rule.epsilon);
+    REQUIRE(elisa_learn_world_record_close(record) == 0 && elisa_learn_world_record_over(NOTHING, &rule, &record, 1) == SHAPE);
+
     wrong.dt = 0, unfit.features = 0;
     REQUIRE(elisa_learn_owned_world_open(&shape, &wrong, 0, BATCH, hidden, 1, &refused_number, 1) == SETTING);
     REQUIRE(elisa_learn_owned_world_open(&unfit, &rule, 0, BATCH, hidden, 1, &refused_number, 1) == SETTING);

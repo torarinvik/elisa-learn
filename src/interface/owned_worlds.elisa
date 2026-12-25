@@ -11,13 +11,34 @@ has a layer of tanh neurons for each of `hidden`, and weights that the seed of `
 arrays that all functions of `worlds.elisa` take, which stay there until `close`. `rule`
 writes how the model integrates and learns, for the same functions, and one number that is
 not 0 for vectors. `save` and `load` use the files of `elisa_learn_world_save_whole`.
+
+A record is what such a model has beside a network that the program keeps itself.
+`elisa_learn_world_record_over` makes one that goes on where a memory is, and has a rule of its
+own. `lend` writes where the memory lies and how long it is, and then where the one
+`ElisaLearnWorldRule` lies, for the functions of `worlds.elisa`. A program may write there, such
+as the `eta` of its next lesson.
 """
 include "./owned_learners.elisa"
 include "./worlds.elisa"
 include "../prediction/owned_worlds.elisa"
 
+# What a model of a world has beside its network, freed with it.
+struct OwnedWorldRecord:
+    memory: owned region
+    cells: mutable darray[f64] @memory
+    rule: mutable darray[ElisaLearnWorldRule] @memory
+
 extend WorldInterface:
     private:
+        def record_at(record: u64) -> mutable OwnedWorldRecord& can[Unsafe.PointerCast]:
+            Handles::at[OwnedWorldRecord](record)
+
+        def recorded(memory_cells: view[f64], rule: ElisaLearnWorldRule&) -> OwnedWorldRecord can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            cells: mutable darray[f64] @memory = [cell for cell in memory_cells]
+            rules: mutable darray[ElisaLearnWorldRule] @memory = [rule_written(ruled(rule))]
+            OwnedWorldRecord{memory: move memory, cells: move cells, rule: move rules}
+
         def at(world: u64) -> mutable Owned[FollowedWorld]& can[Unsafe.PointerCast]:
             Handles::at[Owned[FollowedWorld]](world)
 
@@ -51,6 +72,20 @@ extend WorldInterface:
                 1 if followed.vectors else 0
             Success
 
+        def record_over(memory: view[f64], rule: ElisaLearnWorldRule&, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or memory.len == 0
+            OwnedLearners::keep[OwnedWorldRecord](recorded(memory, rule), handle)
+
+        def lend_record(record: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if record == 0 or found_at.len != 4
+            _ = |found_at|
+                own = record_at(record)
+                found_at[:] <- [OwnedLearners::place(own.cells[:]), own.cells.count.u64(), OwnedLearners::place(own.rule[:]), own.rule.count.u64()]
+            Success
+
+        def close_record(record: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[OwnedWorldRecord](record)
+
         def save_owned(world: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if world == 0
             catch OwnedValues::save[FollowedWorld](at(world), path):
@@ -73,3 +108,6 @@ export fn elisa_learn_owned_world_rule(world: u64, rule: mutable ElisaLearnWorld
 export fn elisa_learn_owned_world_save(world: u64, path: cstr) -> i32 = WorldInterface::save_owned
 export fn elisa_learn_owned_world_load(path: cstr, handle: mutable view[u64]) -> i32 = WorldInterface::load_owned
 export fn elisa_learn_owned_world_close(world: u64) -> i32 = WorldInterface::close
+export fn elisa_learn_world_record_over(memory: view[f64], rule: ElisaLearnWorldRule&, handle: mutable view[u64]) -> i32 = WorldInterface::record_over
+export fn elisa_learn_world_record_lend(record: u64, found_at: mutable view[u64]) -> i32 = WorldInterface::lend_record
+export fn elisa_learn_world_record_close(record: u64) -> i32 = WorldInterface::close_record

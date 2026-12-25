@@ -42,6 +42,9 @@ module OwnedEstimateTests:
                 try require(OwnedValues::lent[NoiseEstimate](&second).rate == Rate and same(first.doubles[:], second.doubles[:]), 2)
             fill(first.doubles[NoiseEstimates::Settings:first.doubles.count])
             try saved_whole[NoiseEstimate](&first, 3)
+            _ = |first|
+                other: mutable Owned[NoiseEstimate] = try OwnedEstimates::noise_like(OwnedValues::lent[NoiseEstimate](&first))
+                try require(same(other.doubles[:], first.doubles[:]), 4)
 
         # Numbers around nought, and from the hundredth on around four.
         def watched(detector: ChangeDetector, first: usize) -> u64 error[WatchingError] can[Abort.Panic, Memory.Allocate]:
@@ -59,6 +62,9 @@ module OwnedEstimateTests:
                 try require(rows > 0 and rows < 10 and (try watched(OwnedValues::lent[ChangeDetector](&second), 100)) == rows and same(first.doubles[:], second.doubles[:]), 11)
             fill(first.doubles[ChangeDetectors::Settings:first.doubles.count])
             try saved_whole[ChangeDetector](&first, 12)
+            _ = |first|
+                other: mutable Owned[ChangeDetector] = try OwnedEstimates::detector_like(OwnedValues::lent[ChangeDetector](&first))
+                try require(same(other.doubles[:], first.doubles[:]), 14)
             alarm = OwnedValues::lent[ChangeDetector](&first).alarm
             try require(alarm.rate == Unusual.rate and alarm.settle == Unusual.settle and alarm.slack == Unusual.slack and alarm.limit == Unusual.limit and alarm.spike == Unusual.spike, 13)
 
@@ -126,6 +132,11 @@ module OwnedEstimateTests:
                 catch OwnedEstimates::noise(0, Rate):
                     _: false
                     error reason: reason == WatchingError.Shape
+            uneven =
+                cells: mutable f64[4] = []
+                catch OwnedEstimates::noise_like(NoiseEstimate{rate: Rate, cells: cells[:]}):
+                    _: false
+                    error reason: reason == WatchingError.Shape
             restless =
                 catch OwnedEstimates::detector(1, Averages::Alarm{rate: 0.02, settle: 1.0, slack: 0.75, limit: 8.0, spike: 2.5}):
                     _: false
@@ -134,7 +145,7 @@ module OwnedEstimateTests:
                 catch OwnedEstimates::report(0.0):
                     _: false
                     error reason: reason == UncertaintyError.Setting
-            try require(nowhere and restless and forgetful, 41)
+            try require(nowhere and uneven and restless and forgetful, 41)
 
         def every() -> void error[Failure, WatchingError, UncertaintyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             try noise()

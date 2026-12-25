@@ -21,7 +21,7 @@ from ..networks._resident import Resident, finished
 from ..objectives import MixtureLikelihood
 from ._buffers import Actions, rows_of
 from ._world_files import save, settings_of
-from .._callers import Closed
+from .._callers import Closed, sharing
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from .._network import MultilayerGLE
-    from .._types import FilePath, Numbers, Optimizer
+    from .._types import FilePath, Floats, Numbers, Optimizer
     from ._buffers import ActionRows, Taken
 
     # What a plan does at every step, None where that is not known.
@@ -117,20 +117,27 @@ class WorldModel(Closed, Estimator):
             raise ValueError(f"seed must be from 0 to {_LARGEST_SEED}")
         _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
         momentum, ahead, adam = _descent(optimizer, momentum, nesterov, betas, epsilon, 0)
-        self._rule = _Rule(dt, tau_m, tau_r, 0.0, weight_decay, momentum, adam["second_decay"], adam["epsilon"], ahead,
-                           adam["stepping"], _thread_count(threads), 0)
+        rule = _Rule(dt, tau_m, tau_r, 0.0, weight_decay, momentum, adam["second_decay"], adam["epsilon"], ahead,
+                     adam["stepping"], _thread_count(threads), 0)
         parts = 0 if futures == 1 else MixtureLikelihood(futures, floor=floor).parts
         shape = _Shape(self.observation_width, self.state, self.actions.width, parts, seed, floor, withhold, bool(timed), 0)
         widths = tuple(map(index, hidden))
         if min((batch, *widths)) < 1:
             raise ValueError("layer dimensions must be positive")
-        self._go_on_from(Handle("owned_world", byref(shape), byref(self._rule), c_uint32(not self.actions.discrete), whole(batch),
-                                *lend(array("Q", widths))))
+        self._go_on_from(Handle("owned_world", byref(shape), byref(rule), c_uint32(not self.actions.discrete), whole(batch),
+                                *lend(array("Q", widths))), rule)
 
-    def _go_on_from(self, world: Handle) -> None:
+    def _go_on_from(self, world: Handle, rule: _Rule) -> None:
         """Take over what a model of the library's has learned, and where it stands in the world that it follows."""
         counts, cells, memory = world.lent("Qfd")
-        self._resident, self._memory = Resident(network_like(counts, cells), counts[MOMENTS]), array("d", memory)
+        self._resident = Resident(network_like(counts, cells), counts[MOMENTS])
+        self._hold(memory, rule)
+
+    def _hold(self, memory: Floats, rule: _Rule) -> None:
+        """Have the library keep a copy of the memory and the rule."""
+        self._record = Handle("world_record", *lend(memory), byref(rule), how="over")
+        place, size, ruled, _ = self._record.places(2)
+        self._memory, self._rule = self._record.view("d", place, size), _Rule.from_address(ruled)
         self._lend()
 
     def _lend(self) -> None:
@@ -176,13 +183,17 @@ class WorldModel(Closed, Estimator):
             raise ValueError("floor must be positive and finite, and withhold in [0, 1)")
 
     def __getstate__(self) -> dict[str, Any]:
-        lent = ("_stands", "_runs", "_action", "_expects", "_likely", "_rule")
+        lent = ("_stands", "_runs", "_action", "_expects", "_likely", "_record")
         kept = {name: value for name, value in self.__dict__.items() if name not in lent}
-        return {**kept, "_rule": bytes(self._rule)}
+        return {**kept, "_memory": array("d", self._memory), "_rule": bytes(self._rule)}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state, _rule=_Rule.from_buffer_copy(state["_rule"]))
-        self._lend()
+        self.__dict__.update(state)
+        self._hold(state["_memory"], _Rule.from_buffer_copy(state["_rule"]))
+
+    def __copy__(self) -> Self:
+        """The same learner once more: they share the network and what the library keeps."""
+        return sharing(self)
 
     def save(self, path: FilePath) -> None:
         """Keep the model in a file, its network, its settings and where it stands in the world that it follows included.
@@ -194,7 +205,7 @@ class WorldModel(Closed, Estimator):
         """The model that `save`, or a program in Elisa or C, wrote. It uses so many threads here, whatever it did there."""
         world = Handle.load("owned_world", path)
         model = cls(**settings_of(world, _Rule()), threads=threads)
-        model._go_on_from(world)
+        model._go_on_from(world, model._rule)
         return model
 
     # Learning.

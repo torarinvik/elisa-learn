@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from array import array
-from copy import deepcopy
+from copy import copy as shallow, deepcopy
 from pathlib import Path
+import pickle
 from random import Random
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -77,6 +78,30 @@ class CheckpointTests(unittest.TestCase):
         for one in (noise, again):
             one.observe(self.values[:30])
         self.assertEqual((again.rate, again.mean, again.variance, again.count), (noise.rate, noise.mean, noise.variance, noise.count))
+
+    def test_deep_copies_of_what_watches_go_their_own_way(self) -> None:
+        noise, detector = NoiseEstimate(3, rate=0.25), ChangeDetector(3, slack=0.6)
+        for one in (noise, detector):
+            one.observe(self.values)
+        for made in (deepcopy, lambda one: pickle.loads(pickle.dumps(one))):
+            apart, watching = made(noise), made(detector)
+            self.assertEqual((apart.rate, apart.mean, apart.count), (noise.rate, noise.mean, noise.count))
+            before = noise.mean
+            self.assertEqual((watching.observe([9.0] * 30), watching.usual == detector.usual), (deepcopy(detector).observe([9.0] * 30), False))
+            apart.observe(self.values[:30])
+            self.assertEqual(noise.mean, before)
+        same = shallow(noise)
+        same.observe(self.values[:30])
+        self.assertEqual(same.mean, noise.mean)
+
+    def test_a_rate_that_cannot_be_is_refused(self) -> None:
+        noise = NoiseEstimate(1, rate=0.5)
+        for rate in (-0.1, 1.5, float("nan")):
+            with self.assertRaisesRegex(ValueError, "rate"):
+                noise.rate = rate
+        noise.rate = 0.0
+        noise.observe([1.0, 2.0, 6.0])
+        self.assertEqual((noise.rate, list(noise.mean)), (0.0, [3.0]))
 
     def test_a_change_detector(self) -> None:
         detector = ChangeDetector(2, slack=0.6, limit=12.0)

@@ -1,0 +1,110 @@
+"""
+Noise estimates and change detectors of `watching.elisa` that the library owns, as part of
+`elisa_learn_estimation.elisa`. A program holds a number for each, which `open`, `over` or
+`load` writes and `close` gives back. One thread at a time uses a number.
+
+`open` makes one that has seen nothing, for so many features, and `over` one that goes on
+where the cells of the program's own are. `lend` writes where its settings lie and how many
+there are, and then the same of its cells: the rate of a noise estimate, or the numbers of an
+`ElisaLearnChangeRule`. All functions of `watching.elisa` take these. They stay there until
+`close`, and what a program writes there holds from then on. `save` and `load` use the files
+of `elisa_learn_noise_save` and `elisa_learn_changes_save`.
+"""
+include "./owned_learners.elisa"
+include "./watching.elisa"
+include "../estimation/uncertainty/owned_estimates.elisa"
+
+extend WatchingInterface:
+    private:
+        # The largest number of features that there can be memory for.
+        const MostFeatures: u64 = 0xffffffff
+
+        def noise_at(owned: u64) -> mutable Owned[NoiseEstimate]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[NoiseEstimate]](owned)
+
+        def detector_at(owned: u64) -> mutable Owned[ChangeDetector]& can[Unsafe.PointerCast]:
+            Handles::at[Owned[ChangeDetector]](owned)
+
+        # Say where the settings and then the cells lie.
+        def lies_at(settings: view[f64], cells: view[f64], found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            requires found_at.len == 4
+            found_at[:] <- [OwnedLearners::place(settings), settings.len.u64(), OwnedLearners::place(cells), cells.len.u64()]
+            Success
+
+    public:
+        def open_noise(features: u64, rate: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or features > MostFeatures
+            catch OwnedEstimates::noise(features, rate):
+                made: return OwnedLearners::keep[Owned[NoiseEstimate]](move made, handle)
+                error reason: refused(reason)
+
+        def noise_over(cells: mutable view[f64], rate: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedEstimates::noise_like(NoiseEstimate{rate: rate, cells: cells}):
+                made: return OwnedLearners::keep[Owned[NoiseEstimate]](move made, handle)
+                error reason: refused(reason)
+
+        def lend_noise(owned: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if owned == 0 or found_at.len != 4
+            own = noise_at(owned)
+            lies_at(own.doubles[0:NoiseEstimates::Settings], own.doubles[NoiseEstimates::Settings:own.doubles.count], found_at)
+
+        def save_owned_noise(owned: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if owned == 0
+            catch OwnedValues::save[NoiseEstimate](noise_at(owned), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_owned_noise(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[NoiseEstimate](path):
+                loaded: return OwnedLearners::keep[Owned[NoiseEstimate]](move loaded, handle)
+                error reason: keeping(reason)
+
+        def close_noise(owned: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[NoiseEstimate]](owned)
+
+        def open_detector(features: u64, rule: ElisaLearnChangeRule&, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or features > MostFeatures
+            catch OwnedEstimates::detector(features, alarm_of(rule)):
+                made: return OwnedLearners::keep[Owned[ChangeDetector]](move made, handle)
+                error reason: refused(reason)
+
+        def detector_over(cells: mutable view[f64], rule: ElisaLearnChangeRule&, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedEstimates::detector_like(ChangeDetector{alarm: alarm_of(rule), cells: cells}):
+                made: return OwnedLearners::keep[Owned[ChangeDetector]](move made, handle)
+                error reason: refused(reason)
+
+        def lend_detector(owned: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if owned == 0 or found_at.len != 4
+            own = detector_at(owned)
+            lies_at(own.doubles[0:ChangeDetectors::Settings], own.doubles[ChangeDetectors::Settings:own.doubles.count], found_at)
+
+        def save_owned_detector(owned: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if owned == 0
+            catch OwnedValues::save[ChangeDetector](detector_at(owned), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def load_owned_detector(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch OwnedValues::load[ChangeDetector](path):
+                loaded: return OwnedLearners::keep[Owned[ChangeDetector]](move loaded, handle)
+                error reason: keeping(reason)
+
+        def close_detector(owned: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[Owned[ChangeDetector]](owned)
+
+export fn elisa_learn_owned_noise_open(features: u64, rate: f64, handle: mutable view[u64]) -> i32 = WatchingInterface::open_noise
+export fn elisa_learn_owned_noise_over(cells: mutable view[f64], rate: f64, handle: mutable view[u64]) -> i32 = WatchingInterface::noise_over
+export fn elisa_learn_owned_noise_lend(noise: u64, found_at: mutable view[u64]) -> i32 = WatchingInterface::lend_noise
+export fn elisa_learn_owned_noise_save(noise: u64, path: cstr) -> i32 = WatchingInterface::save_owned_noise
+export fn elisa_learn_owned_noise_load(path: cstr, handle: mutable view[u64]) -> i32 = WatchingInterface::load_owned_noise
+export fn elisa_learn_owned_noise_close(noise: u64) -> i32 = WatchingInterface::close_noise
+export fn elisa_learn_owned_changes_open(features: u64, rule: ElisaLearnChangeRule&, handle: mutable view[u64]) -> i32 = WatchingInterface::open_detector
+export fn elisa_learn_owned_changes_over(cells: mutable view[f64], rule: ElisaLearnChangeRule&, handle: mutable view[u64]) -> i32 = WatchingInterface::detector_over
+export fn elisa_learn_owned_changes_lend(changes: u64, found_at: mutable view[u64]) -> i32 = WatchingInterface::lend_detector
+export fn elisa_learn_owned_changes_save(changes: u64, path: cstr) -> i32 = WatchingInterface::save_owned_detector
+export fn elisa_learn_owned_changes_load(path: cstr, handle: mutable view[u64]) -> i32 = WatchingInterface::load_owned_detector
+export fn elisa_learn_owned_changes_close(changes: u64) -> i32 = WatchingInterface::close_detector

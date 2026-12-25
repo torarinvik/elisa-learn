@@ -1,16 +1,18 @@
-"""Checkpoints of values that the library keeps in one array of doubles."""
+"""Values that the library keeps as doubles, some settings and then cells, and their checkpoints."""
 
 from __future__ import annotations
 
 import os
-from array import array
-from ctypes import byref, c_char_p, c_uint64
-from typing import TYPE_CHECKING
+from ctypes import c_char_p
+from typing import TYPE_CHECKING, ClassVar
 
+from .._callers import Closed, sharing
+from .._handles import Handle
 from .._library_binding import explained
-from .._library_calls import count, quick
 
 if TYPE_CHECKING:
+    from typing_extensions import Self
+
     from .._types import FilePath
 
 _STORAGE = 6
@@ -29,8 +31,27 @@ def named(path: FilePath) -> c_char_p:
     return c_char_p(os.fsencode(path))
 
 
-def room_for(kind: str, path: FilePath) -> array[float]:
-    """Zeroed cells for what `elisa_learn_{kind}_save` wrote to `path`."""
-    cells = c_uint64()
-    settled(quick(f"{kind}_saved")(named(path), byref(cells), count(1)))
-    return array("d", bytes(8 * cells.value))
+class Kept(Closed):
+    """A value of the library's, whose functions `_KIND` names. A shallow copy is the same value, and a deep one goes its own way."""
+
+    _KIND: ClassVar[str]
+    _settings: memoryview[float]
+    _cells: memoryview[float]
+
+    def _hold(self, own: Handle) -> None:
+        """Keep the library's value, and live views of its settings and its cells."""
+        self._own, (self._settings, self._cells) = own, own.lent("dd")
+
+    def __copy__(self) -> Self:
+        return sharing(self)
+
+    def save(self, path: FilePath) -> None:
+        """Write a checkpoint to `path`, replacing the file only once it is complete."""
+        self._own.save(path)
+
+    @classmethod
+    def load(cls, path: FilePath) -> Self:
+        """The value that `save` wrote, or a program in Elisa or C."""
+        kept = cls.__new__(cls)
+        kept._hold(Handle.load(cls._KIND, path))
+        return kept

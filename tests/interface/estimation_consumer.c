@@ -240,6 +240,39 @@ static void keeping(void) {
     REQUIRE(elisa_learn_trust_save(trust, 2, SAVED) == FORMAT && elisa_learn_situations_saved(SAVED, &count, 1) == FORMAT);
 }
 
+/* Estimates and detectors that the library owns go on where those in a program's own cells are. */
+static void owned_watching(const double *known, const double *watch, const ElisaLearnChangeRule *rule, const float *steps) {
+    uint64_t number = 0, other = 0, places[4], row, own_row;
+    uint32_t changed, own_changed;
+    double mine[8];
+    float values[] = {2, 5};
+    REQUIRE(elisa_learn_owned_noise_open(2, 0.25, &number, 1) == 0 && elisa_learn_owned_noise_lend(number, places, 4) == 0);
+    REQUIRE(places[1] == 1 && *(double *)(uintptr_t)places[0] == 0.25 && places[3] == 6 && *(double *)(uintptr_t)places[2] == 0);
+    REQUIRE(elisa_learn_owned_noise_close(number) == 0);
+    memcpy(mine, known, 6 * sizeof *known);
+    REQUIRE(elisa_learn_owned_noise_over(mine, 6, 0.25, &number, 1) == 0 && elisa_learn_owned_noise_save(number, SAVED) == 0);
+    REQUIRE(elisa_learn_owned_noise_load(SAVED, &other, 1) == 0 && elisa_learn_owned_noise_lend(other, places, 4) == 0);
+    REQUIRE(elisa_learn_noise_observe((double *)(uintptr_t)places[2], places[3], values, 2, 0.25) == 0);
+    REQUIRE(elisa_learn_noise_observe(mine, 6, values, 2, 0.25) == 0 && memcmp((void *)(uintptr_t)places[2], mine, 6 * sizeof *mine) == 0);
+    REQUIRE(elisa_learn_owned_noise_close(number) == 0 && elisa_learn_owned_noise_close(other) == 0 && elisa_learn_owned_noise_close(0) == 0);
+    REQUIRE(elisa_learn_owned_noise_open(0, 0.25, &number, 1) == SHAPE && elisa_learn_owned_noise_open(2, 1.5, &number, 1) == SETTING);
+    REQUIRE(elisa_learn_owned_noise_over(mine, 5, 0.25, &number, 1) == SHAPE && elisa_learn_owned_noise_lend(0, places, 4) == SHAPE);
+    REQUIRE(elisa_learn_owned_changes_load(SAVED, &number, 1) == FORMAT && elisa_learn_owned_noise_load("build/no such file", &number, 1) == STORAGE);
+
+    memcpy(mine, watch, sizeof mine);
+    REQUIRE(elisa_learn_owned_changes_over(mine, 8, rule, &number, 1) == 0 && elisa_learn_owned_changes_save(number, SAVED) == 0);
+    REQUIRE(elisa_learn_owned_changes_load(SAVED, &other, 1) == 0 && elisa_learn_owned_changes_lend(other, places, 4) == 0);
+    REQUIRE(places[1] == 5 && places[3] == 8 && memcmp((void *)(uintptr_t)places[0], rule, sizeof *rule) == 0);
+    REQUIRE(elisa_learn_changes_watch((double *)(uintptr_t)places[2], places[3], steps, STEPS - 120, (ElisaLearnChangeRule *)(uintptr_t)places[0], &own_changed, 1, &own_row, 1) == 0);
+    REQUIRE(elisa_learn_changes_watch(mine, 8, steps, STEPS - 120, rule, &changed, 1, &row, 1) == 0);
+    REQUIRE(own_row == row && row > 0 && own_changed == changed && memcmp((void *)(uintptr_t)places[2], mine, sizeof mine) == 0);
+    REQUIRE(elisa_learn_owned_changes_close(number) == 0 && elisa_learn_owned_changes_close(other) == 0);
+    REQUIRE(elisa_learn_owned_changes_open(1, rule, &number, 1) == 0 && elisa_learn_owned_changes_close(number) == 0);
+    ElisaLearnChangeRule restless = *rule;
+    restless.settle = 1;
+    REQUIRE(elisa_learn_owned_changes_open(1, &restless, &number, 1) == SETTING && elisa_learn_owned_changes_open(0, rule, &number, 1) == SHAPE);
+}
+
 static void watching(void) {
     double known[6] = {0}, watch[8] = {0}, calibration[4];
     float values[] = {1, 10, 3, NAN, 5, 30}, trust[2], steps[STEPS];
@@ -263,6 +296,7 @@ static void watching(void) {
     double saved[8];
     REQUIRE(elisa_learn_changes_save(watch, 8, &rule, SAVED) == 0 && elisa_learn_changes_load(saved, 8, &same, SAVED) == 0);
     REQUIRE(memcmp(saved, watch, sizeof watch) == 0 && memcmp(&same, &rule, sizeof rule) == 0);
+    owned_watching(known, watch, &rule, steps + 120);
     REQUIRE(elisa_learn_changes_watch(watch, 8, steps + 120, STEPS - 120, &rule, &changed, 1, &row, 1) == 0);
     REQUIRE(row > 1 && row < 10 && changed == 1);
     rule.spike = 20;

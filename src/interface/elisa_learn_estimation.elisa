@@ -6,6 +6,7 @@ threads and compatibility hold here too.
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "./watching.elisa"
+include "./owned_watching.elisa"
 include "./following.elisa"
 include "./tracking.elisa"
 include "./followed_beliefs.elisa"

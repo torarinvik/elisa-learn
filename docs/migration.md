@@ -39,6 +39,7 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 
 | Before | Now |
 | --- | --- |
+| `NoiseEstimate.rate` could be set to any number, and the next `observe` refused it | A rate outside 0 to 1 is refused at once. A shallow copy shares the rate as it does the numbers; `copy.deepcopy` makes an estimate apart. |
 | `NoiseEstimate.mean`, `.variance`, `.count` and `ChangeDetector.usual` went on changing with later values, and could be written | They are copies, which refuse to be written. Read them again after `observe`. |
 | `Calibration.scale`, `.coverage`, `.count` and `.rate` could be assigned | They can only be read. Make a new `Calibration`, or `load` a saved one. |
 | A `CategoricalFilter`, `KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` or `ParticleWalk` could be pickled | Refused with a `TypeError`. Write it with `save(path)`, and `restore(path)` in one with the same model. `copy.deepcopy` works as before. |
