@@ -3,6 +3,9 @@
 ELISAC ?= elisac-stage1
 PYTHON ?= python3
 
+# Where the compiler keeps its objects. After an edit it takes the object of a source whose own code is the same from there.
+export ELISA_STAGE1_OBJECT_CACHE_DIR ?= $(CURDIR)/build/objects
+
 # A source file and its stamp, so that a change to a file that it includes builds again what is made of it. The stamp has
 # the name of the source, with ~ for /.
 included = $(1) build/sources/$(subst /,~,$(1))
