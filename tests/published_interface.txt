@@ -1,51 +1,99 @@
 # the published C interface: see test_published_interface.py
+ElisaLearnActionForm {u64, u64, f64}
 ElisaLearnActorPlan {u64, u64, u64, u64, u64, u64, u64}
 ElisaLearnBanditRule {f64, f64, f64, f64, f64, f64, u32, u32}
+ElisaLearnBlockDetails {ElisaLearnSampleRange, ElisaLearnPassPlan}
+ElisaLearnBlockPartner {mutable void&?, fn(mutable void&?, u32) -> i32, fn(mutable void&?, u32, u64, u64, mutable f32&?, u64, mutable f64&?, u64) -> i32}
 ElisaLearnBlockPlan {u64, u64, f64, f64, f64, f64, f64, f64, f64, f64, u32, u32, u32, u32, u32, u32, u32, u32}
+ElisaLearnBlockWatcher {mutable void&?, fn(mutable void&?, u32, u64, u64, mutable f64&?, u64) -> i32, u32}
 ElisaLearnBranch {u64, f64, u64, u64}
+ElisaLearnCandidates {mutable void&?, fn(mutable void&?, u64) -> i32, fn(mutable void&?, u64, mutable f64&) -> i32}
 ElisaLearnCapacityRule {f64, f64, f64, f64, u64, u64, u64}
 ElisaLearnChangeRule {f64, f64, f64, f64, f64}
+ElisaLearnCodeJudge {mutable void&?, fn(mutable void&?, f32&, mutable f32&, u64) -> f64}
+ElisaLearnCodePace {f64, f64, f64, f64, f64, f64, f64, u32, u32, u32}
 ElisaLearnContingentPlan {ElisaLearnDecision&?, ElisaLearnBranch&?, f64&?, u64, u64, u64}
 ElisaLearnContingentRule {u64, u64, u64, u64, f64}
+ElisaLearnControl {u32, u32, f64}
+ElisaLearnControlChange {ElisaLearnControl, f64}
+ElisaLearnControlState {ElisaLearnControl, f64, f64}
+ElisaLearnControlled {u64, u64, u64}
+ElisaLearnCorrection {mutable u64&?, u64, mutable f64&?, u64}
+ElisaLearnCourseJudge {mutable void&?, fn(mutable void&?, u64, mutable ElisaLearnErrorCourse&) -> i32, fn(mutable void&?) -> i32, u32, u32}
 ElisaLearnCreditBlock {f64, f64, f64, u64, u64, u32, u32}
 ElisaLearnCreditRule {f64, f64, f64, f64, f64, u32, u32}
 ElisaLearnDecision {u64, f64, u64, u64}
+ElisaLearnDeviceChunk {u32, u32, u32, u32, ElisaLearnPassPlan}
+ElisaLearnDeviceReport {f64, f64, f64, f64, u64, u64, u64, u64, u64, u32, u32, u32, u32}
 ElisaLearnEnvironment {mutable void&?, mutable fn(mutable void&?, mutable ElisaLearnTurn&) -> i32}
+ElisaLearnErrorCourse {mutable f64, mutable f64, mutable f64, mutable u64}
+ElisaLearnEvents {f64&?, u64, u64&?, f64&?, u32&?, u64}
+ElisaLearnFitLearner {mutable void&?, fn(mutable ElisaLearnFitQuestion&) -> i32, u64, u64, u64, u64, u32}
 ElisaLearnFitObserver {mutable void&?, fn(mutable void&?, u64, u32, mutable f64&?, u64) -> i32, u8&?, u8&?, f64, u64, u64, u32, u32, u32, u32}
 ElisaLearnFitPlace {u64, u64, u64, u64, u64, u64, mutable f64 = 0.0, u32&? = null, u64 = 0, u32 = 0}
 ElisaLearnFitPlan {f64, u64, u64, u64, u64, u64, u32, u32, u32, u32}
+ElisaLearnFitQuestion {mutable void&?, u64, f32&?, f32&?, u64, f64, mutable f64&?, u64, u32}
 ElisaLearnForesight {mutable void&?, fn(mutable void&?, u64, mutable u64&?) -> i64, fn(mutable void&?, u64, u64, u64, mutable ElisaLearnOutcome&?) -> i64, fn(mutable void&?, u64, u64, u64&?, u64, mutable u64&?) -> i64, fn(mutable void&?, ElisaLearnContingentPlan&?) -> void}
 ElisaLearnGoal {u32, u32, u64, f64, f64, f64}
 ElisaLearnGoalAim {u64, u64, u64, u64, u64, f64, u32}
+ElisaLearnGuessModel {mutable void&?, fn(mutable void&?, mutable f64&, mutable f64&) -> i32, fn(mutable void&?, f64&, mutable f64&) -> i32}
+ElisaLearnHeardEnvironment {ElisaLearnEnvironment, mutable void&?, fn(mutable void&?) -> i32, u64, mutable u64}
 ElisaLearnHierarchyRule {f64, f64, f64, f64}
+ElisaLearnHistoryPlan {u64, u32, u32, u32, u32}
+ElisaLearnHypothesis {mutable u64&?, u64, mutable f32&?, u64, mutable f64&?, u64, ElisaLearnCorrection, ElisaLearnSuccessorRule, u64}
+ElisaLearnJudge {mutable void&?, fn(mutable void&?, f32&?, mutable f32&?, u64) -> f64}
+ElisaLearnLearners {mutable void&?, fn(mutable void&?, u64, u64, u32&?, u64, u32, mutable u32&) -> i32, fn(mutable void&?, u64, u64, f64, f64, u32, mutable f64&) -> i32, fn(mutable void&?, u64, u64, u64, f64, u32) -> i32, fn(mutable void&?, u64, u64) -> i32, fn(mutable void&?, u64, u64) -> i32, fn(mutable void&?, u64, u64, f64) -> i32, fn(mutable void&?, u64) -> f64, fn(mutable void&?, u64, u64) -> i32, u32, u32}
 ElisaLearnLentNetwork {mutable u64&?, u64, mutable f32&?, u64}
+ElisaLearnLentTrainer {u64, u64, u64}
+ElisaLearnListener {mutable void&?, fn(mutable void&?) -> i32}
 ElisaLearnLiveTrainer {u64, u64, u64, u64, u64}
+ElisaLearnLocalWishes {mutable f32&?, mutable f32&?, mutable f32&?, u64, u64, u64, f64, f64, f64, f64, f64, f64, f64}
 ElisaLearnMixture {ElisaLearnLentNetwork, ElisaLearnLentNetwork, mutable f64&?, u64, mutable u32&?, u64, mutable f32&?, u64}
 ElisaLearnMixtureContest {u64, u32, u32}
 ElisaLearnMixturePractice {u64, u64, f64, u32, f32, f32, f32, u32, u32, u32, u32}
 ElisaLearnMixtureRule {f64, f64, u32, u32}
 ElisaLearnMixtureStep {f64, f64, f64, f64, f64, u32, u32, u32, u32}
+ElisaLearnNetworkChunk {u32, u32, u32}
 ElisaLearnNetworkRule {f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, u32, u32, u32, u32}
+ElisaLearnNetworkTrial {u32, u32, u64}
 ElisaLearnNeuronRule {f64, f64, f64}
+ElisaLearnObjective {u32, u32, f64, u64, u32, mutable u32, f32, f32, f32, f32, f32, f32, f32&?, u64, ElisaLearnLocalWishes&?}
+ElisaLearnObjectiveInputs {f32&?, u64, f32&?, u64, f32&?, u64, f32&?, u64, f32&?, u64, f32&?, u64}
 ElisaLearnOutcome {u64, f64, f64, u64}
+ElisaLearnOutcomeJudge {mutable void&?, fn(mutable void&?, f64&?, mutable u64&?) -> i64, fn(mutable void&?, u64, u64, f64&?, mutable ElisaLearnVisibleOutcome&?, mutable f64&?) -> i64, fn(mutable void&?, u64, f64&?, mutable f64&?) -> i64, fn(mutable void&?, ElisaLearnOutcomePlan&?) -> void}
+ElisaLearnOutcomePlan {ElisaLearnContingentPlan, f64&?, u64, u64}
+ElisaLearnOutsideWork {u64, u64, u32, u32}
+ElisaLearnOwnObjectives {mutable void&?, fn(mutable void&?, u64, f32&?, u64, u64, f64, mutable f32&?) -> f64}
+ElisaLearnPassPlan {u32, u32, u32, u32}
 ElisaLearnPhasePlan {u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, f32, f32, f32, f32, u32, u32, u32, u32, u32}
+ElisaLearnPlanJudge {mutable void&?, fn(mutable void&?, u64, u32&?, f64&?, mutable f32&, mutable f32&, mutable f32&, mutable f32&) -> i32, fn(mutable void&?, u64, f32&, f32&, f32&, f32&, mutable f64&) -> i32, u32, u32}
 ElisaLearnPlanRule {u64, u64, u64, u64, u32, u32}
 ElisaLearnPlanWorth {f64, f64, f64, u64}
+ElisaLearnPlannerRule {mutable f64, mutable f64, mutable f64, mutable f64, mutable u32, u32}
+ElisaLearnPolicyDesign {u64, u64, u64, u32, u32}
 ElisaLearnPolicyRule {f64, f64, f64, f64, f64, f64, f64, f64}
 ElisaLearnPractice {u64, u64, u64, u64, f64, u32, f32, f32, f32, u32, u32, u32, u32}
+ElisaLearnPracticeListener {mutable void&?, fn(mutable void&?) -> i32}
 ElisaLearnQuantileAims {f64, f64, f64, f64, f64, u32, u32}
 ElisaLearnRecording {f32&, f64&, u32&?, u64, u64, u64, u64, u64, mutable u64}
+ElisaLearnReplayPlan {u64, u32, u32, u32, u32}
 ElisaLearnRolloutAims {f32, f32, f32, f32, f32, u32, u32, u32}
 ElisaLearnRolloutRule {f64, f64, f64, f64, f64, f64, f64, f64, u32, u32, u32, u32}
+ElisaLearnRouteGuide {mutable void&?, fn(mutable void&?, u64, f32&, f32&, u64, mutable u32&?, mutable f32&?, mutable u32&) -> i32, fn(mutable void&?, u64, f32&, u32&?, f32&?, mutable f32&) -> i32}
+ElisaLearnSampleRange {u32, u32}
 ElisaLearnSpecialistRule {f64, f64, f64, u64, u64, u64}
 ElisaLearnSuccessorAim {u64, u64, u64, u64, u64, u32, u32}
+ElisaLearnSuccessorDesign {u64, u64, u64, u64, u64}
 ElisaLearnSuccessorJudge {mutable void&?, fn(mutable void&?, f64&?, u64&?, u64, mutable u64&?) -> i64, fn(mutable void&?, f64&?, u64&?, u64, mutable f64&?) -> i64, fn(mutable void&?, f64&?) -> i64, fn(mutable void&?, f64&?, mutable f64&?) -> i64, fn(mutable void&?, ElisaLearnSuccessorPath&?) -> void}
 ElisaLearnSuccessorPath {u64&?, f64&?, u64, f64, u64, u64, u64}
 ElisaLearnSuccessorPlan {u64, u64, u64, u64, u64, u32, u32, u32, u32}
 ElisaLearnSuccessorRule {f64, f64, f64, f64, f64, f64, f64, u32, u32}
 ElisaLearnTable {u64, u64, u64, u64, u64, u64, u64}
 ElisaLearnTableFormat {u32, u32, u32, i64}
+ElisaLearnTunerDecision {mutable u64, mutable u32, u32}
 ElisaLearnTurn {u64, u64, u64, u64, u32&, mutable f64&, mutable f64&, mutable u32&, mutable f32&}
+ElisaLearnVisibleOutcome {f64, f64, u64}
+ElisaLearnWorld {mutable u64&?, u64, mutable f32&?, u64, mutable f64&?, u64, f64, f64, f64, u32, u32}
 ElisaLearnWorldRule {f64, f64, f64, f64, f64, f64, f64, f64, u32, u32, u32, u32}
 ElisaLearnWorldShape {u64, u64, u64, u64, u64, f64, f64, u32, u32}
 elisa_learn_abi_version () -> u32
@@ -63,16 +111,33 @@ elisa_learn_actor_predict (mutable view[u64], mutable view[f32], mutable view[f6
 elisa_learn_actor_rest (mutable view[u64], mutable view[f32], mutable view[f64], u64) -> i32
 elisa_learn_actor_reward (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], u64, view[f64], f64, u32, view[f32], u32, mutable view[f64]) -> i32
 elisa_learn_actor_reward_shown (mutable view[u64], mutable view[f32], mutable view[f64], u64, view[f64], f64, u32, view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_actor_reweigh (mutable view[u64], mutable view[f32], mutable view[f64], view[f64]) -> i32
 elisa_learn_actor_save (mutable view[u64], mutable view[f32], mutable view[f64], cstr) -> i32
 elisa_learn_actor_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_actor_show (mutable view[u64], mutable view[f32], mutable view[f64], u64, view[f64], view[f64]) -> i32
 elisa_learn_actor_sizes (view[u64], mutable view[u64], mutable view[u64]) -> i32
 elisa_learn_actor_teach (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], u64, view[f64], f64, u32) -> i32
+elisa_learn_actor_teams_choose (mutable view[f64], u64, view[u64], u32, view[f32], view[u32], view[u32], mutable view[u32]) -> i32
+elisa_learn_actor_teams_reward (mutable view[f64], u64, view[u64], u32, view[f32], view[f64], view[u32], f64, u32, mutable view[f64]) -> i32
 elisa_learn_actor_watch (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], u64, view[f32], u32) -> i32
 elisa_learn_actor_weigh (mutable view[u64], mutable view[f32], mutable view[f64], view[f64], view[u32], view[f64], mutable view[f64]) -> i32
 elisa_learn_adapter_cells (view[u64], u64) -> u64
 elisa_learn_adapter_fit (mutable view[u64], mutable view[f32], mutable view[f32], view[u64], view[u32], ElisaLearnGoal&, view[f32], view[f32], view[f32], u64, f64, u32, mutable view[f64]) -> i32
 elisa_learn_adapter_predict (mutable view[u64], mutable view[f32], mutable view[f32], view[u64], view[u32], view[f32], u32, mutable view[f32]) -> i32
+elisa_learn_agent_begin (view[u64], ElisaLearnActorPlan&, ElisaLearnPolicyRule&, view[f64], u64, mutable view[u64]) -> i32
+elisa_learn_agent_choose (u64, u64, u64, u64, u32, view[f32], view[u32], view[f64], mutable view[u32]) -> i32
+elisa_learn_agent_close (u64) -> i32
+elisa_learn_agent_fade (u64, u64, u64, u64, f64) -> i32
+elisa_learn_agent_fading (u64) -> f64
+elisa_learn_agent_fits (u64, u64) -> i32
+elisa_learn_agent_lend (u64, mutable view[u64]) -> i32
+elisa_learn_agent_load (cstr, mutable view[u64]) -> i32
+elisa_learn_agent_observe (u64, u64, u64, u64, u32, view[f32]) -> i32
+elisa_learn_agent_open (mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_agent_practise (u64, view[u64], u32, ElisaLearnEnvironment&, mutable view[f64], mutable view[u64], u32&?) -> i32
+elisa_learn_agent_reward (u64, u64, u64, u64, u32, view[f64], f64, u32, view[f32], mutable view[f64]) -> i32
+elisa_learn_agent_save (u64, cstr) -> i32
+elisa_learn_agent_teach (u64, u64, u64, u64, view[f64], f64, u32) -> i32
 elisa_learn_balanced_accuracy (view[u64], u64, mutable view[f64]) -> i32
 elisa_learn_bandit_begin (mutable view[f64], u64, u64, ElisaLearnBanditRule&, u64) -> i32
 elisa_learn_bandit_best (mutable view[f64], mutable view[u32]) -> i32
@@ -85,38 +150,79 @@ elisa_learn_bandit_save (mutable view[f64], cstr) -> i32
 elisa_learn_bandit_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_bandit_statistics (mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_belief_pool (view[f64], view[f64], view[f64], mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_block_learning_close (u64) -> i32
+elisa_learn_block_learning_follow_on (u64, u32) -> i32
+elisa_learn_block_learning_open (view[u64], u64, mutable view[u64]) -> i32
+elisa_learn_block_learning_read (u64, mutable view[u64], mutable view[f64]) -> i32
+elisa_learn_block_learning_train (u64, mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], mutable view[f64], ElisaLearnBlockPartner&?, u32&?) -> i32
+elisa_learn_block_learning_values (u64) -> u64
+elisa_learn_block_learning_write (u64, mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64]) -> i32
 elisa_learn_blocks_begin (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64], ElisaLearnBlockPlan&) -> i32
+elisa_learn_blocks_check (ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, f64, u64, mutable view[u8]) -> i32
 elisa_learn_blocks_follow (ElisaLearnLiveTrainer&, mutable view[u64], mutable view[u64], mutable view[f64], view[u32], ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, view[f32], view[f32], mutable view[f64], mutable view[u32], mutable view[u8], u32&?) -> i32
 elisa_learn_blocks_load (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64], cstr) -> i32
 elisa_learn_blocks_save (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64], cstr) -> i32
 elisa_learn_blocks_saved (cstr, mutable view[u64]) -> i32
+elisa_learn_blocks_saved_sizes (cstr, mutable view[u64]) -> i32
 elisa_learn_blocks_train (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64], ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, view[f64], view[f32], view[f32], mutable view[f64], mutable view[f64], u64, mutable view[u8], u32&?) -> i32
+elisa_learn_blocks_train_detailed (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64], ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], mutable view[f64], mutable view[f64], u64, mutable view[u8], u32&?) -> i32
+elisa_learn_blocks_train_with (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f64], ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], mutable view[f64], ElisaLearnBlockPartner&, u32&?) -> i32
 elisa_learn_blocks_values (view[u64], u64, ElisaLearnBlockPlan&) -> u64
 elisa_learn_calibration_begin (mutable view[f64], f64) -> i32
+elisa_learn_calibration_load (mutable view[f64], cstr) -> i32
 elisa_learn_calibration_observe (mutable view[f64], f64, f64) -> i32
+elisa_learn_calibration_save (view[f64], cstr) -> i32
 elisa_learn_capacity_begin (mutable view[f64], ElisaLearnCapacityRule&, u64) -> i32
 elisa_learn_capacity_cells (u64) -> u64
 elisa_learn_capacity_change (mutable view[f64], mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], u64, view[u32], u64) -> i32
 elisa_learn_capacity_load (mutable view[f64], cstr) -> i32
 elisa_learn_capacity_observe (mutable view[f64], mutable view[u64], mutable view[f32], u64, view[f32], view[f32], mutable view[u64], mutable view[u32]) -> i32
 elisa_learn_capacity_save (mutable view[f64], cstr) -> i32
+elisa_learn_changes_load (mutable view[f64], mutable ElisaLearnChangeRule&, cstr) -> i32
+elisa_learn_changes_save (mutable view[f64], ElisaLearnChangeRule&, cstr) -> i32
+elisa_learn_changes_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_changes_watch (mutable view[f64], view[f32], ElisaLearnChangeRule&, mutable view[u32], mutable view[u64]) -> i32
 elisa_learn_class_scores (view[u64], mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_cloud_bits (mutable f64&, u32) -> u32
+elisa_learn_cloud_fraction (mutable f64&) -> f64
+elisa_learn_cloud_normal (mutable f64&) -> f64
 elisa_learn_confusion_f32 (view[f32], u64, view[i64], mutable view[u64]) -> i32
 elisa_learn_confusion_f64 (view[f64], u64, view[i64], mutable view[u64]) -> i32
 elisa_learn_context_begin (mutable view[f64], f64, f64, f64, f64, view[f64]) -> i32
 elisa_learn_context_distances (view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
 elisa_learn_context_expect (view[f64], mutable view[f64]) -> i32
+elisa_learn_context_follow (mutable view[f64], view[ElisaLearnCorrection], view[f32], view[f64], view[f32], view[f64], view[u64], view[f32], view[f64], mutable view[f64]) -> i32
 elisa_learn_context_length (u64) -> u64
 elisa_learn_context_observe (mutable view[f64], view[f64], view[f64], view[f64], view[f64]) -> i32
+elisa_learn_context_pairs (view[f64]) -> u64
+elisa_learn_context_probe (view[f64], view[ElisaLearnCorrection], view[f32], view[f64], view[u64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_context_read (mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_context_restart (mutable view[f64], view[f64]) -> i32
 elisa_learn_context_spread (view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
 elisa_learn_context_weigh (view[f64], view[f64], mutable view[f64]) -> i32
 elisa_learn_contingent_plan (ElisaLearnContingentRule&, ElisaLearnForesight&, u64, view[u64], view[f64]) -> i32
+elisa_learn_contingent_plan_heard (ElisaLearnContingentRule&, ElisaLearnForesight&, u64, view[u64], view[f64], ElisaLearnListener&?) -> i32
+elisa_learn_controls_adopt (ElisaLearnControlled&, mutable view[u64], mutable view[f32], ElisaLearnControlled&, mutable view[u64], mutable view[f32]) -> i32
+elisa_learn_controls_changes (u64) -> u64
+elisa_learn_controls_close (u64) -> i32
+elisa_learn_controls_copy (u64, mutable view[u64]) -> i32
+elisa_learn_controls_follow (u64, u64, mutable view[u64], mutable view[f32], view[f32], mutable view[f64]) -> i32
+elisa_learn_controls_learning_rate (u64) -> f64
+elisa_learn_controls_load (cstr, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_controls_open (mutable view[u64], mutable view[f32], u64, f64, mutable view[u64]) -> i32
+elisa_learn_controls_read_changes (u64, mutable view[ElisaLearnControlChange]) -> i32
+elisa_learn_controls_save (u64, u64, cstr) -> i32
+elisa_learn_controls_set (ElisaLearnControlled&, mutable view[u64], mutable view[f32], view[ElisaLearnControl], mutable view[u64]) -> i32
+elisa_learn_controls_settings (ElisaLearnControlled&, mutable view[u64], mutable view[f32], mutable view[ElisaLearnControlState], mutable view[u64]) -> i32
+elisa_learn_controls_step (ElisaLearnControlled&, mutable view[u64], mutable view[f32], mutable view[f64]) -> i32
+elisa_learn_correction_alike (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64]) -> i32
 elisa_learn_correction_begin (mutable view[u64], mutable view[f64], f64, f64, view[f64]) -> i32
 elisa_learn_correction_counts (u64, u64, u64) -> u64
 elisa_learn_correction_describe (mutable view[u64], u64, view[u64], u64, u64, u64, u64) -> i32
+elisa_learn_correction_filled (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_correction_follow (mutable view[u64], mutable view[f64], view[f32], view[f64], view[f32], view[f64], view[u64], view[f32], view[f64], mutable view[u64]) -> i32
+elisa_learn_correction_grow (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64]) -> i32
+elisa_learn_correction_grown (mutable view[u64], view[u64], mutable view[u64]) -> i32
 elisa_learn_correction_load (mutable view[u64], mutable view[f64], cstr) -> i32
 elisa_learn_correction_move (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64]) -> i32
 elisa_learn_correction_place (view[u64], u64, mutable view[u64]) -> i32
@@ -124,11 +230,15 @@ elisa_learn_correction_predict (mutable view[u64], mutable view[f64], view[f32],
 elisa_learn_correction_predict_one (mutable view[u64], mutable view[f64], view[f64], view[f64], u64, mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_correction_predict_wide (mutable view[u64], mutable view[f64], view[f64], view[f64], view[u64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_correction_restore (mutable view[u64], mutable view[f64], u64, view[f64], view[f64]) -> i32
+elisa_learn_correction_rows (view[u64], mutable view[u64]) -> i32
 elisa_learn_correction_save (mutable view[u64], mutable view[f64], cstr) -> i32
 elisa_learn_correction_saved (cstr, mutable view[u64]) -> i32
+elisa_learn_correction_shown (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_correction_update (mutable view[u64], mutable view[f64], view[f32], view[f32], u64, view[f64]) -> i32
 elisa_learn_correction_update_wide (mutable view[u64], mutable view[f64], view[f64], view[f64], u64, view[f64]) -> i32
 elisa_learn_correction_values (view[u64]) -> u64
+elisa_learn_credit_fit_blocks (mutable view[u64], mutable view[f32], ElisaLearnCreditRule&, ElisaLearnCreditBlock&, ElisaLearnPractice&, view[f32], view[f32], view[u32], view[f32], view[f32], mutable view[f64], mutable view[u64], ElisaLearnPracticeListener&?) -> i32
+elisa_learn_credit_fit_rows (mutable view[u64], mutable view[f32], ElisaLearnCreditRule&, ElisaLearnPractice&, view[f32], view[f32], view[f32], mutable view[f64], mutable view[u64], ElisaLearnPracticeListener&?) -> i32
 elisa_learn_credit_follow (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], f64) -> i32
 elisa_learn_credit_practise (mutable view[u64], mutable view[f32], ElisaLearnCreditRule&, ElisaLearnPractice&, view[f32], view[f32], view[f32], mutable view[f64], mutable view[u64]) -> i32
 elisa_learn_credit_practise_blocks (mutable view[u64], mutable view[f32], ElisaLearnCreditRule&, ElisaLearnCreditBlock&, ElisaLearnPractice&, view[f32], view[f32], view[f32], view[f32], mutable view[f64], mutable view[u64]) -> i32
@@ -141,11 +251,30 @@ elisa_learn_credit_run (mutable view[u64], mutable view[f32], ElisaLearnCreditBl
 elisa_learn_credit_run_loop (mutable view[u64], mutable view[f32], ElisaLearnCreditBlock&, mutable view[f32], view[f32], view[u32], mutable view[u32], mutable view[f32]) -> i32
 elisa_learn_credit_sizes (view[u64], mutable view[u64]) -> i32
 elisa_learn_credit_step (mutable view[u64], mutable view[f32], ElisaLearnCreditRule&, mutable view[f32], u64) -> i32
+elisa_learn_credit_teach (mutable view[u64], mutable view[f32], ElisaLearnCreditRule&, ElisaLearnCreditBlock&, u32, view[f32], ElisaLearnJudge&, view[f32], mutable view[f32], mutable view[f64]) -> i32
 elisa_learn_credit_trace (mutable view[u64], mutable view[f32], ElisaLearnCreditBlock&, view[f32], view[f32], view[f32], mutable view[f32], view[f32], mutable view[f32], mutable view[f32]) -> i32
+elisa_learn_critics_close (u64) -> i32
+elisa_learn_critics_count (u64) -> u64
+elisa_learn_critics_find (u64, view[u8], mutable view[u64]) -> i32
+elisa_learn_critics_lend (u64, mutable view[u64]) -> i32
+elisa_learn_critics_load (cstr, mutable view[u64]) -> i32
+elisa_learn_critics_open (view[u8], view[u64], view[u8], view[u64], view[f64], mutable view[u64]) -> i32
+elisa_learn_critics_save (u64, cstr) -> i32
+elisa_learn_critics_share_out (u64, view[f64], mutable view[f64]) -> i32
+elisa_learn_critics_stream (u64, view[u8], mutable view[u64]) -> i32
+elisa_learn_critics_streams (u64) -> u64
 elisa_learn_cross_entropy_f32 (view[f32], u64, view[i64], f64, mutable view[f64]) -> i32
 elisa_learn_cross_entropy_f64 (view[f64], u64, view[i64], f64, mutable view[f64]) -> i32
 elisa_learn_curiosity_begin (mutable view[f64], f64, f64, f64, view[f64]) -> i32
 elisa_learn_curiosity_reward (mutable view[f64], view[f64], view[f64], view[f64], view[f64], view[f64], f64, mutable view[f64]) -> i32
+elisa_learn_curious_close (u64) -> i32
+elisa_learn_curious_load (cstr, mutable view[u64]) -> i32
+elisa_learn_curious_open (view[f64], view[f64], mutable view[u64]) -> i32
+elisa_learn_curious_parts (u64, mutable view[f64]) -> i32
+elisa_learn_curious_reward (u64, u64, u64, view[f64], view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_curious_reward_by (u64, u64, u64, view[f64], view[f64], view[f64], view[f64], view[f64], ElisaLearnCourseJudge&?, mutable view[f64]) -> i32
+elisa_learn_curious_save (u64, cstr) -> i32
+elisa_learn_curious_weigh (u64, view[f64]) -> i32
 elisa_learn_curvature_divide (view[u64], view[f64], view[f32], mutable view[f32], f64) -> i32
 elisa_learn_curvature_fold (view[u64], mutable view[f64], view[f32], f64, u32) -> i32
 elisa_learn_curvature_invert (view[u64], view[f64], mutable view[f64], f64, f64, u32) -> i32
@@ -153,12 +282,76 @@ elisa_learn_curvature_values (view[u64]) -> u64
 elisa_learn_determination_f32 (view[f32], view[f64], u64, mutable view[f64]) -> i32
 elisa_learn_determination_f64 (view[f64], view[f64], u64, mutable view[f64]) -> i32
 elisa_learn_device_close (u64) -> void
+elisa_learn_device_count (cstr, cstr, mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_frames_address (u64, mutable view[u64]) -> i32
+elisa_learn_device_frames_keep (u64, view[f32], mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_frames_release (u64) -> void
+elisa_learn_device_network_answer (u64, ElisaLearnNetworkRule&, ElisaLearnNetworkTrial&, view[f32], mutable view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_begin_descent (u64, ElisaLearnNetworkRule&, mutable view[u8]) -> i32
+elisa_learn_device_network_block_memory (u64, mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_network_block_sizes (u64, mutable view[u64]) -> i32
+elisa_learn_device_network_boundary (u64, u64, mutable view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_bring_back (u64, mutable view[u8]) -> i32
+elisa_learn_device_network_close (u64) -> void
+elisa_learn_device_network_dampings (u64, mutable view[f64]) -> i32
+elisa_learn_device_network_factors (u64, u64, mutable view[f64], mutable view[u8]) -> i32
+elisa_learn_device_network_fit (u64, ElisaLearnNetworkRule&, ElisaLearnFitPlan&, ElisaLearnFitObserver&, view[f64], view[f32], view[f32], view[f32], view[f32], view[f32], view[i64], view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64], mutable view[u64], mutable view[f32], mutable ElisaLearnFitPlace&, mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_fit_timed (u64, ElisaLearnNetworkRule&, ElisaLearnFitPlan&, ElisaLearnFitObserver&, view[f64], view[f32], view[f32], view[f32], view[f32], view[f32], view[i64], view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64], mutable view[u64], mutable view[f32], mutable ElisaLearnFitPlace&, mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_follow_on (u64, u32, mutable view[u8]) -> i32
+elisa_learn_device_network_go_on (u64, view[u64], view[f64]) -> i32
+elisa_learn_device_network_gradient (u64, u64, mutable view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_judge (u64, ElisaLearnNetworkRule&, ElisaLearnNetworkTrial&, view[f32], view[f32], mutable view[f64], mutable view[u8]) -> i32
+elisa_learn_device_network_keep_examples (u64, view[f32], view[f32], mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_network_learning_read (u64, mutable view[u64], mutable view[f64], mutable view[u8]) -> i32
+elisa_learn_device_network_learning_values (u64) -> u64
+elisa_learn_device_network_learning_write (u64, mutable view[u64], mutable view[f64], mutable view[u8]) -> i32
+elisa_learn_device_network_lend (u64, u32, mutable ElisaLearnLentTrainer&, mutable view[u32], mutable view[u32], mutable view[u8]) -> i32
+elisa_learn_device_network_lent_words (u64) -> u64
+elisa_learn_device_network_load (cstr, u64, mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_network_open (u64, u64, mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_network_practise (u64, ElisaLearnCreditRule&, ElisaLearnCreditBlock&, ElisaLearnPractice&, view[f32], view[f32], view[f32], mutable view[f64], mutable view[u64], mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_progress (u64, mutable view[u64], mutable view[f64]) -> i32
+elisa_learn_device_network_remember (u64, u64, mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_network_replace_boundary (u64, u64, view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_replace_gradient (u64, u64, view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_report (u64, mutable ElisaLearnDeviceReport&) -> i32
+elisa_learn_device_network_rest (u64, mutable view[u8]) -> i32
+elisa_learn_device_network_return (u64, ElisaLearnOutsideWork&) -> i32
+elisa_learn_device_network_rollout_learn (u64, mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, u64, mutable view[f64], mutable view[u8]) -> i32
+elisa_learn_device_network_rollout_practise (u64, mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, ElisaLearnEnvironment&, u64, u64, mutable view[f64], mutable view[u64], mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_run (u64, ElisaLearnNetworkRule&, ElisaLearnDeviceChunk&, view[f32], view[f32], mutable view[f32], mutable view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_run_kept (u64, ElisaLearnNetworkRule&, ElisaLearnDeviceChunk&, u64, u64, mutable view[f32], mutable view[f32], mutable view[u8]) -> i32
+elisa_learn_device_network_save (u64, cstr, mutable view[u8]) -> i32
+elisa_learn_device_network_scale (u64, u64, f64, mutable view[u8]) -> i32
+elisa_learn_device_network_send (u64, mutable view[u8]) -> i32
+elisa_learn_device_network_settle (u64, mutable ElisaLearnBlockPlan&, mutable view[u8]) -> i32
+elisa_learn_device_network_train (u64, ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], mutable view[f64], ElisaLearnBlockWatcher&, mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_train_each (u64, ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], mutable view[f64], ElisaLearnBlockWatcher&, mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_train_examples (u64, ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], u64, u64, view[u32], mutable view[f64], ElisaLearnBlockWatcher&, mutable view[u8], u32&?) -> i32
+elisa_learn_device_network_train_with (u64, ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, ElisaLearnBlockDetails&, view[f64], view[f32], view[f32], mutable view[f64], ElisaLearnBlockPartner&, mutable view[u8], u32&?) -> i32
 elisa_learn_device_open (cstr, cstr, mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_replay_bytes (u64) -> u64
+elisa_learn_device_replay_check (u64, view[u32], u64) -> i32
+elisa_learn_device_replay_keep (u64, ElisaLearnSuccessorPlan&, view[f32], view[u32], view[f32], view[u32], view[u64], view[u32], view[f32], mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_device_replay_release (u64) -> void
+elisa_learn_device_replay_train (u64, ElisaLearnSuccessorRule&, ElisaLearnReplayPlan&, u64, view[u32], mutable view[f64], mutable view[u8], u32&?) -> i32
+elisa_learn_device_successor_learn (u64, ElisaLearnSuccessorRule&, ElisaLearnSuccessorPlan&, ElisaLearnReplayPlan&, view[f32], view[u32], view[f32], view[u32], view[u64], view[u32], view[f32], view[f32], mutable view[f64], mutable view[u8], u32&?) -> i32
+elisa_learn_device_works (u64, mutable view[u8]) -> i32
 elisa_learn_draw_moons (view[u32], f64, mutable view[f64]) -> i32
 elisa_learn_draw_normals (view[u32], f64, mutable view[f32]) -> i32
 elisa_learn_draw_order (view[u32], mutable view[u64]) -> i32
 elisa_learn_draw_spirals (view[u32], u64, f64, f64, mutable view[f64]) -> i32
 elisa_learn_draw_uniforms (view[u32], f64, mutable view[f32]) -> i32
+elisa_learn_encoder_close (u64) -> i32
+elisa_learn_encoder_learn (u64, mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], view[f32], view[u32], view[f32], f64, f64, ElisaLearnCodeJudge&?, mutable view[f64]) -> i32
+elisa_learn_encoder_open (ElisaLearnCodePace&, ElisaLearnActionForm&, f64, f64, mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], view[f32], mutable view[u64]) -> i32
+elisa_learn_environment_heard (mutable ElisaLearnHeardEnvironment&, mutable ElisaLearnEnvironment&) -> i32
+elisa_learn_estimator_trust_close (u64) -> i32
+elisa_learn_estimator_trust_copy (u64, mutable view[u64]) -> i32
+elisa_learn_estimator_trust_lend (u64, mutable view[u64]) -> i32
+elisa_learn_estimator_trust_load (cstr, mutable view[u64]) -> i32
+elisa_learn_estimator_trust_open (view[f64], mutable view[u64]) -> i32
+elisa_learn_estimator_trust_save (u64, cstr) -> i32
 elisa_learn_expected_information (view[f64], view[f64], u64, mutable view[f64]) -> i32
 elisa_learn_exploration_rate_begin (mutable view[f64], f64, f64, f64, u64) -> i32
 elisa_learn_exploration_rate_mix (mutable view[f64], view[f64], u64, view[f64], view[f64], view[u8], mutable view[f64]) -> i32
@@ -166,9 +359,61 @@ elisa_learn_exploration_rate_run (mutable view[f64], view[f64], view[f64], view[
 elisa_learn_exploration_rate_update (mutable view[f64], f64, f64, u32) -> i32
 elisa_learn_file_read (cstr, mutable view[u8]) -> i32
 elisa_learn_file_size (cstr, mutable u64&) -> i32
+elisa_learn_fit_history_close (u64) -> i32
+elisa_learn_fit_history_lend (u64, mutable view[u64]) -> i32
+elisa_learn_fit_history_load (cstr, mutable view[u64]) -> i32
+elisa_learn_fit_history_open (mutable view[u64], mutable view[f32], ElisaLearnHistoryPlan&, mutable view[u64]) -> i32
+elisa_learn_fit_history_prolong (u64, u64, mutable view[u64]) -> i32
+elisa_learn_fit_history_save (u64, cstr) -> i32
+elisa_learn_fitting_adapt (u64, view[f32], f64, f64) -> i32
+elisa_learn_fitting_close (u64) -> i32
+elisa_learn_fitting_fit (u64, mutable view[u64], mutable view[f32], view[u32], ElisaLearnGoal&, view[f32], view[f32], view[f32], u64, f64, u32, mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_fitting_gather (u64, view[u32], mutable view[f32]) -> i32
+elisa_learn_fitting_lend (u64, mutable view[u64]) -> i32
+elisa_learn_fitting_load (cstr, mutable view[u64]) -> i32
+elisa_learn_fitting_open (view[u64], u64, view[u64], mutable view[u64]) -> i32
+elisa_learn_fitting_predict (u64, mutable view[u64], mutable view[f32], view[u32], view[f32], u32, mutable view[f32]) -> i32
+elisa_learn_fitting_save (u64, cstr) -> i32
+elisa_learn_fitting_start (u64, u64, u64) -> i32
+elisa_learn_followed_situation_advance (u64, view[f64], view[f64], view[u64], u64, u64, u64) -> i32
+elisa_learn_followed_situation_belief (u64, mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_followed_situation_close (u64) -> i32
+elisa_learn_followed_situation_copy (u64, mutable view[u64]) -> i32
+elisa_learn_followed_situation_count (u64) -> u64
+elisa_learn_followed_situation_load (cstr, mutable view[u64]) -> i32
+elisa_learn_followed_situation_observe (u64, view[f64], view[f64], view[u64], u64, mutable view[f64]) -> i32
+elisa_learn_followed_situation_open (view[f64], u64, mutable view[u64]) -> i32
+elisa_learn_followed_situation_restart (u64, view[f64], u64) -> i32
+elisa_learn_followed_situation_save (u64, cstr) -> i32
+elisa_learn_followed_situation_smooth (u64, view[f64], view[f64], view[u64], view[u32], view[u32], view[u32], mutable view[f64]) -> i32
+elisa_learn_followed_situation_undecided (u64) -> f64
+elisa_learn_followed_situation_weigh (u64, view[f64], mutable view[f64]) -> i32
+elisa_learn_followed_state_belief (u64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_followed_state_close (u64) -> i32
+elisa_learn_followed_state_copy (u64, mutable view[u64]) -> i32
+elisa_learn_followed_state_correct (u64, view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_followed_state_filter (u64, view[f64], view[f64], f64, view[f64], view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_followed_state_follow (u64, view[f64], view[f64], view[f64], f64) -> i32
+elisa_learn_followed_state_load (cstr, mutable view[u64]) -> i32
+elisa_learn_followed_state_open (mutable view[f64], mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_followed_state_predict (u64, view[f64], view[f64], f64, view[f64], view[f64]) -> i32
+elisa_learn_followed_state_restart (u64) -> i32
+elisa_learn_followed_state_save (u64, cstr) -> i32
+elisa_learn_followed_state_size (u64, mutable view[u64]) -> i32
+elisa_learn_followed_state_smooth (u64, mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_gates_draw (mutable view[f32], f64, u64, u64, mutable view[f32]) -> i32
 elisa_learn_gates_learn (mutable view[f32], f64, view[f32], view[f32], f64, f64) -> i32
 elisa_learn_gates_settle (view[f32], mutable view[f32]) -> i32
+elisa_learn_gating_close (u64) -> i32
+elisa_learn_gating_draw (u64, mutable view[f32]) -> i32
+elisa_learn_gating_learn (u64, view[f32], view[f32], f64) -> i32
+elisa_learn_gating_lend (u64, mutable view[u64]) -> i32
+elisa_learn_gating_load (cstr, mutable view[u64]) -> i32
+elisa_learn_gating_open (u64, f64, f64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_gating_price (u64) -> f64
+elisa_learn_gating_reprice (u64, f64) -> i32
+elisa_learn_gating_save (u64, cstr) -> i32
+elisa_learn_gating_settle (u64, mutable view[f32]) -> i32
 elisa_learn_goal_choices (view[f32], u64, mutable view[u32]) -> i32
 elisa_learn_goal_distances (view[f32], view[f32], mutable view[f64]) -> i32
 elisa_learn_goal_hand_back (mutable view[f32], u64, u64, u64, f32, mutable view[f32]) -> i32
@@ -176,7 +421,50 @@ elisa_learn_goal_pair_choices (view[f32], u64, view[u32], u64, mutable view[f32]
 elisa_learn_goal_pair_vectors (view[f32], u64, view[f32], u64, u64, mutable view[f32], mutable view[f32]) -> i32
 elisa_learn_goal_pairs (u64, u64) -> u64
 elisa_learn_goal_route (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], ElisaLearnGoalAim&, view[f32], view[f32], mutable view[u32], mutable view[f32], mutable view[f32], mutable u64&, mutable f64&) -> i32
+elisa_learn_goal_route_guided (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], ElisaLearnGoalAim&, view[f32], view[f32], ElisaLearnRouteGuide&?, ElisaLearnListener&?, mutable view[u32], mutable view[f32], mutable view[f32], mutable u64&, mutable f64&) -> i32
 elisa_learn_goal_vectors (view[f32], u64, u64, mutable view[f32]) -> i32
+elisa_learn_growth_carry (u64, mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], view[u32]) -> i32
+elisa_learn_growth_change (u64, mutable view[u64], mutable view[f32], view[u32], u64, mutable view[u64]) -> i32
+elisa_learn_growth_close (u64) -> i32
+elisa_learn_growth_follows (u64, mutable view[u64], mutable view[f32]) -> u64
+elisa_learn_growth_judge (u64, mutable view[u64], mutable view[f32], view[f32], view[f32], mutable view[u64], mutable view[u32]) -> i32
+elisa_learn_growth_layer (u64) -> u64
+elisa_learn_growth_load (cstr, mutable view[u64]) -> i32
+elisa_learn_growth_open (mutable view[u64], mutable view[f32], u64, f64, u64, u64, u64, f64, f64, u64, u64, mutable view[u64]) -> i32
+elisa_learn_growth_save (u64, cstr) -> i32
+elisa_learn_growth_worth (u64, mutable view[u64], mutable view[f32], mutable view[f32]) -> i32
+elisa_learn_guard_close (u64) -> i32
+elisa_learn_guard_copy (u64, mutable view[u64]) -> i32
+elisa_learn_guard_follow (u64, mutable view[u64], mutable view[f32], view[f32], view[f32]) -> i32
+elisa_learn_guard_gained (u64, mutable view[u64], mutable view[f32], f64, mutable view[f32]) -> i32
+elisa_learn_guard_hold (u64, mutable view[u64], mutable view[f32], view[f32], f64) -> i32
+elisa_learn_guard_importance (u64, mutable view[f32]) -> i32
+elisa_learn_guard_load (cstr, mutable view[u64]) -> i32
+elisa_learn_guard_open (mutable view[u64], mutable view[f32], f64, u32, mutable view[u64]) -> i32
+elisa_learn_guard_parameters (u64) -> u64
+elisa_learn_guard_pull (u64, mutable view[u64], mutable view[f32], f64) -> i32
+elisa_learn_guard_records (u64) -> u64
+elisa_learn_guard_restart (u64, mutable view[u64], mutable view[f32]) -> i32
+elisa_learn_guard_save (u64, cstr) -> i32
+elisa_learn_guard_shares (u64, mutable view[f32]) -> i32
+elisa_learn_guard_strength (u64) -> f64
+elisa_learn_guard_strengthen (u64, f64) -> i32
+elisa_learn_guess_cloud_belief (u64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_guess_cloud_close (u64) -> i32
+elisa_learn_guess_cloud_copy (u64, mutable view[u64]) -> i32
+elisa_learn_guess_cloud_correct (u64, ElisaLearnGuessModel&, mutable view[f64]) -> i32
+elisa_learn_guess_cloud_load (cstr, mutable view[u64]) -> i32
+elisa_learn_guess_cloud_open (view[f64], u64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_guess_cloud_predict (u64, ElisaLearnGuessModel&) -> i32
+elisa_learn_guess_cloud_read (u64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_guess_cloud_resume (u64, cstr) -> i32
+elisa_learn_guess_cloud_save (u64, cstr) -> i32
+elisa_learn_guess_cloud_size (u64, mutable view[u64]) -> i32
+elisa_learn_guess_cloud_walk (u64, view[f64], view[f64], view[f64], f64, mutable view[f64]) -> i32
+elisa_learn_habit_choose (u64, mutable view[u64], mutable view[f32], view[f32], view[f32], mutable view[u32], mutable view[f32]) -> i32
+elisa_learn_habit_close (u64) -> i32
+elisa_learn_habit_open (ElisaLearnCodePace&, ElisaLearnActionForm&, u64, mutable view[u64], mutable view[f32], view[f32], mutable view[u64]) -> i32
+elisa_learn_habit_practise (u64, mutable view[u64], mutable view[f32], view[f32], view[u32], view[f32], u64, f64, mutable view[f64]) -> i32
 elisa_learn_hierarchy_begin (view[u64], mutable view[f32], f64, u64) -> i32
 elisa_learn_hierarchy_cells (view[u64]) -> u64
 elisa_learn_hierarchy_complete (view[u64], mutable view[f32], mutable view[f32]) -> i32
@@ -188,6 +476,17 @@ elisa_learn_hierarchy_predict (view[u64], mutable view[f32], u64, view[f32], mut
 elisa_learn_hierarchy_save (view[u64], mutable view[f32], cstr) -> i32
 elisa_learn_hierarchy_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_hierarchy_see (view[u64], mutable view[f32], ElisaLearnHierarchyRule&, view[f32], u64, u32) -> i32
+elisa_learn_horizon_best (u64, mutable view[u32]) -> i32
+elisa_learn_horizon_close (u64) -> i32
+elisa_learn_horizon_critics (u64) -> u64
+elisa_learn_horizon_finish (u64, mutable view[f64]) -> i32
+elisa_learn_horizon_load (cstr, mutable view[u64]) -> i32
+elisa_learn_horizon_open (u64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_horizon_over (view[f64], f64, mutable view[u64]) -> i32
+elisa_learn_horizon_results (u64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_horizon_reward (u64, f64, f64) -> i32
+elisa_learn_horizon_save (u64, cstr) -> i32
+elisa_learn_horizon_start (u64, mutable view[u32], mutable view[f64]) -> i32
 elisa_learn_importance_add (mutable view[u64], mutable view[f32], ElisaLearnCreditBlock&, view[f32], view[f32], mutable view[f32], u32, mutable view[f32]) -> i32
 elisa_learn_importance_draw (view[f32], u64, u32, u64, u64, mutable view[f32]) -> i32
 elisa_learn_importance_follow (mutable view[u64], mutable view[f32], view[f32], view[f32], u64, mutable view[f32]) -> i32
@@ -199,6 +498,7 @@ elisa_learn_kalman_record (u64, u64) -> u64
 elisa_learn_kalman_smooth (mutable view[f64], view[f64], mutable view[f64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_labels_find (view[u8], view[u64], view[u8], view[u64], mutable view[u32], mutable u64&) -> i32
 elisa_learn_labels_number (view[u8], view[u64], mutable view[u32], mutable view[u64], mutable u64&) -> i32
+elisa_learn_learner_fit (ElisaLearnFitLearner&, ElisaLearnFitPlan&, view[u32], view[f64], view[f32], view[f32], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64]) -> i32
 elisa_learn_least_squares (view[f64], view[f64], u64, f64, mutable view[f64], mutable view[u64]) -> i32
 elisa_learn_mixture_answer (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u32], mutable view[f32], u32, view[f32], u32, mutable view[f32]) -> i32
 elisa_learn_mixture_begin (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u32], mutable view[f32], u64, ElisaLearnMixtureRule&, view[f64]) -> i32
@@ -210,6 +510,21 @@ elisa_learn_mixture_practise (mutable view[u64], mutable view[f32], mutable view
 elisa_learn_mixture_regroup (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u32], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u32], mutable view[f32], u64, view[u32], f64, u64) -> i32
 elisa_learn_mixture_save (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u32], mutable view[f32], cstr) -> i32
 elisa_learn_mixture_sizes (view[u64], view[u64], u64, mutable view[u64]) -> i32
+elisa_learn_mixture_tree_close (u64) -> i32
+elisa_learn_mixture_tree_copy (u64, u64, mutable view[u64]) -> i32
+elisa_learn_mixture_tree_count (u64) -> u64
+elisa_learn_mixture_tree_gather (cstr, view[u8], mutable view[u64]) -> i32
+elisa_learn_mixture_tree_lend (u64, mutable view[ElisaLearnMixture]) -> i32
+elisa_learn_mixture_tree_load (cstr, mutable view[u64]) -> i32
+elisa_learn_mixture_tree_network (u64, u64, u64, mutable view[u64]) -> i32
+elisa_learn_mixture_tree_open (u64, view[u64], view[u64], u64, u64, ElisaLearnMixtureRule&, view[f64], mutable view[u64]) -> i32
+elisa_learn_mixture_tree_remember (u64, u64, u64) -> i32
+elisa_learn_mixture_tree_remove (u64, u64, u64) -> i32
+elisa_learn_mixture_tree_replace (u64, u64, u64, u64, u64) -> i32
+elisa_learn_mixture_tree_room (u64, u64, u64, u64) -> i32
+elisa_learn_mixture_tree_save (u64, cstr) -> i32
+elisa_learn_mixture_tree_split (u64, u64, u64, f64, u64) -> i32
+elisa_learn_mixture_tree_within (u64, u64, u64, mutable view[u64]) -> i32
 elisa_learn_mixture_wake (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u32], mutable view[f32], u64, u32) -> i32
 elisa_learn_mixtures_answer (view[ElisaLearnMixture], u32, view[f32], u32, mutable view[f32]) -> i32
 elisa_learn_mixtures_arrange (view[ElisaLearnMixture], u64, u64) -> i32
@@ -223,36 +538,171 @@ elisa_learn_mixtures_room (view[u64], view[u64], u64, u64, mutable view[u64]) ->
 elisa_learn_mixtures_step (view[ElisaLearnMixture], view[ElisaLearnMixtureStep]) -> i32
 elisa_learn_mixtures_widen (view[ElisaLearnMixture], view[ElisaLearnMixture]) -> i32
 elisa_learn_mixtures_work (view[ElisaLearnMixture], mutable view[f64]) -> i32
+elisa_learn_network_advance_coupled (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, view[f32], view[f32], u64) -> i32
+elisa_learn_network_answer (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnNetworkTrial&, view[f32], mutable view[f32]) -> i32
 elisa_learn_network_begin (mutable view[u64], mutable view[f32], u64) -> i32
 elisa_learn_network_cells (view[u64]) -> u64
 elisa_learn_network_counts (u64) -> u64
 elisa_learn_network_describe (mutable view[u64], u64, view[u64], view[u64], view[u64], u64) -> i32
+elisa_learn_network_disown (u64) -> i32
 elisa_learn_network_evaluate (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, view[f32], view[f32], mutable view[f64]) -> i32
 elisa_learn_network_fit (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnFitPlan&, view[f64], view[f32], view[f32], view[f32], view[f32], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64], u32&?) -> i32
 elisa_learn_network_fit_observed (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnFitPlan&, ElisaLearnFitObserver&, view[f64], view[f32], view[f32], view[f32], view[f32], view[f32], view[i64], view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64], mutable view[u64], mutable view[f32], u32&?) -> i32
 elisa_learn_network_fit_observed_on (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnFitPlan&, ElisaLearnFitObserver&, view[f64], view[f32], view[f32], view[f32], view[f32], view[f32], view[i64], view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64], mutable view[u64], mutable view[f32], mutable ElisaLearnFitPlace&, view[u32], mutable view[u8], u32&?) -> i32
 elisa_learn_network_fit_on (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnFitPlan&, view[f64], view[f32], view[f32], view[f32], view[f32], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64], u64, mutable view[u8], u32&?) -> i32
+elisa_learn_network_judge (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, ElisaLearnNetworkTrial&, view[f32], view[f32], mutable view[f64]) -> i32
+elisa_learn_network_layer (u64, u64, mutable view[u64]) -> i32
+elisa_learn_network_lend (u64, mutable view[u64]) -> i32
 elisa_learn_network_load (mutable view[u64], mutable view[f32], cstr) -> i32
+elisa_learn_network_own (mutable view[u64], mutable view[f32], mutable view[u64]) -> i32
+elisa_learn_network_part (u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_place (view[u64], u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_predict (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, view[f32], mutable view[f32]) -> i32
+elisa_learn_network_remember (u64, u64, mutable view[u64]) -> i32
+elisa_learn_network_reshape (u64, u64, u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_resize (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], u64, view[u32], u64) -> i32
+elisa_learn_network_resized (u64, u64, view[u32], u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_rest (mutable view[u64], mutable view[f32]) -> i32
 elisa_learn_network_save (mutable view[u64], mutable view[f32], cstr) -> i32
 elisa_learn_network_saved (cstr, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_network_saved_sizes (cstr, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_network_table (view[u64], mutable view[u8], mutable view[u64]) -> i32
 elisa_learn_network_train (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, view[f32], view[f32], mutable view[f64]) -> i32
+elisa_learn_network_with_batch (u64, u64, mutable view[u64]) -> i32
+elisa_learn_network_with_times (u64, view[u64], view[f32], mutable view[u64]) -> i32
+elisa_learn_networks_chain (view[u64], mutable view[u64]) -> i32
+elisa_learn_networks_gather (view[u64], mutable view[u64], mutable view[f32]) -> i32
+elisa_learn_networks_join (view[u64], mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_networks_run (view[u64], ElisaLearnNetworkRule&, ElisaLearnNetworkChunk&, view[f32], view[f32], mutable view[f64], mutable view[f32]) -> i32
+elisa_learn_networks_scatter (mutable view[u64], mutable view[f32], view[u64]) -> i32
 elisa_learn_neurons_cells (view[u64]) -> u64
 elisa_learn_neurons_decays (view[u64], view[f32], mutable view[f64], f64, view[f32], view[f32], mutable view[f32]) -> i32
 elisa_learn_neurons_weigh (mutable view[u64], mutable view[f32], mutable view[f32], mutable view[f64], ElisaLearnNeuronRule&, view[f32]) -> i32
+elisa_learn_noise_load (mutable view[f64], mutable view[f64], cstr) -> i32
 elisa_learn_noise_observe (mutable view[f64], view[f32], f64) -> i32
 elisa_learn_noise_precision (view[f64], f64, u32, mutable view[f32]) -> i32
+elisa_learn_noise_save (mutable view[f64], f64, cstr) -> i32
+elisa_learn_noise_saved (cstr, mutable view[u64]) -> i32
+elisa_learn_normal_information (view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_objectives_add (mutable view[ElisaLearnObjective], ElisaLearnOwnObjectives&?, ElisaLearnObjectiveInputs&, view[f32], u64, u64, mutable view[f32], mutable view[f32], mutable view[f64], mutable view[f64], mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_objectives_aim (mutable ElisaLearnObjective&, ElisaLearnObjectiveInputs&, view[f32], u64, u64, mutable view[f32], mutable view[f64]) -> i32
+elisa_learn_objectives_decorrelate (mutable ElisaLearnObjective&, view[f32], u64, mutable view[f32], mutable view[f64]) -> i32
+elisa_learn_objectives_guesses (view[f32], f32, mutable view[f32], mutable view[f32], mutable view[f32]) -> i32
+elisa_learn_objectives_measure (view[f32], u64, f32, mutable view[f64]) -> i32
+elisa_learn_objectives_probabilities (view[f32], u64, mutable view[f32]) -> i32
+elisa_learn_objectives_stable_rate (ElisaLearnObjective&, mutable view[f64]) -> i32
+elisa_learn_objectives_variances (view[f32], f32, mutable view[f32]) -> i32
 elisa_learn_one_hot (view[i64], u64, mutable view[f64]) -> i32
+elisa_learn_outcome_plan (ElisaLearnContingentRule&, view[ElisaLearnHypothesis], view[f64], view[f64], ElisaLearnOutcomeJudge&, ElisaLearnListener&?) -> i32
+elisa_learn_outcomes_encode (ElisaLearnEvents&, view[u64], view[u32], ElisaLearnEvents&, mutable view[u32]) -> i32
+elisa_learn_outcomes_index (ElisaLearnEvents&, view[u64], mutable view[u64], mutable view[u32], mutable view[u32], mutable view[u64]) -> i32
+elisa_learn_owned_changes_close (u64) -> i32
+elisa_learn_owned_changes_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_changes_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_changes_open (u64, ElisaLearnChangeRule&, mutable view[u64]) -> i32
+elisa_learn_owned_changes_over (mutable view[f64], ElisaLearnChangeRule&, mutable view[u64]) -> i32
+elisa_learn_owned_changes_save (u64, cstr) -> i32
+elisa_learn_owned_context_close (u64) -> i32
+elisa_learn_owned_context_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_context_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_context_open (f64, f64, f64, f64, view[f64], mutable view[u64]) -> i32
+elisa_learn_owned_context_save (u64, cstr) -> i32
+elisa_learn_owned_correction_close (u64) -> i32
+elisa_learn_owned_correction_copy (u64, mutable view[u64]) -> i32
+elisa_learn_owned_correction_fill (u64, mutable view[u64], mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_owned_correction_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_correction_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_correction_make_room (u64, view[u64]) -> i32
+elisa_learn_owned_correction_open (u64, view[u64], u64, u64, view[f64], f64, f64, mutable view[u64]) -> i32
+elisa_learn_owned_correction_save (u64, cstr) -> i32
+elisa_learn_owned_correction_take_over (u64, u64) -> i32
+elisa_learn_owned_hierarchy_close (u64) -> i32
+elisa_learn_owned_hierarchy_complete (u64, mutable view[f32]) -> i32
+elisa_learn_owned_hierarchy_copy (u64, mutable view[u64]) -> i32
+elisa_learn_owned_hierarchy_counts (u64, mutable view[u64]) -> i32
+elisa_learn_owned_hierarchy_learn (u64, ElisaLearnHierarchyRule&) -> i32
+elisa_learn_owned_hierarchy_learned (u64, mutable view[f32]) -> i32
+elisa_learn_owned_hierarchy_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_hierarchy_open (view[u64], f64, u64, mutable view[u64]) -> i32
+elisa_learn_owned_hierarchy_precisions (u64, u64, mutable view[f64]) -> i32
+elisa_learn_owned_hierarchy_predict (u64, u64, view[f32], mutable view[f32]) -> i32
+elisa_learn_owned_hierarchy_read (u64, u64, u64, mutable view[f32]) -> i32
+elisa_learn_owned_hierarchy_save (u64, cstr) -> i32
+elisa_learn_owned_hierarchy_see (u64, ElisaLearnHierarchyRule&, view[f32], u64, u32) -> i32
+elisa_learn_owned_hierarchy_take_over (u64, view[f32]) -> i32
+elisa_learn_owned_hierarchy_widths (u64, mutable view[u64]) -> i32
+elisa_learn_owned_noise_close (u64) -> i32
+elisa_learn_owned_noise_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_noise_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_noise_open (u64, f64, mutable view[u64]) -> i32
+elisa_learn_owned_noise_over (mutable view[f64], f64, mutable view[u64]) -> i32
+elisa_learn_owned_noise_save (u64, cstr) -> i32
+elisa_learn_owned_policy_close (u64) -> i32
+elisa_learn_owned_policy_copy (u64, mutable view[u64]) -> i32
+elisa_learn_owned_policy_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_policy_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_policy_open (mutable view[u64], mutable view[f32], ElisaLearnPolicyDesign&, ElisaLearnPolicyRule&, view[f64], mutable view[u64]) -> i32
+elisa_learn_owned_policy_over (mutable view[u64], mutable view[f32], mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_owned_policy_save (u64, cstr) -> i32
+elisa_learn_owned_policy_take_over (u64, u64) -> i32
+elisa_learn_owned_rollout_close (u64) -> i32
+elisa_learn_owned_rollout_copy (u64, mutable view[u64]) -> i32
+elisa_learn_owned_rollout_finish (u64) -> i32
+elisa_learn_owned_rollout_learn (u64, mutable view[u64], mutable view[f32], ElisaLearnRolloutRule&, view[f32], u64, mutable view[f64]) -> i32
+elisa_learn_owned_rollout_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_rollout_load (cstr, view[u64], mutable view[u64]) -> i32
+elisa_learn_owned_rollout_note (u64, view[f32], view[f32], view[f32], view[u32], view[f32], mutable view[u32]) -> i32
+elisa_learn_owned_rollout_open (view[u64], ElisaLearnRolloutAims&, u64, mutable view[u64]) -> i32
+elisa_learn_owned_rollout_open_elsewhere (u64, u64, u64, ElisaLearnRolloutAims&, u64, mutable view[u64]) -> i32
+elisa_learn_owned_rollout_over (view[u64], mutable view[u64], mutable view[u32], mutable view[f32], mutable view[u64]) -> i32
+elisa_learn_owned_rollout_practise (u64, mutable view[u64], mutable view[f32], ElisaLearnRolloutRule&, view[f32], ElisaLearnEnvironment&, u64, u64, mutable view[f64], mutable view[u64], u32&?) -> i32
+elisa_learn_owned_rollout_room (u64, u64) -> i32
+elisa_learn_owned_rollout_save (u64, cstr) -> i32
+elisa_learn_owned_rollout_start (u64, mutable view[u64], mutable view[f32], ElisaLearnRolloutRule&, view[f32], mutable view[u32]) -> i32
+elisa_learn_owned_rollout_step (u64, mutable view[u64], mutable view[f32], ElisaLearnRolloutRule&, view[f32], view[f32], view[u32], view[f32], mutable view[u32]) -> i32
+elisa_learn_owned_rollout_steps (u64, mutable view[u64]) -> i32
+elisa_learn_owned_team_close (u64) -> i32
+elisa_learn_owned_team_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_team_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_team_open (view[u32], view[f64], u64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_owned_team_over (mutable view[f64], mutable view[u64]) -> i32
+elisa_learn_owned_team_save (u64, cstr) -> i32
+elisa_learn_owned_world_close (u64) -> i32
+elisa_learn_owned_world_copy (u64, mutable view[u64]) -> i32
+elisa_learn_owned_world_lend (u64, mutable view[u64]) -> i32
+elisa_learn_owned_world_load (cstr, mutable view[u64]) -> i32
+elisa_learn_owned_world_open (ElisaLearnWorldShape&, ElisaLearnWorldRule&, u32, u64, view[u64], mutable view[u64]) -> i32
+elisa_learn_owned_world_rule (u64, mutable ElisaLearnWorldRule&, mutable view[u32]) -> i32
+elisa_learn_owned_world_save (u64, cstr) -> i32
+elisa_learn_pace_close (u64) -> i32
+elisa_learn_pace_load (cstr, mutable view[u64]) -> i32
+elisa_learn_pace_neurons (u64) -> u64
+elisa_learn_pace_open (u64, u64, f64, f64, f64, mutable view[u64]) -> i32
+elisa_learn_pace_parameters (u64) -> u64
+elisa_learn_pace_save (u64, cstr) -> i32
+elisa_learn_pace_weigh (u64, mutable view[u64], mutable view[f32], view[f32]) -> i32
 elisa_learn_parameters_limit (mutable view[u64], mutable view[f32], view[f32], f64, mutable view[f64]) -> i32
 elisa_learn_parameters_pull (mutable view[u64], mutable view[f32], view[f32], view[f32], f64) -> i32
 elisa_learn_parameters_read (mutable view[u64], mutable view[f32], mutable view[f32]) -> i32
 elisa_learn_parameters_shares (view[f32], f64, mutable view[f32]) -> i32
+elisa_learn_particle_load (mutable view[f64], mutable view[u64], cstr) -> i32
+elisa_learn_particle_save (mutable view[f64], mutable view[f64], cstr) -> i32
+elisa_learn_particle_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_particle_walk (mutable view[f64], mutable view[f64], view[f64], view[f64], view[f64], f64, f64, mutable view[f64]) -> i32
 elisa_learn_particle_weigh (mutable view[f64], mutable view[f64], f64, f64, mutable view[u32], mutable view[f64]) -> i32
 elisa_learn_plan_information (view[f64], view[f64], view[f64], u64, u64, mutable view[f64]) -> i32
+elisa_learn_planner_change (u64, ElisaLearnPlannerRule&) -> i32
+elisa_learn_planner_close (u64) -> i32
+elisa_learn_planner_lend (u64, mutable view[u64]) -> i32
+elisa_learn_planner_load (cstr, mutable view[u64]) -> i32
+elisa_learn_planner_open (u64, ElisaLearnPlannerRule&, u64, mutable view[u64]) -> i32
+elisa_learn_planner_over (view[f64], mutable view[f64], ElisaLearnPlannerRule&, mutable view[u64]) -> i32
+elisa_learn_planner_pass_step (u64) -> i32
+elisa_learn_planner_plan (u64, view[ElisaLearnWorld], ElisaLearnPlanRule&, u64, u64, ElisaLearnPlanJudge&?, ElisaLearnListener&?, mutable view[u32], mutable view[f64], mutable view[f64], mutable view[f32]) -> i32
+elisa_learn_planner_rule (u64, mutable ElisaLearnPlannerRule&) -> i32
+elisa_learn_planner_save (u64, cstr) -> i32
+elisa_learn_planner_score (u64, view[ElisaLearnWorld], ElisaLearnPlanRule&, mutable view[u32], mutable view[f64], u64, ElisaLearnPlanJudge&?, ElisaLearnListener&?, mutable view[f64]) -> i32
+elisa_learn_planner_weigh (u64, view[f64], mutable view[f64]) -> i32
 elisa_learn_plans_begin (mutable view[f64], ElisaLearnPlanRule&) -> i32
 elisa_learn_plans_best (mutable view[f64], mutable view[u32], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_plans_cells (ElisaLearnPlanRule&) -> u64
@@ -270,6 +720,7 @@ elisa_learn_policy_learn (mutable view[u64], mutable view[f32], mutable view[f64
 elisa_learn_policy_load (mutable view[u64], mutable view[f32], mutable view[f64], cstr) -> i32
 elisa_learn_policy_place (view[u64], u64, mutable view[u64]) -> i32
 elisa_learn_policy_practise (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnEnvironment&, u32, mutable view[u32], mutable view[f64], mutable view[u64], u32&?) -> i32
+elisa_learn_policy_reweigh (mutable view[u64], mutable view[f32], mutable view[f64], view[f64]) -> i32
 elisa_learn_policy_save (mutable view[u64], mutable view[f32], mutable view[f64], cstr) -> i32
 elisa_learn_policy_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_policy_sizes (view[u64], mutable view[u64], mutable view[u64]) -> i32
@@ -287,9 +738,19 @@ elisa_learn_processor_run_blocks (uintptr, u32&, u32, u32, uintptr, uintptr, u32
 elisa_learn_processor_write (uintptr, view[f32], u32, mutable view[u8]) -> i32
 elisa_learn_processor_write_blocks (uintptr, view[f32], u32, mutable view[u8]) -> i32
 elisa_learn_processor_write_curvature (uintptr, view[f32], u32, mutable view[u8]) -> i32
+elisa_learn_progress_close (u64) -> i32
+elisa_learn_progress_contexts (u64, mutable view[u64]) -> i32
 elisa_learn_progress_follow (mutable view[f64], view[f32], f64, f64) -> i32
+elisa_learn_progress_judge (u64, u64, f64, u64, mutable view[u32]) -> i32
+elisa_learn_progress_judge_by (u64, u64, f64, u64, ElisaLearnCourseJudge&?, mutable view[u32]) -> i32
+elisa_learn_progress_load (cstr, mutable view[u64]) -> i32
 elisa_learn_progress_made (view[f64], f64, f64, f64) -> f64
+elisa_learn_progress_measure (u64, u64, mutable view[f64]) -> i32
+elisa_learn_progress_open (f64, f64, f64, mutable view[u64]) -> i32
+elisa_learn_progress_save (u64, cstr) -> i32
+elisa_learn_progress_seen (u64) -> u64
 elisa_learn_progress_share (view[f64], f64, f64, f64, u64, f64, f64, f64, f64, f64) -> f64
+elisa_learn_progress_take (u64, u64, view[f32]) -> i32
 elisa_learn_quantile_begin (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], mutable view[f64], u64) -> i32
 elisa_learn_quantile_choose (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnQuantileAims&, f64, view[f32], mutable view[u32]) -> i32
 elisa_learn_quantile_learn (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], ElisaLearnQuantileAims&, ElisaLearnRolloutRule&, view[f32], view[u32], view[f32], view[f32], view[u32], view[f32], view[u32], mutable view[f64]) -> i32
@@ -300,10 +761,38 @@ elisa_learn_rate_linear (f64, u64, f64, u64) -> f64
 elisa_learn_rate_restarts (f64, u64, f64, u64, u64) -> f64
 elisa_learn_rate_step (f64, f64, u64, u64) -> f64
 elisa_learn_rate_warmup (u64, u64) -> f64
+elisa_learn_reach_choose (u64, view[u64], u64, view[f32], view[f32], mutable view[f32]) -> i32
+elisa_learn_reach_close (u64) -> i32
+elisa_learn_reach_load (cstr, mutable view[u64]) -> i32
+elisa_learn_reach_neurons (u64) -> u64
+elisa_learn_reach_open (u64, view[f32], f64, mutable view[u64]) -> i32
+elisa_learn_reach_save (u64, cstr) -> i32
 elisa_learn_recording_begin (mutable ElisaLearnRecording&, mutable ElisaLearnEnvironment&) -> i32
+elisa_learn_regulator_close (u64) -> i32
+elisa_learn_regulator_judge (u64, u64, u64, mutable view[u32]) -> i32
+elisa_learn_regulator_judge_by (u64, u64, u64, ElisaLearnCourseJudge&?, mutable view[u32]) -> i32
+elisa_learn_regulator_lesson (u64, u64, u64, view[f32], mutable view[f64]) -> i32
+elisa_learn_regulator_lesson_by (u64, u64, u64, view[f32], ElisaLearnCourseJudge&?, mutable view[f64]) -> i32
+elisa_learn_regulator_load (cstr, mutable view[u64]) -> i32
+elisa_learn_regulator_observe (u64, u64, u64, view[f32], mutable view[f64]) -> i32
+elisa_learn_regulator_observe_by (u64, u64, u64, view[f32], ElisaLearnCourseJudge&?, mutable view[f64]) -> i32
+elisa_learn_regulator_open (f64, f64, f64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_regulator_save (u64, cstr) -> i32
+elisa_learn_regulator_share (u64, u64, u64) -> f64
+elisa_learn_rehearsal_add (u64, u64, view[f32]) -> i32
+elisa_learn_rehearsal_close (u64) -> i32
+elisa_learn_rehearsal_count (u64) -> u64
 elisa_learn_rehearsal_draw (view[f32], u64, u64, u64, u64, mutable view[f32]) -> i32
 elisa_learn_rehearsal_keep (mutable view[f32], u64, mutable view[u64], view[f32], u64) -> i32
+elisa_learn_rehearsal_load (cstr, mutable view[u64]) -> i32
+elisa_learn_rehearsal_open (u64, view[u64], u32, mutable view[u64]) -> i32
+elisa_learn_rehearsal_parts (u64) -> u64
+elisa_learn_rehearsal_sample (u64, u64, mutable view[f32]) -> i32
+elisa_learn_rehearsal_save (u64, cstr) -> i32
+elisa_learn_rehearsal_seen (u64) -> u64
+elisa_learn_rehearsal_widths (u64, mutable view[u64]) -> i32
 elisa_learn_ridge_begin (mutable view[u64], mutable view[f64], u64, u64, f64) -> i32
+elisa_learn_ridge_begin_rounded (mutable view[u64], mutable view[f64], u64, u64, f64, u32) -> i32
 elisa_learn_ridge_cells (u64, u64) -> u64
 elisa_learn_ridge_coefficients (mutable view[u64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_ridge_evaluate (mutable view[u64], mutable view[f64], view[f64], view[f64], mutable view[f64]) -> i32
@@ -311,6 +800,8 @@ elisa_learn_ridge_load (mutable view[u64], mutable view[f64], cstr) -> i32
 elisa_learn_ridge_merge (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64]) -> i32
 elisa_learn_ridge_observe (mutable view[u64], mutable view[f64], view[f64], view[f64], u32&?) -> i32
 elisa_learn_ridge_predict (mutable view[u64], mutable view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_ridge_rounded_cells (u64, u64, u32) -> u64
+elisa_learn_ridge_rounding (mutable view[u64], mutable view[f64], mutable view[u32]) -> i32
 elisa_learn_ridge_save (mutable view[u64], mutable view[f64], cstr) -> i32
 elisa_learn_ridge_saved_cells (cstr, mutable view[u64]) -> i32
 elisa_learn_ridge_share (mutable view[u64], mutable view[f64], u64) -> i32
@@ -319,10 +810,12 @@ elisa_learn_roc_area_f32 (view[f32], u64, view[i64], mutable view[f64]) -> i32
 elisa_learn_roc_area_f64 (view[f64], u64, view[i64], mutable view[f64]) -> i32
 elisa_learn_rollout_begin (mutable view[u64], mutable view[u32], mutable view[f32], view[u64], u64, ElisaLearnRolloutAims&) -> i32
 elisa_learn_rollout_learn (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, u64, mutable view[f64]) -> i32
+elisa_learn_rollout_learn_by_traces (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, view[f32], u64, mutable view[f64]) -> i32
 elisa_learn_rollout_learn_live (view[u64], mutable view[u64], view[u32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, u64, mutable view[f64], mutable view[u8]) -> i32
 elisa_learn_rollout_load (mutable view[u64], mutable view[u32], mutable view[f32], cstr) -> i32
 elisa_learn_rollout_move (view[u64], mutable view[u64], mutable view[u32], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32]) -> i32
 elisa_learn_rollout_practise (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, ElisaLearnEnvironment&, u64, u64, mutable view[f64], mutable view[u64], u32&?) -> i32
+elisa_learn_rollout_practise_by_traces (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, view[f32], ElisaLearnEnvironment&, u64, u64, mutable view[f64], mutable view[u64], u32&?) -> i32
 elisa_learn_rollout_practise_device (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, ElisaLearnEnvironment&, u64, u64, mutable view[f64], mutable view[u64], u64, mutable view[u8], u32&?) -> i32
 elisa_learn_rollout_practise_live (view[u64], mutable view[u64], view[u32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, ElisaLearnEnvironment&, u64, u64, mutable view[f64], mutable view[u64], mutable view[u8], u32&?) -> i32
 elisa_learn_rollout_save (mutable view[u64], mutable view[u32], mutable view[f32], cstr) -> i32
@@ -330,8 +823,35 @@ elisa_learn_rollout_saved (cstr, mutable view[u64], mutable view[u64]) -> i32
 elisa_learn_rollout_sizes (view[u64], u64, mutable view[u64], mutable view[u64]) -> i32
 elisa_learn_rollout_start (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, view[f32], mutable view[u32]) -> i32
 elisa_learn_rollout_step (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[u32], mutable view[f32], ElisaLearnRolloutRule&, view[f32], view[f32], view[u32], view[f32], mutable view[u32]) -> i32
+elisa_learn_running_call (u64) -> cstr
+elisa_learn_sample_scale_apply (u64, mutable view[f64]) -> i32
+elisa_learn_sample_scale_between (u64, f64, f64, mutable view[u64]) -> i32
+elisa_learn_sample_scale_close (u64) -> i32
+elisa_learn_sample_scale_load (cstr, mutable view[u64]) -> i32
+elisa_learn_sample_scale_save (u64, cstr) -> i32
+elisa_learn_sample_scale_standard (u64, mutable view[u64]) -> i32
+elisa_learn_sample_scale_undo (u64, mutable view[f64]) -> i32
+elisa_learn_sample_set_close (u64) -> i32
+elisa_learn_sample_set_divide (u64, f64, u64, u32, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_sample_set_fold (u64, u64, u64, u64, u32, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_sample_set_frames (u64, u64, u64) -> u64
+elisa_learn_sample_set_inputs (u64, u64, u64, mutable view[f32]) -> i32
+elisa_learn_sample_set_lend (u64, mutable view[u64]) -> i32
+elisa_learn_sample_set_load (cstr, mutable view[u64]) -> i32
+elisa_learn_sample_set_moons (u64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_sample_set_number_as (u64, u64, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_sample_set_open (view[f64], u64, view[u32], view[u8], view[u64], mutable view[u64]) -> i32
+elisa_learn_sample_set_read (cstr, ElisaLearnTableFormat&, mutable view[u64], mutable view[u64]) -> i32
+elisa_learn_sample_set_save (u64, cstr) -> i32
+elisa_learn_sample_set_spirals (u64, u64, f64, f64, u64, mutable view[u64]) -> i32
+elisa_learn_sample_set_take (u64, view[u64], mutable view[u64]) -> i32
+elisa_learn_sample_set_targets (u64, u64, u64, f32, f32, mutable view[f32]) -> i32
+elisa_learn_sample_set_width (u64) -> u64
 elisa_learn_samples_averages (view[f64], mutable view[f64]) -> i32
+elisa_learn_samples_between (view[f64], f64, f64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_samples_final (view[f64], u64, u64, mutable view[f64]) -> i32
 elisa_learn_samples_moments (view[f64], f64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_samples_part_starts (u64, mutable view[u64]) -> i32
 elisa_learn_samples_present (view[f32], u64, u64, u64, mutable view[f32]) -> i32
 elisa_learn_samples_ranges (view[f64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_samples_scale (mutable view[f64], view[f64], view[f64]) -> i32
@@ -342,13 +862,37 @@ elisa_learn_search_counts (u64) -> u64
 elisa_learn_search_move (mutable view[u64], mutable view[f64], mutable view[u64], mutable view[f64], u64) -> i32
 elisa_learn_search_offer (mutable view[u64], mutable view[f64], view[u64], view[f64], view[u32], view[u64], mutable view[u64], mutable view[u64]) -> i32
 elisa_learn_sequences_follow (ElisaLearnLiveTrainer&, mutable view[u64], mutable view[u64], mutable view[f64], view[u32], ElisaLearnNetworkRule&, ElisaLearnBlockPlan&, view[f64], view[f32], view[f32], mutable view[f64], mutable view[u32], mutable view[u8], u32&?) -> i32
+elisa_learn_share_chooser_choose (u64, u64, u64, u32, mutable view[u32], mutable view[f64]) -> i32
+elisa_learn_share_chooser_choose_by (u64, u64, u64, u32, ElisaLearnCourseJudge&?, mutable view[u32], mutable view[f64]) -> i32
+elisa_learn_share_chooser_close (u64) -> i32
+elisa_learn_share_chooser_load (cstr, mutable view[u64]) -> i32
+elisa_learn_share_chooser_open (view[f64], f64, u64, mutable view[u64]) -> i32
+elisa_learn_share_chooser_report (u64, u32, view[f64], f64) -> i32
+elisa_learn_share_chooser_save (u64, cstr) -> i32
+elisa_learn_signal_run_close (u64) -> i32
+elisa_learn_signal_run_lend (u64, mutable view[u64]) -> i32
+elisa_learn_signal_run_open (u64, mutable view[u64], mutable view[f32], u64, u64, u64, u32, mutable view[u64]) -> i32
+elisa_learn_signal_run_stage (u64) -> u64
+elisa_learn_signal_trainer_added (u64) -> u64
+elisa_learn_signal_trainer_backward (u64, u64, mutable view[u64], mutable view[f32], view[f32], view[f32], view[f32], view[f32], f64, mutable view[f32]) -> i32
+elisa_learn_signal_trainer_close (u64) -> i32
+elisa_learn_signal_trainer_fade (u64, mutable view[u64], mutable view[f32], view[f32]) -> i32
+elisa_learn_signal_trainer_forward (u64, u64, mutable view[u64], mutable view[f32], view[f32], view[f32], view[f32], u32) -> i32
+elisa_learn_signal_trainer_lend (u64, mutable view[u64]) -> i32
+elisa_learn_signal_trainer_open (ElisaLearnCreditBlock&, mutable view[u64], mutable view[f32], view[f32], view[u32], mutable view[u64]) -> i32
+elisa_learn_signal_trainer_step (u64, mutable view[u64], mutable view[f32], ElisaLearnCreditRule&) -> i32
 elisa_learn_situation_advance (mutable view[f64], view[f64], u64) -> i32
 elisa_learn_situation_entropy (view[f64]) -> f64
 elisa_learn_situation_observe (mutable view[f64], view[f64], u64, u64, mutable view[f64]) -> i32
 elisa_learn_situation_smooth (view[f64], view[f64], view[f64], view[u32], mutable view[f64]) -> i32
 elisa_learn_situation_weigh (mutable view[f64], view[f64], mutable view[f64]) -> i32
+elisa_learn_situations_load (mutable view[f64], cstr) -> i32
+elisa_learn_situations_save (mutable view[f64], cstr) -> i32
+elisa_learn_situations_saved (cstr, mutable view[u64]) -> i32
+elisa_learn_situations_smooth (mutable view[f64], view[f64], view[f64], view[u64], view[u32], view[u32], view[u32], mutable view[f64]) -> i32
 elisa_learn_specialists_begin (mutable view[f64], u64, ElisaLearnSpecialistRule&) -> i32
 elisa_learn_specialists_cells (u64) -> u64
+elisa_learn_specialists_draw (view[f64], u64) -> u64
 elisa_learn_specialists_follow (mutable view[f64], mutable view[f32], mutable view[f32], u64, u64, f64, mutable view[u32]) -> i32
 elisa_learn_specialists_restart (mutable view[f64], u64) -> i32
 elisa_learn_squared_error_f32 (view[f32], view[f64], mutable view[f64]) -> i32
@@ -357,16 +901,43 @@ elisa_learn_status_text (i32) -> cstr
 elisa_learn_stratify (mutable view[u64], view[u64], u64) -> i32
 elisa_learn_successor_begin (mutable view[u64], mutable view[f32], f64, u64) -> i32
 elisa_learn_successor_chances (view[f64], view[u32], mutable view[f64]) -> i32
+elisa_learn_successor_check (mutable view[u64], mutable view[f32], ElisaLearnSuccessorRule&, ElisaLearnSuccessorPlan&, view[f32], view[u32], view[f32], view[u32], view[u64], view[u32], view[f32], view[f32]) -> i32
 elisa_learn_successor_describe (mutable view[u64], u64, view[u64], u64, u64) -> i32
 elisa_learn_successor_effects (view[f64], view[f64], u64, view[u64], mutable view[f64]) -> i32
 elisa_learn_successor_imagine (mutable view[u64], mutable view[f32], ElisaLearnSuccessorRule&, view[f32], view[f32], mutable view[f32], mutable view[f32], mutable view[f32]) -> i32
 elisa_learn_successor_learn (mutable view[u64], mutable view[f32], ElisaLearnSuccessorRule&, ElisaLearnSuccessorPlan&, view[f32], view[u32], view[f32], view[u32], view[u64], view[u32], view[f32], view[f32], mutable view[f64]) -> i32
 elisa_learn_successor_observe (mutable view[u64], mutable view[f32], ElisaLearnSuccessorRule&, view[f32]) -> i32
 elisa_learn_successor_plan (mutable view[u64], mutable view[f32], ElisaLearnSuccessorRule&, ElisaLearnSuccessorAim&, view[f64], mutable view[u64], mutable view[f64], view[f64], ElisaLearnSuccessorJudge&) -> i32
+elisa_learn_successor_plan_heard (mutable view[u64], mutable view[f32], ElisaLearnSuccessorRule&, ElisaLearnSuccessorAim&, view[f64], mutable view[u64], mutable view[f64], view[f64], ElisaLearnSuccessorJudge&, ElisaLearnListener&?) -> i32
+elisa_learn_successor_predictor_close (u64) -> i32
+elisa_learn_successor_predictor_describe (u64, mutable ElisaLearnSuccessorDesign&, mutable ElisaLearnSuccessorRule&, mutable view[f32]) -> i32
+elisa_learn_successor_predictor_described (u64) -> u64
+elisa_learn_successor_predictor_expected (u64, u64, view[u64], mutable view[f64]) -> i32
+elisa_learn_successor_predictor_expected_of (u64, u64, view[f32], mutable view[f64]) -> i32
+elisa_learn_successor_predictor_learn (u64, f64, ElisaLearnSuccessorPlan&, view[f32], view[u32], view[f32], view[u32], view[u64], view[u32], view[f32], mutable view[f64]) -> i32
+elisa_learn_successor_predictor_lend (u64, mutable view[u64]) -> i32
+elisa_learn_successor_predictor_load (cstr, mutable view[u64]) -> i32
+elisa_learn_successor_predictor_observe (u64, view[f32]) -> i32
+elisa_learn_successor_predictor_open (ElisaLearnSuccessorDesign&, ElisaLearnSuccessorRule&, view[u64], view[f32], mutable view[u64]) -> i32
+elisa_learn_successor_predictor_over (ElisaLearnSuccessorDesign&, ElisaLearnSuccessorRule&, view[f32], mutable view[u64], mutable view[f32], mutable view[u64]) -> i32
+elisa_learn_successor_predictor_rest (u64) -> i32
+elisa_learn_successor_predictor_save (u64, cstr) -> i32
 elisa_learn_successor_read (view[f32], view[f32], view[f32], view[f64], u64, view[u64], mutable view[f64]) -> i32
 elisa_learn_successor_state (mutable view[u64], mutable view[f32], mutable view[f32]) -> i32
 elisa_learn_table_measure (view[u8], ElisaLearnTableFormat&, mutable ElisaLearnTable&) -> i32
 elisa_learn_table_read (view[u8], ElisaLearnTableFormat&, mutable ElisaLearnTable&, mutable view[f64], mutable view[u64], mutable view[u64], mutable view[u8]) -> i32
+elisa_learn_teams_acting (mutable view[f64], u64) -> i64
+elisa_learn_teams_begin (mutable view[f64], view[u32], view[f64], u64, f64, u64) -> i32
+elisa_learn_teams_cells (u64, u64) -> u64
+elisa_learn_teams_choose (mutable view[f64], u64, ElisaLearnLearners&, mutable view[u32]) -> i32
+elisa_learn_teams_keep (mutable view[f64], u64, f64, ElisaLearnLearners&) -> i32
+elisa_learn_teams_learn (mutable view[f64], u64, f64, u32, ElisaLearnLearners&) -> i32
+elisa_learn_teams_load (mutable view[f64], cstr) -> i32
+elisa_learn_teams_rest (mutable view[f64], u64, ElisaLearnLearners&) -> i32
+elisa_learn_teams_reward (mutable view[f64], u64, f64, u32, ElisaLearnLearners&, mutable view[f64]) -> i32
+elisa_learn_teams_save (mutable view[f64], cstr) -> i32
+elisa_learn_teams_saved (cstr, mutable view[u64]) -> i32
+elisa_learn_teams_watch (mutable view[f64], u64, ElisaLearnLearners&) -> i32
 elisa_learn_top_f32 (view[f32], u64, view[i64], u64, mutable view[f64]) -> i32
 elisa_learn_top_f64 (view[f64], u64, view[i64], u64, mutable view[f64]) -> i32
 elisa_learn_track_begin (mutable view[f64], u64, mutable view[f64], mutable view[f64]) -> i32
@@ -374,11 +945,33 @@ elisa_learn_track_cells (u64, u64) -> u64
 elisa_learn_track_correct (mutable view[f64], view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
 elisa_learn_track_filter (mutable view[f64], view[f64], view[f64], f64, view[f64], view[f64], view[f64], view[f64], view[f64], mutable view[f64]) -> i32
 elisa_learn_track_follow (mutable view[f64], view[f64], view[f64], view[f64], f64) -> i32
+elisa_learn_track_load (mutable view[f64], cstr) -> i32
 elisa_learn_track_move (mutable view[f64], mutable view[f64], u64) -> i32
 elisa_learn_track_predict (mutable view[f64], view[f64], view[f64], f64, view[f64], view[f64]) -> i32
 elisa_learn_track_restart (mutable view[f64]) -> i32
+elisa_learn_track_save (mutable view[f64], cstr) -> i32
+elisa_learn_track_saved (cstr, mutable view[u64]) -> i32
 elisa_learn_track_smooth (mutable view[f64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_trust_combine (mutable view[f64], f64, view[f64], mutable view[f64]) -> i32
+elisa_learn_trust_combine_blocks (mutable view[f64], f64, view[f64], u64, mutable view[f64]) -> i32
+elisa_learn_trust_correct (mutable view[f64], ElisaLearnCandidates&, mutable view[f64]) -> i32
+elisa_learn_trust_load (mutable view[f64], cstr) -> i32
+elisa_learn_trust_predict (mutable view[f64], f64, ElisaLearnCandidates&) -> i32
+elisa_learn_trust_save (mutable view[f64], cstr) -> i32
+elisa_learn_trust_saved (cstr, mutable view[u64]) -> i32
+elisa_learn_tuner_best (u64, mutable view[u32]) -> i32
+elisa_learn_tuner_close (u64) -> i32
+elisa_learn_tuner_decide (u64, view[f64], view[u32], mutable ElisaLearnTunerDecision&) -> i32
+elisa_learn_tuner_find (u64, view[u8], mutable view[u32]) -> i32
+elisa_learn_tuner_forget (u64, u64) -> i32
+elisa_learn_tuner_load (cstr, mutable view[u64]) -> i32
+elisa_learn_tuner_open (view[u8], view[u64], u64, ElisaLearnBanditRule&, u64, mutable view[u64]) -> i32
+elisa_learn_tuner_options (u64) -> u64
+elisa_learn_tuner_over (view[u8], view[u64], view[f64], mutable view[u64]) -> i32
+elisa_learn_tuner_report (u64, u64, f64, f64) -> i32
+elisa_learn_tuner_results (u64, mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_tuner_save (u64, cstr) -> i32
+elisa_learn_tuner_waiting (u64) -> u64
 elisa_learn_turns_acting (mutable view[f64], u64) -> i64
 elisa_learn_turns_begin (mutable view[f64], view[u32], u64, f64, u64) -> i32
 elisa_learn_turns_cells (u64, u64) -> u64
@@ -386,16 +979,40 @@ elisa_learn_turns_leave (mutable view[f64], u64) -> i32
 elisa_learn_turns_pass (mutable view[f64], u64, f64, u32, view[f64], mutable view[u32]) -> i32
 elisa_learn_turns_pass_over (mutable view[f64], u64, f64, u32) -> i32
 elisa_learn_turns_take (mutable view[f64], u64, u32, mutable view[f64], mutable view[u32]) -> i32
+elisa_learn_uncertainty_begin (mutable view[f64], f64) -> i32
+elisa_learn_uncertainty_expect (mutable view[f64], u32, f64) -> i32
+elisa_learn_uncertainty_figure (mutable view[f64], u32, mutable view[f64]) -> i32
+elisa_learn_uncertainty_learn (mutable view[f64], u32, f64) -> i32
+elisa_learn_uncertainty_load (mutable view[f64], cstr) -> i32
+elisa_learn_uncertainty_precision (mutable view[f64], u32, f64, mutable view[f64]) -> i32
+elisa_learn_uncertainty_save (mutable view[f64], cstr) -> i32
+elisa_learn_weighing_close (u64) -> i32
+elisa_learn_weighing_load (cstr, mutable view[u64]) -> i32
+elisa_learn_weighing_observe (u64, mutable view[u64], mutable view[f32], ElisaLearnCreditBlock&, view[f32], view[f32], view[f32], view[f32]) -> i32
+elisa_learn_weighing_open (view[u64], u32, u32, u64, mutable view[u64]) -> i32
+elisa_learn_weighing_parameters (u64) -> u64
+elisa_learn_weighing_save (u64, cstr) -> i32
+elisa_learn_weighing_values (u64, mutable view[f32]) -> i32
 elisa_learn_world_begin (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldShape&) -> i32
 elisa_learn_world_belief (mutable view[u64], mutable view[f32], mutable view[f64], mutable view[f64], mutable view[f64]) -> i32
+elisa_learn_world_change (mutable view[u64], mutable view[f32], mutable view[f64], f64, f64) -> i32
 elisa_learn_world_correct (mutable view[u64], mutable view[f32], mutable view[f64], view[f32], mutable view[f64]) -> i32
+elisa_learn_world_follow (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldRule&, view[u32], view[f32], view[f64], view[f32], mutable view[f64], mutable view[f64], mutable view[f64]) -> i32
 elisa_learn_world_imagine (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldRule&, u64, view[u32], view[f32], mutable view[f32], mutable view[f32], mutable view[f32], mutable view[f32]) -> i32
 elisa_learn_world_learn (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldRule&, view[f32], view[u32], view[f32], view[f64], view[f32], view[f32], mutable view[f64]) -> i32
 elisa_learn_world_load (mutable view[u64], mutable view[f32], mutable view[f64], cstr) -> i32
+elisa_learn_world_load_whole (mutable view[u64], mutable view[f32], mutable view[f64], mutable ElisaLearnWorldRule&, mutable view[u32], cstr) -> i32
 elisa_learn_world_memory (view[u64], ElisaLearnWorldShape&) -> u64
 elisa_learn_world_plan (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldRule&, mutable view[f64], mutable view[f64], u64, f64, f64) -> i32
 elisa_learn_world_plan_with (mutable view[u64], mutable view[f32], mutable view[f64], view[f64], ElisaLearnWorldRule&, mutable view[f64], mutable view[f64], u64, f64, f64, f64) -> i32
 elisa_learn_world_predict (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldRule&, view[u32], view[f32], f64) -> i32
+elisa_learn_world_record_close (u64) -> i32
+elisa_learn_world_record_lend (u64, mutable view[u64]) -> i32
+elisa_learn_world_record_over (view[f64], ElisaLearnWorldRule&, mutable view[u64]) -> i32
 elisa_learn_world_reset (mutable view[u64], mutable view[f32], mutable view[f64]) -> i32
 elisa_learn_world_save (mutable view[u64], mutable view[f32], mutable view[f64], cstr) -> i32
+elisa_learn_world_save_whole (mutable view[u64], mutable view[f32], mutable view[f64], ElisaLearnWorldRule&, u32, cstr) -> i32
+elisa_learn_world_whole_sizes (cstr, mutable view[u64]) -> i32
 elisa_learn_world_widths (ElisaLearnWorldShape&, mutable view[u64]) -> i32
+elisa_learn_worlds_plan (view[ElisaLearnWorld], view[f64], mutable view[f64], mutable view[f64], u64, ElisaLearnPlanWorth&, ElisaLearnPlanJudge&?, mutable view[u32], mutable view[f64], mutable view[f64], mutable view[f32]) -> i32
+elisa_learn_worlds_score (view[ElisaLearnWorld], view[f64], ElisaLearnPlanRule&, mutable view[u32], mutable view[f64], ElisaLearnPlanWorth&, ElisaLearnPlanJudge&?, mutable view[f64]) -> i32
