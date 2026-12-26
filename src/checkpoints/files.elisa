@@ -58,6 +58,10 @@ module CheckpointFiles:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise CheckpointError.Storage
             defer block:
                 _ = fclose(stream)
+            # A folder opens like a file and fails only when it is read. Linux says that it has no bytes.
+            _ =
+                first: mutable u8[1] = []
+                raise CheckpointError.Storage if fread((&first[0]).cast[mutable void&], 1, first.len, stream) == 0 and ferror(stream) != 0
             raise CheckpointError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
             end = ftell(stream)
             raise CheckpointError.Storage if end < 0
