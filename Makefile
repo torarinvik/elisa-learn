@@ -6,6 +6,15 @@ PYTHON ?= python3
 # Where the compiler keeps its objects. After an edit it takes the object of a source whose own code is the same from there.
 export ELISA_STAGE1_OBJECT_CACHE_DIR ?= $(CURDIR)/build/objects
 
+# An object is made in parts, of a few functions each, and a part that an edit leaves as it was is taken from here. The parts
+# are the same however many of them are made at once. Each compiler has a folder of its own.
+PARTS := $(CURDIR)/build/parts
+export ELISA_STAGE1_PARTITION_OPTIMIZE ?= 1
+export ELISA_STAGE1_JOBS ?= 4
+ifndef ELISA_STAGE1_PART_CACHE_DIR
+  export ELISA_STAGE1_PART_CACHE_DIR := $(PARTS)/$(shell scripts/compiler_identity.sh "$(ELISAC)" 2>/dev/null | cksum | cut -d' ' -f1)
+endif
+
 # A source file and its stamp, so that a change to a file that it includes builds again what is made of it. The stamp has
 # the name of the source, with ~ for /.
 included = $(1) build/sources/$(subst /,~,$(1))
@@ -28,11 +37,13 @@ $(CPU_MODULE): $(CPU_SOURCES) $(COMPILER_STAMP)
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -O2 -emit pymodule-so $(CPU_LIBRARIES) -o "$@" "$<"
 
 # The stamp changes only when the compiler does, and everything that the compiler writes depends on it. Where there is
-# no compiler, what was built stays as it is, so a stamp that is missing there gets an old date.
+# no compiler, what was built stays as it is, so a stamp that is missing there gets an old date. Parts that no
+# build took for a day go.
 .PHONY: look-at-compiler
 $(COMPILER_STAMP): look-at-compiler
 	@scripts/write_if_changed.sh "$@" "$(STARTED)" scripts/compiler_identity.sh "$(ELISAC)" || \
 		[ -f "$@" ] || touch -t 197001020000 "$@"
+	@mkdir -p "$(PARTS)" && find "$(PARTS)" -type f -mtime +0 -delete
 
 # The stamp of a source: what it and every file that it includes say. It is written only when that changes.
 .PHONY: look-at-sources
@@ -430,7 +441,8 @@ build/cross/%/_rocm.so: build/cross/%/rocm_host.o
 QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accelerate",-l lapack)
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
-LIBRARY_PARTS := elisa_learn $(addprefix elisa_learn_,networks policies credit exploration estimation mixtures predictions objectives)
+# Those that take longest come first, so that no build ends with one of them alone.
+LIBRARY_PARTS := $(addprefix elisa_learn_,networks predictions policies mixtures credit estimation exploration objectives) elisa_learn
 LIBRARY_OBJECTS := $(LIBRARY_PARTS:%=build/%.o)
 LIBRARY_HEADERS := $(LIBRARY_PARTS:%=build/%.h)
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
@@ -453,6 +465,10 @@ build/elisa_learn.o build/elisa_learn.h: ROUNDING := -fstrict-fp
 
 # Named here so that make keeps them and builds them where they are missing, as it does what no pattern names.
 $(LIBRARY_PARTS:%=build/sources/src~interface~%.elisa):
+
+# None of these begins before all of their stamps are there, or make would take them in the order in which the stamps end and
+# could leave a long one for last.
+$(CPU_MODULE) $(LIBRARY_OBJECTS) $(LIBRARY_HEADERS): | $(COMPILER_STAMP) build/sources/src~cpu.elisa $(LIBRARY_PARTS:%=build/sources/src~interface~%.elisa)
 
 build/libelisa_learn.a: $(LIBRARY_OBJECTS)
 	$(AR) rcs "$@" $^
