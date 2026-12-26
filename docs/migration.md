@@ -246,3 +246,4 @@ These changes are in [Elisa Distributed](https://github.com/torarinvik/elisa-dis
 | `MASTER_PORT` outside 1 to 65535 failed while connecting | It is refused at once. |
 | `SharedNetworks::on_processor` in Elisa took a `BlockLearner`, whose arrays the program kept | It takes a `HostLearning` and the network. `HostLearnings::fresh` begins one, and `HostLearnings::from` makes one of a `BlockLearner`. A `SharedNetwork` keeps both by itself. |
 | On one machine the sockets lay in the folder that Python's `tempfile` chose | Only `TMPDIR` moves them, for every program alike. |
+| The launcher said of a killed process that it `exited with status 137` | It says `was ended by signal 9`. The launcher's own status stays 137. |
