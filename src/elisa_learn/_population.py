@@ -533,7 +533,5 @@ class GLEPopulation(Uncopied, PackedFrames, PopulationFitting):
     @classmethod
     def load(cls, path: FilePath, *, device: Device = "cpu") -> Self:
         """A population restored from a file that `save` or `fit` wrote."""
-        saved = json.loads(Path(path).read_text())
-        if not isinstance(saved, dict) or saved.get("version") != 1 or not isinstance(saved.get("networks"), list):
-            raise ValueError(f"{path} does not hold a population that GLEPopulation.save wrote")
-        return cls.from_state_dicts(saved["networks"], device=device)
+        from ._library_files import saved_networks
+        return cls(saved_networks(path), device=device)

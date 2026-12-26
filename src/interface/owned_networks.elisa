@@ -7,6 +7,7 @@ include "../blocks/device_network.elisa"
 include "../networks/together.elisa"
 include "../networks/reshaping.elisa"
 include "../networks/owned_copies.elisa"
+include "../networks/network_reading.elisa"
 include "./network_settings.elisa"
 
 # How networks on the processor take a chunk of steps.
@@ -22,6 +23,8 @@ module OwnedNetworkInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
         const Setting: i32 = 11
         const Device: i32 = 21
         const Memory: i32 = 52
@@ -194,6 +197,21 @@ module OwnedNetworkInterface:
                 _: Success
                 error reason: return refused(reason)
             kept(move owned, handle)
+
+        # FOUND receives a number for the network in the file at PATH that Python's `save` wrote as text, or for its LISTED population,
+        # and how many networks these are. MESSAGE receives what is wrong with the file.
+        def read(path: cstr, listed: u32, found: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global{Read,Write}, Unsafe.PointerCast]:
+            return Shape if found.len != 2
+            found[:] <- [0 for _ in found]
+            can Global{Read,Write}:
+                catch NetworkText::loaded(path, listed != 0):
+                    owned:
+                        found[1] <- NetworkText::count(owned.counts[:], owned.cells.count).u64()
+                        return kept(move owned, found[0:1])
+                    error reason:
+                        words = NetworkText::explained(reason, listed != 0)
+                        GpuLibrary::say(message, sview((&words[0]).cast[cstr], 0, words.count.i64()))
+                        return Storage if reason == NetworkTextError.Storage else Format
 
         # FOUND_AT receives the address of the counts, how many there are, the address of the cells and how many there are.
         def lend(handle: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:

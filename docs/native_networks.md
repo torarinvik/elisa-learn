@@ -42,6 +42,14 @@ network as it is. `elisa_learn_network_answer` and `judge` do the same with an
 parameters as text, which is what Python's `summary()` returns. In Elisa it is
 `NetworkText::table` of [`network_table.elisa`](../src/networks/network_table.elisa).
 
+A checkpoint that Python's `save()` wrote is JSON. `NetworkText::loaded` of
+[`network_reading.elisa`](../src/networks/network_reading.elisa) makes an `OwnedNetwork` of it,
+or a population where it is told that the file lists several, and `NetworkText::save` writes the
+same bytes again. `elisa_learn_network_read` keeps the network for a program in C, which
+gets a number for it as from `elisa_learn_network_own` below. A file that does not fit is
+refused, and the message says which layer and part of it. The reader calls the standard
+library's JSON parser, so an Elisa program grants it `can Global{Read,Write}`.
+
 The library can also own the network. A program then holds a number for it and
 asks where the arrays are:
 

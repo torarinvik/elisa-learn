@@ -1,0 +1,293 @@
+"""
+Networks out of the JSON text that Python's `save` and `NetworkText::save` write. The
+names of an entry may come in any order, and unknown ones are passed over. A part that only
+some layers have may be missing where a layer can begin without it, as in Python: it is zero
+then, and the aligned weights begin as the backward ones.
+"""
+include "./network_text.elisa"
+include "./owned_network.elisa"
+include "std:elisacore_json.elisa"
+
+error NetworkTextError:
+    # The file could not be read.
+    Storage
+    # From this byte on the text is no JSON.
+    Syntax(place: u64)
+    # It is JSON, but no network, or no list of networks, of a version that is read here.
+    Foreign
+    # What a network says of itself is missing, or fits no network. Networks and layers count from 0.
+    Network(network: u64)
+    Layer(network: u64, layer: u64)
+    # One of a layer's parts, as `NetworkPart` numbers it, is missing, has another length or holds numbers that it cannot have.
+    Part(network: u64, layer: u64, part: usize)
+    # A network of a list has another shape than the first.
+    Unlike(network: u64)
+
+# A text that has been read, whose memory is freed with it.
+struct Document:
+    memory: owned region
+    root: JsonValueHandle[memory]
+
+extend NetworkText:
+    private:
+        const LargestCount: f64 = 9007199254740992.0
+        const DocumentBytes: usize = 65536
+
+        def present[@r](entry: JsonValueHandle[r], name: sview) -> bool:
+            catch json_handle_get(entry, name):
+                value: not json_handle_is_null(value)
+                error _: false
+
+        def counted[@r](entry: JsonValueHandle[r], name: sview) -> u64 error[JsonAccessError]:
+            number =
+                value = try json_handle_get(entry, name)
+                try json_handle_as_number(value)
+            raise JsonAccessError.OutOfRange if not (number >= 0.0 and number <= LargestCount) or number.u64().f64() != number
+            number.u64()
+
+        # The same where a missing number is zero.
+        def counted_if_any[@r](entry: JsonValueHandle[r], name: sview) -> u64 error[JsonAccessError]:
+            return 0 if not present(entry, name)
+            try counted(entry, name)
+
+        def single_at[@r](list: JsonValueHandle[r], index: usize) -> f32 error[JsonAccessError]:
+            single =
+                value = try json_handle_at(list, index.i64())
+                (try json_handle_as_number(value)).f32()
+            raise JsonAccessError.OutOfRange if single - single != 0.0
+            single
+
+        # Fill ROOM with the entry's numbers of this NAME, which are as many.
+        def taken[@r](entry: JsonValueHandle[r], name: sview, room: mutable view[f32]) -> void error[JsonAccessError] can[Abort.Panic]:
+            list = try json_handle_get(entry, name)
+            raise JsonAccessError.WrongType if not json_handle_is_array(list) or json_handle_array_len(list) != room.len.i64() or room.len == 0
+            for index in 0..<room.len:
+                room[index] <- try single_at(list, index)
+
+        def activation_of[@r](entry: JsonValueHandle[r]) -> u64 error[JsonAccessError]:
+            return 0 if not present(entry, "activation")
+            _ =
+                value = try json_handle_get(entry, "activation")
+                name = try json_handle_as_string(value)
+                for index, known in Activations.enumerate():
+                    return index.u64() if sview_eq(known, name)
+            raise JsonAccessError.OutOfRange
+
+        def learns_times[@r](entry: JsonValueHandle[r]) -> bool error[JsonAccessError]:
+            return present(entry, "time_state") if not present(entry, "learns_time_constants")
+            value = try json_handle_get(entry, "learns_time_constants")
+            try json_handle_as_bool(value)
+
+        # What the entry's layer has besides its weights.
+        def extras_of[@r](entry: JsonValueHandle[r]) -> u64 error[JsonAccessError]:
+            kinds: u64[5] = [
+                NetworkExtra::MembraneTimes if present(entry, "tau_m") else 0,
+                NetworkExtra::ProspectiveTimes if present(entry, "tau_r") else 0,
+                NetworkExtra::LearnedFeedback if present(entry, "backward_weights") else 0,
+                NetworkExtra::Plasticity if present(entry, "plasticity") else 0,
+                NetworkExtra::LearnedTimes if (try learns_times(entry)) else 0
+            ]
+            (total + kind for kind in kinds[:] with total: u64 = 0)
+
+        def moments_of[@r](entry: JsonValueHandle[r]) -> u64:
+            2 if present(entry, "second_moment") else 1 if present(entry, "velocity") else 0
+
+        # A layer's rows, inputs, outputs, activation, extras and moments.
+        def outline[@r](entry: JsonValueHandle[r]) -> u64[6] error[JsonAccessError]:
+            batch = try counted(entry, "batch")
+            inputs = try counted(entry, "inputs")
+            outputs = try counted(entry, "outputs")
+            activation = try activation_of(entry)
+            extras = try extras_of(entry)
+            [batch, inputs, outputs, activation, extras, moments_of(entry)]
+
+        def layer_entry[@r](network: JsonValueHandle[r], layer: usize) -> JsonValueHandle[r] error[JsonAccessError]:
+            layers = try json_handle_get(network, "layers")
+            try json_handle_at(layers, layer.i64())
+
+        def depth_of[@r](network: JsonValueHandle[r]) -> usize error[JsonAccessError]:
+            raise JsonAccessError.WrongType if (try counted(network, "version")) != 1
+            layers = try json_handle_get(network, "layers")
+            raise JsonAccessError.WrongType if not json_handle_is_array(layers) or json_handle_array_len(layers) == 0
+            json_handle_array_len(layers).usize()
+
+        def known_depth[@r](network: JsonValueHandle[r], place: u64) -> usize error[NetworkTextError]:
+            catch depth_of(network):
+                depth: depth
+                error _: raise NetworkTextError.Network(place)
+
+        def outline_at[@r](network: JsonValueHandle[r], layer: usize) -> u64[6] error[JsonAccessError]:
+            entry = try layer_entry(network, layer)
+            try outline(entry)
+
+        # The counts of the network at PLACE of the text.
+        def counts_of[@r](network: JsonValueHandle[r], place: u64) -> darray[u64] error[NetworkTextError] can[Abort.Panic, Memory.Allocate]:
+            outlines: darray[u64] = for layer in 0..<(try known_depth(network, place)) |outlines: darray[u64] = []| -> outlines:
+                outlined =
+                    catch outline_at(network, layer):
+                        outlined: outlined
+                        error _: raise NetworkTextError.Layer(place, layer.u64())
+                # A layer takes the rows and the outputs of the one below.
+                raise NetworkTextError.Layer(place, layer.u64()) if layer > 0 and (outlined[0] != outlines[0] or outlined[1] != outlines[6 * layer - 4])
+                outlines <- outlines.extend(outlined[:])
+            widths: darray[u64] = [outlines[1] if layer == 0 else outlines[6 * layer - 4] for layer in 0..=outlines.count / 6]
+            activations: darray[u64] = [outlines[6 * layer + 3] for layer in 0..<outlines.count / 6]
+            extras: darray[u64] = [outlines[6 * layer + 4] for layer in 0..<outlines.count / 6]
+            moments = (outlines[6 * layer + 5] if outlines[6 * layer + 5] > most else most for layer in 0..<outlines.count / 6 with most: u64 = 0)
+            counts: mutable darray[u64] = [0.u64() for _ in 0..<NetworkLayout::count(outlines.count / 6)]
+            catch DenseNetworks::describe(counts[:], outlines[0], widths[:], activations[:], extras[:], moments):
+                _: counts
+                error _: raise NetworkTextError.Network(place)
+
+        def room(network: DenseNetwork, place: LayerPlace, number: usize) -> mutable view[f32] can[Abort.Panic]:
+            network.cells[place.starts[number]:place.starts[number + 1]]
+
+        def positive(values: view[f32]) -> bool:
+            all value in values where value > 0.0
+
+        def never_negative(values: view[f32]) -> bool:
+            all value in values where value >= 0.0
+
+        def with_place(text: mutable darray[u8], network: u64, layer: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            text.with_word("network ").with_count(network).with_word(" of the file: layers[").with_count(layer).with_word("]")
+
+        def scaled[@r](entry: JsonValueHandle[r], cells: mutable view[f32]) -> void error[JsonAccessError] can[Abort.Panic]:
+            cells[0] <- 1.0
+            if present(entry, "eta_scale"):
+                value = try json_handle_get(entry, "eta_scale")
+                cells[0] <- (try json_handle_as_number(value)).f32()
+            raise JsonAccessError.OutOfRange if not never_negative(cells) or cells[0] - cells[0] != 0.0
+
+        # Fill a layer's part from its entry. What the entry may leave out is zero already.
+        def part_filled[@r](network: DenseNetwork, place: LayerPlace, number: usize, entry: JsonValueHandle[r]) -> void error[JsonAccessError] can[Abort.Panic]:
+            cells = room(network, place, number)
+            if number == NetworkPart::LearningScale:
+                try scaled(entry, cells)
+            elif number <= NetworkPart::Feedback or present(entry, name_of(number)):
+                try taken(entry, name_of(number), cells)
+            elif number == NetworkPart::AlignedWeights and cells.len > 0:
+                cells[:] <- room(network, place, NetworkPart::BackwardWeights)
+            raise JsonAccessError.OutOfRange if (number == NetworkPart::MembraneTimes or number == NetworkPart::ProspectiveTimes) and not positive(cells)
+            raise JsonAccessError.OutOfRange if number == NetworkPart::Plasticity and not never_negative(cells)
+
+        # What the text calls a part.
+        def name_of(number: usize) -> sview can[Abort.Panic]:
+            return "eta_scale" if number == NetworkPart::LearningScale
+            return State[number] if number <= NetworkPart::Feedback
+            for index, known in ExtraParts.enumerate():
+                return Extras[index] if known == number
+            ""
+
+        # Fill one network's cells, which are zero.
+        def network_filled[@r](network: DenseNetwork, document: JsonValueHandle[r], index: u64) -> void error[NetworkTextError] can[Abort.Panic, Memory.Allocate]:
+            for layer, place in NetworkLayout::places(network.counts).enumerate():
+                entry =
+                    catch layer_entry(document, layer):
+                        entry: entry
+                        error _: raise NetworkTextError.Layer(index, layer.u64())
+                for number in 0..<NetworkPart::Count:
+                    catch part_filled(network, place, number, entry):
+                        _: pass
+                        error _: raise NetworkTextError.Part(index, layer.u64(), number)
+
+        def steps_of[@r](network: JsonValueHandle[r], place: u64) -> u64[2] error[NetworkTextError]:
+            steps =
+                catch counted_if_any(network, "steps"):
+                    steps: steps
+                    error _: raise NetworkTextError.Network(place)
+            adam_steps =
+                catch counted_if_any(network, "adam_steps"):
+                    adam_steps: adam_steps
+                    error _: raise NetworkTextError.Network(place)
+            [steps, adam_steps]
+
+        # Whether two networks can stand in one population. Their steps may differ, and so may their moments.
+        def alike(one: view[u64], other: view[u64]) -> bool can[Abort.Panic]:
+            one.len == other.len and all place, count in one.enumerate() where place in 2..<NetworkLayout::Fixed or count == other[place]
+
+        # The network at PLACE of a document, which is one itself unless it is a LISTED population.
+        def member_of[@r](document: JsonValueHandle[r], listed: bool, place: usize) -> JsonValueHandle[r] error[JsonAccessError]:
+            return document if not listed
+            networks = try json_handle_get(document, "networks")
+            try json_handle_at(networks, place.i64())
+
+        def member[@r](document: JsonValueHandle[r], listed: bool, place: usize) -> JsonValueHandle[r] error[NetworkTextError]:
+            catch member_of(document, listed, place):
+                network: network
+                error _: raise NetworkTextError.Network(place.u64())
+
+        # How many networks a document has.
+        def members_of[@r](document: JsonValueHandle[r], listed: bool) -> usize error[JsonAccessError]:
+            raise JsonAccessError.WrongType if (try counted(document, "version")) != 1
+            return 1 if not listed
+            networks = try json_handle_get(document, "networks")
+            raise JsonAccessError.WrongType if not json_handle_is_array(networks) or json_handle_array_len(networks) == 0
+            json_handle_array_len(networks).usize()
+
+        # The counts of so many networks together, which have their own steps behind the shared ones where these differ.
+        def counts_together[@r](document: JsonValueHandle[r], listed: bool, count: usize) -> darray[u64] error[NetworkTextError] can[Abort.Panic, Memory.Allocate]:
+            shared: mutable darray[u64] = try counts_of(try member(document, listed, 0), 0)
+            for place in 1..<count |shared|:
+                own = try counts_of(try member(document, listed, place), place.u64())
+                raise NetworkTextError.Unlike(place.u64()) if not alike(own[:], shared[:])
+                shared[4] <- own[4] if own[4] > shared[4] else shared[4]
+            steps: darray[u64] = for place in 0..<count |steps: darray[u64] = []| -> steps:
+                own = try steps_of(try member(document, listed, place), place.u64())
+                steps <- steps.extend(own[:])
+            shared[2:4] <- steps[0:2]
+            shared.clone().extend(steps[0:0 if (all index, taken in steps.enumerate() where taken == steps[index % 2]) else steps.count])
+
+        def count_in(document: Document&, listed: bool) -> usize error[NetworkTextError]:
+            catch members_of(document.root, listed):
+                count: count
+                error _: raise NetworkTextError.Foreign
+
+        def parsed(text: view[u8]) -> Document error[NetworkTextError] can[Global{Read,Write}, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            region memory(DocumentBytes)
+            found = json_parse_checked[memory](sview((&text[0]).cast[cstr], 0, text.len.i64())) can Global{Read,Write}
+            raise NetworkTextError.Syntax(found.pos.u64()) if found.code != JsonErrorCode.OK
+            Document{memory: move memory, root: found.value}
+
+    public:
+        # What went wrong, in words.
+        def explained(reason: NetworkTextError, listed: bool) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            text: mutable darray[u8] = []
+            match reason:
+                NetworkTextError.Storage: text.with_word("the file could not be read")
+                NetworkTextError.Syntax(place): text.with_word("the file is no JSON from byte ").with_count(place).with_word(" on")
+                NetworkTextError.Foreign: text.with_word("the file does not hold a population that `save` wrote" if listed else "the file does not hold a network that `save` wrote, in a version that is known here")
+                NetworkTextError.Network(network): text.with_word("network ").with_count(network).with_word(" of the file lacks its version, its layers or its steps, or they fit no network")
+                NetworkTextError.Layer(network, layer): text.with_place(network, layer).with_word(" has sizes, an activation or parts that fit no layer there")
+                NetworkTextError.Part(network, layer, number): text.with_place(network, layer).with_word(".").with_word(name_of(number)).with_word(" is missing, has another length or holds a number that it cannot have")
+                NetworkTextError.Unlike(network): text.with_word("network ").with_count(network).with_word(" of the file has another shape than the first")
+
+        # How many networks with these counts so many cells are.
+        def count(counts: view[u64], cells: usize) -> usize can[Abort.Panic]:
+            catch DenseNetworks::cells(counts[0:NetworkLayout::count(NetworkLayout::layers(counts))]):
+                size: cells / size
+                error _: 0
+
+        # The network that TEXT says, or its LISTED population.
+        def read(text: view[u8], listed: bool) -> OwnedNetwork error[NetworkTextError] can[Global{Read,Write}, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise NetworkTextError.Syntax(0) if text.len == 0
+            document = try parsed(text) can Global{Read,Write}
+            owned: mutable OwnedNetwork =
+                count = try count_in(&document, listed)
+                counts = try counts_together(document.root, listed, count)
+                catch DenseNetworks::cells(counts[0:NetworkLayout::count(NetworkLayout::layers(counts[:]))]):
+                    size: DenseNetworks::holding(counts[:], count * size)
+                    error _: raise NetworkTextError.Network(0)
+            _ = |owned|
+                counts = owned.counts[0:NetworkLayout::count(NetworkLayout::layers(owned.counts[:]))]
+                size = owned.cells.count / count(owned.counts[:], owned.cells.count)
+                for place in 0..<owned.cells.count / size:
+                    try network_filled(DenseNetwork{counts: counts, cells: owned.cells[place * size:(place + 1) * size]}, try member(document.root, listed, place), place.u64())
+            move owned
+
+        # The same from the file at PATH.
+        def loaded(path: cstr, listed: bool) -> OwnedNetwork error[NetworkTextError] can[Global{Read,Write}, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            text: darray[u8] =
+                catch CheckpointFiles::read(path):
+                    text: text
+                    error reason: raise (NetworkTextError.Storage if reason == CheckpointError.Storage else NetworkTextError.Syntax(0))
+            try read(text[:], listed) can Global{Read,Write}

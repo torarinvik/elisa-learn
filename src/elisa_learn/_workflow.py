@@ -195,8 +195,13 @@ class NetworkWorkflow:
     def _other(self, change: str, *settings: Any, device: Device | None) -> Self:  # noqa: ANN401 - what ctypes passes as it is
         """The network that the library makes from this one, on `device` or this one's."""
         source = at_home(cast("MultilayerGLE", self if self.device == "cpu" else self.copy(device="cpu")))
-        own = OwnedNetwork.adopted(made(change, whole(source.told()), *settings))
-        network = type(self)(own._layers, device=self.device if device is None else device)
+        return self._behind(made(change, whole(source.told()), *settings), self.device if device is None else device)
+
+    @classmethod
+    def _behind(cls, number: int, device: Device = "cpu") -> Self:
+        """The network that a function of the library has just made, on `device`."""
+        own = OwnedNetwork.adopted(number)
+        network = cls(own._layers, device=device)
         network._steps, network._adam_steps = own.counts[STEPS], own.counts[ADAM_STEPS]
         return network
 
@@ -230,7 +235,8 @@ class NetworkWorkflow:
     @classmethod
     def load(cls, path: FilePath, *, device: Device = "cpu") -> Self:
         """A network restored from a checkpoint that `save` or `fit` wrote."""
-        return cls.from_state_dict(json.loads(Path(path).read_text()), device=device)
+        from ._library_files import saved_text
+        return cls._behind(saved_text(path, listed=False)[0], device)
 
     def load_state_dict(self, checkpoint: Checkpoint) -> None:
         """Take the parameters and state of a checkpoint of a network shaped like this one.
