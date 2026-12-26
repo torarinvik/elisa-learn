@@ -558,6 +558,7 @@ elisa_learn_network_own (mutable view[u64], mutable view[f32], mutable view[u64]
 elisa_learn_network_part (u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_place (view[u64], u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_predict (mutable view[u64], mutable view[f32], ElisaLearnNetworkRule&, view[f32], mutable view[f32]) -> i32
+elisa_learn_network_read (cstr, u32, mutable view[u64], mutable view[u8]) -> i32
 elisa_learn_network_remember (u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_reshape (u64, u64, u64, u64, mutable view[u64]) -> i32
 elisa_learn_network_resize (mutable view[u64], mutable view[f32], mutable view[u64], mutable view[f32], u64, view[u32], u64) -> i32
