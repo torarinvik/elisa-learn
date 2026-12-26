@@ -276,6 +276,17 @@ int main(void) {
         free(both);
     }
 
+    /* What Python wrote as text is a network or a population of the library's, and a file of the other kind is refused. */
+    uint64_t read[2], one;
+    uint8_t why[256] = {0};
+    REQUIRE(elisa_learn_network_read("tests/networks/written_by_python/network.json", 0, read, 2, why, sizeof why) == 0 && read[1] == 1);
+    REQUIRE(elisa_learn_network_disown(read[0]) == 0);
+    REQUIRE(elisa_learn_network_read("tests/networks/written_by_python/population.json", 1, read, 2, why, sizeof why) == 0 && read[1] == 2);
+    REQUIRE(elisa_learn_network_part(read[0], 1, &one, 1) == 0 && lent(one).counts[0] == 4 && elisa_learn_network_disown(one) == 0);
+    REQUIRE(elisa_learn_network_disown(read[0]) == 0);
+    REQUIRE(elisa_learn_network_read("tests/networks/written_by_python/network.json", 1, read, 2, why, sizeof why) == 7 && read[0] == 0);
+    REQUIRE(strstr((char *)why, "does not hold a population") != NULL);
+    REQUIRE(elisa_learn_network_read("no such file", 0, read, 2, why, sizeof why) == 6);
     REQUIRE(elisa_learn_network_disown(handle) == 0 && elisa_learn_network_disown(0) == 0);
     REQUIRE(elisa_learn_network_lend(0, counts, 4) == 1);
     free(cells);

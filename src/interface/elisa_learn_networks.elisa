@@ -281,6 +281,7 @@ module NetworkInterface:
                 error reason: keeping(reason)
 
 export fn elisa_learn_network_own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::own
+export fn elisa_learn_network_read(path: cstr, listed: u32, found: mutable view[u64], message: mutable view[u8]) -> i32 = OwnedNetworkInterface::read
 export fn elisa_learn_network_lend(handle: u64, found_at: mutable view[u64]) -> i32 = OwnedNetworkInterface::lend
 export fn elisa_learn_network_remember(handle: u64, moments: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::remember
 export fn elisa_learn_network_reshape(handle: u64, layer: u64, activation: u64, extras: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::reshape

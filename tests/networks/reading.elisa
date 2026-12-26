@@ -1,0 +1,61 @@
+"""
+Networks out of the text that Python wrote: they come back as they were, which the same
+bytes show when they are written again. What does not fit is refused, and says where.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/network_reading.elisa"
+
+const Again: cstr = "build/network_reading.json"
+
+# Whether the file at PATH reads and writes as itself.
+def comes_back(path: cstr, listed: bool) -> bool error[NetworkTextError, CheckpointError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Global{Read,Write}, Unsafe.PointerCast]:
+    _ =
+        owned: mutable OwnedNetwork = try NetworkText::loaded(path, listed) can Global{Read,Write}
+        try NetworkText::save(DenseNetworks::views(&owned), listed, Again)
+    given = try CheckpointFiles::read(path)
+    written = try CheckpointFiles::read(Again)
+    # A text of Python's may end its line.
+    count = given.count - (1 if given[given.count - 1] == '\n' else 0)
+    written.count == count and all place, letter in written.enumerate() where letter == given[place]
+
+# Whether TEXT is refused for this REASON.
+def refused(text: sview, listed: bool, reason: NetworkTextError) -> bool can[Abort.Panic, Memory.Allocate, Global{Read,Write}, Unsafe.PointerCast]:
+    letters: darray[u8] = [letter.u8() for letter in text]
+    can Global{Read,Write}:
+        catch NetworkText::read(letters[:], listed):
+            _: return false
+            error found: return found == reason
+
+# What a layer may leave out begins as Python begins it.
+def begins() -> bool error[NetworkTextError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}, Unsafe.PointerCast]:
+    owned: OwnedNetwork =
+        letters: darray[u8] =
+            text: sview = "{\"version\": 1, \"layers\": [{\"feedback\": [0], \"errors\": [0], \"rates\": [0], \"error_state\": [0], \"soma\": [0], \"bias\": [2], \"weights\": [3], \"backward_weights\": [0.5], \"outputs\": 1, \"inputs\": 1, \"batch\": 1, \"unknown\": {}}]}"
+            [letter.u8() for letter in text]
+        try NetworkText::read(letters[:], false) can Global{Read,Write}
+    place = NetworkLayout::places(owned.counts[:])[0]
+    owned.cells[place.starts[NetworkPart::AlignedWeights]] == 0.5 and owned.cells[place.starts[NetworkPart::ErrorSlope]] == 0.0 and owned.cells[place.starts[NetworkPart::LearningScale]] == 1.0 and owned.cells[0] == 3.0 and owned.counts[2] == 0
+
+def failing() -> i32 error[NetworkTextError, CheckpointError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Global{Read,Write}, Unsafe.PointerCast]:
+    can Global{Read,Write}:
+        return 1 if not try comes_back("tests/networks/written_by_python/network.json", false)
+        return 2 if not try comes_back("tests/networks/written_by_python/population.json", true)
+        return 3 if not try comes_back("tests/networks/before_ownership/checkpoint.json", false)
+        return 4 if not try begins()
+        return 5 if not refused("{\"version\": 1, ", false, NetworkTextError.Syntax(15))
+        return 6 if not refused("{\"version\": 2, \"layers\": []}", false, NetworkTextError.Foreign)
+        return 7 if not refused("[]", true, NetworkTextError.Foreign)
+        return 8 if not refused("{\"version\": 1, \"layers\": []}", false, NetworkTextError.Network(0))
+        return 9 if not refused("{\"version\": 1, \"layers\": [{\"batch\": 1, \"inputs\": 0, \"outputs\": 1}]}", false, NetworkTextError.Network(0))
+        return 10 if not refused("{\"version\": 1, \"layers\": [{\"batch\": 1, \"inputs\": 1}]}", false, NetworkTextError.Layer(0, 0))
+        return 11 if not refused("{\"version\": 1, \"layers\": [{\"batch\": 1, \"inputs\": 1, \"outputs\": 1, \"weights\": [1, 2]}]}", false, NetworkTextError.Part(0, 0, NetworkPart::Weights))
+        return 12 if not refused("{\"version\": 1, \"layers\": [{\"batch\": 1, \"inputs\": 1, \"outputs\": 1, \"weights\": [1], \"bias\": [1e300]}]}", false, NetworkTextError.Part(0, 0, NetworkPart::Bias))
+        catch NetworkText::loaded("build/no such file", false):
+            _: return 13
+            error reason: return 0 if reason == NetworkTextError.Storage else 14
+
+def main() -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Global{Read,Write}, Unsafe.PointerCast]:
+    can Global{Read,Write}:
+        catch failing():
+            status: return status
+            error _: return 20

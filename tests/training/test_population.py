@@ -3,6 +3,7 @@ from __future__ import annotations
 from array import array
 import contextlib
 import io
+import json
 from math import isclose
 import os
 from pathlib import Path
@@ -456,6 +457,23 @@ class PopulationTests(unittest.TestCase):
             path.write_text("[]")
             with self.assertRaisesRegex(ValueError, "does not hold a population"):
                 GLEPopulation.load(path)
+
+    def test_files_that_python_wrote_before_the_library_read_them_load(self) -> None:
+        written = Path(__file__).parents[1] / "networks" / "written_by_python"
+        network, population = json.loads((written / "network.json").read_text()), json.loads((written / "population.json").read_text())
+        for device in {"cpu", DEVICE}:
+            self.assertEqual(GLEPopulation.load(written / "population.json", device=device).state_dicts(), population["networks"])
+        self.assertEqual(MultilayerGLE.load(written / "network.json").state_dict(), network)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "network.json"
+            for wrong, said in (({"soma": [float("nan")] * 20}, "no JSON"), ({"soma": [1e300] * 20}, "soma"),
+                                ({"bias": [0.0]}, r"layers\[0\]\.bias"),
+                                ({"activation": "sine"}, r"layers\[0\]"), ({"tau_m": [0.0] * 5}, "tau_m")):
+                path.write_text(json.dumps({**network, "layers": [{**network["layers"][0], **wrong}, *network["layers"][1:]]}))
+                with self.assertRaisesRegex(ValueError, said):
+                    MultilayerGLE.load(path)
+            with self.assertRaises(FileNotFoundError):
+                MultilayerGLE.load(Path(folder) / "none.json")
 
     def test_set_eta_scale_freezes_a_layer_in_every_network(self) -> None:
         inputs, targets = chunks(11, WIDTHS[0]), chunks(12, WIDTHS[-1])
